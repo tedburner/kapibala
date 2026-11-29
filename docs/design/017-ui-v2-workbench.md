@@ -74,7 +74,7 @@ Kapibala UI 2.0（代号 **「墨工坊 Ink Atelier」**）= **「思考时安�
 |---|---|---|
 | `⌘K` / `Ctrl+K` | 打开全局命令面板（检索会话、启动外部代理、执行动作、跳转设置） | 全局 |
 | `⌘,` / `Ctrl+,` | 切换「壳内设置与代理中心」与当前活跃会话视图 | 全局 |
-| `⌘B` / `Ctrl+B` | 展开 / 收起左侧导航栏 | 全局 |
+| `⌘B` / `Ctrl+B` | 展开 / 收起左侧导航栏 | 工作区 |
 | `⌘J` / `Ctrl+J` | 展开 / 收起右侧多标签工作台（记住上次激活标签） | 会话舞台 |
 | `⌘N` / `Ctrl+N` | 在当前活跃工作区进入新建对话启动台（Launchpad） | 全局 |
 | `⌘1`..`⌘5` / `Ctrl+1`..`Ctrl+5` | 右侧工作台已展开时直接切换 `Diff / Preview / Files / Terminal / Inspector` 标签 | 会话舞台 |
@@ -287,7 +287,7 @@ export interface UnifiedThreadViewModel {
 
 - 继续采用 `@tanstack/react-virtual` 虚拟滚动（显式保持 Streamdown 容器 `content-visibility: visible` 防测量跳动）。
 - **轮次节奏**：用户消息居右（`--kpbl-bg-subtle`，最大宽 `82%`）→ 间隔 `14px` → 助手过程层（左缘与助手正文严格共线）→ 正文 Streamdown 卡片流 → 轮次尾栏（悬停或聚焦显露 `复制正文`、`重试`、后续 `还原检查点`，右侧常驻弱化 Token/缓存命中摘要）。
-- **执行组、语义运行态与工作台联动**：工具行结构固定为 `[状态图标] [中文动作词] [等宽目标路径/命令] [+A −D] [耗时]`；运行中的工具行、流式思考头与对话底部运行状态条按当前工具/阶段展示 8 态 `AgentActivityGlyph`（结束后即刻切回静态 `Icon`）；同会话多条 `<session-reference>` 合并为单枚 `@标题 · N` 徽标；点击文件编辑行打开右侧工作台 `Diff` 标签，点击 HTML/SVG/图片产物行打开 `Preview` 标签，点击普通命令/MCP 行打开 `Inspector` 标签并定位到该 `callId`。
+- **执行组、语义运行态与工作台联动**：工具行结构固定为 `[状态图标] [中文动作词] [等宽目标路径/命令] [+A −D] [耗时]`。工具、思考和输入坞按运行阶段展示 `AgentActivityGlyph`，结束后切回静态图标。同会话多条 `<session-reference>` 合为 `@标题 · N`。点击可预览的产物行或正文文件引用打开 `Preview`，其它文件编辑行打开 `Diff`，普通命令和 MCP 行打开 `Inspector` 并定位到该 `callId`。
 - **回到底部**：偏离底部时在输入坞正上方居中浮现 `28px` 高轻量胶囊按钮 `↓ 返回底部`。
 
 ### 6.4 全能输入坞（`ComposerDock`）
@@ -304,9 +304,11 @@ export interface UnifiedThreadViewModel {
 
 取代 `DetailsDrawer`，按 `sessionKey` 维护已打开标签栈：
 - **`Diff` 标签**：左/上文件选择器 + 单文件变更对比视图（支持 Unified 视图；`v0.1.6` 接入 Shadow Git 检查点后扩展整轮真实文件 Diff 与一键回滚入口）。
-- **`Preview` 标签**：复用主进程 `kpbl-preview://` 独立源沙箱（`sandbox="allow-scripts"`、禁外网连接）与 `preview.file()` 受控图片通道，并排承载 HTML、SVG 与生成位图预览，不再把大块 iframe 塞进对话流。
-- **`Files` 标签**：工作区受控文件模糊检索与带行号只读代码预览。
-- **`Terminal` 标签**：预留会话级保活终端容器槽位，供 `v0.1.6` 终端子系统直接挂载。
+- **`Preview` 标签**：用一个文件下拉框切换 HTML、SVG、图片和 Markdown。选中的目标按会话记忆。识别到首个新产物且工作台关闭时可自动打开，已选目标和正在使用的其它标签不会被新产物抢占。历史载入只建立索引，命令间接写出的文件可从正文引用或「文件」手动打开。
+  - HTML 文件通过 `workspace.readFile` 读取后与 HTML/SVG 代码块共用 `kpbl-preview://` 断网独立源沙箱。SVG 文件和位图走 `preview.file()` 的允许根检查。Markdown 文件通过 `workspace.readFile` 读取，复用对话的 Markdown 渲染器并可切换源码。
+  - 「··· → 打开本地服务」显示 URL 输入框。地址边界见 [018 §6.1](018-v0.1.6-version-design.md)。
+- **`Files` 标签**：工作区受控文件模糊检索、带行号的只读源码检视和受支持文件的预览入口。
+- **`Terminal` 标签**：会话级终端在切换工作台标签时保留进程和回放缓冲。
 - **`Inspector` 标签**：上部展示单次工具调用的完整入参、标准输出/错误与耗时；下部承载会话四维证据看板（变更明细、跨会话引用来源、MCP 调用统计、派生委派任务）及底层运行事实（实际工作目录完整路径、原生会话 ID）。
 
 ### 6.6 启动台（`LaunchpadView`）
@@ -315,7 +317,7 @@ export interface UnifiedThreadViewModel {
 
 ### 6.7 壳内设置与代理中心（`SettingsStage`）与首栏「常规（General）」页
 
-- 作为主舞台一级视图（与会话工作台同级切换），左侧 `196px` 分组导航轨顶部为 `← 返回工作台`，下方 **8 个一级分组（将原「外观与应用」合并升级并置顶为第 1 项「常规」，不单拆独立外观页）**：
+- 设置独占主舞台，左侧显示设置导航，返回工作台时恢复工作区侧栏的展开状态。设置导航顶部为 `← 返回工作台`，下方有 **8 个一级分组**，原「外观与应用」合并进首项「常规」。
   1. **常规（`general`，图标 `sliders`，兼容旧别名 `'appearance'`）**
   2. 模型与服务商（`providers`）
   3. 默认模型与路由（`routing`）

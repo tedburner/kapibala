@@ -44,7 +44,9 @@
 
 ### 五标签工程工作台、工作树隔离与检查点回滚
 
-桌面端采用零外部组件库的 UI 2.0「墨工坊」架构：纯对话时保持居中无干扰阅读轴，检视代码变更、产物或命令时右侧推开可调宽五标签工作台（**变更 Diff** / **预览** / **文件** / **保活终端** / **详情与证据**）。新建本地会话、`/delegate` 与外部代理均支持一键切出受管 **Git Worktree** 实现同仓多 Agent 并行物理隔离与两阶段冲突隔离合并；侧挂 **Shadow Git 检查点**在不污染项目 `.git` 的前提下为本地与外部代理提供整轮真实 Unified / Split Diff 与按归因路径外科回滚；右侧预览标签统一承载断网沙箱 HTML/SVG、图片产物与本机回环开发端口预览，终端标签内置惰性 `node-pty` 跨标签保活回放。
+桌面端采用 UI 2.0「墨工坊」架构。检视代码变更、产物或命令时，右侧打开可调宽的五标签工作台（**变更** / **预览** / **文件** / **终端** / **详情与证据**）。HTML、SVG、图片和 Markdown 共用「预览」，可点击对话里的文件引用打开，也可在右侧按文件名切换。终端在切换标签时保持运行。
+
+新建本地会话、`/delegate` 与外部代理均支持创建受管 **Git Worktree**，在同一仓库中隔离多 Agent 的改动，并先在工作树内处理合并冲突。**Shadow Git 检查点**提供本地与外部代理的整轮文件 Diff，也支持按归因路径回滚。
 
 ### 委派审批冒泡、`@` 跨会话引用、条件监视与断流自愈
 
@@ -111,7 +113,7 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 前往 [GitHub Releases](https://github.com/tedburner/kapibala/releases/latest) 下载对应平台安装包（macOS Apple Silicon / Intel、Windows x64、Linux AppImage），打开后宿主进程随应用自动启动。
 
 > [!NOTE]
-> **关于预构建桌面测试包**：GitHub Releases 当前附带四平台**未签名个人自用测试包**，不含商业代码签名、Apple 公证与静默自动安装。macOS 首次打开需右键打开或执行 `xattr -dr com.apple.quarantine`，Windows 首次运行会弹出 SmartScreen 提示。校验方式与发布边界见 [桌面发布说明](docs/desktop-release.md)。
+> **关于预构建桌面测试包**：默认发布流程构建四个平台的未签名测试包，实际可下载的平台以对应 Release 的附件为准。macOS 首次打开需右键打开或执行 `xattr -dr com.apple.quarantine`，Windows 首次运行可能出现 SmartScreen 提示。校验方式与发布边界见 [桌面发布说明](docs/desktop-release.md)。
 
 ### 2. 命令行与守护进程
 
