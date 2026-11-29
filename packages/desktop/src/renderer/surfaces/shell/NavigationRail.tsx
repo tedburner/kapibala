@@ -86,7 +86,7 @@ export function NavigationRail({
   if (isCollapsed) {
     return (
       <aside aria-label={t('rail.landmark')} data-collapsed="true" className="kpbl-nav-rail">
-        <div className="kpbl-rail-topbar">
+        <div data-macos-inset={isMac ? 'true' : undefined} className="kpbl-rail-topbar kpbl-drag">
           <IconButton
             size="sm"
             icon="sidebar"

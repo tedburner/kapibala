@@ -41,6 +41,36 @@ export function useWorkbenchController(
 
   const workspaceId = rt.activeExternal?.workspaceId ?? rt.opened?.workspaceId ?? rt.workspace?.id;
   const activeWorktree = rt.activeThread?.worktree;
+  const activeWorktreeId = activeWorktree?.id;
+  /* 稳定工作台回调身份：防止流式增量/终端输出重渲染触发 PreviewTab 重复重载 iframe 或 FilesTab 反复读盘。 */
+  const onCreatePreviewUrl = useCallback(
+    (doc: Parameters<DesktopAPI['preview']['url']>[0]) => api.preview.url(doc),
+    [api],
+  );
+  const onLoadPreviewFile = useCallback(
+    (p: Parameters<DesktopAPI['preview']['file']>[0]) => api.preview.file(p),
+    [api],
+  );
+  const onOpenExternal = useCallback((url: string) => api.app.openExternal(url), [api]);
+  const onSearchFiles = useCallback(
+    (query: string) =>
+      api.workspace.listFiles({
+        workspaceId: workspaceId ?? '',
+        query,
+        ...(activeWorktreeId ? { worktreeId: activeWorktreeId } : {}),
+      }),
+    [api, workspaceId, activeWorktreeId],
+  );
+  const onReadFile = useCallback(
+    (filePath: string) =>
+      api.workspace.readFile({
+        workspaceId: workspaceId ?? '',
+        path: filePath,
+        ...(activeWorktreeId ? { worktreeId: activeWorktreeId } : {}),
+      }),
+    [api, workspaceId, activeWorktreeId],
+  );
+
   const executionRoot = activeWorktree?.worktreePath ?? rt.workspace?.root;
 
   const activeTab = useMemo(
@@ -281,25 +311,15 @@ export function useWorkbenchController(
     },
     previewProps: {
       workspaceRoot: executionRoot,
-      onCreatePreviewUrl: (doc) => api.preview.url(doc),
-      onLoadPreviewFile: (p) => api.preview.file(p),
-      onOpenExternal: (url) => api.app.openExternal(url),
+      onCreatePreviewUrl,
+      onLoadPreviewFile,
+      onOpenExternal,
     },
     filesProps: {
       files: rt.fileList?.files ?? [],
       filesTruncated: rt.fileList?.truncated ?? false,
-      onSearchFiles: (query) =>
-        api.workspace.listFiles({
-          workspaceId,
-          query,
-          ...(activeWorktree ? { worktreeId: activeWorktree.id } : {}),
-        }),
-      onReadFile: (filePath) =>
-        api.workspace.readFile({
-          workspaceId,
-          path: filePath,
-          ...(activeWorktree ? { worktreeId: activeWorktree.id } : {}),
-        }),
+      onSearchFiles,
+      onReadFile,
       onInsertFileReference: insertFileMention,
     },
     terminalProps: {

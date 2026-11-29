@@ -29,8 +29,8 @@ export const PRE_TURN_TIMEOUT_CIRCUIT_THRESHOLD = 2;
 /** 单文件 Unified Diff Patch 的最大 UTF-8 字节上限（256 KiB），超出在字符边界截断并置 `truncated: true`。 */
 export const MAX_SINGLE_FILE_PATCH_BYTES = 256 * 1024;
 
-/** 单次 Diff 查询返回的总 Unified Diff Patch 最大 UTF-8 字节上限（2 MiB）。 */
-export const MAX_TOTAL_DIFF_PATCH_BYTES = 2 * 1024 * 1024;
+/** 单次 Diff 查询返回的总 Unified Diff Patch 最大 UTF-8 字节上限（640 KiB，留足 JSON 转义与元数据开销以防超出 1 MiB 协议帧上限）。 */
+export const MAX_TOTAL_DIFF_PATCH_BYTES = 640 * 1024;
 
 /** 单项目桶默认保留的最大已终结会话检查点数量。 */
 export const DEFAULT_MAX_CHECKPOINT_SESSIONS = 30;

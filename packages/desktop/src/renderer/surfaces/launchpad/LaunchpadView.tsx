@@ -20,21 +20,21 @@ export const DEFAULT_LAUNCHPAD_STARTERS: readonly LaunchpadStarterCard[] = [
   {
     id: 'architecture',
     title: '梳理仓库架构',
-    description: '扫描核心包职责边界、入口链路与构建门禁',
+    description: '扫描核心包边界、入口链路与构建门禁',
     prompt: '梳理当前仓库的目录结构、模块边界与验证门禁命令。',
     icon: 'squares-four',
   },
   {
     id: 'review-diff',
     title: '审查未提交改动',
-    description: '核查潜在回归风险、边界条件与测试覆盖缺口',
+    description: '核查回归风险、边界条件与测试缺口',
     prompt: '检查当前工作区最近的改动是否存在回归风险或遗漏的边界情况。',
     icon: 'git-diff',
   },
   {
     id: 'hunt-bug',
     title: '定位报错与补测',
-    description: '追踪异常根因并给出最小可验证修复与单测',
+    description: '追踪异常根因并补齐最小可验证修复',
     prompt: '帮我定位当前失败用例或报错的根因，并补齐回归测试。',
     icon: 'pulse',
   },
@@ -209,13 +209,13 @@ export function LaunchpadView({
                 }}
               >
                 <span className="inline-flex w-full items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-sm font-medium">
+                  <span className="kpbl-starter-card-title inline-flex items-center gap-1.5">
                     {card.icon ? <Icon name={card.icon} size={15} /> : null}
                     <span>{card.title}</span>
                   </span>
                   {card.badge ? <Badge>{card.badge}</Badge> : null}
                 </span>
-                <span className="text-xs opacity-75">{card.description}</span>
+                <span className="kpbl-starter-card-desc">{card.description}</span>
               </button>
             ))}
           </div>

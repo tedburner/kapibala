@@ -21,7 +21,7 @@ import {
 interface CompiledIncludeRule {
   readonly negated: boolean;
   readonly dirOnly: boolean;
-  readonly regex: RegExp;
+  readonly match: (value: string) => boolean;
   readonly basenameOnly: boolean;
 }
 
@@ -203,14 +203,13 @@ function matchesIncludeRules(relPosix: string, rules: readonly CompiledIncludeRu
     let matched = false;
     if (rule.dirOnly) {
       matched = ancestorDirs.some((dir) =>
-        rule.basenameOnly ? rule.regex.test(path.posix.basename(dir)) : rule.regex.test(dir),
+        rule.basenameOnly ? rule.match(path.posix.basename(dir)) : rule.match(dir),
       );
     } else if (rule.basenameOnly) {
       matched =
-        rule.regex.test(basename) ||
-        ancestorDirs.some((dir) => rule.regex.test(path.posix.basename(dir)));
+        rule.match(basename) || ancestorDirs.some((dir) => rule.match(path.posix.basename(dir)));
     } else {
-      matched = rule.regex.test(relPosix) || ancestorDirs.some((dir) => rule.regex.test(dir));
+      matched = rule.match(relPosix) || ancestorDirs.some((dir) => rule.match(dir));
     }
 
     if (matched) {
@@ -259,50 +258,211 @@ function parseWorktreeInclude(raw: string): {
 
     const hasInternalSlash = line.includes('/');
     const basenameOnly = !anchored && !hasInternalSlash;
-    const regex = globToRegExp(line, anchored || hasInternalSlash);
-    rules.push({ negated, dirOnly, regex, basenameOnly });
+    const match = compileGlobMatcher(line, anchored || hasInternalSlash);
+    rules.push({ negated, dirOnly, match, basenameOnly });
   }
 
   return { rules, mentionsNodeModules };
 }
 
-function globToRegExp(pattern: string, anchoredToRoot: boolean): RegExp {
-  let expr = anchoredToRoot ? '^' : '(?:^|/)';
+type GlobToken =
+  | { readonly kind: 'globstar_slash' }
+  | { readonly kind: 'globstar' }
+  | { readonly kind: 'star' }
+  | { readonly kind: 'question' }
+  | { readonly kind: 'class'; readonly negated: boolean; readonly test: (ch: string) => boolean }
+  | { readonly kind: 'literal'; readonly ch: string };
+
+/**
+ * 将单行 `.worktreeinclude` 通配模式编译为无回溯 O(N*M) 匹配函数。
+ *
+ * 相比 `new RegExp`：杜绝连续多段双星号通配符引发的 ReDoS，并在 `[z-a]` / `[a-\]` 等非法字符类时
+ * 退化为字面匹配而非抛 `SyntaxError` 中断工作树创建。
+ */
+function compileGlobMatcher(pattern: string, anchoredToRoot: boolean): (value: string) => boolean {
+  const tokens = tokenizeGlob(pattern);
+  return (value: string): boolean => {
+    if (anchoredToRoot) {
+      return matchTokens(tokens, value, 0);
+    }
+    if (matchTokens(tokens, value, 0)) {
+      return true;
+    }
+    for (let idx = 0; idx < value.length; idx += 1) {
+      if (value[idx] === '/' && matchTokens(tokens, value, idx + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+}
+
+function tokenizeGlob(pattern: string): GlobToken[] {
+  const tokens: GlobToken[] = [];
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i]!;
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
-        if (pattern[i + 2] === '/') {
-          expr += '(?:.*/)?';
-          i += 3;
-          continue;
+        while (pattern[i] === '*') i += 1;
+        if (pattern[i] === '/') {
+          i += 1;
+          const prev = tokens[tokens.length - 1];
+          if (prev?.kind !== 'globstar_slash' && prev?.kind !== 'globstar') {
+            tokens.push({ kind: 'globstar_slash' });
+          }
+        } else if (tokens[tokens.length - 1]?.kind !== 'globstar') {
+          tokens.push({ kind: 'globstar' });
         }
-        expr += '.*';
-        i += 2;
         continue;
       }
-      expr += '[^/]*';
+      if (
+        tokens[tokens.length - 1]?.kind !== 'star' &&
+        tokens[tokens.length - 1]?.kind !== 'globstar'
+      ) {
+        tokens.push({ kind: 'star' });
+      }
       i += 1;
       continue;
     }
     if (ch === '?') {
-      expr += '[^/]';
+      tokens.push({ kind: 'question' });
       i += 1;
       continue;
     }
     if (ch === '[') {
       const close = pattern.indexOf(']', i + 1);
       if (close > i + 1) {
-        const inner = pattern.slice(i + 1, close).replace(/^!/, '^');
-        expr += `[${inner}]`;
-        i = close + 1;
-        continue;
+        const parsed = parseCharClass(pattern.slice(i + 1, close));
+        if (parsed) {
+          tokens.push(parsed);
+          i = close + 1;
+          continue;
+        }
       }
     }
-    expr += ch.replace(/[|\\{}()[\]^$+?.]/g, '\\$&');
+    tokens.push({ kind: 'literal', ch });
     i += 1;
   }
-  expr += '$';
-  return new RegExp(expr);
+  return tokens;
+}
+
+function parseCharClass(inner: string): GlobToken | undefined {
+  let idx = 0;
+  let negated = false;
+  if (inner[0] === '!' || inner[0] === '^') {
+    negated = true;
+    idx = 1;
+  }
+  if (idx >= inner.length) {
+    return undefined;
+  }
+  const chars = new Set<string>();
+  const ranges: Array<readonly [number, number]> = [];
+  while (idx < inner.length) {
+    const current = inner[idx]!;
+    if (idx + 2 < inner.length && inner[idx + 1] === '-') {
+      const start = current.charCodeAt(0);
+      const end = inner[idx + 2]!.charCodeAt(0);
+      if (start > end) {
+        // 非法逆序范围（如 `[z-a]`）：退化为按字面 `[` 处理，不抛异常。
+        return undefined;
+      }
+      ranges.push([start, end]);
+      idx += 3;
+      continue;
+    }
+    chars.add(current);
+    idx += 1;
+  }
+  return {
+    kind: 'class',
+    negated,
+    test: (ch: string) => {
+      if (ch === '/') return false;
+      const code = ch.charCodeAt(0);
+      let hit = chars.has(ch);
+      if (!hit) {
+        for (const [start, end] of ranges) {
+          if (code >= start && code <= end) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      return negated ? !hit : hit;
+    },
+  };
+}
+
+function matchTokens(tokens: readonly GlobToken[], value: string, startOffset: number): boolean {
+  const n = value.length - startOffset;
+  let prev = new Uint8Array(n + 1);
+  prev[0] = 1;
+
+  for (const token of tokens) {
+    const next = new Uint8Array(n + 1);
+    switch (token.kind) {
+      case 'globstar': {
+        let seen = false;
+        for (let j = 0; j <= n; j += 1) {
+          if (prev[j] === 1) seen = true;
+          if (seen) next[j] = 1;
+        }
+        break;
+      }
+      case 'globstar_slash': {
+        // 匹配零个或多个以 `/` 结尾的路径段：`(?:.*/)?`
+        let seen = false;
+        for (let j = 0; j <= n; j += 1) {
+          if (prev[j] === 1) {
+            next[j] = 1;
+            seen = true;
+          }
+          if (seen && j < n && value[startOffset + j] === '/') {
+            next[j + 1] = 1;
+          }
+        }
+        break;
+      }
+      case 'star': {
+        let active = false;
+        for (let j = 0; j <= n; j += 1) {
+          if (prev[j] === 1) active = true;
+          if (active) next[j] = 1;
+          if (j < n && value[startOffset + j] === '/') {
+            active = false;
+          }
+        }
+        break;
+      }
+      case 'question': {
+        for (let j = 0; j < n; j += 1) {
+          if (prev[j] === 1 && value[startOffset + j] !== '/') {
+            next[j + 1] = 1;
+          }
+        }
+        break;
+      }
+      case 'class': {
+        for (let j = 0; j < n; j += 1) {
+          if (prev[j] === 1 && token.test(value[startOffset + j]!)) {
+            next[j + 1] = 1;
+          }
+        }
+        break;
+      }
+      case 'literal': {
+        for (let j = 0; j < n; j += 1) {
+          if (prev[j] === 1 && value[startOffset + j] === token.ch) {
+            next[j + 1] = 1;
+          }
+        }
+        break;
+      }
+    }
+    prev = next;
+  }
+
+  return prev[n] === 1;
 }

@@ -96,6 +96,11 @@
     border-color: var(--kpbl-status-danger);
   }
 
+  .kpbl-btn:active:not(:disabled),
+  .kpbl-icon-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
   .kpbl-btn:disabled,
   .kpbl-icon-btn:disabled {
     opacity: 0.48;
@@ -339,6 +344,7 @@
 
   dialog.kpbl-dialog::backdrop {
     background-color: var(--kpbl-overlay-scrim);
+    overflow: hidden;
     overscroll-behavior: contain;
   }
 
@@ -404,7 +410,7 @@
     /* biome-ignore lint/correctness/noUnknownProperty: Chromium 156 原生 CSS Anchor Positioning 属性（017 §4）。 */
     position-area: block-end span-inline-end;
     /* biome-ignore lint/correctness/noUnknownProperty: Chromium 156 原生 CSS Anchor Positioning 属性（017 §4）。 */
-    position-try-fallbacks: flip-block, flip-inline;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
 
   [popover].kpbl-popover[data-placement="top-start"] {
@@ -573,6 +579,13 @@
     font-family: var(--kpbl-font-mono);
     font-size: var(--kpbl-text-xs);
     line-height: 1;
+  }
+
+  /* 高对比实底主按钮内的快捷键徽标自动反转前景色，保证浅深双主题清晰可读。 */
+  .kpbl-btn[data-variant="solid"] .kpbl-kbd {
+    border-color: color-mix(in oklab, var(--kpbl-control-on-solid) 30%, transparent);
+    background-color: color-mix(in oklab, var(--kpbl-control-on-solid) 14%, transparent);
+    color: var(--kpbl-control-on-solid);
   }
 
   /* ---------- MiddleTruncate ---------- */

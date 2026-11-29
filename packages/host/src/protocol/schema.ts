@@ -153,8 +153,15 @@ export const REQUEST_SCHEMAS = {
     ['ordinal', 'fromOrdinal', 'toOrdinal', 'includeLiveWorktree', 'external'],
   ),
   'checkpoint/restore': object(
-    { sessionId: id, targetOrdinal: checkpointOrdinal, force: boolean, external: boolean },
-    ['force', 'external'],
+    {
+      sessionId: id,
+      targetOrdinal: checkpointOrdinal,
+      force: boolean,
+      external: boolean,
+      streamEpoch: id,
+      controlEpoch: id,
+    },
+    ['force', 'external', 'streamEpoch', 'controlEpoch'],
   ),
   'worktree/list': object({ workspaceRoot: string }),
   'worktree/create': object({ workspaceRoot: string, name: id, branch: id, baseRef: id }, [

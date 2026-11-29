@@ -90,11 +90,14 @@ export function ExternalBuiltinSection({
         const status = probeStatusPresentation(probe);
         const cacheInfo = describeHarnessCache(item);
         const editing = overrideDraft?.id === item.id;
-        const commandPreview = [
-          item.command,
-          ...item.args,
-          ...(item.envFrom.length > 0 ? [`· 透传变量：${item.envFrom.join(', ')}`] : []),
-        ].join(' ');
+        /* 透传变量独立成段且整段呈现（>3 个收敛计数）：禁止在词中间被 MiddleTruncate 打省略号。 */
+        const commandPreview = [item.command, ...item.args].join(' ');
+        const envSegment =
+          item.envFrom.length === 0
+            ? undefined
+            : item.envFrom.length <= 3
+              ? `· 透传变量：${item.envFrom.join(', ')}`
+              : `· 透传变量：${item.envFrom.slice(0, 3).join(', ')} 等 ${item.envFrom.length} 个`;
         const rowBusy =
           hostDown || testingId === item.id || refreshingCacheId === item.id || refreshingAllCaches;
         const showProbeHint = Boolean(
@@ -113,10 +116,13 @@ export function ExternalBuiltinSection({
               </span>
             }
             description={
-              <span className="kpbl-row-subline">
-                <MiddleTruncate mono maxChars={58} text={commandPreview} />
-                <span>· {cacheInfo.summary}</span>
-              </span>
+              <>
+                <span className="kpbl-row-subline">
+                  <MiddleTruncate mono maxChars={58} text={commandPreview} />
+                  {envSegment ? <span title={item.envFrom.join(', ')}>{envSegment}</span> : null}
+                </span>
+                <span className="kpbl-row-meta-line">{cacheInfo.summary}</span>
+              </>
             }
             control={
               <>

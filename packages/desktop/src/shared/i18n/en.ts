@@ -112,6 +112,7 @@ export const EN_MESSAGES = {
   'composer.switchModelBtn': 'Switch Model',
 
   'approval.landmark': 'Pending Approvals',
+  'confirm.deckAria': 'Pending confirmations',
   'approval.openSubagentAria': 'Open subagent chat: {desc}',
   'approval.subagentBadge': 'Subagent · {desc}',
   'approval.externalBadge': 'External Agent',

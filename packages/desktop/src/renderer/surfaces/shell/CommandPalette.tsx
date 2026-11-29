@@ -75,6 +75,7 @@ export function CommandPalette({
     null,
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mod = platform === 'darwin' ? '⌘' : 'Ctrl+';
 
   useEffect(() => {
@@ -215,6 +216,11 @@ export function CommandPalette({
   const safeIndex =
     filteredItems.length === 0 ? -1 : Math.min(activeIndex, filteredItems.length - 1);
 
+  useEffect(() => {
+    if (!open || safeIndex < 0) return;
+    itemRefs.current[safeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeIndex]);
+
   const grouped = useMemo(() => {
     const map = new Map<string, Array<{ item: CommandPaletteActionItem; flatIdx: number }>>();
     filteredItems.forEach((item, flatIdx) => {
@@ -232,7 +238,7 @@ export function CommandPalette({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (filteredItems.length === 0) return;
+    if (event.nativeEvent.isComposing || filteredItems.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setActiveIndex((prev) => (prev + 1) % filteredItems.length);
@@ -273,9 +279,14 @@ export function CommandPalette({
         onKeyDown={handleKeyDown}
       />
 
-      <section aria-label="命令面板结果" className="kpbl-palette-results">
+      <section
+        aria-label={locale === 'en' ? 'Command palette results' : '命令面板结果'}
+        className="kpbl-palette-results"
+      >
         {grouped.length === 0 ? (
-          <p className="py-6 text-center text-xs">{t('palette.empty')}</p>
+          <p className="py-6 text-center text-xs" style={{ color: 'var(--kpbl-ink-subtle)' }}>
+            {t('palette.empty')}
+          </p>
         ) : (
           grouped.map(([groupTitle, entries]) => (
             <div key={groupTitle} className="flex flex-col gap-0.5">
@@ -287,6 +298,9 @@ export function CommandPalette({
                 return (
                   <button
                     key={item.id}
+                    ref={(node) => {
+                      itemRefs.current[flatIdx] = node;
+                    }}
                     type="button"
                     aria-current={highlighted ? 'true' : undefined}
                     data-highlighted={highlighted ? 'true' : undefined}
@@ -298,7 +312,12 @@ export function CommandPalette({
                       <Icon name={item.icon} size={15} />
                       <span className="truncate">{item.label}</span>
                       {item.subtitle ? (
-                        <span className="truncate text-xs opacity-70">{item.subtitle}</span>
+                        <span
+                          className="truncate text-xs"
+                          style={{ color: 'var(--kpbl-ink-subtle)' }}
+                        >
+                          {item.subtitle}
+                        </span>
                       ) : null}
                     </span>
                     <span className="inline-flex shrink-0 items-center gap-1.5">

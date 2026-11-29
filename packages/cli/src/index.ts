@@ -394,7 +394,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         });
       };
       const factory = async (handle: import('@kiturone/kapibala').ManagedSession) => {
-        const persistedWorktree = handle.header?.worktree;
+        const persistedWorktree = handle.store.getWorktreeBinding
+          ? handle.store.getWorktreeBinding()
+          : handle.header?.worktree;
         let execRoot = projectIdentity.projectRoot;
         let execCwd = startupCwd;
         if (persistedWorktree) {

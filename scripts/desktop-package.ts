@@ -367,7 +367,11 @@ export function desktopPackageConfig(input: {
   };
 }
 /** 许可证来自部署后的实际依赖与随包全文；缺失明确标记，不能用推测的许可证填空。 */
-export function writeNotices(stage: string, output: string) {
+export function writeNotices(
+  stage: string,
+  output: string,
+  knownWorkspaceNames: ReadonlySet<string> = workspacePackageNames(repository),
+) {
   const sections: string[] = ['# Kapibala test build — dependency notices\n'];
   const entries = closure(stage)
     .map(({ directory, manifest }) => {
@@ -381,15 +385,7 @@ export function writeNotices(stage: string, output: string) {
       const texts = files.map(
         (name) => `### ${name}\n\n${fs.readFileSync(path.join(directory, name), 'utf8')}`,
       );
-      if (
-        !files.length &&
-        [
-          '@kiturone/kapibala',
-          '@kiturone/kapibala-cli',
-          '@kiturone/kapibala-mcp',
-          '@kiturone/kapibala-desktop',
-        ].includes(manifest.name)
-      )
+      if (!files.length && knownWorkspaceNames.has(manifest.name))
         texts.push(
           `### Workspace LICENSE\n\n${fs.readFileSync(path.join(stage, 'LICENSE'), 'utf8')}`,
         );

@@ -8,6 +8,9 @@
  * 4. 受理即可见：打印 agentId 与查看方式，真正结果经 outbox 通知回传父会话。
  */
 
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { SubagentRole } from '@kiturone/kapibala';
 import {
   MAX_RETAINED_DELEGATIONS,
@@ -209,12 +212,27 @@ export const delegateCommand: CommandHandler = async (args, ctx) => {
   }
 
   const branchId = ctx.controller?.handle.store.getActiveBranchId?.() ?? 'main';
-  const requestStamp = Date.now();
+  const requestStamp = `${Date.now()}-${randomUUID().slice(0, 8)}`;
   const description = parsed.name ?? parsed.task;
   const clearBranchHint =
     parsed.worktree && parsed.branch && ctx.worktrees
       ? ctx.worktrees.registerSubagentBranchHint(description, parsed.branch)
       : undefined;
+
+  /* 非 --worktree 委派继承当前活跃工作树（或主仓）边界；--worktree 需以主仓为 workspaceRoot 并将子目录相对偏移映射回主仓。 */
+  const mainProjectRoot =
+    ctx.projectRoot ?? ctx.controller?.manager.project.projectRoot ?? ctx.session.workspaceRoot;
+  let spawnWorkspaceRoot = ctx.session.workspaceRoot;
+  let spawnExecutionCwd = ctx.session.executionCwd;
+  if (parsed.worktree) {
+    spawnWorkspaceRoot = mainProjectRoot;
+    const relOffset = path.relative(ctx.session.workspaceRoot, ctx.session.executionCwd);
+    const remapped =
+      relOffset && !relOffset.startsWith('..') && !path.isAbsolute(relOffset)
+        ? path.resolve(mainProjectRoot, relOffset)
+        : mainProjectRoot;
+    spawnExecutionCwd = fs.existsSync(remapped) ? remapped : mainProjectRoot;
+  }
 
   let receipt: Awaited<ReturnType<typeof runtime.prepareSpawn>>;
   try {
@@ -226,11 +244,8 @@ export const delegateCommand: CommandHandler = async (args, ctx) => {
         runId: `cli-delegate-${requestStamp}`,
         toolCallId: `cli-delegate-${requestStamp}`,
         depth: 0,
-        workspaceRoot:
-          ctx.projectRoot ??
-          ctx.controller?.manager.project.projectRoot ??
-          ctx.session.workspaceRoot,
-        executionCwd: ctx.session.executionCwd,
+        workspaceRoot: spawnWorkspaceRoot,
+        executionCwd: spawnExecutionCwd,
         ...(ctx.controller?.handle.metadata?.title
           ? { parentTitle: ctx.controller.handle.metadata.title }
           : {}),

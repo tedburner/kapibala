@@ -1,5 +1,14 @@
 import type { ViewArtifact } from '@kiturone/kapibala-host/view-model';
-import { type KeyboardEvent, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { StoreApi } from 'zustand';
 import type { UnifiedApprovalItem } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
@@ -133,6 +142,44 @@ export function WorkbenchStage({
   const hasOpenTerminal =
     keepTerminalMounted || activeKind === 'terminal' || tabByKind.has('terminal');
 
+  /**
+   * 标签条横向溢出示能：tablist 使用隐藏滚动条（`overflow-x: auto` + 无滚动条样式），
+   * 滚动后首个标签会被切出可视区却看不出「可滚动」——以两端渐隐提示溢出方向，
+   * 并在切换/增删标签时把选中项自动滚入可视区，杜绝「选中标签被切一半」的观感。
+   */
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const [tablistOverflow, setTablistOverflow] = useState({ start: false, end: false });
+  const syncTablistOverflow = useCallback(() => {
+    const element = tablistRef.current;
+    if (!element) return;
+    setTablistOverflow({
+      start: element.scrollLeft > 1,
+      end: element.scrollLeft + element.clientWidth < element.scrollWidth - 1,
+    });
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: openTabs 增删会改变 tablist 的 scrollWidth，必须重算两端渐隐；syncTablistOverflow 为稳定引用。
+  useEffect(() => {
+    syncTablistOverflow();
+    const element = tablistRef.current;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && element
+        ? new ResizeObserver(syncTablistOverflow)
+        : null;
+    if (ro && element) ro.observe(element);
+    window.addEventListener('resize', syncTablistOverflow);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncTablistOverflow);
+    };
+  }, [openTabs, syncTablistOverflow]);
+
+  useEffect(() => {
+    const activeIndex = WORKBENCH_TAB_ORDER.indexOf(activeKind);
+    tabRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    syncTablistOverflow();
+  }, [activeKind, syncTablistOverflow]);
+
   const handleSelectKind = (kind: WorkbenchTabKind) => {
     if (onActivateKind) {
       onActivateKind(kind);
@@ -224,117 +271,125 @@ export function WorkbenchStage({
   return (
     <aside aria-label={t('workbench.landmark')} className="kpbl-workbench-stage">
       <header className="kpbl-workbench-header">
-        <div
-          role="tablist"
-          aria-label={t('workbench.tablistAria')}
-          className="kpbl-workbench-tablist"
-          onKeyDown={handleTabListKeyDown}
-        >
-          {WORKBENCH_TAB_ORDER.map((kind, index) => {
-            const label = tabLabels[kind];
-            const isSelected = activeKind === kind;
-            const matchedTab = tabByKind.get(kind);
-            return (
-              <div key={kind} className="kpbl-workbench-tab-slot">
-                <button
-                  ref={(node) => {
-                    tabRefs.current[index] = node;
-                  }}
-                  id={tabIdFor(kind)}
-                  type="button"
-                  role="tab"
-                  aria-label={label}
-                  aria-selected={isSelected}
-                  aria-controls={panelIdFor(kind)}
-                  tabIndex={isSelected ? 0 : -1}
-                  className="kpbl-workbench-tab"
-                  onClick={() => handleSelectKind(kind)}
+        <div className="kpbl-workbench-tablist-wrap">
+          <span
+            aria-hidden="true"
+            className="kpbl-workbench-tab-fade"
+            data-side="start"
+            data-visible={tablistOverflow.start ? 'true' : 'false'}
+          />
+          <span
+            aria-hidden="true"
+            className="kpbl-workbench-tab-fade"
+            data-side="end"
+            data-visible={tablistOverflow.end ? 'true' : 'false'}
+          />
+          <div
+            ref={tablistRef}
+            role="tablist"
+            aria-label={t('workbench.tablistAria')}
+            className="kpbl-workbench-tablist"
+            onScroll={syncTablistOverflow}
+            onKeyDown={handleTabListKeyDown}
+          >
+            {WORKBENCH_TAB_ORDER.map((kind, index) => {
+              const label = tabLabels[kind];
+              const isSelected = activeKind === kind;
+              const matchedTab = tabByKind.get(kind);
+              return (
+                <div
+                  key={kind}
+                  data-selected={isSelected ? 'true' : undefined}
+                  className="kpbl-workbench-tab-slot"
                 >
-                  <Icon name={TAB_ICONS[kind]} size={14} />
-                  <span>{label}</span>
-                </button>
-                {matchedTab && openTabs.length > 1 ? (
-                  <IconButton
-                    size="xs"
-                    icon="x"
-                    aria-label={locale === 'en' ? `Close ${label} tab` : `关闭${label}标签`}
-                    onClick={() => handleCloseSingleTab(matchedTab)}
-                  />
-                ) : null}
-              </div>
-            );
-          })}
+                  <button
+                    ref={(node) => {
+                      tabRefs.current[index] = node;
+                    }}
+                    id={tabIdFor(kind)}
+                    type="button"
+                    role="tab"
+                    aria-label={label}
+                    aria-selected={isSelected}
+                    aria-controls={panelIdFor(kind)}
+                    tabIndex={isSelected ? 0 : -1}
+                    className="kpbl-workbench-tab"
+                    onClick={() => handleSelectKind(kind)}
+                  >
+                    <Icon name={TAB_ICONS[kind]} size={14} />
+                    <span>{label}</span>
+                  </button>
+                  {matchedTab && openTabs.length > 1 ? (
+                    <IconButton
+                      size="xs"
+                      icon="x"
+                      className="kpbl-workbench-tab-close"
+                      aria-label={locale === 'en' ? `Close ${label} tab` : `关闭${label}标签`}
+                      onClick={() => handleCloseSingleTab(matchedTab)}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        <IconButton
-          size="sm"
-          icon="x"
-          aria-label={t('workbench.closeAria')}
-          onClick={handleCloseWorkbench}
-        />
+        <span className="kpbl-workbench-close-group">
+          <IconButton
+            size="sm"
+            icon="x"
+            aria-label={t('workbench.closeAria')}
+            onClick={handleCloseWorkbench}
+          />
+        </span>
       </header>
 
       <div className="kpbl-workbench-body">
-        {activeKind === 'diff' ? (
+        {activeKind !== 'terminal' ? (
           <div
             role="tabpanel"
-            id={panelIdFor('diff')}
-            aria-labelledby={tabIdFor('diff')}
+            id={panelIdFor(activeKind)}
+            aria-labelledby={tabIdFor(activeKind)}
             className="kpbl-workbench-panel"
           >
-            <DiffTab
-              {...diffProps}
-              selectedFilePath={
-                diffProps?.selectedFilePath ?? readPayloadString(diffPayload, 'filePath')
-              }
-              selectedCheckpointOrdinal={
-                diffProps?.selectedCheckpointOrdinal ??
-                readPayloadNumber(diffPayload, 'turnOrdinal')
-              }
-            />
-          </div>
-        ) : activeKind === 'preview' ? (
-          <div
-            role="tabpanel"
-            id={panelIdFor('preview')}
-            aria-labelledby={tabIdFor('preview')}
-            className="kpbl-workbench-panel"
-          >
-            <PreviewTab
-              {...previewProps}
-              html={previewProps?.html ?? readPayloadString(previewPayload, 'html')}
-              htmlLabel={previewProps?.htmlLabel ?? readPayloadString(previewPayload, 'label')}
-              artifact={mergedPreviewArtifact}
-              initialUrl={previewProps?.initialUrl ?? readPayloadString(previewPayload, 'url')}
-            />
-          </div>
-        ) : activeKind === 'files' ? (
-          <div
-            role="tabpanel"
-            id={panelIdFor('files')}
-            aria-labelledby={tabIdFor('files')}
-            className="kpbl-workbench-panel"
-          >
-            <FilesTab
-              {...filesProps}
-              selectedPath={filesProps?.selectedPath ?? readPayloadString(filesPayload, 'filePath')}
-              initialQuery={filesProps?.initialQuery ?? readPayloadString(filesPayload, 'query')}
-            />
-          </div>
-        ) : activeKind === 'inspector' ? (
-          <div
-            role="tabpanel"
-            id={panelIdFor('inspector')}
-            aria-labelledby={tabIdFor('inspector')}
-            className="kpbl-workbench-panel"
-          >
-            <InspectorTab
-              {...inspectorProps}
-              selectedCallId={
-                inspectorProps?.selectedCallId ?? readPayloadString(inspectorPayload, 'callId')
-              }
-              selectedApproval={mergedInspectorApproval}
-            />
+            {activeKind === 'diff' ? (
+              <DiffTab
+                key={sessionKey}
+                {...diffProps}
+                sessionKey={sessionKey}
+                selectedFilePath={
+                  diffProps?.selectedFilePath ?? readPayloadString(diffPayload, 'filePath')
+                }
+                selectedCheckpointOrdinal={
+                  diffProps?.selectedCheckpointOrdinal ??
+                  readPayloadNumber(diffPayload, 'turnOrdinal')
+                }
+              />
+            ) : activeKind === 'preview' ? (
+              <PreviewTab
+                {...previewProps}
+                html={previewProps?.html ?? readPayloadString(previewPayload, 'html')}
+                htmlLabel={previewProps?.htmlLabel ?? readPayloadString(previewPayload, 'label')}
+                artifact={mergedPreviewArtifact}
+                initialUrl={previewProps?.initialUrl ?? readPayloadString(previewPayload, 'url')}
+              />
+            ) : activeKind === 'files' ? (
+              <FilesTab
+                {...filesProps}
+                selectedPath={
+                  filesProps?.selectedPath ?? readPayloadString(filesPayload, 'filePath')
+                }
+                initialQuery={filesProps?.initialQuery ?? readPayloadString(filesPayload, 'query')}
+              />
+            ) : (
+              <InspectorTab
+                {...inspectorProps}
+                selectedCallId={
+                  inspectorProps?.selectedCallId ?? readPayloadString(inspectorPayload, 'callId')
+                }
+                selectedApproval={mergedInspectorApproval}
+              />
+            )}
           </div>
         ) : null}
 

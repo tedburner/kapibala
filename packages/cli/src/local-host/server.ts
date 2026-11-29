@@ -780,7 +780,13 @@ export class LocalHostServer {
             id: request.params.id,
             ...(request.params.force !== undefined ? { force: request.params.force } : {}),
             onBeforeRemove: async (rec) => {
-              await this.registry.closeIdleSessionsInWorktree(rec.worktreePath);
+              const closedSessionIds = await this.registry.closeIdleSessionsInWorktree(
+                rec.worktreePath,
+              );
+              for (const sessionId of closedSessionIds) {
+                this.approvals.get(sessionId)?.dispose();
+                this.approvals.delete(sessionId);
+              }
               const matchingExternal = this.external
                 .listSessions(root)
                 .filter(
@@ -791,6 +797,7 @@ export class LocalHostServer {
                 );
               for (const ext of matchingExternal) {
                 await this.external.closeSession(ext.id, root).catch(() => {});
+                this.externalControllers.delete(ext.id);
               }
             },
           });

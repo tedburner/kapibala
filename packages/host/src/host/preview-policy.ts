@@ -70,7 +70,14 @@ function canonicalize(target: string): string {
 /** 目标是否位于根本身或根之内；`path.relative` 在 Windows 已按大小写不敏感比较。 */
 function within(root: string, target: string): boolean {
   const relative = path.relative(root, target);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !relative.startsWith('../') &&
+      !relative.startsWith('..\\') &&
+      !path.isAbsolute(relative))
+  );
 }
 
 /**

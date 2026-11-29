@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { KapibalaError, isSamePath } from '@kiturone/kapibala';
+import { KapibalaError, isPathInside, isSamePath } from '@kiturone/kapibala';
 import {
   MAX_SNAPSHOT_REPLAY_TOTAL_BYTES,
   type TerminalDataBatcher,
@@ -236,6 +236,35 @@ export function detectInteractiveShells(
   return candidates;
 }
 
+/**
+ * 在已探测的可信 Shell 白名单中匹配用户偏好 `shellId`：
+ * 先精确匹配候选 `id`，未命中时按 Shell 家族名（如 `fish` 命中 `homebrew-fish` / `local-fish` / `env-fish`，
+ * `zsh` 命中 `env-zsh`）与可执行文件基名回退匹配，最后回退到首个可用候选。
+ */
+function resolveRequestedShell(
+  shells: readonly TerminalShellCandidate[],
+  shellId?: string,
+): TerminalShellCandidate | undefined {
+  if (!shellId || shellId === 'auto') {
+    return shells[0];
+  }
+  const exact = shells.find((s) => s.id === shellId);
+  if (exact) return exact;
+  const normalized = shellId.trim().toLowerCase();
+  const byFamily = shells.find((s) => {
+    const idLower = s.id.toLowerCase();
+    if (idLower === normalized || idLower.endsWith(`-${normalized}`)) return true;
+    const base = path
+      .basename(s.executable)
+      .replace(/\.exe$/i, '')
+      .toLowerCase();
+    if (base === normalized) return true;
+    if (normalized === 'git-bash' && base === 'bash') return true;
+    return false;
+  });
+  return byFamily ?? shells[0];
+}
+
 /** 构造净化后的交互式终端子进程环境变量表。 */
 export function buildSanitizedTerminalEnv(
   baseEnv: NodeJS.ProcessEnv,
@@ -359,6 +388,7 @@ export class TerminalService {
   private readonly activeBySession = new Map<string, string>();
   private readonly sessionLocks = new Map<string, Promise<void>>();
   private readonly sessionInvalidationEpoch = new Map<string, number>();
+  private readonly pendingCreateCwds = new Map<string, Map<string, number>>();
   private cachedPtyPromise?: Promise<PtyModuleLike>;
   private disposed = false;
 
@@ -402,17 +432,22 @@ export class TerminalService {
   }): Promise<TerminalSessionSnapshot> {
     if (this.disposed) throw new Error('HOST_UNAVAILABLE');
     const startEpoch = this.sessionInvalidationEpoch.get(input.sessionKey) ?? 0;
-    return await this.withSessionLock(input.sessionKey, async () => {
-      if (this.disposed) throw new Error('HOST_UNAVAILABLE');
-      if ((this.sessionInvalidationEpoch.get(input.sessionKey) ?? 0) !== startEpoch) {
-        return this.snapshotSession(input.sessionKey);
-      }
-      const existing = this.bySession.get(input.sessionKey);
-      if (existing && existing.length > 0) {
-        return this.snapshotSession(input.sessionKey);
-      }
-      return await this.createUnlocked(input, startEpoch);
-    });
+    const releasePending = this.trackPendingCreate(input.sessionKey, input.cwd);
+    try {
+      return await this.withSessionLock(input.sessionKey, async () => {
+        if (this.disposed) throw new Error('HOST_UNAVAILABLE');
+        if ((this.sessionInvalidationEpoch.get(input.sessionKey) ?? 0) !== startEpoch) {
+          return this.snapshotSession(input.sessionKey);
+        }
+        const existing = this.bySession.get(input.sessionKey);
+        if (existing && existing.length > 0) {
+          return this.snapshotSession(input.sessionKey);
+        }
+        return await this.createUnlocked(input, startEpoch);
+      });
+    } finally {
+      releasePending();
+    }
   }
 
   /**
@@ -430,9 +465,14 @@ export class TerminalService {
   }): Promise<TerminalSessionSnapshot> {
     if (this.disposed) throw new Error('HOST_UNAVAILABLE');
     const startEpoch = this.sessionInvalidationEpoch.get(input.sessionKey) ?? 0;
-    return await this.withSessionLock(input.sessionKey, () =>
-      this.createUnlocked(input, startEpoch),
-    );
+    const releasePending = this.trackPendingCreate(input.sessionKey, input.cwd);
+    try {
+      return await this.withSessionLock(input.sessionKey, () =>
+        this.createUnlocked(input, startEpoch),
+      );
+    } finally {
+      releasePending();
+    }
   }
 
   private async createUnlocked(
@@ -488,8 +528,7 @@ export class TerminalService {
     }
 
     const shells = this.shellDetector();
-    const chosenShell =
-      (input.shellId ? shells.find((s) => s.id === input.shellId) : undefined) ?? shells[0];
+    const chosenShell = resolveRequestedShell(shells, input.shellId);
 
     const listBeforeLoad = this.bySession.get(input.sessionKey) ?? [];
     const replaceIdxBeforeLoad = input.replaceTerminalId
@@ -752,14 +791,32 @@ export class TerminalService {
     await Promise.all(list.map((item) => this.teardownEntry(item)));
   }
 
-  /** 按受管工作树路径销毁绑定在该目录上的全部终端，确保 Windows 删除 Worktree 前完全释放目录句柄。 */
+  /** 按受管工作树路径销毁绑定在该目录（及其子目录）上的全部终端，并中止正在该目录上挂起中的创建，确保删除 Worktree 前完全释放目录句柄。 */
   async closeByCwd(targetCwd: string): Promise<void> {
+    const matchesTarget = (cwd: string): boolean =>
+      isSamePath(cwd, targetCwd) || isPathInside(targetCwd, cwd);
+    const bumpedSessions = new Set<string>();
+    const bumpOnce = (sessionKey: string) => {
+      if (bumpedSessions.has(sessionKey)) return;
+      bumpedSessions.add(sessionKey);
+      this.bumpSessionEpoch(sessionKey);
+    };
+
+    for (const [sessionKey, cwdCounts] of this.pendingCreateCwds.entries()) {
+      for (const pendingCwd of cwdCounts.keys()) {
+        if (matchesTarget(pendingCwd)) {
+          bumpOnce(sessionKey);
+          break;
+        }
+      }
+    }
+
     const pendingTeardowns: Promise<void>[] = [];
     for (const [sessionKey, list] of [...this.bySession.entries()]) {
       const survivors: ManagedTerminalEntry[] = [];
       let removedAny = false;
       for (const item of list) {
-        if (isSamePath(item.cwd, targetCwd)) {
+        if (matchesTarget(item.cwd)) {
           removedAny = true;
           pendingTeardowns.push(this.teardownEntry(item));
         } else {
@@ -767,7 +824,7 @@ export class TerminalService {
         }
       }
       if (removedAny) {
-        this.bumpSessionEpoch(sessionKey);
+        bumpOnce(sessionKey);
       }
       if (survivors.length === 0) {
         this.bySession.delete(sessionKey);
@@ -778,6 +835,31 @@ export class TerminalService {
       }
     }
     await Promise.all(pendingTeardowns);
+  }
+
+  private trackPendingCreate(sessionKey: string, cwd: string): () => void {
+    let cwdCounts = this.pendingCreateCwds.get(sessionKey);
+    if (!cwdCounts) {
+      cwdCounts = new Map<string, number>();
+      this.pendingCreateCwds.set(sessionKey, cwdCounts);
+    }
+    cwdCounts.set(cwd, (cwdCounts.get(cwd) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.pendingCreateCwds.get(sessionKey);
+      if (!current) return;
+      const nextCount = (current.get(cwd) ?? 1) - 1;
+      if (nextCount <= 0) {
+        current.delete(cwd);
+      } else {
+        current.set(cwd, nextCount);
+      }
+      if (current.size === 0) {
+        this.pendingCreateCwds.delete(sessionKey);
+      }
+    };
   }
 
   /** 宿主断连或退出时回收全部伪终端子进程并等待退出。 */
@@ -892,6 +974,7 @@ export class TerminalService {
     entry.dataSub = undefined;
     const proc = entry.pty;
     entry.pty = undefined;
+    let exited = !proc;
     if (proc) {
       try {
         proc.kill();
@@ -900,7 +983,7 @@ export class TerminalService {
       }
       if (entry.exitPromise) {
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
+        exited = await Promise.race([
           entry.exitPromise.then(() => true),
           new Promise<boolean>((resolve) => {
             timeoutHandle = setTimeout(() => resolve(false), 800);
@@ -916,6 +999,27 @@ export class TerminalService {
         await this.processTreeKiller(pid);
       } else if (process.platform === 'win32') {
         await killWindowsProcessTree(pid, buildSanitizedTerminalEnv(this.hostEnv));
+      } else if (!exited) {
+        // POSIX 兜底：若子进程忽略默认 SIGHUP/SIGTERM 超过 800ms，强制向其会话进程组（及进程自身）发送 SIGKILL，防僵尸常驻。
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            /* 进程已退出（ESRCH）时忽略。 */
+          }
+        }
+        if (entry.exitPromise) {
+          let killWaitHandle: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            entry.exitPromise.then(() => true),
+            new Promise<boolean>((resolve) => {
+              killWaitHandle = setTimeout(() => resolve(false), 200);
+            }),
+          ]);
+          if (killWaitHandle !== undefined) clearTimeout(killWaitHandle);
+        }
       }
     }
     entry.exitSub?.dispose();

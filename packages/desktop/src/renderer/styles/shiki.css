@@ -104,14 +104,4 @@
     color: var(--kpbl-code-comment);
     font-style: normal;
   }
-
-  .kpbl-diff-add {
-    background-color: var(--kpbl-status-success-soft);
-    color: var(--kpbl-status-success);
-  }
-
-  .kpbl-diff-del {
-    background-color: var(--kpbl-status-danger-soft);
-    color: var(--kpbl-status-danger);
-  }
 }

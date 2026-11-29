@@ -328,6 +328,75 @@ describe('TerminalService', () => {
     const afterCloseSnap = await inflightClose;
     expect(slowSpawns).toBe(0);
     expect(afterCloseSnap.terminals).toHaveLength(0);
+
+    // closeByCwd 同样必须中止正在目标工作树（或其子目录）上等待 ptyLoader 的挂起创建。
+    let releaseCwdSlow!: () => void;
+    let enteredCwdLoader!: () => void;
+    const enteredCwdPromise = new Promise<void>((r) => {
+      enteredCwdLoader = r;
+    });
+    let cwdSpawns = 0;
+    const subDir = path.join(cwd, 'nested');
+    fs.mkdirSync(subDir, { recursive: true });
+    const cwdService = new TerminalService({
+      ptyLoader: async () => {
+        enteredCwdLoader();
+        await new Promise<void>((r) => {
+          releaseCwdSlow = r;
+        });
+        return {
+          spawn: (_file, _args, opts) => {
+            cwdSpawns += 1;
+            return new FakePtyProcess(opts.cols, opts.rows);
+          },
+        };
+      },
+      shellDetector: () => [
+        { id: 'env-zsh', label: 'zsh (默认)', executable: '/bin/zsh', args: ['-l'] },
+        { id: 'homebrew-fish', label: 'fish', executable: '/opt/homebrew/bin/fish', args: ['-l'] },
+      ],
+    });
+    activeServices.push(cwdService);
+    const inflightByCwd = cwdService.ensure({
+      workspaceId: 'ws-1',
+      sessionKey: 'native:ws-1:wt-aborted',
+      cwd: subDir,
+    });
+    await enteredCwdPromise;
+    await cwdService.closeByCwd(cwd);
+    releaseCwdSlow();
+    const afterCwdCloseSnap = await inflightByCwd;
+    expect(cwdSpawns).toBe(0);
+    expect(afterCwdCloseSnap.terminals).toHaveLength(0);
+
+    // preferredShell 家族名映射：传入 'fish' 命中 'homebrew-fish'，传入 'zsh' 命中 'env-zsh'。
+    const chosenExecutables: string[] = [];
+    const familyService = new TerminalService({
+      ptyLoader: async () => ({
+        spawn: (file, _args, opts) => {
+          chosenExecutables.push(file);
+          return new FakePtyProcess(opts.cols, opts.rows);
+        },
+      }),
+      shellDetector: () => [
+        { id: 'env-zsh', label: 'zsh (默认)', executable: '/bin/zsh', args: ['-l'] },
+        { id: 'homebrew-fish', label: 'fish', executable: '/opt/homebrew/bin/fish', args: ['-l'] },
+      ],
+    });
+    activeServices.push(familyService);
+    await familyService.ensure({
+      workspaceId: 'ws-1',
+      sessionKey: 'native:ws-1:shell-fish',
+      cwd,
+      shellId: 'fish',
+    });
+    await familyService.ensure({
+      workspaceId: 'ws-1',
+      sessionKey: 'native:ws-1:shell-zsh',
+      cwd,
+      shellId: 'zsh',
+    });
+    expect(chosenExecutables).toEqual(['/opt/homebrew/bin/fish', '/bin/zsh']);
   });
 
   it('flushes pending batcher before snapshot hydration (H-10) and bounds 3-terminal snapshot JSON under 512 KiB (H-9)', async () => {

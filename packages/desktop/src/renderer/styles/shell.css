@@ -48,9 +48,6 @@
     border-right: 1px solid var(--kpbl-line-subtle);
     background-color: var(--kpbl-bg-rail);
     color: var(--kpbl-ink-default);
-    transition-property: width, flex-basis;
-    transition-duration: var(--kpbl-duration-panel);
-    transition-timing-function: var(--kpbl-ease-standard);
   }
 
   .kpbl-nav-rail[data-collapsed="true"] {
@@ -91,6 +88,13 @@
     width: 100%;
     justify-content: center;
     padding: 0;
+  }
+
+  /* macOS 收起态 52px 图标轨顶部预留红绿灯安全区，防止原生窗口控制钮遮挡展开侧栏按钮。 */
+  .kpbl-nav-rail[data-collapsed="true"] .kpbl-rail-topbar[data-macos-inset="true"] {
+    height: auto;
+    flex: 0 0 auto;
+    padding: 36px 0 6px;
   }
 
   .kpbl-rail-brand {
@@ -472,6 +476,9 @@
     font-size: var(--kpbl-text-hero);
     font-weight: 600;
     line-height: 1.35;
+  }
+
+  :lang(en) .kpbl-launchpad-title {
     letter-spacing: -0.015em;
   }
 
@@ -517,5 +524,18 @@
   .kpbl-starter-card:hover {
     border-color: var(--kpbl-line-strong);
     background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-starter-card-title {
+    color: var(--kpbl-ink-strong);
+    font-size: var(--kpbl-text-md);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .kpbl-starter-card-desc {
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-sm);
+    line-height: 1.5;
   }
 }

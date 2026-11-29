@@ -154,6 +154,31 @@ describe('preview artifact policy', () => {
     });
   });
 
+  it('blocks filenames starting with ".." inside .kapibala instead of treating them as outside', () => {
+    const wsDotKapibala = path.join(roots.workspace, '.kapibala');
+    const homeDotKapibala = path.join(roots.home, '.kapibala');
+    fs.mkdirSync(wsDotKapibala, { recursive: true });
+    fs.mkdirSync(homeDotKapibala, { recursive: true });
+    const wsTrick = path.join(wsDotKapibala, '..secret.png');
+    const homeTrick = path.join(homeDotKapibala, '..secret.png');
+    fs.writeFileSync(wsTrick, PNG_BYTES);
+    fs.writeFileSync(homeTrick, PNG_BYTES);
+
+    expect(resolveWriteArtifact(options, { path: wsTrick })).toEqual({
+      ok: false,
+      code: 'path_not_allowed',
+    });
+    expect(
+      resolveWriteArtifact(
+        { workspaceRoot: roots.home, homeDirectory: roots.home, tempRoot: roots.temp },
+        { path: homeTrick },
+      ),
+    ).toEqual({
+      ok: false,
+      code: 'path_not_allowed',
+    });
+  });
+
   it('returns file_not_found for an empty or missing path without touching the disk', () => {
     expect(resolveWriteArtifact(options, { path: '' })).toEqual({
       ok: false,

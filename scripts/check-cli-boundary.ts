@@ -122,7 +122,7 @@ export function findCliBoundaryViolations(
             : name !== undefined &&
               (name === '@kiturone/kapibala-cli/view-model' ||
                 name === '@kiturone/kapibala-host/view-model' ||
-                !/^(?:@kiturone\/kapibala(?:-mcp|-cli)?)(?:\/|$)/.test(name));
+                !/^(?:@kiturone\/kapibala(?:-mcp|-cli|-host)?)(?:\/|$)/.test(name));
         if (!permitted)
           add(
             node,
@@ -215,10 +215,7 @@ export function scanUiThemeBoundary(sourceRoot: string): CliBoundaryViolation[] 
       const raw = fs.readFileSync(file, 'utf8');
       const ast = ts.createSourceFile(file, raw, ts.ScriptTarget.Latest, true);
       const visit = (node: ts.Node): void => {
-        if (
-          (ts.isStringLiteralLike(node) || ts.isTemplateSpan(node)) &&
-          sgrPattern.test(ts.isTemplateSpan(node) ? node.literal.text : node.text)
-        ) {
+        if (ts.isStringLiteralLike(node) && sgrPattern.test(node.text)) {
           violations.push({
             file,
             line: ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1,
@@ -226,14 +223,23 @@ export function scanUiThemeBoundary(sourceRoot: string): CliBoundaryViolation[] 
             message:
               'CLI ui/ 目录内除 theme.ts 外禁止手写裸 ANSI SGR 颜色转义码，请统一走 theme.ts。',
           });
-        } else if (ts.isTemplateExpression(node) && sgrPattern.test(node.head.text)) {
-          violations.push({
-            file,
-            line: ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1,
-            rule: 'ui-raw-sgr',
-            message:
-              'CLI ui/ 目录内除 theme.ts 外禁止手写裸 ANSI SGR 颜色转义码，请统一走 theme.ts。',
-          });
+        } else if (ts.isTemplateExpression(node)) {
+          // 还原插值模板字面量中的占位数字后再匹配 SGR，防止 `\x1b[${code}m` 绕过分段扫描。
+          const reconstructed =
+            node.head.text + node.templateSpans.map((span) => `0${span.literal.text}`).join('');
+          if (
+            sgrPattern.test(node.head.text) ||
+            node.templateSpans.some((span) => sgrPattern.test(span.literal.text)) ||
+            sgrPattern.test(reconstructed)
+          ) {
+            violations.push({
+              file,
+              line: ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1,
+              rule: 'ui-raw-sgr',
+              message:
+                'CLI ui/ 目录内除 theme.ts 外禁止手写裸 ANSI SGR 颜色转义码，请统一走 theme.ts。',
+            });
+          }
         }
         ts.forEachChild(node, visit);
       };

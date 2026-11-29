@@ -852,4 +852,71 @@ describe('CheckpointService', () => {
       );
     }
   });
+
+  it('preserves active first-turn pre-turn refs during prune even before manifest entry exists', async () => {
+    const fakeHome = makeTempDir('kpbl-ckpt-prune-active-');
+    const repo = initSampleGitRepo();
+    let clock = 1_700_000_000_000;
+    const service = new CheckpointService({
+      homeDir: fakeHome,
+      now: () => {
+        clock += 1_000;
+        return clock;
+      },
+    });
+
+    // 先完成两个普通会话写入 manifest
+    for (const sid of ['done-1', 'done-2']) {
+      const pre = await service.capturePreTurn({
+        projectRoot: repo,
+        executionRoot: repo,
+        sessionId: sid,
+        ordinal: 0,
+      });
+      if (!pre.captured) throw new Error('expected captured');
+      fs.writeFileSync(path.join(repo, 'src', 'app.ts'), `export const v = "${sid}";\n`, 'utf8');
+      await service.capturePostTurn({
+        projectRoot: repo,
+        executionRoot: repo,
+        sessionId: sid,
+        ordinal: 0,
+        startTree: pre.startTree,
+      });
+    }
+
+    // 再为带特殊字符的活跃会话仅执行 capturePreTurn（此时尚无 manifest 行，仅存在 safeSeg 形式的 pre-turn ref）
+    const activeId = 'sess:active/first-turn';
+    const preActive = await service.capturePreTurn({
+      projectRoot: repo,
+      executionRoot: repo,
+      sessionId: activeId,
+      ordinal: 0,
+    });
+    if (!preActive.captured) throw new Error('expected active pre-turn captured');
+
+    const pruned = await service.prune({
+      projectRoot: repo,
+      executionRoot: repo,
+      maxSessions: 1,
+      activeSessionIds: new Set([activeId]),
+    });
+    expect(pruned.prunedSessions).not.toContain(activeId);
+
+    // 活跃会话在 prune 后仍可顺利完成 post-turn 并计算出准确 Diff
+    fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const v = "active";\n', 'utf8');
+    await service.capturePostTurn({
+      projectRoot: repo,
+      executionRoot: repo,
+      sessionId: activeId,
+      ordinal: 0,
+      startTree: preActive.startTree,
+    });
+    const diffRes = await service.diff({
+      projectRoot: repo,
+      executionRoot: repo,
+      sessionId: activeId,
+      ordinal: 0,
+    });
+    expect(diffRes.files[0]?.patch).toContain('+export const v = "active";');
+  });
 });

@@ -1110,7 +1110,8 @@ export class SessionManager {
       (message) => this.report(message),
     );
     const manager = this;
-    const expectedBranch = header.worktree ? header.worktree.branch : this.project.gitBranch;
+    const effectiveWorktree = store.getWorktreeBinding?.() ?? header.worktree;
+    const expectedBranch = effectiveWorktree ? effectiveWorktree.branch : this.project.gitBranch;
     const handle: ManagedSession = {
       conversationId: header.conversationId,
       store,

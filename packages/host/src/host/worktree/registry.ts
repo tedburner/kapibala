@@ -122,13 +122,18 @@ export class WorktreeRegistry {
     });
   }
 
-  /** 在跨进程锁内批量修改记录表并原子写回。 */
+  /**
+   * 在跨进程锁内批量修改记录表并原子写回。
+   *
+   * 失败边界：若既有 `registry.json` 已损坏或不可读，立即抛 `WORKTREE_GIT_FAILED` 拒绝写回，
+   * 避免用空表覆写导致其余正常受管工作树登记丢失。
+   */
   async mutate<T>(mutator: (records: Record<string, WorktreeRecord>) => T): Promise<T> {
     fs.mkdirSync(this.worktreesRoot, { recursive: true, mode: 0o700 });
     const lockPath = `${this.registryFilePath}.lock`;
     const lock = await acquireRegistryLock(lockPath);
     try {
-      const map = this.readRecordsMap();
+      const map = this.readRecordsMap(true);
       const result = mutator(map);
       this.writeRecordsMap(map);
       return result;
@@ -137,7 +142,7 @@ export class WorktreeRegistry {
     }
   }
 
-  private readRecordsMap(): Record<string, WorktreeRecord> {
+  private readRecordsMap(strict = false): Record<string, WorktreeRecord> {
     const map: Record<string, WorktreeRecord> = Object.create(null);
     if (!fs.existsSync(this.registryFilePath)) {
       return map;
@@ -147,6 +152,12 @@ export class WorktreeRegistry {
         fs.readFileSync(this.registryFilePath, 'utf8'),
       ) as Partial<RegistryFileFormat>;
       if (!raw || typeof raw !== 'object' || !raw.records || typeof raw.records !== 'object') {
+        if (strict) {
+          throw new WorktreeError(
+            'WORKTREE_GIT_FAILED',
+            `Worktree registry file '${this.registryFilePath}' has invalid structure; refusing to overwrite`,
+          );
+        }
         return map;
       }
       for (const [id, value] of Object.entries(raw.records)) {
@@ -155,8 +166,16 @@ export class WorktreeRegistry {
           map[id] = value;
         }
       }
-    } catch {
-      /* 损坏文件降级为空表，避免阻断新建或清理操作。 */
+    } catch (err) {
+      if (strict) {
+        if (err instanceof WorktreeError) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new WorktreeError(
+          'WORKTREE_GIT_FAILED',
+          `Failed to read worktree registry '${this.registryFilePath}': ${msg}`,
+        );
+      }
+      /* 只读查询遇损坏文件时降级为空表，避免阻断列表展示。 */
     }
     return map;
   }

@@ -297,3 +297,33 @@ it('macOS 候选的完整审核主体与 builder selector 分离，不能将证�
   expect(config.mac.notarize).toBe(true);
   expect(config.mac.hardenedRuntime).toBe(true);
 });
+
+it('许可证采集将 @kiturone/kapibala-host 识别为自研工作区包并补齐根 LICENSE', () => {
+  const root = temporary();
+  const output = temporary();
+  fs.writeFileSync(
+    path.join(root, 'package.json'),
+    JSON.stringify({
+      name: '@kiturone/kapibala-desktop',
+      version: '1.0.0',
+      license: 'MIT',
+      dependencies: { '@kiturone/kapibala-host': '1.0.0' },
+    }),
+  );
+  fs.writeFileSync(path.join(root, 'LICENSE'), 'workspace root license');
+  const hostDir = path.join(root, 'node_modules/@kiturone/kapibala-host');
+  fs.mkdirSync(hostDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(hostDir, 'package.json'),
+    JSON.stringify({ name: '@kiturone/kapibala-host', version: '1.0.0', license: 'MIT' }),
+  );
+  for (const part of ['renderer', 'preload']) {
+    fs.mkdirSync(path.join(root, 'out', part), { recursive: true });
+    fs.writeFileSync(path.join(root, 'out', part, 'bundle-licenses.json'), '[]');
+  }
+  const entries = writeNotices(root, output);
+  expect(entries.find((item) => item.name === '@kiturone/kapibala-host')).toMatchObject({
+    version: '1.0.0',
+    licenseTextMissing: false,
+  });
+});

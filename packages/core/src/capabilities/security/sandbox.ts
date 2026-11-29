@@ -80,7 +80,8 @@ export function isProtectedWorkspacePath(relativePath: string): boolean {
   const matches = (segment: string): boolean =>
     normalized === segment ||
     normalized.startsWith(`${segment}/`) ||
-    normalized.includes(`/${segment}/`);
+    normalized.includes(`/${segment}/`) ||
+    normalized.endsWith(`/${segment}`);
   if (matches('.git/hooks')) return true;
   if (normalized === '.git/config' || normalized.endsWith('/.git/config')) return true;
   if (normalized === '.git/config.worktree' || normalized.endsWith('/.git/config.worktree')) {
@@ -90,12 +91,7 @@ export function isProtectedWorkspacePath(relativePath: string): boolean {
   if (matches('.git/worktrees') || matches('.git/info') || matches('.git/objects/info')) {
     return true;
   }
-  if (
-    normalized === '.kapibala' ||
-    normalized.startsWith('.kapibala/') ||
-    normalized.includes('/.kapibala/')
-  )
-    return true;
+  if (matches('.kapibala')) return true;
   const base = normalized.slice(normalized.lastIndexOf('/') + 1);
   if (base === '.git') return true;
   if (base === '.env') return true;

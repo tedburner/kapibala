@@ -11,8 +11,6 @@ export {
 export {
   type ApplyWorktreeMergeResult,
   buildWorktreeConflictResolutionPrompt,
-  CheckpointConflictDialog,
-  type CheckpointConflictDialogProps,
   DiffWorktreePanel,
   type DiffWorktreePanelProps,
   type RestoreCheckpointResult,

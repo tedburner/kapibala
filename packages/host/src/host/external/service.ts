@@ -32,6 +32,7 @@ import { normalizeProjectRoot } from '../resource/mcp-approval.js';
 import { isProjectTrusted, loadSettings } from '../settings.js';
 import {
   type ExecutionRootCoordinator,
+  type ExecutionRunHandle,
   type WorktreeService,
   verifyManagedWorktreeLink,
 } from '../worktree/index.js';
@@ -112,6 +113,8 @@ interface LiveSessionSlot {
   coalesceTimer?: ReturnType<typeof setTimeout>;
   idleTimer?: ReturnType<typeof setTimeout>;
   configuring?: boolean;
+  /** 提示词已进入启动门禁（等待执行锁或读取检查点）但尚未切换为 `running` 态时的同步互斥标记。 */
+  launching?: boolean;
   closing?: Promise<void>;
   truncatedArchive: boolean;
   readonly secrets: readonly string[];
@@ -653,7 +656,7 @@ export class ExternalSessionService {
         this.recordProjectRootOf(slot.record),
         input.expectedWorkspaceRoot,
       );
-      if (slot.closing || slot.configuring || slot.record.status !== 'idle') {
+      if (slot.closing || slot.configuring || slot.launching || slot.record.status !== 'idle') {
         throw new ExternalHarnessError(
           'EXTERNAL_SESSION_BUSY',
           '当前外部代理正在运行或正在切换配置，请等待完成后再试',
@@ -917,7 +920,7 @@ export class ExternalSessionService {
         this.recordProjectRootOf(slot.record),
         input.expectedWorkspaceRoot,
       );
-      if (slot.closing || slot.configuring || slot.record.status !== 'idle') {
+      if (slot.closing || slot.configuring || slot.launching || slot.record.status !== 'idle') {
         throw new ExternalHarnessError(
           'EXTERNAL_SESSION_BUSY',
           '当前外部会话正在执行或等待审批，不能并发发送新轮次',
@@ -994,7 +997,7 @@ export class ExternalSessionService {
     const { projectRoot: activeProjectRoot, executionRoot: activeExecutionRoot } =
       this.requireTrustedRecord(slot.record);
     this.verifyExpectedWorkspace(activeProjectRoot, input.expectedWorkspaceRoot);
-    if (slot.closing || slot.configuring || slot.record.status !== 'idle') {
+    if (slot.closing || slot.configuring || slot.launching || slot.record.status !== 'idle') {
       throw new ExternalHarnessError(
         'EXTERNAL_SESSION_BUSY',
         '当前外部会话正在执行或等待审批，不能并发发送新轮次',
@@ -1007,33 +1010,40 @@ export class ExternalSessionService {
     if (activeSlot.closing || this.liveSlots.get(resolvedId) !== activeSlot) {
       throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话已关闭');
     }
+    // 同步占坑，防止等待执行锁或检查点列举期间第二个并发 prompt / setSessionConfig / restore 闯入。
+    activeSlot.launching = true;
     this.clearIdleTimer(activeSlot);
 
-    const coordHandle = this.coordinator
-      ? await this.coordinator.acquireMutatingLease({
-          executionRoot: activeExecutionRoot,
-          ownerId: activeSlot.record.id,
-          kind: 'external',
-          signal,
-        })
-      : undefined;
-    if (this.disposed || activeSlot.closing || this.liveSlots.get(resolvedId) !== activeSlot) {
-      coordHandle?.release();
-      throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话已关闭');
-    }
-    const overlappingNonQueuedRun = this.coordinator
-      ?.listActiveRuns(activeExecutionRoot)
-      .find((item) => item.runId !== coordHandle?.runId);
-    if (overlappingNonQueuedRun) {
-      coordHandle?.release();
-      throw new ExternalHarnessError(
-        'EXTERNAL_WORKSPACE_BUSY',
-        '同一工作目录仍有运行中的本地任务，请等待其完成后再发送',
-      );
-    }
-
-    let turnOrdinal = activeSlot.record.turnCount ?? 0;
+    let coordHandle: ExecutionRunHandle | undefined;
     try {
+      coordHandle = this.coordinator
+        ? await this.coordinator.acquireMutatingLease({
+            executionRoot: activeExecutionRoot,
+            ownerId: activeSlot.record.id,
+            kind: 'external',
+            signal,
+          })
+        : undefined;
+      if (this.disposed || activeSlot.closing || this.liveSlots.get(resolvedId) !== activeSlot) {
+        throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话已关闭');
+      }
+      if (activeSlot.configuring || activeSlot.record.status !== 'idle') {
+        throw new ExternalHarnessError(
+          'EXTERNAL_SESSION_BUSY',
+          '当前外部会话正在执行或等待审批，不能并发发送新轮次',
+        );
+      }
+      const overlappingNonQueuedRun = this.coordinator
+        ?.listActiveRuns(activeExecutionRoot)
+        .find((item) => item.runId !== coordHandle?.runId);
+      if (overlappingNonQueuedRun) {
+        throw new ExternalHarnessError(
+          'EXTERNAL_WORKSPACE_BUSY',
+          '同一工作目录仍有运行中的本地任务，请等待其完成后再发送',
+        );
+      }
+
+      let turnOrdinal = activeSlot.record.turnCount ?? 0;
       if (this.checkpoints) {
         try {
           const existingCheckpoints = await this.checkpoints.listCheckpoints({
@@ -1064,6 +1074,7 @@ export class ExternalSessionService {
       const frozenTurnMeta = this.buildSlotTurnMeta(activeSlot);
       const opId = `extop_${randomUUID().slice(0, 8)}`;
       activeSlot.operation = { id: opId, phase: 'running' };
+      activeSlot.launching = false;
       this.updateSlotRecord(activeSlot, {
         title: updatedTitle,
         status: 'running',
@@ -1212,7 +1223,15 @@ export class ExternalSessionService {
 
       return { initialSnapshot, completion };
     } catch (launchErr) {
+      activeSlot.launching = false;
       coordHandle?.release();
+      if (
+        !activeSlot.closing &&
+        activeSlot.record.status === 'idle' &&
+        this.liveSlots.get(resolvedId) === activeSlot
+      ) {
+        this.armIdleTimer(activeSlot);
+      }
       throw launchErr;
     }
   }
@@ -1476,6 +1495,7 @@ export class ExternalSessionService {
       (live &&
         (live.closing ||
           live.configuring ||
+          live.launching ||
           live.record.status === 'starting' ||
           live.record.status === 'running' ||
           live.record.status === 'waiting_approval' ||
@@ -2218,6 +2238,14 @@ export class ExternalSessionService {
       }
     } finally {
       slot.configuring = false;
+      if (
+        !slot.closing &&
+        !slot.launching &&
+        slot.record.status === 'idle' &&
+        this.liveSlots.get(slot.record.id) === slot
+      ) {
+        this.armIdleTimer(slot);
+      }
     }
   }
 
@@ -2612,6 +2640,7 @@ export class ExternalSessionService {
       if (id === currentSessionId) continue;
       if (normalizeProjectRoot(this.recordExecutionRootOf(slot.record)) !== targetNorm) continue;
       if (
+        slot.launching ||
         slot.record.status === 'starting' ||
         slot.record.status === 'running' ||
         slot.record.status === 'waiting_approval' ||

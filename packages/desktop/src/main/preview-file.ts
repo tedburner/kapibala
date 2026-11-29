@@ -33,7 +33,10 @@ function canonicalize(target: string): string {
 /** 目标是否位于根本身或根之内；Windows 下 `path.relative` 已按大小写不敏感比较。 */
 function within(root: string, target: string): boolean {
   const rel = relative(root, target);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel))
+  );
 }
 
 /**
@@ -248,15 +251,22 @@ export function resolveLocalImagePath(src: string, root: string | undefined): st
     }
     // 非本机宿主的 file URL 不在本进程可读范围内，一律拒绝。
     if (parsed.host && parsed.host !== 'localhost') return undefined;
-    let pathname = decodeURIComponent(parsed.pathname);
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      return undefined;
+    }
     // Windows 的 file:///C:/... pathname 带前导斜杠，还原成真实盘符路径。
     if (/^\/[a-zA-Z]:[\\/]/.test(pathname)) pathname = pathname.slice(1);
     return isAbsolute(pathname) ? resolve(pathname) : undefined;
   }
-  if (isAbsolute(value)) return resolve(value);
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return undefined;
+  const stripped = value.split(/[?#]/)[0] ?? '';
+  if (!stripped) return undefined;
+  if (isAbsolute(stripped)) return resolve(stripped);
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(stripped)) return undefined;
   if (!root) return undefined;
-  return resolve(root, value);
+  return resolve(root, stripped);
 }
 
 /**

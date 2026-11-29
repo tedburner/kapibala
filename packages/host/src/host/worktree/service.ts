@@ -121,6 +121,7 @@ export class WorktreeService {
     const rawWorktreePath = path.join(bucketDir, repoSlug);
 
     let branch = '';
+    let worktreeAddStarted = false;
     let worktreeCreated = false;
     try {
       branch = await this.resolveTargetBranchName({
@@ -130,6 +131,7 @@ export class WorktreeService {
         explicitBranch: options.branch,
       });
 
+      worktreeAddStarted = true;
       await runWorktreeGit({
         cwd: canonicalProjectRoot,
         args: [
@@ -221,6 +223,7 @@ export class WorktreeService {
         bucketDir,
         worktreePath: rawWorktreePath,
         branch,
+        worktreeAddStarted,
         worktreeCreated,
         bucket,
       });
@@ -255,6 +258,27 @@ export class WorktreeService {
     }
 
     const linkVerified = this.verifyLink(record.projectRoot, record.worktreePath);
+    if (!linkVerified) {
+      // `.git` 回链验真失败时严禁在该目录内执行任何 git 子进程，防止伪造 `.git/config` 触发任意命令执行。
+      return {
+        id: record.id,
+        projectRoot: record.projectRoot,
+        worktreePath: record.worktreePath,
+        branch: record.branch,
+        baseRef: record.baseRef,
+        baseCommit: record.baseCommit,
+        headCommit: '',
+        exists: true,
+        linkVerified: false,
+        dirty: false,
+        untrackedCount: 0,
+        aheadCount: 0,
+        behindCount: 0,
+        additions: 0,
+        deletions: 0,
+        changedFiles: [],
+      };
+    }
     const headCommit = await this.readHeadCommit(record.worktreePath);
     const porcelainEntries = await this.readPorcelainEntries(record.worktreePath);
     const untrackedCount = porcelainEntries.filter((e) => e.xy === '??').length;
@@ -340,18 +364,21 @@ export class WorktreeService {
         rawPatch = untrackedPatch.patch;
         streamTruncated = untrackedPatch.truncated;
       } else {
+        const diffPathArgs =
+          item.status === 'renamed' && item.oldPath ? [item.oldPath, item.path] : [item.path];
         const res = await runWorktreeGit({
           cwd: record.worktreePath,
           args: [
             '--literal-pathspecs',
             'diff',
+            '-M',
             '--no-ext-diff',
             '--no-color',
             '--src-prefix=a/',
             '--dst-prefix=b/',
             record.baseCommit,
             '--',
-            item.path,
+            ...diffPathArgs,
           ],
           baseEnv: this.hostEnv,
           envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
@@ -559,6 +586,12 @@ export class WorktreeService {
         }
 
         if (options.force !== true) {
+          if (!this.verifyLink(record.projectRoot, record.worktreePath)) {
+            throw new WorktreeError(
+              'WORKTREE_LINK_INVALID',
+              `Worktree '.git' link verification failed for '${record.worktreePath}'; pass force=true to remove`,
+            );
+          }
           const preflight = await this.runThreeWayRemovalCheck(record);
           if (preflight !== undefined) {
             return preflight;
@@ -875,11 +908,11 @@ export class WorktreeService {
     }
     const commonGitDir = toNativePhysicalPath(path.resolve(projectRoot, lines[1]!));
     const gitDir = toNativePhysicalPath(path.resolve(projectRoot, lines[2]!));
-    // 若传入的是某个子 worktree 而非主仓，回溯 commonGitDir 父目录定位主项目根。
+    // 若传入的是某个子 worktree 而非主仓，回溯 commonGitDir 父目录定位主项目根，并返回主仓 commonGitDir 用于合并态检查。
     const mainTopLevel = isSamePath(commonGitDir, gitDir)
       ? toNativePhysicalPath(path.resolve(projectRoot, lines[0]!))
       : toNativePhysicalPath(path.dirname(commonGitDir));
-    return { topLevel: mainTopLevel, gitDir };
+    return { topLevel: mainTopLevel, gitDir: commonGitDir };
   }
 
   private async assertRepoCleanMergeState(projectRoot: string, gitDir: string): Promise<void> {
@@ -1570,11 +1603,13 @@ export class WorktreeService {
     readonly bucketDir: string;
     readonly worktreePath: string;
     readonly branch: string;
+    readonly worktreeAddStarted: boolean;
     readonly worktreeCreated: boolean;
     readonly bucket: string;
   }): Promise<void> {
     try {
-      if (options.worktreeCreated) {
+      const mayHavePartialWorktree = options.worktreeCreated || options.worktreeAddStarted;
+      if (mayHavePartialWorktree) {
         await runWorktreeGit({
           cwd: options.projectRoot,
           args: ['worktree', 'unlock', options.worktreePath],
@@ -1588,7 +1623,7 @@ export class WorktreeService {
       if (fs.existsSync(options.bucketDir)) {
         fs.rmSync(options.bucketDir, { recursive: true, force: true });
       }
-      if (options.worktreeCreated) {
+      if (mayHavePartialWorktree) {
         await runWorktreeGit({
           cwd: options.projectRoot,
           args: ['worktree', 'prune'],

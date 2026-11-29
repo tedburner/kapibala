@@ -1,6 +1,6 @@
 import {
   type KeyboardEvent,
-  type MouseEvent,
+  type PointerEvent,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -52,6 +52,7 @@ export function ModalDialog({
   className,
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const pointerDownOutsideRef = useRef(false);
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const descId = description ? `${baseId}-desc` : undefined;
@@ -83,9 +84,28 @@ export function ModalDialog({
     return null;
   }
 
-  const handleBackdropClick = (event: MouseEvent<HTMLDialogElement>) => {
-    if (closedBy !== 'any') return;
-    if (event.target === dialogRef.current) {
+  const isOutsideDialogBox = (event: PointerEvent<HTMLDialogElement>): boolean => {
+    const dialog = dialogRef.current;
+    if (!dialog) return false;
+    const rect = dialog.getBoundingClientRect();
+    return (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    );
+  };
+
+  /* 仅在按下与抬起均落在对话框外缘遮罩时关闭，防止框选文本拖出弹窗后松手误关。 */
+  const handleBackdropPointerDown = (event: PointerEvent<HTMLDialogElement>) => {
+    pointerDownOutsideRef.current = closedBy === 'any' && isOutsideDialogBox(event);
+  };
+
+  const handleBackdropPointerUp = (event: PointerEvent<HTMLDialogElement>) => {
+    const shouldClose =
+      closedBy === 'any' && pointerDownOutsideRef.current && isOutsideDialogBox(event);
+    pointerDownOutsideRef.current = false;
+    if (shouldClose) {
       onOpenChange(false);
     }
   };
@@ -149,7 +169,8 @@ export function ModalDialog({
           onOpenChange(false);
         }
       }}
-      onClick={handleBackdropClick}
+      onPointerDown={handleBackdropPointerDown}
+      onPointerUp={handleBackdropPointerUp}
       onKeyDown={handleKeyDown}
       {...closedByAttr}
     >

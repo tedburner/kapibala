@@ -53,7 +53,8 @@ export function GeneralPage({
   initialUpdateCheck,
   report,
 }: GeneralPageProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const defaultSuffix = locale === 'en' ? ' (Default)' : '（默认）';
   const themeMode = useSettingsStore((s) => s.themeMode);
   const localePreference = useSettingsStore((s) => s.localePreference);
   const typography = useSettingsStore((s) => s.typography);
@@ -241,7 +242,7 @@ export function GeneralPage({
               value={String(typography.chatFontSize)}
               options={CHAT_SIZES.map((sz) => ({
                 value: String(sz),
-                label: sz === 15 ? `${sz} px (Default)` : `${sz} px`,
+                label: sz === 15 ? `${sz} px${defaultSuffix}` : `${sz} px`,
               }))}
               onValueChange={(val) => applyPatch({ typography: { chatFontSize: Number(val) } })}
             />
@@ -263,7 +264,7 @@ export function GeneralPage({
               value={String(typography.terminalFontSize)}
               options={TERMINAL_SIZES.map((sz) => ({
                 value: String(sz),
-                label: sz === 13 ? `${sz} px (Default)` : `${sz} px`,
+                label: sz === 13 ? `${sz} px${defaultSuffix}` : `${sz} px`,
               }))}
               onValueChange={(val) => applyPatch({ typography: { terminalFontSize: Number(val) } })}
             />

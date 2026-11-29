@@ -44,9 +44,14 @@
   .kapibala-prose :is(h1, h2, h3, h4, h5, h6) {
     color: var(--kpbl-ink-strong);
     font-weight: 600;
-    letter-spacing: -0.012em;
     line-height: 1.35;
     text-wrap: balance;
+  }
+
+  /* 仅对拉丁语系标题施加微负字距，避免汉字字形挤压。 */
+  :lang(en) .kpbl-prose :is(h1, h2, h3, h4, h5, h6),
+  :lang(en) .kapibala-prose :is(h1, h2, h3, h4, h5, h6) {
+    letter-spacing: -0.012em;
   }
 
   .kpbl-prose h1,
@@ -385,5 +390,40 @@
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-md);
     line-height: 1.6;
+  }
+}
+
+/* 在 utilities 层以更高选择器特异性覆盖 Streamdown 内置 Tailwind 工具类对 GFM 表格施加的双重边框与内边距。 */
+@layer utilities {
+  .kpbl-prose [data-streamdown="table-wrapper"],
+  .kapibala-prose [data-streamdown="table-wrapper"] {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0.85em 0;
+    padding: 0;
+    overflow: visible;
+    border: 1px solid var(--kpbl-line-default);
+    border-radius: var(--kpbl-r-md);
+    background-color: var(--kpbl-bg-surface);
+  }
+
+  .kpbl-prose [data-streamdown="table-wrapper"] > div:first-child,
+  .kapibala-prose [data-streamdown="table-wrapper"] > div:first-child {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 var(--kpbl-space-2);
+    border-bottom: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-md) var(--kpbl-r-md) 0 0;
+    background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-prose [data-streamdown="table-wrapper"] > div:last-child,
+  .kapibala-prose [data-streamdown="table-wrapper"] > div:last-child {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0 0 var(--kpbl-r-md) var(--kpbl-r-md);
+    background-color: transparent;
   }
 }

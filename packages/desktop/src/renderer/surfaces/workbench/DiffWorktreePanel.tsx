@@ -1,8 +1,8 @@
 import type { ViewMergePreview } from '@kiturone/kapibala-host/view-model';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ThreadWorktreeBinding } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
-import { Badge, Button, MiddleTruncate, ModalDialog } from '../../ui/index.js';
+import { Badge, Button, MiddleTruncate } from '../../ui/index.js';
 
 /** 检查点还原目标：显式绑定回滚范围、真实 `targetOrdinal` 与用于提示的展示轮次序号。 */
 export interface DiffRestoreTarget {
@@ -50,124 +50,6 @@ export function buildWorktreeConflictResolutionPrompt(
     fileLines,
     '解决全部冲突标记后请运行必要的类型或单测校验，以便重新合并回主工作区。',
   ].join('\n');
-}
-
-/**
- * `CheckpointConflictDialog` 入参契约：
- * 当 `restoreCheckpoint` 检测到用户事后手动编辑过归因文件时弹出破坏性确认框，
- * 严格遵循 `017` §4 将初始焦点锁定在「取消」安全按钮，防误触回车丢失手动编辑。
- */
-export interface CheckpointConflictDialogProps {
-  readonly open: boolean;
-  readonly scope?: 'session' | 'checkpoint';
-  readonly ordinal: number | null;
-  readonly conflicts: readonly string[];
-  readonly busy?: boolean;
-  readonly onCancel: () => void;
-  readonly onConfirmForceRestore: () => void;
-}
-
-/** 检查点回滚手动修改冲突确认模态框。 */
-export function CheckpointConflictDialog({
-  open,
-  scope = 'checkpoint',
-  ordinal,
-  conflicts,
-  busy = false,
-  onCancel,
-  onConfirmForceRestore,
-}: CheckpointConflictDialogProps) {
-  const { t } = useI18n();
-  const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const description =
-    scope === 'session'
-      ? t('diff.conflictSessionDesc')
-      : t('diff.conflictDesc', { ordinal: ordinal ?? 0 });
-  return (
-    <ModalDialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !busy) onCancel();
-      }}
-      title={t('diff.conflictTitle')}
-      description={description}
-      initialFocusRef={cancelRef}
-      footer={
-        <>
-          <Button ref={cancelRef} variant="outline" size="sm" disabled={busy} onClick={onCancel}>
-            {t('general.cancel')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            loading={busy}
-            leadingIcon="warning"
-            onClick={onConfirmForceRestore}
-          >
-            {t('diff.forceRestoreBtn')}
-          </Button>
-        </>
-      }
-    >
-      <ul className="kpbl-evidence-list">
-        {conflicts.map((filePath) => (
-          <li key={filePath} className="kpbl-evidence-row">
-            <MiddleTruncate text={filePath} mono maxChars={56} />
-          </li>
-        ))}
-      </ul>
-    </ModalDialog>
-  );
-}
-
-/** 累计视图撤销全部会话变更的二次确认框（默认焦点锁定在「取消」安全按钮）。 */
-export interface SessionRevertConfirmDialogProps {
-  readonly open: boolean;
-  readonly checkpointCount: number;
-  readonly busy?: boolean;
-  readonly onCancel: () => void;
-  readonly onConfirm: () => void;
-}
-
-/** 撤销当前会话全部检查点变更确认模态框。 */
-export function SessionRevertConfirmDialog({
-  open,
-  checkpointCount,
-  busy = false,
-  onCancel,
-  onConfirm,
-}: SessionRevertConfirmDialogProps) {
-  const { t } = useI18n();
-  const cancelRef = useRef<HTMLButtonElement | null>(null);
-  return (
-    <ModalDialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !busy) onCancel();
-      }}
-      title={t('diff.revertSessionConfirmTitle')}
-      description={t('diff.revertSessionConfirmDesc', { count: checkpointCount })}
-      initialFocusRef={cancelRef}
-      footer={
-        <>
-          <Button ref={cancelRef} variant="outline" size="sm" disabled={busy} onClick={onCancel}>
-            {t('general.cancel')}
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            loading={busy}
-            leadingIcon="arrow-bend-down-left"
-            onClick={onConfirm}
-          >
-            {t('diff.revertSessionConfirmAction')}
-          </Button>
-        </>
-      }
-    >
-      <div />
-    </ModalDialog>
-  );
 }
 
 /**

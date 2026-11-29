@@ -26,6 +26,41 @@
     background-color: var(--kpbl-bg-canvas);
   }
 
+  /* 标签条溢出示能：隐藏滚动条下以两端渐隐提示「还有未展示标签」（017 §6.5 顶栏）。 */
+  .kpbl-workbench-tablist-wrap {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .kpbl-workbench-tab-fade {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 1;
+    width: 20px;
+    pointer-events: none;
+    opacity: 0;
+    transition-property: opacity;
+    transition-duration: var(--kpbl-duration-fast);
+    transition-timing-function: var(--kpbl-ease-standard);
+  }
+
+  .kpbl-workbench-tab-fade[data-side="start"] {
+    left: 0;
+    background-image: linear-gradient(to right, var(--kpbl-bg-canvas), transparent);
+  }
+
+  .kpbl-workbench-tab-fade[data-side="end"] {
+    right: 0;
+    background-image: linear-gradient(to left, var(--kpbl-bg-canvas), transparent);
+  }
+
+  .kpbl-workbench-tab-fade[data-visible="true"] {
+    opacity: 1;
+  }
+
   .kpbl-workbench-tablist {
     display: flex;
     min-width: 0;
@@ -44,8 +79,35 @@
     display: inline-flex;
     flex: 0 0 auto;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     border-radius: var(--kpbl-r-sm);
+  }
+
+  .kpbl-workbench-tab-close {
+    opacity: 0;
+    transition-property: opacity, background-color, color;
+    transition-duration: var(--kpbl-duration-fast);
+    transition-timing-function: var(--kpbl-ease-standard);
+  }
+
+  .kpbl-workbench-tab-slot:hover .kpbl-workbench-tab-close,
+  .kpbl-workbench-tab-slot:focus-within .kpbl-workbench-tab-close,
+  .kpbl-workbench-tab-slot[data-selected="true"] .kpbl-workbench-tab-close {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    .kpbl-workbench-tab-close {
+      opacity: 1;
+    }
+  }
+
+  .kpbl-workbench-close-group {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    padding-left: var(--kpbl-space-1);
+    border-left: 1px solid var(--kpbl-line-subtle);
   }
 
   .kpbl-workbench-tab {

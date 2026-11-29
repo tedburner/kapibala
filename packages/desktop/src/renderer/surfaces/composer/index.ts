@@ -7,6 +7,7 @@ export {
   sanitizeApprovalDisplayText,
 } from './ApprovalDeck.js';
 export { ComposerDock, type ComposerDockProps } from './ComposerDock.js';
+export { ConfirmDeck } from './ConfirmDeck.js';
 export {
   type ActiveWatchSummaryItem,
   type ContextUsageSummary,

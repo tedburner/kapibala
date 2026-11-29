@@ -20,7 +20,6 @@ import {
   computeExecutionRootHash,
   isUnsafeCheckpointRoot,
   runGit,
-  splitNulStrings,
   toSafeRefSegment,
 } from './git-exec.js';
 import { CheckpointBucketMutex, renameAtomicSync } from './lock.js';
@@ -350,14 +349,13 @@ export class CheckpointService {
       return { available: false, files: [], additions: 0, deletions: 0, truncated: false };
     }
 
-    const turns = this.readActiveSessionTurns(availability.bucketDir, input.sessionId);
-    if (turns.length === 0 && !input.includeLiveWorktree) {
-      return { available: true, files: [], additions: 0, deletions: 0, truncated: false };
-    }
-
     return this.mutex.withLock(
       availability.bucketDir,
       async () => {
+        const turns = this.readActiveSessionTurns(availability.bucketDir, input.sessionId);
+        if (turns.length === 0 && !input.includeLiveWorktree) {
+          return { available: true, files: [], additions: 0, deletions: 0, truncated: false };
+        }
         const { hostRepo } = await ensureSideRepo({
           sideGitDir: availability.sideGitDir,
           executionRoot: availability.canonicalExecutionRoot,
@@ -592,10 +590,8 @@ export class CheckpointService {
       });
 
       const refsBySeg = new Map<string, { refs: string[]; latestSec: number }>();
-      const tokens = splitNulStrings(refsRes.stdout);
       // for-each-ref 每行末尾带 `\n`，因此按行解析更稳健。
       const rawLines = refsRes.stdout.toString('utf8').split(/\r?\n/).filter(Boolean);
-      void tokens;
       for (const line of rawLines) {
         const nulIdx = line.indexOf('\0');
         if (nulIdx < 0) continue;
@@ -639,9 +635,16 @@ export class CheckpointService {
       const prunedSessionSet = new Set<string>();
       const refsToDelete: string[] = [];
 
+      const activeSafeSegs = new Set<string>();
+      if (input.activeSessionIds) {
+        for (const activeId of input.activeSessionIds) {
+          activeSafeSegs.add(toSafeRefSegment(activeId));
+        }
+      }
+
       let keptCount = 0;
       for (const item of sortedSessions) {
-        if (input.activeSessionIds?.has(item.sessionId)) {
+        if (input.activeSessionIds?.has(item.sessionId) || activeSafeSegs.has(item.safeSeg)) {
           keptCount += 1;
           continue;
         }
@@ -672,11 +675,13 @@ export class CheckpointService {
         this.rewriteManifestLines(availability.bucketDir, remainingLines);
       }
 
-      await runGit({
-        cwd: availability.sideGitDir,
-        args: ['--git-dir', availability.sideGitDir, 'gc', '--prune=now', '--quiet'],
-        baseEnv: this.hostEnv,
-      });
+      if (prunedSessions.length > 0 || refsToDelete.length > 0) {
+        await runGit({
+          cwd: availability.sideGitDir,
+          args: ['--git-dir', availability.sideGitDir, 'gc', '--prune=now', '--quiet'],
+          baseEnv: this.hostEnv,
+        });
+      }
 
       return {
         prunedSessions,

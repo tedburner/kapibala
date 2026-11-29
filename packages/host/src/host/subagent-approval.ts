@@ -124,10 +124,10 @@ export class SessionApprovalHub {
     });
 
     try {
-      const choice = await Promise.race([
-        this.upstream.requestApproval(request, upstreamController.signal),
-        siblingPromise,
-      ]);
+      const upstreamPromise = this.upstream.requestApproval(request, upstreamController.signal);
+      // 同级分支抢先结算并中止上游审批时，吞掉上游 Promise 可能产生的迟到拒绝，避免进程级 unhandledRejection。
+      upstreamPromise.catch(() => {});
+      const choice = await Promise.race([upstreamPromise, siblingPromise]);
       const finalChoice = settledBySibling ?? choice;
       if (settledBySibling === undefined && options.canWriteTreeCache) {
         if (finalChoice === 'allow_session' && request.sessionAllowed) {

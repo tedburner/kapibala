@@ -458,6 +458,8 @@ export interface RequestParams {
     targetOrdinal: number;
     force?: boolean;
     external?: boolean;
+    streamEpoch?: string;
+    controlEpoch?: string;
   };
   'worktree/list': { workspaceRoot: string };
   'worktree/create': { workspaceRoot: string; name?: string; branch?: string; baseRef?: string };

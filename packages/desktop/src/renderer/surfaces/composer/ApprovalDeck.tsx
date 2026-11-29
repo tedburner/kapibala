@@ -120,7 +120,9 @@ export function ApprovalDeck({
       <div className="kpbl-approval-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex min-w-0 flex-wrap items-center gap-2">
-            <Icon name="shield-warning" size={15} />
+            <span style={{ color: 'var(--kpbl-pulse)' }} className="inline-flex shrink-0">
+              <Icon name="shield-warning" size={15} />
+            </span>
             <span
               className="truncate text-sm font-medium"
               style={{ color: 'var(--kpbl-ink-strong)' }}

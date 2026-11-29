@@ -9,6 +9,7 @@ import {
   type WorkspaceHistoryPage,
   type WorkspaceSpace,
   selectSessionWorkbench,
+  useConfirmStore,
   useSessionStore,
   useShellStore,
 } from '../../stores/index.js';
@@ -141,6 +142,17 @@ export function AppShell({
             'dialog[open], [popover]:popover-open, [popover][data-open="true"]',
           ),
         );
+      const hasPendingConfirm =
+        event.key === 'Escape' &&
+        activeSurface === 'workspace' &&
+        useConfirmStore
+          .getState()
+          .pending.some(
+            (item) => item.sessionKey === undefined || item.sessionKey === activeSessionKey,
+          );
+      if (hasPendingConfirm && !hasOpenNativeModalOrPopover) {
+        return;
+      }
       dispatchAppShellShortcut(
         {
           key: event.key,

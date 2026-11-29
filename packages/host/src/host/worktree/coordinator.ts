@@ -81,8 +81,7 @@ function pathsOverlap(canonicalA: string, canonicalB: string): boolean {
  */
 export class ExecutionRootCoordinator {
   private readonly activeRuns = new Map<string, ActiveExecutionRun>();
-  private readonly mutexOwners = new Map<string, string>();
-  private readonly mutexQueues = new Map<string, WaitQueueEntry[]>();
+  private readonly waitQueue: WaitQueueEntry[] = [];
   private readonly fences = new Map<
     string,
     {
@@ -177,16 +176,18 @@ export class ExecutionRootCoordinator {
         if (released) return;
         released = true;
         this.activeRuns.delete(runId);
+        this.drainWaitQueue();
       },
     };
   }
 
   /**
-   * 跨 `native` 与 `external` 子系统按物理 `executionRoot` 排队获取排他写运行槽位。
+   * 跨 `native` 与 `external` 子系统按物理 `executionRoot`（含祖先/后代重叠路径）排队获取排他写运行槽位。
    *
    * 保证：
+   * - 与任意活动运行（含 `trackActiveRun`）或更早排队的重叠等待者均严格串行，防止父/子目录并发写互相踩踏或饥饿；
    * - 入队前与唤醒时双重校验移除门闩（若等待期间工作树开始移除，立即拒绝唤醒）；
-   * - 支持 `AbortSignal` 取消与 `timeoutMs` 超时，取消后立即从等待队列摘除且零泄漏。
+   * - 支持 `AbortSignal` 取消与 `timeoutMs` 超时，取消后立即从等待队列摘除并尝试唤醒后续被阻塞的等待者。
    */
   async acquireMutatingLease(input: {
     readonly executionRoot: string;
@@ -195,7 +196,7 @@ export class ExecutionRootCoordinator {
     readonly signal?: AbortSignal;
     readonly timeoutMs?: number;
   }): Promise<ExecutionRunHandle> {
-    const { canonicalPath, key } = toExecutionRootKey(input.executionRoot);
+    const { canonicalPath } = toExecutionRootKey(input.executionRoot);
     this.assertNotFenced(canonicalPath);
 
     if (input.signal?.aborted) {
@@ -206,16 +207,16 @@ export class ExecutionRootCoordinator {
       });
     }
 
-    const queue = this.mutexQueues.get(key);
-    if (!this.mutexOwners.has(key) && (!queue || queue.length === 0)) {
-      return this.installMutexOwner(key, canonicalPath, input.ownerId, input.kind);
+    if (
+      !this.hasOverlappingActiveRun(canonicalPath) &&
+      !this.hasOverlappingWaiter(canonicalPath, this.waitQueue.length)
+    ) {
+      return this.installActiveLease(canonicalPath, input.ownerId, input.kind);
     }
 
     return new Promise<ExecutionRunHandle>((resolve, reject) => {
       const runId = randomUUID();
       let timer: NodeJS.Timeout | undefined;
-      const list = this.mutexQueues.get(key) ?? [];
-      this.mutexQueues.set(key, list);
 
       const entry: WaitQueueEntry = {
         runId,
@@ -233,12 +234,12 @@ export class ExecutionRootCoordinator {
       };
 
       const removeFromQueue = () => {
-        const q = this.mutexQueues.get(key);
-        if (!q) return;
-        const idx = q.indexOf(entry);
-        if (idx >= 0) q.splice(idx, 1);
-        if (q.length === 0) this.mutexQueues.delete(key);
+        const idx = this.waitQueue.indexOf(entry);
+        if (idx >= 0) {
+          this.waitQueue.splice(idx, 1);
+        }
         entry.cleanup?.();
+        this.drainWaitQueue();
       };
 
       if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
@@ -274,7 +275,7 @@ export class ExecutionRootCoordinator {
         };
       }
 
-      list.push(entry);
+      this.waitQueue.push(entry);
     });
   }
 
@@ -336,26 +337,18 @@ export class ExecutionRootCoordinator {
       acquiredAt,
     });
 
-    // 主动拒绝正在该目录排队的后续写请求，避免门闩释放前悬空等待。
-    for (const [key, queue] of this.mutexQueues.entries()) {
-      const kept: WaitQueueEntry[] = [];
-      for (const waiter of queue) {
-        if (pathsOverlap(canonicalPath, waiter.canonicalExecutionRoot)) {
-          waiter.cleanup?.();
-          waiter.reject(
-            new WorktreeError(
-              'WORKTREE_FENCED',
-              `Execution root '${canonicalPath}' entered ${reason} fence`,
-            ),
-          );
-        } else {
-          kept.push(waiter);
-        }
-      }
-      if (kept.length === 0) {
-        this.mutexQueues.delete(key);
-      } else if (kept.length !== queue.length) {
-        this.mutexQueues.set(key, kept);
+    // 主动拒绝正在该目录（或其祖先/后代）排队的后续写请求，避免门闩释放前悬空等待。
+    for (let i = this.waitQueue.length - 1; i >= 0; i -= 1) {
+      const waiter = this.waitQueue[i]!;
+      if (pathsOverlap(canonicalPath, waiter.canonicalExecutionRoot)) {
+        this.waitQueue.splice(i, 1);
+        waiter.cleanup?.();
+        waiter.reject(
+          new WorktreeError(
+            'WORKTREE_FENCED',
+            `Execution root '${canonicalPath}' entered ${reason} fence`,
+          ),
+        );
       }
     }
 
@@ -373,8 +366,25 @@ export class ExecutionRootCoordinator {
     };
   }
 
-  private installMutexOwner(
-    key: string,
+  private hasOverlappingActiveRun(canonicalPath: string): boolean {
+    for (const run of this.activeRuns.values()) {
+      if (pathsOverlap(canonicalPath, run.canonicalExecutionRoot)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasOverlappingWaiter(canonicalPath: string, beforeIndex: number): boolean {
+    for (let i = 0; i < beforeIndex; i += 1) {
+      if (pathsOverlap(canonicalPath, this.waitQueue[i]!.canonicalExecutionRoot)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private installActiveLease(
     canonicalExecutionRoot: string,
     ownerId: string,
     kind: ExecutionSubsystemKind,
@@ -387,7 +397,6 @@ export class ExecutionRootCoordinator {
       kind,
       startedAt: Date.now(),
     };
-    this.mutexOwners.set(key, existingRunId);
     this.activeRuns.set(existingRunId, record);
 
     let released = false;
@@ -397,42 +406,42 @@ export class ExecutionRootCoordinator {
         if (released) return;
         released = true;
         this.activeRuns.delete(existingRunId);
-        if (this.mutexOwners.get(key) !== existingRunId) return;
-        this.mutexOwners.delete(key);
-        this.wakeNextWaiter(key);
+        this.drainWaitQueue();
       },
     };
   }
 
-  private wakeNextWaiter(key: string): void {
-    const queue = this.mutexQueues.get(key);
-    if (!queue) return;
-
-    while (queue.length > 0) {
-      const next = queue.shift()!;
-      next.cleanup?.();
-      if (this.isFenced(next.canonicalExecutionRoot)) {
-        next.reject(
+  private drainWaitQueue(): void {
+    let i = 0;
+    while (i < this.waitQueue.length) {
+      const candidate = this.waitQueue[i]!;
+      if (this.isFenced(candidate.canonicalExecutionRoot)) {
+        this.waitQueue.splice(i, 1);
+        candidate.cleanup?.();
+        candidate.reject(
           new WorktreeError(
             'WORKTREE_FENCED',
-            `Execution root '${next.canonicalExecutionRoot}' is fenced`,
+            `Execution root '${candidate.canonicalExecutionRoot}' is fenced`,
           ),
         );
         continue;
       }
-      const handle = this.installMutexOwner(
-        key,
-        next.canonicalExecutionRoot,
-        next.ownerId,
-        next.kind,
-        next.runId,
+      if (
+        this.hasOverlappingActiveRun(candidate.canonicalExecutionRoot) ||
+        this.hasOverlappingWaiter(candidate.canonicalExecutionRoot, i)
+      ) {
+        i += 1;
+        continue;
+      }
+      this.waitQueue.splice(i, 1);
+      candidate.cleanup?.();
+      const handle = this.installActiveLease(
+        candidate.canonicalExecutionRoot,
+        candidate.ownerId,
+        candidate.kind,
+        candidate.runId,
       );
-      next.resolve(handle);
-      break;
-    }
-
-    if (queue.length === 0) {
-      this.mutexQueues.delete(key);
+      candidate.resolve(handle);
     }
   }
 }

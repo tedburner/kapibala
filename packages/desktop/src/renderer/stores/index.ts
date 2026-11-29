@@ -2,6 +2,15 @@
  * Kapibala UI 2.0 四域 Zustand Store 统一公共入口（显式命名重导出，禁用 `export *`）。
  */
 export {
+  type ConfirmRequestInput,
+  type PendingConfirmItem,
+  type ConfirmStoreState,
+  cancelConfirmsForSession,
+  requestConfirm,
+  resolveConfirm,
+  useConfirmStore,
+} from './confirm-store.js';
+export {
   buildDraftScopeKey,
   createSessionStore,
   type ReferenceChip,

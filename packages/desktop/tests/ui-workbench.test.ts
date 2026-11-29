@@ -295,11 +295,9 @@ describe('DiffTab 范围切换、检查点手动修改冲突确认与 Worktree �
     expect(html).toContain('−3');
     expect(html).toContain('kpbl-diff-split-row');
 
-    /* 冲突确认框采用原生 <dialog>，列出冲突文件并提供「取消」与「强制覆盖还原」。 */
-    expect(html).toContain('<dialog');
-    expect(html).toContain('检测到手动修改冲突');
-    expect(html).toContain('取消');
-    expect(html).toContain('强制覆盖还原');
+    /* 冲突复核已迁移到输入框上方 ConfirmDeck（017 §6.4 确认层）：DiffTab 静态渲染不再输出模态，
+     * 确认卡的标题/明细/危险按钮契约由 ui-confirm-deck.test.ts 承接。 */
+    expect(html).not.toContain('<dialog');
 
     /* 当前会话累计视图必须显式区分「撤销全部会话变更」按钮，绝不复述「还原选中检查点」。 */
     const sessionScopeHtml = renderToStaticMarkup(

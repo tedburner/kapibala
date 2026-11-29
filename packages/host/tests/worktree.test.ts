@@ -687,4 +687,84 @@ describe('WorktreeService & ExecutionRootCoordinator', () => {
       '{"secret":"main-local-config"}\n',
     );
   });
+
+  it('serializes overlapping ancestor/descendant leases and tracked runs, rejects git exec on tampered .git, and tolerates malformed .worktreeinclude classes', async () => {
+    const fakeHome = makeTempDir('kpbl-wt-hardening-home-');
+    const repo = initMainGitRepo();
+    const subDir = path.join(repo, 'packages', 'sub');
+    fs.mkdirSync(subDir, { recursive: true });
+
+    // 1. ExecutionRootCoordinator 必须对父/子重叠路径以及 trackActiveRun 严格排队互斥。
+    const coordinator = new ExecutionRootCoordinator();
+    const tracked = coordinator.trackActiveRun({
+      executionRoot: repo,
+      ownerId: 'parent-run',
+      kind: 'checkpoint',
+    });
+    let childGranted = false;
+    const childLeasePromise = coordinator
+      .acquireMutatingLease({
+        executionRoot: subDir,
+        ownerId: 'child-run',
+        kind: 'external',
+      })
+      .then((handle) => {
+        childGranted = true;
+        return handle;
+      });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(childGranted).toBe(false);
+    tracked.release();
+    const childLease = await childLeasePromise;
+    expect(childGranted).toBe(true);
+
+    let parentGranted = false;
+    const parentLeasePromise = coordinator
+      .acquireMutatingLease({
+        executionRoot: repo,
+        ownerId: 'parent-next',
+        kind: 'native',
+      })
+      .then((handle) => {
+        parentGranted = true;
+        return handle;
+      });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(parentGranted).toBe(false);
+    childLease.release();
+    const parentLease = await parentLeasePromise;
+    expect(parentGranted).toBe(true);
+    parentLease.release();
+
+    // 2. `.worktreeinclude` 包含非法字符范围 `[z-a]` 时不抛 SyntaxError。
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'safe.env\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'safe.env'), 'OK=1\n', 'utf8');
+    fs.writeFileSync(path.join(repo, '.worktreeinclude'), '[z-a]*.tmp\nsafe.env\n', 'utf8');
+    gitIn(repo, ['add', '.gitignore', '.worktreeinclude']);
+    gitIn(repo, ['commit', '-m', 'add malformed worktreeinclude']);
+
+    const service = new WorktreeService({ homeDir: fakeHome });
+    const wt = await service.create({ projectRoot: repo, name: 'tamper-guard' });
+    expect(wt.copiedIncludeFiles).toContain('safe.env');
+
+    // 3. 篡改 worktree 的 `.git` 为伪造目录后，status() 必须直接返回 linkVerified=false，非 force remove() 必须抛 WORKTREE_LINK_INVALID。
+    const wtDotGit = path.join(wt.binding.worktreePath, '.git');
+    fs.rmSync(wtDotGit, { force: true });
+    fs.mkdirSync(wtDotGit);
+    fs.writeFileSync(
+      path.join(wtDotGit, 'config'),
+      '[core]\n\trepositoryformatversion = 0\n\tfsmonitor = false\n',
+      'utf8',
+    );
+    const tamperedStatus = await service.status(wt.binding.id);
+    expect(tamperedStatus.exists).toBe(true);
+    expect(tamperedStatus.linkVerified).toBe(false);
+    expect(tamperedStatus.headCommit).toBe('');
+    await expect(service.remove({ id: wt.binding.id })).rejects.toMatchObject({
+      code: 'WORKTREE_LINK_INVALID',
+    });
+    // force: true 仍允许清理位于受管根目录内的受损工作树。
+    const forced = await service.remove({ id: wt.binding.id, force: true });
+    expect(forced).toMatchObject({ removed: true, id: wt.binding.id });
+  });
 });

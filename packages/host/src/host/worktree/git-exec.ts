@@ -90,8 +90,16 @@ export async function runWorktreeGit(
 ): Promise<RunWorktreeGitResult> {
   const fullArgs =
     process.platform === 'win32'
-      ? ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', ...options.args]
-      : ['-c', 'core.quotepath=false', ...options.args];
+      ? [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.longpaths=true',
+          '-c',
+          'core.quotepath=false',
+          ...options.args,
+        ]
+      : ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...options.args];
   const env = buildWorktreeGitEnv(options.baseEnv, options.envOverrides);
   const allowed = new Set(options.allowedExitCodes ?? [0]);
 

@@ -458,6 +458,11 @@
     "checkpoint/restore": {
       "additionalProperties": false,
       "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "external": {
           "type": "boolean"
         },
@@ -465,6 +470,11 @@
           "type": "boolean"
         },
         "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"

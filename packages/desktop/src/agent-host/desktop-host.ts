@@ -64,28 +64,61 @@ import { TerminalService } from './terminal-service.js';
 import { enumerateWorkspaceFiles, readWorkspaceFile } from './workspace-files.js';
 import { Workspaces } from './workspaces.js';
 
-/** 单帧 Diff 补丁总 UTF-8 字节预算（720 KiB），确保包裹 RPC 信封后恒低于 `LIMITS.frame`（1 MiB）。 */
-const MAX_DESKTOP_DIFF_PATCH_BYTES = 720 * 1024;
+/** 单帧 Diff `files` 数组 JSON 序列化总 UTF-8 字节预算（768 KiB），留足 RPC 信封开销以恒低于 `LIMITS.frame`（1 MiB）。 */
+const MAX_DESKTOP_DIFF_JSON_BYTES = 768 * 1024;
+
+/**
+ * 按 JSON 序列化后 UTF-8 字节预算在安全 Unicode 字符边界截断字符串（不切裂多字节 UTF-8 或 UTF-16 代理对）。
+ */
+function slicePatchByJsonBytes(patch: string, maxJsonBytes: number): string {
+  if (maxJsonBytes <= 0 || !patch) return '';
+  let lo = 0;
+  let hi = patch.length;
+  while (lo < hi) {
+    let mid = Math.ceil((lo + hi) / 2);
+    // 避免切在 UTF-16 高代理码元上造成孤立代理。
+    const prevCode = patch.charCodeAt(mid - 1);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff && mid > lo + 1) {
+      mid -= 1;
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(patch.slice(0, mid)), 'utf8') - 2;
+    if (bytes <= maxJsonBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  // 最终再兜底剥离尾部的孤立高代理。
+  if (lo > 0) {
+    const tailCode = patch.charCodeAt(lo - 1);
+    if (tailCode >= 0xd800 && tailCode <= 0xdbff) {
+      lo -= 1;
+    }
+  }
+  return patch.slice(0, lo);
+}
 
 function clampDesktopDiffFiles(files: readonly ViewFileDiff[]): {
   readonly files: ViewFileDiff[];
   readonly truncated: boolean;
 } {
-  let remaining = MAX_DESKTOP_DIFF_PATCH_BYTES;
+  let remaining = MAX_DESKTOP_DIFF_JSON_BYTES;
   let anyTruncated = false;
   const clamped: ViewFileDiff[] = files.map((file) => {
     if (file.truncated) anyTruncated = true;
+    const metaBytes = Buffer.byteLength(JSON.stringify({ ...file, patch: '' }), 'utf8') + 1;
+    remaining = Math.max(0, remaining - metaBytes);
     if (!file.patch) return { ...file };
-    const patchBytes = Buffer.byteLength(file.patch, 'utf8');
-    if (patchBytes <= remaining) {
-      remaining -= patchBytes;
+    const jsonPatchBytes = Buffer.byteLength(JSON.stringify(file.patch), 'utf8') - 2;
+    if (jsonPatchBytes <= remaining) {
+      remaining -= jsonPatchBytes;
       return { ...file };
     }
     anyTruncated = true;
     if (remaining <= 0) {
       return { ...file, patch: '', truncated: true };
     }
-    const sliced = Buffer.from(file.patch, 'utf8').subarray(0, remaining).toString('utf8');
+    const sliced = slicePatchByJsonBytes(file.patch, remaining);
     remaining = 0;
     return { ...file, patch: sliced, truncated: true };
   });

@@ -716,9 +716,11 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     let activeDone: Promise<void> | undefined;
     let disposed = false;
     let closing = false;
+    let restoringCheckpoint = false;
     const assertIdle = () => {
       if (disposed || closing) throw new ManagedHostError('SESSION_CLOSED');
-      if (activeController || current.isBusy()) throw new ManagedHostError('SESSION_BUSY');
+      if (activeController || current.isBusy() || restoringCheckpoint)
+        throw new ManagedHostError('SESSION_BUSY');
     };
     const refresh = (configuration: ManagedSessionConfiguration = {}) => {
       assertIdle();
@@ -992,7 +994,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
             }
             rewoundOrdinal = matchedIdx;
           }
-          let restoredBeforeRewind = false;
+          let shouldRestoreFiles = false;
           if (runOptions?.restoreFiles && checkpoints && rewoundOrdinal >= 0) {
             const existingTurns = await checkpoints.listCheckpoints({
               projectRoot,
@@ -1000,38 +1002,48 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
               sessionId: ownedHandle.conversationId,
             });
             if (existingTurns.some((t) => t.ordinal >= rewoundOrdinal)) {
-              const restoreRes = await checkpoints.restore({
+              // 两阶段预检：先 dryRun 检查手动修改冲突再回退历史，确保冲突或 rewindLastTurn 失败时磁盘与历史均不出现半截偏离。
+              const preflightRes = await checkpoints.restore({
                 projectRoot,
                 executionRoot: root,
                 sessionId: ownedHandle.conversationId,
                 targetOrdinal: rewoundOrdinal - 1,
                 force: runOptions.forceRestore === true,
+                dryRun: true,
                 signal: combinedSignal,
               });
-              if (restoreRes.status === 'conflict') {
+              if (preflightRes.status === 'conflict') {
                 const conflictErr = new KapibalaError(
-                  `Checkpoint restore conflict on files: ${restoreRes.conflicts.join(', ')}`,
+                  `Checkpoint restore conflict on files: ${preflightRes.conflicts.join(', ')}`,
                   {
                     code: 'CHECKPOINT_RESTORE_CONFLICT',
                     retryPolicy: 'after_user_action',
-                    safeMessage: `文件存在手动修改冲突，已中止回退：${restoreRes.conflicts.join(', ')}`,
+                    safeMessage: `文件存在手动修改冲突，已中止回退：${preflightRes.conflicts.join(', ')}`,
                   },
                 );
                 (conflictErr as KapibalaError & { conflicts?: readonly string[] }).conflicts =
-                  restoreRes.conflicts;
+                  preflightRes.conflicts;
                 throw conflictErr;
               }
-              if (restoreRes.status === 'restored') {
-                restoredBeforeRewind = true;
-              }
+              shouldRestoreFiles = true;
             }
           }
           const rewound = await current.rewindLastTurn(
             targetMessageId ? { targetMessageId } : undefined,
           );
-          if (restoredBeforeRewind) {
-            emitDiffSummary(await computeSessionDiffSummary());
-            inspectionChanged();
+          if (shouldRestoreFiles && checkpoints) {
+            const restoreRes = await checkpoints.restore({
+              projectRoot,
+              executionRoot: root,
+              sessionId: ownedHandle.conversationId,
+              targetOrdinal: rewoundOrdinal - 1,
+              force: runOptions?.forceRestore === true,
+              signal: combinedSignal,
+            });
+            if (restoreRes.status === 'restored') {
+              emitDiffSummary(await computeSessionDiffSummary());
+              inspectionChanged();
+            }
           }
           rewoundState = {
             branchId: rewound.branchId,
@@ -1371,7 +1383,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           throw new ManagedHostError('SESSION_CLEANUP_FAILED', failure);
       },
       dispose,
-      isBusy: () => Boolean(activeController) || current.isBusy() || closing,
+      isBusy: () => Boolean(activeController) || current.isBusy() || closing || restoringCheckpoint,
       configure: (configuration) => {
         // 同步部分保持原语义：忙碌/信任校验直接抛出，不等一次磁盘写入。
         refresh(configuration);
@@ -1583,6 +1595,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           ownerId: ownedHandle.conversationId,
           kind: 'checkpoint',
         });
+        restoringCheckpoint = true;
         try {
           const outcome = await checkpoints.restore({
             projectRoot,
@@ -1597,6 +1610,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           }
           return outcome;
         } finally {
+          restoringCheckpoint = false;
           execHandle?.release();
         }
       },

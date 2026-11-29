@@ -270,8 +270,18 @@ async function lookupPathsInTree(options: {
   for (const chunk of chunks) {
     const res = await runGit({
       cwd: options.sideGitDir,
-      args: ['--git-dir', options.sideGitDir, 'ls-tree', '-z', options.treeOid, '--', ...chunk],
+      args: [
+        '--literal-pathspecs',
+        '--git-dir',
+        options.sideGitDir,
+        'ls-tree',
+        '-z',
+        options.treeOid,
+        '--',
+        ...chunk,
+      ],
       baseEnv: options.baseEnv,
+      envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
       signal: options.signal,
     });
     for (const line of splitNulStrings(res.stdout)) {
@@ -302,6 +312,7 @@ async function isAgentReplacedDirectoryIntact(options: {
   const res = await runGit({
     cwd: options.sideGitDir,
     args: [
+      '--literal-pathspecs',
       '--git-dir',
       options.sideGitDir,
       'ls-tree',
@@ -312,6 +323,7 @@ async function isAgentReplacedDirectoryIntact(options: {
       `${options.relDirPath}/`,
     ],
     baseEnv: options.baseEnv,
+    envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
     signal: options.signal,
   });
   const trackedRelSet = new Set<string>();

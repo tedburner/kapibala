@@ -3,9 +3,10 @@ import type {
   ViewFileDiff,
   ViewMergePreview,
 } from '@kiturone/kapibala-host/view-model';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThreadWorktreeBinding } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
+import { cancelConfirmsForSession, requestConfirm } from '../../stores/index.js';
 import {
   Badge,
   Button,
@@ -18,13 +19,12 @@ import {
 } from '../../ui/index.js';
 import {
   type ApplyWorktreeMergeResult,
-  CheckpointConflictDialog,
   type DiffRestoreTarget,
   DiffWorktreePanel,
   type RestoreCheckpointResult,
-  SessionRevertConfirmDialog,
   formatRestoreSuccessMessage,
 } from './DiffWorktreePanel.js';
+import { buildConflictConfirmInput, buildSessionRevertConfirmInput } from './diff-confirm.js';
 import {
   buildSplitDiffRows,
   parseUnifiedDiffPatch,
@@ -42,6 +42,8 @@ export type DiffViewMode = 'unified' | 'split';
  * 统一承载 Shadow Git 检查点真实磁盘 Diff、归因路径冲突预检回滚以及 Git Worktree 本地合并审阅。
  */
 export interface DiffTabProps {
+  /** 归属会话键：供 ConfirmDeck 按会话隔离破坏性确认，并在卸载/切换会话时自动清理。 */
+  readonly sessionKey?: string;
   readonly files?: readonly ViewFileDiff[];
   readonly checkpoints?: readonly ViewCheckpointItem[];
   readonly worktree?: ThreadWorktreeBinding;
@@ -79,6 +81,7 @@ export interface DiffTabProps {
  * 支持三档范围切换、Unified/Split 视图切换、手动修改冲突确认还原与受管工作树冲突隔离合并。
  */
 export function DiffTab({
+  sessionKey,
   files = [],
   checkpoints = [],
   worktree,
@@ -113,18 +116,14 @@ export function DiffTab({
     readonly tone: 'success' | 'danger';
     readonly text: string;
   } | null>(null);
-  const [conflictPaths, setConflictPaths] = useState<readonly string[]>(initialRestoreConflicts);
-  const [confirmSessionRevert, setConfirmSessionRevert] = useState(false);
-  const [conflictTarget, setConflictTarget] = useState<DiffRestoreTarget | null>(null);
+  /** 挂载期一次性种子：外部会话可能带着预知冲突清单打开（见 `initialRestoreConflicts`），消费后清空防重放。 */
+  const conflictSeedRef = useRef(initialRestoreConflicts);
 
   useEffect(() => {
     if (selectedFilePath) setInternalPath(selectedFilePath);
   }, [selectedFilePath]);
-
   useEffect(() => {
-    if (selectedCheckpointOrdinal !== undefined) {
-      setInternalOrdinal(selectedCheckpointOrdinal);
-    }
+    if (selectedCheckpointOrdinal !== undefined) setInternalOrdinal(selectedCheckpointOrdinal);
   }, [selectedCheckpointOrdinal]);
 
   const activeScope = selectedScope ?? internalScope;
@@ -134,15 +133,16 @@ export function DiffTab({
       ? preferredOrdinal
       : checkpoints.at(-1)?.ordinal;
 
-  const scopeOptions = useMemo<readonly SegmentedOption<DiffScopeMode>[]>(() => {
-    const base: SegmentedOption<DiffScopeMode>[] = [
+  const scopeOptions = useMemo<readonly SegmentedOption<DiffScopeMode>[]>(
+    () => [
       { value: 'session', label: t('diff.scopeSession') },
       { value: 'checkpoint', label: t('diff.scopeCheckpoint'), disabled: checkpoints.length === 0 },
-    ];
-    if (worktree) base.push({ value: 'worktree_base', label: t('diff.scopeWorktreeBase') });
-    return base;
-  }, [checkpoints.length, t, worktree]);
-
+      ...(worktree
+        ? [{ value: 'worktree_base' as const, label: t('diff.scopeWorktreeBase') }]
+        : []),
+    ],
+    [checkpoints.length, t, worktree],
+  );
   const viewModeOptions = useMemo<readonly SegmentedOption<DiffViewMode>[]>(
     () => [
       { value: 'unified', label: t('diff.viewUnified') },
@@ -150,7 +150,6 @@ export function DiffTab({
     ],
     [t],
   );
-
   const checkpointOptions = useMemo<readonly SelectOption<string>[]>(
     () =>
       checkpoints.map((cp) => {
@@ -175,26 +174,46 @@ export function DiffTab({
     [activeFile],
   );
 
+  useEffect(
+    () => () => {
+      if (sessionKey) cancelConfirmsForSession(sessionKey);
+    },
+    [sessionKey],
+  );
+
+  /** 「撤销全部会话变更」的二次复核走输入框上方 ConfirmDeck；等待决策期间持锁防重复入队。 */
+  const confirmSessionRevertFlow = async (): Promise<void> => {
+    if (restoring) return;
+    setRestoring(true);
+    let confirmed = false;
+    try {
+      confirmed = await requestConfirm(
+        buildSessionRevertConfirmInput(t, checkpoints.length, sessionKey),
+      );
+    } finally {
+      if (!confirmed) setRestoring(false);
+    }
+    if (confirmed) void executeRestore({ scope: 'session', targetOrdinal: -1 }, false);
+  };
+
   const executeRestore = async (target: DiffRestoreTarget, force: boolean) => {
     if (!onRestoreCheckpoint) return;
     setRestoring(true);
     setRestoreFeedback(null);
-    setConfirmSessionRevert(false);
     try {
       const outcome = await onRestoreCheckpoint(target.targetOrdinal, force);
       if (outcome.status === 'conflict') {
-        setConflictTarget(target);
-        setConflictPaths(outcome.conflicts);
-      } else if (outcome.status === 'restored') {
-        setConflictPaths([]);
-        setConflictTarget(null);
-        setRestoreFeedback({
-          tone: 'success',
-          text: formatRestoreSuccessMessage(target, isExternalSession),
-        });
-      } else {
-        setRestoreFeedback({ tone: 'danger', text: outcome.message });
+        const confirmed = await requestConfirm(
+          buildConflictConfirmInput(t, outcome.conflicts, target, sessionKey),
+        );
+        if (confirmed) await executeRestore(target, true);
+        return;
       }
+      setRestoreFeedback(
+        outcome.status === 'restored'
+          ? { tone: 'success', text: formatRestoreSuccessMessage(target, isExternalSession) }
+          : { tone: 'danger', text: outcome.message },
+      );
     } catch (err) {
       setRestoreFeedback({
         tone: 'danger',
@@ -204,6 +223,21 @@ export function DiffTab({
       setRestoring(false);
     }
   };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅消费挂载期种子一次；闭包内 t/executeRestore 为挂载后稳定引用。
+  useEffect(() => {
+    const conflicts = conflictSeedRef.current;
+    if (conflicts.length === 0) return;
+    conflictSeedRef.current = [];
+    void (async () => {
+      const target =
+        activeCheckpointTarget ?? ({ scope: 'session', targetOrdinal: -1 } as DiffRestoreTarget);
+      const confirmed = await requestConfirm(
+        buildConflictConfirmInput(t, conflicts, target, sessionKey),
+      );
+      if (confirmed) void executeRestore(target, true);
+    })();
+  }, []);
 
   const activeCheckpointTarget: DiffRestoreTarget | null =
     activeOrdinal !== undefined
@@ -267,7 +301,7 @@ export function DiffTab({
               size="xs"
               leadingIcon="arrow-bend-down-left"
               loading={restoring}
-              onClick={() => setConfirmSessionRevert(true)}
+              onClick={() => void confirmSessionRevertFlow()}
             >
               {t('diff.revertSessionBtn')}
             </Button>
@@ -293,6 +327,7 @@ export function DiffTab({
 
       {worktree ? (
         <DiffWorktreePanel
+          key={worktree.id}
           worktree={worktree}
           mergePreview={mergePreview}
           initialConflictFiles={initialMergeConflicts}
@@ -384,24 +419,20 @@ export function DiffTab({
                         ))
                       : buildSplitDiffRows(hunk).map((pair) => (
                           <div key={pair.id} className="kpbl-diff-split-row">
-                            <div
-                              data-kind={pair.left?.kind}
-                              data-empty={pair.left ? undefined : 'true'}
-                              className="kpbl-diff-cell"
-                            >
-                              <span className="kpbl-diff-lineno">{pair.left?.oldLine ?? ''}</span>
-                              <span className="kpbl-diff-sign">{pair.left?.sign ?? ''}</span>
-                              <code className="kpbl-diff-code">{pair.left?.content ?? ''}</code>
-                            </div>
-                            <div
-                              data-kind={pair.right?.kind}
-                              data-empty={pair.right ? undefined : 'true'}
-                              className="kpbl-diff-cell"
-                            >
-                              <span className="kpbl-diff-lineno">{pair.right?.newLine ?? ''}</span>
-                              <span className="kpbl-diff-sign">{pair.right?.sign ?? ''}</span>
-                              <code className="kpbl-diff-code">{pair.right?.content ?? ''}</code>
-                            </div>
+                            {([pair.left, pair.right] as const).map((cell, side) => (
+                              <div
+                                key={side === 0 ? 'l' : 'r'}
+                                data-kind={cell?.kind}
+                                data-empty={cell ? undefined : 'true'}
+                                className="kpbl-diff-cell"
+                              >
+                                <span className="kpbl-diff-lineno">
+                                  {(side === 0 ? cell?.oldLine : cell?.newLine) ?? ''}
+                                </span>
+                                <span className="kpbl-diff-sign">{cell?.sign ?? ''}</span>
+                                <code className="kpbl-diff-code">{cell?.content ?? ''}</code>
+                              </div>
+                            ))}
                           </div>
                         ))}
                   </section>
@@ -411,34 +442,6 @@ export function DiffTab({
           ) : null}
         </>
       )}
-
-      <SessionRevertConfirmDialog
-        open={confirmSessionRevert}
-        checkpointCount={checkpoints.length}
-        busy={restoring}
-        onCancel={() => setConfirmSessionRevert(false)}
-        onConfirm={() => void executeRestore({ scope: 'session', targetOrdinal: -1 }, false)}
-      />
-
-      <CheckpointConflictDialog
-        open={conflictPaths.length > 0}
-        scope={conflictTarget?.scope ?? (activeScope === 'session' ? 'session' : 'checkpoint')}
-        ordinal={conflictTarget?.displayOrdinal ?? activeOrdinal ?? null}
-        conflicts={conflictPaths}
-        busy={restoring}
-        onCancel={() => {
-          setConflictPaths([]);
-          setConflictTarget(null);
-        }}
-        onConfirmForceRestore={() => {
-          const fallback: DiffRestoreTarget | null =
-            activeScope === 'session'
-              ? { scope: 'session', targetOrdinal: -1 }
-              : activeCheckpointTarget;
-          const resolved = conflictTarget ?? fallback;
-          if (resolved) void executeRestore(resolved, true);
-        }}
-      />
     </div>
   );
 }

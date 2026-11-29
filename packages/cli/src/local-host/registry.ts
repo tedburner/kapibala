@@ -138,9 +138,10 @@ export class SessionRegistry {
   }
 
   /**
-   * 在移除受管 Git Worktree 前关闭绑定在该目录下的空闲本地会话句柄，释放进程工作目录引用。
+   * 在移除受管 Git Worktree 前关闭绑定在该目录下的空闲本地会话句柄，返回已关闭的 sessionId 列表供宿主清理审批与控制表。
    */
-  async closeIdleSessionsInWorktree(worktreePath: string): Promise<void> {
+  async closeIdleSessionsInWorktree(worktreePath: string): Promise<string[]> {
+    const closedIds: string[] = [];
     const targets = [...this.sessions.values()].filter((entry) => {
       if (entry.closing || entry.active) return false;
       const wt = entry.resources.worktree?.();
@@ -151,11 +152,13 @@ export class SessionRegistry {
       try {
         await this.disposeEntry(entry);
         this.sessions.delete(entry.sessionId);
+        closedIds.push(entry.sessionId);
       } catch (error) {
         entry.closing = false;
         throw error;
       }
     }
+    return closedIds;
   }
 
   /** 只接受本宿主会话 ID，不将 conversation ID 当作已授权控制身份。 */
@@ -323,7 +326,16 @@ export class SessionRegistry {
       }
       if (live.complete) {
         live.events.push(JSON.parse(encoded));
-        if (!isRetryWireEvent(event)) {
+        if (event.type === 'stream_reset') {
+          // 流中重置时从非 retry 观察者基线快照中裁掉本轮尾部未提交的文本/思考增量，防晚挂载观察者拼出重复正文。
+          while (live.baseEvents.length > 0) {
+            const tail = live.baseEvents.at(-1);
+            const tailType =
+              tail && typeof tail === 'object' && !Array.isArray(tail) ? tail.type : undefined;
+            if (tailType !== 'text_delta' && tailType !== 'thinking_delta') break;
+            live.baseEvents.pop();
+          }
+        } else if (!isRetryWireEvent(event)) {
           const baseSeq = entry.feed.highWaterMarkFor(false);
           live.baseEvents.push(
             baseSeq === event.seq ? JSON.parse(encoded) : { ...JSON.parse(encoded), seq: baseSeq },
@@ -337,7 +349,9 @@ export class SessionRegistry {
       let outcome: 'completed' | 'failed' | 'cancelled' = 'failed';
       let terminal = false;
       let reportedError = false;
-      const allowMidStreamRetry = Boolean(entry.controller?.capabilities?.has('retry'));
+      const allowMidStreamRetry =
+        Boolean(entry.controller?.capabilities?.has('retry')) &&
+        !entry.feed.hasBaseOnlySubscriber();
       try {
         entry.feed.publish({ type: 'run_started', payload: { clientOperationId }, runId });
         for await (const event of entry.resources.run(input, abort.signal, references, {

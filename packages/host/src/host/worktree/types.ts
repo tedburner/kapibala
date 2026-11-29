@@ -41,8 +41,8 @@ export const DEFAULT_WORKTREE_COMMIT_MESSAGE = 'chore: commit worktree changes';
 /** Worktree Diff 单文件 Patch 最大 UTF-8 字节上限（256 KiB）。 */
 export const MAX_WORKTREE_FILE_PATCH_BYTES = 256 * 1024;
 
-/** Worktree Diff 单次查询总 Patch 最大 UTF-8 字节上限（2 MiB）。 */
-export const MAX_WORKTREE_TOTAL_PATCH_BYTES = 2 * 1024 * 1024;
+/** Worktree Diff 单次查询总 Patch 最大 UTF-8 字节上限（640 KiB，留足 JSON 转义与元数据开销以防超出 1 MiB 协议帧上限）。 */
+export const MAX_WORKTREE_TOTAL_PATCH_BYTES = 640 * 1024;
 
 /** 受管 Git Worktree 机器可读错误码集合。 */
 export type WorktreeErrorCode =

@@ -80,6 +80,14 @@ export class SessionEventFeed {
     return JSON.parse(encoded);
   }
 
+  /** 是否存在未协商 `retry` 能力的纯基线订阅者（用于决定是否允许流中重置重试）。 */
+  hasBaseOnlySubscriber(): boolean {
+    for (const options of this.subscribers.values()) {
+      if (!options.includeRetry) return true;
+    }
+    return false;
+  }
+
   /** 返回幂等取消句柄；`includeRetry = false` 时屏蔽重试帧并映射连续基线序号。 */
   subscribe(
     listener: (event: WireEvent) => void,

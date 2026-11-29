@@ -40,6 +40,12 @@ export interface SessionTerminalSnapshotMap {
 export function useDesktopRuntime(api: DesktopAPI) {
   const [client] = useState(() => new ViewClient(api));
   const facts = useSyncExternalStore(client.subscribe, client.snapshot);
+  useEffect(() => {
+    client.ensureSubscribed();
+    return () => {
+      client.close();
+    };
+  }, [client]);
 
   const [spaces, setSpaces] = useState<Workspace[]>([]);
   const spacesRef = useRef<Workspace[]>([]);

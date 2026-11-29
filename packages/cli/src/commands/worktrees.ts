@@ -286,6 +286,13 @@ export const worktreesCommand: CommandHandler = async (args, ctx) => {
   }
 
   if (sub === 'remove') {
+    const activeRoot = ctx.executionRoot ?? ctx.session.workspaceRoot;
+    if (isSamePath(activeRoot, owned.worktreePath)) {
+      output.error(
+        `拒绝移除受管工作树 [${owned.id}]：当前会话正在该工作树中运行，请先切换会话或退出后再移除。`,
+      );
+      return;
+    }
     const force = tokens.includes('--force');
     const outcome = await service.remove({
       id: owned.id,

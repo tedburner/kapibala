@@ -34,7 +34,7 @@ export class ViewClient {
   private readonly approvalContexts = new Map<string, { sessionId: string; toolName: string }>();
   private readonly listeners = new Set<() => void>();
   private readonly assembler = new SnapshotAssembler();
-  private readonly unsubscribe: () => void;
+  private unsubscribe?: () => void;
   constructor(private readonly api: DesktopAPI) {
     this.unsubscribe = api.onEvent((event) => this.receive(event));
   }
@@ -186,11 +186,21 @@ export class ViewClient {
       runs: Object.fromEntries(Object.entries(this.facts.runs).filter(([id]) => ids.has(id))),
     });
   }
+  /** 确保底层事件桥处于已订阅状态；用于在 React StrictMode 重挂载或关闭后恢复监听。 */
+  ensureSubscribed(): void {
+    if (!this.unsubscribe) {
+      this.unsubscribe = this.api.onEvent((event) => this.receive(event));
+    }
+  }
   /** 页面退出释放通知回调；不会把关闭详情当作 Session 销毁。 */
   close(): void {
-    this.unsubscribe();
-    if (this.runtimeSubscription)
-      void this.api.session.runtimeUnsubscribe(this.runtimeSubscription).catch(() => {});
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (this.runtimeSubscription) {
+      const prev = this.runtimeSubscription;
+      this.runtimeSubscription = undefined;
+      void this.api.session.runtimeUnsubscribe(prev).catch(() => {});
+    }
     this.listeners.clear();
     this.assembler.reset();
   }

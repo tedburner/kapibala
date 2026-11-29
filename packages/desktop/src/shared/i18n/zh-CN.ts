@@ -102,6 +102,7 @@ export const ZH_CN_MESSAGES = {
   'composer.switchModelBtn': '切换模型',
 
   'approval.landmark': '待处理审批',
+  'confirm.deckAria': '待确认操作',
   'approval.openSubagentAria': '打开子代理会话：{desc}',
   'approval.subagentBadge': '子代理 · {desc}',
   'approval.externalBadge': '外部代理',
