@@ -34,7 +34,7 @@ export class ViewClient {
   private readonly approvalContexts = new Map<string, { sessionId: string; toolName: string }>();
   private readonly listeners = new Set<() => void>();
   private readonly assembler = new SnapshotAssembler();
-  private readonly unsubscribe: () => void;
+  private unsubscribe?: () => void;
   constructor(private readonly api: DesktopAPI) {
     this.unsubscribe = api.onEvent((event) => this.receive(event));
   }
@@ -109,6 +109,11 @@ export class ViewClient {
     options?: {
       regenerate?: boolean;
       handoff?: { readonly fromTitle: string; readonly context: string };
+      references?: readonly {
+        readonly sessionId: string;
+        readonly recordId?: string;
+        readonly branchId?: string;
+      }[];
     },
   ): Promise<void> {
     try {
@@ -118,6 +123,9 @@ export class ViewClient {
         input,
         ...(options?.regenerate ? { regenerate: true } : {}),
         ...(options?.handoff ? { handoff: options.handoff } : {}),
+        ...(options?.references?.length
+          ? { references: options.references.map((item) => ({ ...item })) }
+          : {}),
       });
     } catch (error) {
       this.halted = true;
@@ -178,11 +186,21 @@ export class ViewClient {
       runs: Object.fromEntries(Object.entries(this.facts.runs).filter(([id]) => ids.has(id))),
     });
   }
+  /** 确保底层事件桥处于已订阅状态；用于在 React StrictMode 重挂载或关闭后恢复监听。 */
+  ensureSubscribed(): void {
+    if (!this.unsubscribe) {
+      this.unsubscribe = this.api.onEvent((event) => this.receive(event));
+    }
+  }
   /** 页面退出释放通知回调；不会把关闭详情当作 Session 销毁。 */
   close(): void {
-    this.unsubscribe();
-    if (this.runtimeSubscription)
-      void this.api.session.runtimeUnsubscribe(this.runtimeSubscription).catch(() => {});
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (this.runtimeSubscription) {
+      const prev = this.runtimeSubscription;
+      this.runtimeSubscription = undefined;
+      void this.api.session.runtimeUnsubscribe(prev).catch(() => {});
+    }
     this.listeners.clear();
     this.assembler.reset();
   }
@@ -280,12 +298,15 @@ export class ViewClient {
     if (event.type === 'watch.triggered') return;
     // 更新下载进度只服务设置页的独立订阅，不进入会话展示投影。
     if (event.type === 'update.downloadProgress') return;
-    // 外部代理事件由 App 独立订阅处理，不混入本地会话展示投影。
+    // 常规偏好、外部代理与工作台终端流由 App 独立订阅处理，不混入本地会话展示投影。
     if (
+      event.type === 'preferences.changed' ||
       event.type === 'external.listChanged' ||
       event.type === 'external.snapshotChanged' ||
       event.type === 'external.snapshotInvalidated' ||
-      event.type === 'external.attention'
+      event.type === 'external.attention' ||
+      event.type === 'terminal.data' ||
+      event.type === 'terminal.exit'
     )
       return;
     const scope = this.scope;

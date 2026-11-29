@@ -2,7 +2,7 @@
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png" />
-    <img src="assets/logo.png" width="480" alt="Kapibala" />
+    <img src="assets/logo.png" width="440" alt="卡皮巴拉" />
   </picture>
 
   **心如止水，稳定如初 —— AI Agent Harness**
@@ -32,7 +32,7 @@
 
 ---
 
-**Kapibala**（命令行入口 `kpbl`）是面向桌面与终端的开源多代理编码工作台。打开桌面客户端，在同一个界面里既能直接驱动本机已经安装登录的外部编码代理（Claude Code、Codex、Pi、Antigravity、OpenCode 以及任意兼容 ACP 的 CLI），也能运行内置的零依赖多协议 Agent 引擎，流式查看思考过程、工具操作、任务清单与变更证据，就地完成风险审批。
+**卡皮巴拉**（命令行入口 `kpbl`）是面向桌面与终端的开源多代理编码工作台。打开桌面客户端，在同一个界面里既能直接驱动本机已经安装登录的外部编码代理（Claude Code、Codex、Pi、Antigravity、OpenCode 以及任意兼容 ACP 的 CLI），也能运行内置的零依赖多协议 Agent 引擎，流式查看思考过程、工具操作、任务清单与变更证据，就地完成风险审批。
 
 外部代理直接复用你本机已有的订阅和登录态（比如 `claude auth login`、`codex login`、`agy acp --login`），不转售 Token，也不在应用内重复保管第三方明文密钥。你熟悉哪个代理就用哪个，需要切模型或换代理时不用离开当前工作区。
 
@@ -42,13 +42,15 @@
 
 宿主层内置 `claude-cli`、`codex-app-server`、`pi-rpc` 与通用 `acp` 四套零外部 SDK 的原生管道。新建对话与本地、外部历史会话共用统一三栏选择器，可按代理浏览或搜索模型、按具体模型联动筛选推理强度（Effort）与运行模式（切换在下一轮发送时生效，不打断在途生成；跨代理切换自动携带当前对话上下文接力新建会话）。设置页提供全图形化的「外部代理」中心，支持一键握手探测、手动刷新本地模型缓存、从官方 ACP 模板填充参数、按变量名透传环境变量（`envFrom`），并在子进程空闲回收或重启后保留有界脱敏只读快照，打开历史会话不会白屏。
 
-### 流式工作台、富内容预览与证据看板
+### 五标签工程工作台、工作树隔离与检查点回滚
 
-对话正文基于 `streamdown` 构建，支持按需全语言代码高亮（自适应明暗双主题）、代码块折行开关、沙箱化 HTML/SVG 预览、Mermaid 图表与 KaTeX 公式；工作区内 `write_file` 生成的图片产物会自动投影到右侧抽屉预览。连续同类工具调用自动收拢为紧凑执行组，轮次结束后自动折叠过程细节；右侧抽屉内置**会话证据看板**，实时汇总真实持久化的文件增删行数、跨会话引用溯源、MCP 调用次数与委派任务状态。
+桌面端采用 UI 2.0「墨工坊」架构。检视代码变更、产物或命令时，右侧打开可调宽的五标签工作台（**变更** / **预览** / **文件** / **终端** / **详情与证据**）。HTML、SVG、图片和 Markdown 共用「预览」，可点击对话里的文件引用打开，也可在右侧按文件名切换。终端在切换标签时保持运行。
 
-### 可续聊委派、跨会话引用与后台条件监视
+新建本地会话、`/delegate` 与外部代理均支持创建受管 **Git Worktree**，在同一仓库中隔离多 Agent 的改动，并先在工作树内处理合并冲突。**Shadow Git 检查点**提供本地与外部代理的整轮文件 Diff，也支持按归因路径回滚。
 
-需要拆分长任务时，除了后台子代理任务树（`spawn_agent`），还可以派发用户可见、终态后可随时续聊的独立委派会话（`/delegate`）。通过 `/quote` 可以把同项目其他会话或历史分支的片段作为带溯源头的脱敏冻结快照引入当前对话。内置会话级条件监视（`watch_start` / `/watches`），监听工作区文件变更或本地端口就绪，触发后自动落盘背景通知并在空闲时唤醒续跑，省掉模型轮询等待。
+### 委派审批冒泡、`@` 跨会话引用、条件监视与断流自愈
+
+除了后台子代理任务树（`spawn_agent`）与可续聊委派会话（`/delegate`），嵌套子代理触发人工审批时会自动携最内层身份向父会话内联审批叠卡冒泡并暂停超时计时。输入框 `@` 支持同面板双模检索工作区文件与同空间历史会话/消息快照胶囊，配合 `/branch --summary` 跨分支摘要与压缩溯源索引，长会话切换上下文不断档。内置会话级条件监视（`watch_start` / `/watches`）支持文件变化与本地端口就绪自动唤醒续跑；模型调用内置有限指数退避、`Retry-After` 解析、配额耗尽快速失败与流中瞬时断连 `stream_reset` 无痕自愈（已完成工具结果不重复执行）。
 
 ### 桌面、终端与本地守护进程同源
 
@@ -74,7 +76,7 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 
 ## 支持的外部代理与模型生态
 
-本机终端能跑的编码代理，都能直接接入 Kapibala（未安装的内置预设默认保持停用，不污染选择菜单）：
+本机终端能跑的编码代理，都能直接接入卡皮巴拉（未安装的内置预设默认保持停用，不污染选择菜单）：
 
 <p>
   <kbd>Claude Code</kbd> &nbsp;
@@ -111,7 +113,7 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 前往 [GitHub Releases](https://github.com/tedburner/kapibala/releases/latest) 下载对应平台安装包（macOS Apple Silicon / Intel、Windows x64、Linux AppImage），打开后宿主进程随应用自动启动。
 
 > [!NOTE]
-> **关于预构建桌面测试包**：GitHub Releases 当前附带四平台**未签名个人自用测试包**，不含商业代码签名、Apple 公证与静默自动安装。macOS 首次打开需右键打开或执行 `xattr -dr com.apple.quarantine`，Windows 首次运行会弹出 SmartScreen 提示。校验方式与发布边界见 [桌面发布说明](docs/desktop-release.md)。
+> **关于预构建桌面测试包**：默认发布流程构建四个平台的未签名测试包，实际可下载的平台以对应 Release 的附件为准。macOS 首次打开需右键打开或执行 `xattr -dr com.apple.quarantine`，Windows 首次运行可能出现 SmartScreen 提示。校验方式与发布边界见 [桌面发布说明](docs/desktop-release.md)。
 
 ### 2. 命令行与守护进程
 
@@ -150,7 +152,7 @@ kpbl daemon start                            # 启动本地受控守护进程（
 
 ### 3. 登录外部代理或配置模型密钥
 
-- **使用外部代理**：确保本机已安装至少一款代理 CLI 并完成其自有登录（如 `claude auth login`、`codex login`、`pi` 内 `/login` 或 `agy acp --login`），打开 Kapibala 即可在输入框选用。
+- **使用外部代理**：确保本机已安装至少一款代理 CLI 并完成其自有登录（如 `claude auth login`、`codex login`、`pi` 内 `/login` 或 `agy acp --login`），打开卡皮巴拉即可在输入框选用。
 - **使用内置自研引擎**：首次启动按向导填入任一厂商 API Key，或直接设置环境变量（`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 等）。
 
 ---

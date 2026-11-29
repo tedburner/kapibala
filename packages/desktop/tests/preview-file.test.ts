@@ -30,6 +30,9 @@ describe('本地图片路径解析', () => {
   it('绝对路径直接归一，相对路径必须给出工作区根', () => {
     expect(resolveLocalImagePath('/tmp/a.png', undefined)).toBe(resolve('/tmp/a.png'));
     expect(resolveLocalImagePath('out/a.png', '/ws')).toBe(resolve('/ws', 'out/a.png'));
+    expect(resolveLocalImagePath('out/a.png?v=2#top', '/ws')).toBe(resolve('/ws', 'out/a.png'));
+    expect(resolveLocalImagePath('/tmp/a.png?cache=1', undefined)).toBe(resolve('/tmp/a.png'));
+    expect(resolveLocalImagePath('file:///tmp/%ZZbad.png', undefined)).toBeUndefined();
     expect(resolveLocalImagePath('out/a.png', undefined)).toBeUndefined();
     // 带协议的非 file 地址（http 之外的任意 scheme）与未知扩展一律拒绝。
     expect(resolveLocalImagePath('javascript:a.png', '/ws')).toBeUndefined();
@@ -86,6 +89,14 @@ describe('本地图片读取', () => {
       expect(
         isAllowedLocalPreviewPath(join(home, '.kapibala', 'settings.svg'), {
           workspaceRoots: [defaultWs],
+          homeDirectory: home,
+          tempRoot: temp,
+        }),
+      ).toBe(false);
+      // 名称以 `..` 开头的普通文件位于 `~/.kapibala` 内部时仍必须被拒，不得因 `relative.startsWith('..')` 漏判。
+      expect(
+        isAllowedLocalPreviewPath(join(home, '.kapibala', '..secret.png'), {
+          workspaceRoots: [base],
           homeDirectory: home,
           tempRoot: temp,
         }),

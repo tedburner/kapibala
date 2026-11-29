@@ -53,6 +53,7 @@ describe('CLI presentation boundaries', () => {
     "import { main } from '../index.js';",
     "import { AgentSession as Session } from '@kiturone/kapibala';",
     "export { host } from '@kiturone/kapibala-cli';",
+    "import { WorktreeService } from '@kiturone/kapibala-host/internal';",
   ])('rejects host implementation dependencies in TUI: %s', (source) => {
     expect(
       findCliBoundaryViolations(
@@ -115,5 +116,19 @@ describe('CLI presentation boundaries', () => {
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('view-model-dependency');
+  });
+
+  it('catches interpolated ANSI SGR escapes in ui/ template literals', async () => {
+    const { scanUiThemeBoundary } = await import('../check-cli-boundary.js');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-ui-theme-'));
+    roots.push(root);
+    fs.mkdirSync(path.join(root, 'ui'));
+    fs.writeFileSync(
+      path.join(root, 'ui/bad.ts'),
+      'export const paint = (code: number, text: string) => `\\x1b[${code}m${text}\\x1b[0m`;\n',
+    );
+    expect(scanUiThemeBoundary(root)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ rule: 'ui-raw-sgr' })]),
+    );
   });
 });

@@ -30,6 +30,7 @@ export class HostSupervisor {
   private rpc?: RpcEndpoint;
   private readonly waiters = new Map<string, Waiter>();
   private exitPromise?: Promise<void>;
+  private shutdownTask?: Promise<void>;
   private cleaned = false;
   private normalExit = false;
   private exited = false;
@@ -67,7 +68,7 @@ export class HostSupervisor {
       }
       if (message.kind === 'host.cleanupFailed') {
         this.cleaned = false;
-        this.unavailable();
+        this.fault('HOST_CLEANUP_FAILED');
         this.cleanupFailure?.(new Error('SESSION_CLEANUP_FAILED'));
       }
     });
@@ -90,10 +91,11 @@ export class HostSupervisor {
             this.normalExit = true;
             resolve();
           } catch {
+            this.fault('HOST_CLEANUP_FAILED');
             reject(new Error('SESSION_CLEANUP_FAILED'));
           }
         } else {
-          this.unavailable();
+          this.fault('HOST_EXITED', code);
           reject(new Error('HOST_UNAVAILABLE'));
         }
       });
@@ -106,7 +108,7 @@ export class HostSupervisor {
     controlEpoch: number,
     onEvent: (event: Notification) => Promise<void>,
   ): Promise<RpcEndpoint> {
-    if (!this.child || this.cleaned) throw new Error('HOST_UNAVAILABLE');
+    if (!this.child || this.cleaned || this.exited) throw new Error('HOST_UNAVAILABLE');
     const { port1, port2 } = new MessageChannelMain();
     this.control = { hostInstanceId: this.hostInstanceId, controlEpoch };
     const rpc = new RpcEndpoint(
@@ -114,10 +116,15 @@ export class HostSupervisor {
       (frame) => port1.postMessage(frame),
       onEvent,
       undefined,
-      () => {
+      (reason) => {
         port1.close();
-        if (this.control?.controlEpoch === controlEpoch && !this.cleaned && !this.exited)
-          this.unavailable();
+        if (
+          this.control?.controlEpoch === controlEpoch &&
+          !this.shutdownTask &&
+          !this.cleaned &&
+          !this.exited
+        )
+          this.fault(reason);
       },
     );
     this.rpc = rpc;
@@ -144,15 +151,21 @@ export class HostSupervisor {
     this.rpc?.peer.close();
     this.rpc = undefined;
   }
-  /** 等待清理确认加 Host 正常退出，不以提示阈值或强杀当作清理成功；卡死 Host 视为清理结果未知。 */
-  async shutdown(): Promise<void> {
-    if (this.normalExit) return;
+  /** 退出和重连共享在途清理，只有 Host 确认清理且正常退出才兑现成功。 */
+  shutdown(): Promise<void> {
+    if (this.normalExit) return Promise.resolve();
+    this.shutdownTask ??= this.stopHost().finally(() => {
+      this.shutdownTask = undefined;
+    });
+    return this.shutdownTask;
+  }
+  private async stopHost(): Promise<void> {
     if (!this.child) throw new Error('HOST_UNAVAILABLE');
     const failure = new Promise<never>((_resolve, reject) => {
       this.cleanupFailure = reject;
     });
-    this.child.postMessage({ kind: 'shutdown' });
     try {
+      this.child.postMessage({ kind: 'shutdown' });
       await withShutdownDeadline(Promise.race([this.exitPromise, failure]), SHUTDOWN_GRACE_MS);
     } finally {
       this.cleanupFailure = undefined;
@@ -161,6 +174,10 @@ export class HostSupervisor {
   /** 当前 Main 观察到旧 Host 真实退出后才允许人工恢复，不能仅看清理请求。 */
   hasExited(): boolean {
     return this.exited;
+  }
+  private fault(reason: string, exitCode?: number): void {
+    this.guard.recordFault(this.hostInstanceId, reason, exitCode);
+    this.unavailable();
   }
   private wait(key: string, timeout: number): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {

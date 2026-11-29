@@ -9,12 +9,28 @@ export interface GuardRecord {
   workspaces: { id: string; root: string }[];
 }
 
+const hostFaultReasons = new Set([
+  'ACK_TIMEOUT',
+  'CONTROL_CLOSED',
+  'HOST_CLEANUP_FAILED',
+  'HOST_EXITED',
+  'INVALID_ACK',
+  'INVALID_FRAME',
+  'INVALID_PAYLOAD',
+  'INVALID_SEQUENCE',
+  'OUTPUT_CONGESTED',
+  'PEER_CLOSED',
+  'POST_FAILED',
+]);
+
 /** Main 持有的异常退出栅栏；文件损坏和清理失败均阻断，不能按 PID 或超时抢占。 */
 export class HostGuard {
   private readonly file: string;
+  private readonly faultFile: string;
   private owner?: string;
   constructor(userData: string) {
     this.file = path.join(userData, 'host-guard.json');
+    this.faultFile = path.join(userData, 'host-fault.json');
   }
 
   /** 缺失才视为空闲；无法读取或非法内容也必须走人工恢复。 */
@@ -75,6 +91,21 @@ export class HostGuard {
       throw new Error('GUARD_OWNER_MISMATCH');
     fs.unlinkSync(this.file);
     this.owner = undefined;
+  }
+
+  /** 留存最近一次 Host 故障的固定原因码和时间；写入失败不干扰清理或通知，不记录原始异常。 */
+  recordFault(hostInstanceId: string, reason: string, exitCode?: number): void {
+    const record = {
+      hostInstanceId,
+      timestamp: new Date().toISOString(),
+      reason: hostFaultReasons.has(reason) ? reason : 'UNKNOWN',
+      ...(Number.isSafeInteger(exitCode) ? { exitCode } : {}),
+    };
+    try {
+      fs.writeFileSync(this.faultFile, JSON.stringify(record), { mode: 0o600 });
+    } catch {
+      // 诊断不可写时仍应将断开状态传给页面。
+    }
   }
 
   /** 人工核验后才移走遗留栅栏；调用方必须保证旧 Host 已退出。 */
