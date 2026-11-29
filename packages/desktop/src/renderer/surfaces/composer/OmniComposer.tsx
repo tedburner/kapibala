@@ -402,6 +402,7 @@ export function OmniComposer(props: OmniComposerProps) {
                 size="sm"
                 variant="outline"
                 leadingIcon="stop"
+                className="kpbl-stop-btn"
                 aria-label={t('composer.stopBtn')}
                 disabled={props.isCancelling}
                 onClick={() => props.onCancel?.()}

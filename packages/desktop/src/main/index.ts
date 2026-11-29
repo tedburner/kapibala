@@ -126,6 +126,7 @@ let hostInstanceId = randomUUID();
 let controlEpoch = 0;
 let quitting = false;
 let quitTask: Promise<void> | undefined;
+let reconnectTask: Promise<void> | undefined;
 let cleanup = Promise.resolve();
 let blocked = false;
 /**
@@ -205,29 +206,37 @@ async function startHost(): Promise<void> {
   blocked = false;
 }
 async function recover(): Promise<void> {
+  if (quitTask) return;
   if (!blocked && supervisor && !supervisor.hasExited()) {
     window?.reload();
     return;
   }
-  if (supervisor && !supervisor.hasExited()) throw new Error('RECOVERY_REQUIRED');
+  if (supervisor && !supervisor.hasExited()) {
+    // 端口失联不代表旧 Host 已退出。先等待真实清理和退出，否则保留 guard。
+    await supervisor.shutdown();
+  }
+  if (quitTask) return;
   const isEn = currentResolvedLocale() === 'en';
-  const answer = await dialog.showMessageBox({
-    type: 'warning',
-    title: isEn ? 'Verify Previous Execution' : '核查上次执行',
-    message: isEn ? 'Previous execution cleanup was not confirmed' : '上次执行未确认完成清理',
-    detail: isEn
-      ? 'Please inspect and terminate any lingering tool processes and the previous Agent Host before reconnecting. Confirming manually does not mean Kapibala verified every descendant exited; the previous task will not be re-sent.'
-      : '请先检查并结束可能残留的工具进程与旧 Agent Host，再确认重新连接。人工确认不代表应用已经自动验证所有后代退出；不会重发上次任务。',
-    buttons: isEn ? ['Keep Blocked', 'Checked, Reconnect'] : ['保持阻断', '已检查，重新连接'],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true,
-  });
-  if (answer.response !== 1) throw new Error('RECOVERY_REQUIRED');
-  guard.recover({ confirmed: true, oldHostExited: !supervisor || supervisor.hasExited() });
+  if (guard.inspect().blocked) {
+    const answer = await dialog.showMessageBox({
+      type: 'warning',
+      title: isEn ? 'Verify Previous Execution' : '核查上次执行',
+      message: isEn ? 'Previous execution cleanup was not confirmed' : '上次执行未确认完成清理',
+      detail: isEn
+        ? 'Please inspect and terminate any lingering tool processes and the previous Agent Host before reconnecting. Confirming manually does not mean Kapibala verified every descendant exited; the previous task will not be re-sent.'
+        : '请先检查并结束可能残留的工具进程与旧 Agent Host，再确认重新连接。人工确认不代表应用已经自动验证所有后代退出；不会重发上次任务。',
+      buttons: isEn ? ['Keep Blocked', 'Checked, Reconnect'] : ['保持阻断', '已检查，重新连接'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (answer.response !== 1 || quitTask) return;
+    guard.recover({ confirmed: true, oldHostExited: !supervisor || supervisor.hasExited() });
+  }
   registry.clear();
+  cleanup = Promise.resolve();
   await startHost();
-  window?.reload();
+  if (!quitTask) window?.reload();
 }
 async function requestQuit(): Promise<void> {
   if (quitTask) return quitTask;
@@ -387,7 +396,19 @@ async function handle(
       return {};
     case 'app.reconnect':
       setImmediate(() => {
-        void recover().catch(() => {});
+        reconnectTask ??= recover()
+          .catch(() => {
+            const isEn = currentResolvedLocale() === 'en';
+            dialog.showErrorBox(
+              isEn ? 'Unable to Reconnect' : '无法重新连接',
+              isEn
+                ? 'Check the previous Agent Host and any remaining tool processes, then try reconnecting again.'
+                : '请核查旧 Agent Host 和可能残留的工具进程，再尝试重新连接。',
+            );
+          })
+          .finally(() => {
+            reconnectTask = undefined;
+          });
       });
       return {};
     case 'app.reload':

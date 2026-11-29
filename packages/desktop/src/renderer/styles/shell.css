@@ -26,6 +26,16 @@
     background-color: var(--kpbl-bg-surface);
   }
 
+  /* 设置左轨取代工作区侧栏后，由此段承接窗口拖拽并为原生控件留出安全区。 */
+  .kpbl-settings-titlebar {
+    flex: 0 0 var(--kpbl-header-height);
+    background-color: var(--kpbl-bg-canvas);
+  }
+
+  :root[data-platform="win32"] .kpbl-settings-titlebar {
+    flex-basis: env(titlebar-area-height, 46px);
+  }
+
   .kpbl-drawer-scrim {
     position: fixed;
     inset: 0;
@@ -201,8 +211,7 @@
     transition-timing-function: var(--kpbl-ease-standard);
   }
 
-  .kpbl-rail-footer-btn:hover,
-  .kpbl-rail-footer-btn[data-active="true"] {
+  .kpbl-rail-footer-btn:hover {
     background-color: var(--kpbl-bg-active);
     color: var(--kpbl-ink-strong);
   }

@@ -9,6 +9,8 @@ export interface SettingSectionProps {
   readonly title?: ReactNode;
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
+  /** 展开内容紧跟标题与操作按钮，和设置行容器并列以避免双层边框。 */
+  readonly beforeRows?: ReactNode;
   readonly children: ReactNode;
   readonly className?: string;
 }
@@ -18,6 +20,7 @@ export function SettingSection({
   title,
   description,
   actions,
+  beforeRows,
   children,
   className,
 }: SettingSectionProps) {
@@ -40,6 +43,7 @@ export function SettingSection({
           {actions ? <div className="shrink-0">{actions}</div> : null}
         </div>
       ) : null}
+      {beforeRows}
       <div className="kpbl-setting-box">{children}</div>
     </section>
   );

@@ -73,7 +73,7 @@ export type UnifiedWorkbenchTarget =
   | {
       readonly kind: 'preview';
       readonly callId: string;
-      readonly previewKind: 'html' | 'svg' | 'image';
+      readonly previewKind: 'html' | 'svg' | 'image' | 'markdown';
       readonly label: string;
       readonly filePath?: string;
       readonly html?: string;

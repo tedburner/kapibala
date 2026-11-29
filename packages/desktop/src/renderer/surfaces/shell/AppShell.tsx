@@ -35,7 +35,7 @@ export {
 
 /**
  * `AppShell` 入参契约（017 §2）：
- * 组合左栏 `NavigationRail`、双态自适应 `SplitPane`（主对话/启动台/壳内设置 + 右侧多标签工作台）、`CommandPalette` 与右上角 `ToastViewport`。
+ * 工作区组合 `NavigationRail`、主对话/启动台与可选右侧工作台；设置由主舞台独占窗口宽度。
  */
 export interface AppShellProps {
   readonly platform?: 'darwin' | 'win32' | 'linux';
@@ -211,11 +211,9 @@ export function AppShell({
   );
 
   const inlineCollapsed = tier === 'minimal' ? true : !railOpen;
+  const isWorkspace = activeSurface === 'workspace';
   const rightOpen =
-    activeSurface === 'workspace' &&
-    Boolean(activeSessionKey) &&
-    workbench.open &&
-    Boolean(workbenchStage);
+    isWorkspace && Boolean(activeSessionKey) && workbench.open && Boolean(workbenchStage);
 
   const leftStage =
     activeSurface === 'settings'
@@ -228,7 +226,6 @@ export function AppShell({
   const closeDrawer = () => useShellStore.getState().setNarrowRailDrawerOpen(false);
   const baseRailProps = {
     platform,
-    settingsActive: activeSurface === 'settings',
     newDisabled,
     inboxItems,
     spaces,
@@ -250,27 +247,20 @@ export function AppShell({
 
   return (
     <div data-viewport={tier} className="kpbl-app-shell">
-      <NavigationRail
-        {...baseRailProps}
-        collapsed={inlineCollapsed}
-        onNewConversation={() => {
-          useShellStore.getState().returnToWorkspace();
-          onNewConversation();
-        }}
-        onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
-        onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
-        onOpenSettings={() => useShellStore.getState().toggleSettings()}
-        onSelectInboxSession={(key, wsId) => {
-          useShellStore.getState().returnToWorkspace();
-          onSelectInboxSession(key, wsId);
-        }}
-        onSelectTreeSession={(node) => {
-          useShellStore.getState().returnToWorkspace();
-          onSelectTreeSession(node);
-        }}
-      />
+      {isWorkspace ? (
+        <NavigationRail
+          {...baseRailProps}
+          collapsed={inlineCollapsed}
+          onNewConversation={onNewConversation}
+          onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
+          onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
+          onOpenSettings={() => openSettingsTab()}
+          onSelectInboxSession={onSelectInboxSession}
+          onSelectTreeSession={onSelectTreeSession}
+        />
+      ) : null}
 
-      {tier === 'minimal' && narrowRailDrawerOpen ? (
+      {isWorkspace && tier === 'minimal' && narrowRailDrawerOpen ? (
         <>
           <button
             type="button"
@@ -310,7 +300,10 @@ export function AppShell({
       ) : null}
 
       <main className="kpbl-shell-main">
-        {activeSurface === 'workspace' && topBanner ? topBanner : null}
+        {!isWorkspace && platform !== 'linux' ? (
+          <div className="kpbl-settings-titlebar kpbl-drag" aria-hidden="true" />
+        ) : null}
+        {isWorkspace ? topBanner : null}
         <SplitPane
           rightOpen={rightOpen}
           ratio={workbench.widthRatio}
@@ -332,7 +325,7 @@ export function AppShell({
         platform={platform}
         recentSessions={recentSessions}
         enabledHarnesses={enabledHarnesses}
-        canToggleWorkbench={Boolean(activeSessionKey && activeSurface === 'workspace')}
+        canToggleWorkbench={Boolean(activeSessionKey && isWorkspace)}
         onSearchSessions={onSearchSessions}
         onSelectSession={(node) => {
           useShellStore.getState().returnToWorkspace();
@@ -343,7 +336,9 @@ export function AppShell({
           useShellStore.getState().returnToWorkspace();
           onNewConversation();
         }}
-        onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
+        onToggleRail={
+          isWorkspace ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
+        }
         onToggleWorkbench={() => {
           if (activeSessionKey) useShellStore.getState().toggleWorkbench(activeSessionKey);
         }}

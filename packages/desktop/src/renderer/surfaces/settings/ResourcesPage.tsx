@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Inspection } from '../../../shared/observations.js';
 import { EmptyState } from '../../ui/index.js';
 import { type McpFormDraft, McpServerModal } from './McpServerModal.js';
@@ -55,6 +55,7 @@ export function ResourcesPage({
   const [mcpImportSelected, setMcpImportSelected] = useState<ReadonlySet<string>>(new Set());
   const [mcpImportResult, setMcpImportResult] = useState<McpImportResultView>();
 
+  const skillImportTriggerRef = useRef<HTMLButtonElement>(null);
   const [skillImportOpen, setSkillImportOpen] = useState(false);
   const [skillImportScope, setSkillImportScope] = useState<'global' | 'project'>('global');
   const [skillImportBusy, setSkillImportBusy] = useState(false);
@@ -220,6 +221,43 @@ export function ResourcesPage({
       .finally(() => setSkillImportBusy(false));
   }
 
+  function closeSkillImport(): void {
+    setSkillImportOpen(false);
+    skillImportTriggerRef.current?.focus();
+  }
+
+  const skillImportPanel = skillImportOpen ? (
+    <SkillImportPanel
+      projectTrusted={Boolean(resMcp?.projectTrusted)}
+      scope={skillImportScope}
+      busy={skillImportBusy}
+      error={skillImportError || undefined}
+      scan={skillImportScan}
+      selectedKeys={skillImportSelected}
+      result={skillImportResult}
+      onClose={closeSkillImport}
+      onScopeChange={(next) => {
+        setSkillImportScope(next);
+        scanSkillImport(next);
+      }}
+      onToggleKey={(key) =>
+        setSkillImportSelected((curr) => {
+          const next = new Set(curr);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
+          return next;
+        })
+      }
+      onSelectAll={() => {
+        if (skillImportScan) {
+          setSkillImportSelected(new Set(skillImportScan.candidates.map(resourceImportKey)));
+        }
+      }}
+      onClearSelection={() => setSkillImportSelected(new Set())}
+      onRunImport={executeSkillImport}
+    />
+  ) : null;
+
   return (
     <div className="kpbl-settings-stack">
       {!workspaceId ? (
@@ -313,7 +351,14 @@ export function ResourcesPage({
         resSkills={resSkills}
         busy={resBusy}
         hostDown={hostDown}
-        onOpenImport={() => {
+        importPanel={skillImportPanel}
+        importBusy={skillImportBusy}
+        importTriggerRef={skillImportTriggerRef}
+        onToggleImport={() => {
+          if (skillImportOpen) {
+            closeSkillImport();
+            return;
+          }
           setSkillImportOpen(true);
           setSkillImportScope('global');
           scanSkillImport('global');
@@ -333,38 +378,6 @@ export function ResourcesPage({
           )
         }
       />
-
-      {skillImportOpen ? (
-        <SkillImportPanel
-          projectTrusted={Boolean(resMcp?.projectTrusted)}
-          scope={skillImportScope}
-          busy={skillImportBusy}
-          error={skillImportError || undefined}
-          scan={skillImportScan}
-          selectedKeys={skillImportSelected}
-          result={skillImportResult}
-          onClose={() => setSkillImportOpen(false)}
-          onScopeChange={(next) => {
-            setSkillImportScope(next);
-            scanSkillImport(next);
-          }}
-          onToggleKey={(key) =>
-            setSkillImportSelected((curr) => {
-              const next = new Set(curr);
-              if (next.has(key)) next.delete(key);
-              else next.add(key);
-              return next;
-            })
-          }
-          onSelectAll={() => {
-            if (skillImportScan) {
-              setSkillImportSelected(new Set(skillImportScan.candidates.map(resourceImportKey)));
-            }
-          }}
-          onClearSelection={() => setSkillImportSelected(new Set())}
-          onRunImport={executeSkillImport}
-        />
-      ) : null}
 
       <McpServerModal
         draft={mcpDraft}

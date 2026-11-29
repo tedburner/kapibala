@@ -6,6 +6,7 @@ import {
 } from '@kiturone/kapibala-host/view-model';
 import { artifactFileName } from '../artifact-model.js';
 import { textPreviewLabel, toolPreview } from '../html-preview-model.js';
+import { classifyPreviewFile, previewPathForTool, workspacePreviewPath } from '../preview-files.js';
 import {
   type UnifiedProcessStep,
   type UnifiedToolItem,
@@ -43,7 +44,7 @@ function resolveToolTarget(
       callId: tool.callId,
       previewKind: artifact.ext === 'svg' ? 'svg' : 'image',
       label: artifactFileName(artifact.path),
-      filePath: relativizeWorkspaceText(artifact.path, workspaceRoot),
+      filePath: workspacePreviewPath(artifact.path, workspaceRoot),
       artifact,
     };
   }
@@ -55,8 +56,19 @@ function resolveToolTarget(
       callId: tool.callId,
       previewKind: /\.svg$/i.test(inputPath) ? 'svg' : 'html',
       label: inputPath ? textPreviewLabel(inputPath) : inlineHtml.label,
-      filePath: inputPath ? relativizeWorkspaceText(inputPath, workspaceRoot) : undefined,
+      filePath: inputPath ? workspacePreviewPath(inputPath, workspaceRoot) : undefined,
       html: inlineHtml.html,
+    };
+  }
+  const filePath = previewPathForTool(tool, workspaceRoot);
+  const previewKind = filePath && classifyPreviewFile(filePath);
+  if (filePath && previewKind) {
+    return {
+      kind: 'preview',
+      callId: tool.callId,
+      previewKind,
+      label: artifactFileName(filePath),
+      filePath,
     };
   }
   if (tool.name === 'spawn_agent' || tool.name === 'send_agent' || tool.name === 'delegate') {

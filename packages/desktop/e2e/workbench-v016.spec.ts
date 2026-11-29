@@ -267,6 +267,9 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     // 6. 切换至「预览」标签：允许本机回环开发端口预览，阻断 RFC1918 私网地址内嵌
     await workbench.getByRole('tab', { name: '预览', exact: true }).click();
     const urlInput = workbench.getByRole('textbox', { name: '本地服务或网页地址', exact: true });
+    await expect(urlInput).toBeHidden();
+    await workbench.getByRole('button', { name: '更多预览操作', exact: true }).click();
+    await workbench.getByRole('menuitem', { name: '打开本地服务', exact: true }).click();
     await urlInput.fill(`http://127.0.0.1:${previewPort}`);
     await workbench.getByRole('button', { name: '前往', exact: true }).click();
     await expect(

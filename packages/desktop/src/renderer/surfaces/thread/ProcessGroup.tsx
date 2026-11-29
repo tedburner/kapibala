@@ -154,7 +154,9 @@ function ToolExecutionRow({
                 ? t('thread.previewSvgAria')
                 : tool.primaryTarget.previewKind === 'html'
                   ? t('thread.previewHtmlAria')
-                  : t('thread.previewImageAria', { label: tool.primaryTarget.label })
+                  : tool.primaryTarget.previewKind === 'image'
+                    ? t('thread.previewImageAria', { label: tool.primaryTarget.label })
+                    : t('thread.previewFileAria', { label: tool.primaryTarget.label })
             }
             onClick={triggerPrimary}
           >

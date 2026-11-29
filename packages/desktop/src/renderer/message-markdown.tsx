@@ -9,7 +9,6 @@ import {
   type ReactNode,
   isValidElement,
   memo,
-  useEffect,
   useMemo,
   useSyncExternalStore,
 } from 'react';
@@ -23,10 +22,16 @@ import {
   defaultRemarkPlugins,
   defaultUrlTransform,
 } from 'streamdown';
+import type { UnifiedWorkbenchTarget } from './adapters/index.js';
 import { FencedCodeBlock } from './code-display.js';
 import { clipForDisplay } from './display-budget.js';
 import { classifyImageSource } from './markdown-image-model.js';
 import { MarkdownImage } from './markdown-image.js';
+import {
+  MarkdownFileReference,
+  MarkdownLink,
+  useMarkdownLinkCapture,
+} from './message-markdown-links.js';
 import { prepareMarkdownText } from './message-markdown-model.js';
 
 type Pluggable = NonNullable<ComponentProps<typeof Streamdown>['remarkPlugins']>[number];
@@ -239,60 +244,6 @@ function MermaidErrorFallback({ chart }: { error: string; chart: string; retry: 
 }
 
 /**
- * 统一处理页内锚点跳转与受控外链打开；严禁修改 `location.hash` 或触发主框架导航。
- */
-function handleMarkdownHref(rawHref: string, report: (message: string) => void): void {
-  const href = rawHref.trim();
-  if (!href) return;
-  if (href.startsWith('#')) {
-    const rawId = href.slice(1);
-    if (!rawId) return;
-    let targetId = rawId;
-    try {
-      targetId = decodeURIComponent(rawId);
-    } catch {
-      /* 非法百分号序列保持原字面量查找。 */
-    }
-    const target =
-      document.getElementById(targetId) ?? document.getElementById(`user-content-${targetId}`);
-    target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    return;
-  }
-  if (/^(?:https?:|mailto:)/i.test(href)) {
-    void window.kapibala.app
-      .openExternal(href)
-      .catch((error: unknown) => report(error instanceof Error ? error.message : '打开链接失败。'));
-  }
-}
-
-let activeMarkdownConsumers = 0;
-let latestReport: (message: string) => void = () => {};
-
-function onDocumentClickCapture(event: MouseEvent): void {
-  const target = event.target;
-  if (!(target instanceof Element)) return;
-  const anchor = target.closest('a');
-  if (!anchor) return;
-  const inProse = anchor.closest('.kapibala-prose') !== null;
-  const inMermaidFullscreen = anchor.closest('[data-streamdown="mermaid-fullscreen"]') !== null;
-  if (!inProse && !inMermaidFullscreen) return;
-  const inMermaidSvg =
-    inMermaidFullscreen || anchor.closest('[data-streamdown="mermaid"]') !== null;
-  const href =
-    anchor.getAttribute('href') ??
-    anchor.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ??
-    anchor.getAttribute('xlink:href') ??
-    '';
-  // Mermaid 图内 SVG 链接（如 `click A "#details"`）与页内 `#` 锚点必须在捕获阶段拦截，
-  // 防止浏览器执行原生导航或篡改主框架 URL。
-  if (inMermaidSvg || href.trim().startsWith('#')) {
-    event.preventDefault();
-    event.stopPropagation();
-    handleMarkdownHref(href, latestReport);
-  }
-}
-
-/**
  * 消息正文与思考过程共用的 Markdown 渲染器（基于 Streamdown）。
  *
  * 约束与安全边界：
@@ -300,6 +251,7 @@ function onDocumentClickCapture(event: MouseEvent): void {
  * - 流式阶段（`streaming = true`）启用未闭合语法自愈与块级增量缓存，完成态固定走 `static` 模式；
  * - 流式期间暂缓本地相对路径图片读取，避免半截路径触发无效 IPC 报错，流结束后一次性解析；
  * - 超出展示预算（`clipForDisplay`）的超长正文先裁剪渲染并提示用户，完整原文仍可通过「复制正文」获取；
+ * - 完成态正式回复可以通过行内文件名或显式相对链接打开工作区预览；
  * - `variant="compact"` 用于折叠思考块，采用次级墨色、压平标题字阶与紧凑块间距。
  */
 export const MessageMarkdown = memo(function MessageMarkdown({
@@ -307,6 +259,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   root,
   streaming = false,
   variant = 'body',
+  onOpenWorkbenchTarget,
   report,
 }: {
   text: string;
@@ -316,6 +269,8 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   streaming?: boolean;
   /** 排版密度：`body` 为正式回答，`compact` 为思考过程等次级内容。 */
   variant?: 'body' | 'compact';
+  /** 指定工作区且回复已完成时才暴露文件预览入口。 */
+  onOpenWorkbenchTarget?: (target: UnifiedWorkbenchTarget) => void;
   report(message: string): void;
 }) {
   const theme = useDocumentTheme();
@@ -324,20 +279,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   const prepared = useMemo(() => prepareMarkdownText(clip.text), [clip.text]);
   const proseClass = compact ? 'kapibala-prose kapibala-prose-compact' : 'kapibala-prose';
 
-  latestReport = report;
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    if (activeMarkdownConsumers === 0) {
-      document.addEventListener('click', onDocumentClickCapture, true);
-    }
-    activeMarkdownConsumers++;
-    return () => {
-      activeMarkdownConsumers--;
-      if (activeMarkdownConsumers === 0) {
-        document.removeEventListener('click', onDocumentClickCapture, true);
-      }
-    };
-  }, []);
+  useMarkdownLinkCapture(report);
 
   const mermaidConfig = useMemo(
     () => ({
@@ -361,18 +303,13 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     [streaming],
   );
 
+  const openPreview = root && !streaming && !compact ? onOpenWorkbenchTarget : undefined;
   const components = useMemo<Components>(
     () => ({
       a: ({ href, children }) => (
-        <a
-          href={href}
-          onClick={(event) => {
-            event.preventDefault();
-            if (href) handleMarkdownHref(href, report);
-          }}
-        >
+        <MarkdownLink href={href} report={report} openPreview={openPreview}>
           {children}
-        </a>
+        </MarkdownLink>
       ),
       strong: ({ children, className, node: _node, ...rest }) => (
         <strong data-streamdown="strong" className={className} {...rest}>
@@ -385,9 +322,11 @@ export const MessageMarkdown = memo(function MessageMarkdown({
         const isBlock = 'data-block' in codeProps;
         if (!isBlock) {
           return (
-            <code data-streamdown="inline-code" className={className} {...rest}>
-              {children}
-            </code>
+            <MarkdownFileReference path={extractText(children)} openPreview={openPreview}>
+              <code data-streamdown="inline-code" className={className} {...rest}>
+                {children}
+              </code>
+            </MarkdownFileReference>
           );
         }
         const language = LANGUAGE_CLASS.exec(className ?? '')?.[1] ?? '';
@@ -399,7 +338,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
         return <FencedCodeBlock code={rawCode} language={language} compact={compact} />;
       },
     }),
-    [compact, report, root],
+    [compact, openPreview, report, root],
   );
 
   const resetKey = `${streaming ? 'stream' : 'static'}:${variant}:${clip.text.length}`;

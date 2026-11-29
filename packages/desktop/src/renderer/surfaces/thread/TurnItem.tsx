@@ -129,7 +129,7 @@ const NOOP_REPORT = () => {};
 /**
  * `TurnItem` 入参契约（017 §6.3 & §7）：
  * - 严格保留 `<article aria-label="你的消息">` 与 `<article aria-label="Kapibala 回复">` 无障碍地标契约；
- * - 正文内 `html` / `svg` 代码片段提供一键打开右侧工作台 `预览`（`Preview`）标签的显式按钮；
+ * - 正文内可预览文件引用与 `html` / `svg` 代码片段可直接打开右侧工作台 `预览` 标签；
  * - 轮次尾栏在完成态展示 `复制正文`、`重新生成回答`、`还原文件并重试`、`还原检查点` 与 `消耗 N token`。
  */
 export interface TurnItemProps {
@@ -327,6 +327,7 @@ export function TurnItem({
                   root={workspaceRoot}
                   streaming={item.block.state === 'streaming'}
                   variant="body"
+                  onOpenWorkbenchTarget={onOpenWorkbenchTarget}
                   report={onReport}
                 />
                 {item.block.previewableCodeBlocks.length > 0 ? (

@@ -1,4 +1,3 @@
-import type { ViewArtifact } from '@kiturone/kapibala-host/view-model';
 import {
   type KeyboardEvent,
   useCallback,
@@ -26,7 +25,8 @@ import { Button, Icon, IconButton, type IconName, ModalDialog } from '../../ui/i
 import { DiffTab, type DiffTabProps } from './DiffTab.js';
 import { FilesTab, type FilesTabProps } from './FilesTab.js';
 import { InspectorTab, type InspectorTabProps } from './InspectorTab.js';
-import { PreviewTab, type PreviewTabProps } from './PreviewTab.js';
+import type { PreviewTabProps } from './PreviewTab.js';
+import { SessionPreviewTab } from './SessionPreviewTab.js';
 import { TerminalTab, type TerminalTabProps } from './TerminalTab.js';
 
 const TAB_ICONS: Readonly<Record<WorkbenchTabKind, IconName>> = {
@@ -187,6 +187,11 @@ export function WorkbenchStage({
     }
     const existing = tabByKind.get(kind);
     const api = shellStore.getState();
+    const latestFile = kind === 'preview' ? previewProps?.files?.[0] : undefined;
+    if (latestFile && !existing?.payload) {
+      api.openWorkbenchTab(sessionKey, { kind, payload: { filePath: latestFile.path } });
+      return;
+    }
     if (existing) {
       api.setActiveWorkbenchTab(sessionKey, existing.id);
     } else {
@@ -257,13 +262,11 @@ export function WorkbenchStage({
   const panelIdFor = (kind: WorkbenchTabKind) => `${baseId}-panel-${kind}`;
 
   const diffPayload = tabByKind.get('diff')?.payload;
-  const previewPayload = tabByKind.get('preview')?.payload;
   const filesPayload = tabByKind.get('files')?.payload;
   const terminalPayload = tabByKind.get('terminal')?.payload;
   const inspectorPayload = tabByKind.get('inspector')?.payload;
-
-  const mergedPreviewArtifact =
-    previewProps?.artifact ?? (previewPayload?.artifact as ViewArtifact | undefined);
+  const selectPreviewFile = (filePath: string) =>
+    shellStore.getState().openWorkbenchTab(sessionKey, { kind: 'preview', payload: { filePath } });
   const mergedInspectorApproval =
     inspectorProps?.selectedApproval ??
     (inspectorPayload?.approval as UnifiedApprovalItem | undefined);
@@ -366,16 +369,16 @@ export function WorkbenchStage({
                 }
               />
             ) : activeKind === 'preview' ? (
-              <PreviewTab
-                {...previewProps}
-                html={previewProps?.html ?? readPayloadString(previewPayload, 'html')}
-                htmlLabel={previewProps?.htmlLabel ?? readPayloadString(previewPayload, 'label')}
-                artifact={mergedPreviewArtifact}
-                initialUrl={previewProps?.initialUrl ?? readPayloadString(previewPayload, 'url')}
+              <SessionPreviewTab
+                sessionKey={sessionKey}
+                props={previewProps}
+                payload={tabByKind.get('preview')?.payload}
+                onSelectFile={selectPreviewFile}
               />
             ) : activeKind === 'files' ? (
               <FilesTab
                 {...filesProps}
+                onPreviewFile={selectPreviewFile}
                 selectedPath={
                   filesProps?.selectedPath ?? readPayloadString(filesPayload, 'filePath')
                 }

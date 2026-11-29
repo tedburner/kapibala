@@ -41,7 +41,6 @@ export {
 } from './InspectorTab.js';
 export {
   formatPreviewBytes,
-  type PreviewSurfaceMode,
   PreviewTab,
   type PreviewTabProps,
 } from './PreviewTab.js';

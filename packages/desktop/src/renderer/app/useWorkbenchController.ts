@@ -14,6 +14,7 @@ import {
 import type { DiffScopeMode, WorkbenchStageProps } from '../surfaces/workbench/index.js';
 import { failureMessage } from './desktop-helpers.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
+import { useSessionPreviewFiles } from './useSessionPreviewFiles.js';
 
 type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
 
@@ -72,6 +73,17 @@ export function useWorkbenchController(
   );
 
   const executionRoot = activeWorktree?.worktreePath ?? rt.workspace?.root;
+  const identity = rt.facts.state?.identity;
+  const previewFiles = useSessionPreviewFiles(
+    sessionKey,
+    rt.activeExternal
+      ? (sessionKey ?? '')
+      : identity && identity.conversationId === rt.opened?.conversationId
+        ? `${sessionKey}:${identity.branchId}`
+        : '',
+    rt.activeExternal?.snapshot.messages ?? rt.messages,
+    executionRoot,
+  );
 
   const activeTab = useMemo(
     () => wbState.tabs.find((t) => t.id === wbState.activeTabId) ?? wbState.tabs[0],
@@ -310,10 +322,13 @@ export function useWorkbenchController(
       },
     },
     previewProps: {
+      files: previewFiles,
       workspaceRoot: executionRoot,
       onCreatePreviewUrl,
       onLoadPreviewFile,
+      onReadFile,
       onOpenExternal,
+      onReport: rt.setError,
     },
     filesProps: {
       files: rt.fileList?.files ?? [],

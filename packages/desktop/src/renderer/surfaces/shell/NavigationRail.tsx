@@ -18,7 +18,6 @@ export interface NavigationRailProps {
   readonly collapsed?: boolean;
   readonly drawerMode?: boolean;
   readonly platform?: 'darwin' | 'win32' | 'linux';
-  readonly settingsActive?: boolean;
   readonly newDisabled?: boolean;
   readonly inboxItems: readonly InboxItem[];
   readonly spaces: readonly WorkspaceSpace[];
@@ -51,7 +50,6 @@ export function NavigationRail({
   collapsed = false,
   drawerMode = false,
   platform = 'win32',
-  settingsActive = false,
   newDisabled = false,
   inboxItems,
   spaces,
@@ -135,7 +133,6 @@ export function NavigationRail({
             size="sm"
             icon="gear"
             aria-label={t('rail.openSettingsAria')}
-            active={settingsActive}
             onClick={onOpenSettings}
           />
         </div>
@@ -222,7 +219,6 @@ export function NavigationRail({
         <button
           type="button"
           aria-label={t('rail.openSettingsAria')}
-          data-active={settingsActive ? 'true' : undefined}
           className="kpbl-rail-footer-btn"
           onClick={onOpenSettings}
         >

@@ -42,6 +42,7 @@ export interface ShortcutDispatchContext {
 /**
  * 纯函数分发全局键盘快捷键（017 §2.3）：
  * - `⌘/Ctrl + K | , | B | J | N | 1..5`；
+ * - 设置独占主舞台时忽略 `⌘/Ctrl + B`，保留工作区侧栏偏好；
  * - 焦点不在可编辑控件且无顶层模态框时，`Y / S / N` 触发当前会话栈顶内联审批单对应动作；
  * - `Esc` 按「Popover/Modal -> 命令面板 -> 窄屏覆盖抽屉/工作台 -> 壳内设置回退会话」顺序逐层收起。
  */
@@ -64,7 +65,7 @@ export function dispatchAppShellShortcut(
       ctx.onToggleSettings();
       return true;
     }
-    if (lower === 'b') {
+    if (lower === 'b' && ctx.activeSurface === 'workspace') {
       event.preventDefault?.();
       ctx.onToggleRail(ctx.viewportWidth);
       return true;

@@ -76,6 +76,36 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       );
       return;
     }
+    if (/md-file-proof|svg-file-proof/.test(JSON.stringify(input))) {
+      const svg = JSON.stringify(input).includes('svg-file-proof');
+      const path = svg ? 'diagram.svg' : 'guide.md';
+      const content = svg
+        ? '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16"/></svg>'
+        : '# 统一预览 Markdown';
+      const choice =
+        body.messages.at(-1)?.role === 'tool'
+          ? { delta: { content: `已写入 \`${path}\`。` }, finish_reason: 'stop' }
+          : {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: `call-${path}-preview`,
+                    type: 'function',
+                    function: {
+                      name: 'write_file',
+                      arguments: JSON.stringify({ path, content }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            };
+      response.end(
+        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, ...choice }] })}\n\ndata: [DONE]\n\n`,
+      );
+      return;
+    }
     if (JSON.stringify(input).includes('markdown-proof')) {
       const content =
         '这是**重点**内容，图片如下：\n\n![示意图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGOwbvpGFcQwatCoQaMGjRo0atCoQQNvEABPRNLupSafpAAAAABJRU5ErkJggg==)';
@@ -246,7 +276,20 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800));
     await send('cancel-stream');
     await expect(page.getByText('等待取消。', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '停止', exact: true }).click();
+    const stopButton = page.getByRole('button', { name: '停止', exact: true });
+    const stopIconUsesDangerColor = await stopButton.locator('svg').evaluate((icon) => {
+      const canvas = document.createElement('canvas').getContext('2d')!;
+      const style = getComputedStyle(icon);
+      canvas.fillStyle = style.getPropertyValue('--kpbl-status-danger');
+      const dangerColor = canvas.fillStyle;
+      canvas.fillStyle = style.color;
+      return (
+        canvas.fillStyle === dangerColor &&
+        style.color !== getComputedStyle(icon.parentElement!).color
+      );
+    });
+    expect(stopIconUsesDangerColor).toBe(true);
+    await stopButton.click();
     await expect.poll(() => cancelled).toBe(1);
     await expect(page.getByRole('button', { name: '正在取消', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '会话操作', exact: true }).click();
@@ -351,9 +394,10 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     expect(fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(false);
     await page.getByRole('button', { name: 'write-proof-project', exact: true }).click();
     await expect(page.getByText('本地链路验证完成。', { exact: true })).toBeVisible();
-    // HTML 预览：write_file 写出 .html 后点击「预览 HTML」在右侧工作台「预览」标签的断网沙箱 iframe 内执行。
+    // 首个产物自动打开同一预览页，后续图片和 Markdown 通过文件选择器或对话文件名切换。
     await send('html-proof');
     await approve();
+    await expect(workbench).toBeVisible();
     const previewButton = page.getByRole('button', { name: '预览 HTML', exact: true });
     await expect(previewButton).toBeVisible();
     await previewButton.click();
@@ -361,12 +405,34 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await expect(
       page.frameLocator('iframe[title="HTML 文件预览"]').getByText('preview-ran'),
     ).toBeVisible();
-    // 图片产物：write_file 写出伪造 .png 后右侧工作台自动打开「预览」标签；主进程读取 data URL 成功但位图解码失败时显示错误提示而不阻塞对话。
     await send('image-proof');
     await approve();
-    await expect(workbench).toBeVisible();
-    await expect(workbench.getByText('preview-demo.png', { exact: true })).toBeVisible();
+    const picker = workbench.getByRole('combobox', { name: '预览文件', exact: true });
+    await expect(picker).toHaveValue('preview.html');
+    await picker.selectOption('preview-demo.png');
     await expect(workbench.getByText(/图片解码失败/)).toBeVisible();
+    await send('md-file-proof');
+    await approve();
+    const markdownLink = page.locator('.kapibala-prose').getByRole('button', {
+      name: '预览文件 guide.md',
+      exact: true,
+    });
+    await expect(markdownLink).toBeVisible();
+    await expect(picker).toHaveValue('preview-demo.png');
+    await markdownLink.click();
+    await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
+    await workbench.getByRole('button', { name: '查看源码', exact: true }).click();
+    await expect(workbench.getByText('# 统一预览 Markdown', { exact: true })).toBeVisible();
+    await workbench.getByRole('tab', { name: '文件', exact: true }).click();
+    await workbench.getByRole('tab', { name: '预览', exact: true }).click();
+    await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
+    await page.screenshot({ path: path.join(artifacts, 'unified-preview.png') });
+    await send('svg-file-proof');
+    await approve();
+    await expect(picker).toHaveValue('guide.md');
+    await picker.selectOption('diagram.svg');
+    await expect(workbench.getByRole('img', { name: 'diagram.svg' })).toBeVisible();
+    await expect(workbench.getByText(/32 × 16/)).toBeVisible();
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toBeHidden();
     const artifactChip = page.getByRole('button', {
@@ -686,6 +752,56 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
     expect(fs.readFileSync(path.join(userData, 'host-guard.json'), 'utf8')).toBe(record);
     await stop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(true);
+  } finally {
+    await app.close().catch(() => {});
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Host 端口失联后可清理旧进程并重新连接', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-port-loss-'));
+  const userData = path.join(home, 'desktop-state');
+  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  try {
+    const page = await firstWindow(app);
+    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+    const oldHost = await page.evaluate(() => window.kapibala.app.getInfo());
+
+    // 只对下一条发往 Host 的设置请求模拟底层端口发送失败，保留真实 utility process 供清理。
+    await app.evaluate(({ MessageChannelMain }) => {
+      const { port1, port2 } = new MessageChannelMain();
+      const prototype = Object.getPrototypeOf(port1);
+      const post = prototype.postMessage;
+      port1.close();
+      port2.close();
+      prototype.postMessage = function (message: unknown, transfer: unknown) {
+        if (typeof message === 'string' && JSON.parse(message).body?.method === 'settings.read') {
+          prototype.postMessage = post;
+          throw new Error('Simulated failure containing private provider data');
+        }
+        return post.call(this, message, transfer);
+      };
+    });
+    await page.evaluate(() => window.kapibala.settings.read().catch(() => {}));
+    await expect(page.getByRole('alert')).toContainText('Host 已断开');
+    expect(
+      await app.evaluate(({ app }) =>
+        app.getAppMetrics().some((item) => item.name === 'Kapibala Agent Host'),
+      ),
+    ).toBe(true);
+    await page.getByRole('button', { name: '核查并重新连接' }).click();
+    await expect
+      .poll(() => page.evaluate(() => window.kapibala.app.getInfo()).catch(() => oldHost))
+      .not.toMatchObject({ hostInstanceId: oldHost.hostInstanceId });
+    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+    const diagnostic = fs.readFileSync(path.join(userData, 'host-fault.json'), 'utf8');
+    expect(JSON.parse(diagnostic)).toMatchObject({
+      hostInstanceId: oldHost.hostInstanceId,
+      reason: 'POST_FAILED',
+    });
+    expect(diagnostic).not.toContain('private provider data');
+    await stop(app);
+    expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
     await app.close().catch(() => {});
     fs.rmSync(home, { recursive: true, force: true });
@@ -1065,7 +1181,8 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
     await expect(queue).toBeHidden();
     const dock = page.getByRole('complementary', { name: '工作台面板', exact: true });
     await expect(dock).toBeVisible();
-    await expect(dock.getByText('preview-demo.png', { exact: true })).toBeVisible();
+    const selectedPreview = dock.getByRole('combobox', { name: '预览文件', exact: true });
+    await expect(selectedPreview).toHaveValue('preview-demo.png');
     await expect(dock.getByText(/图片解码失败/)).toBeVisible();
     await dock.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(dock).toBeHidden();
@@ -1078,7 +1195,7 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
     await expect(dock).toBeHidden();
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     await expect(dock).toBeVisible();
-    await expect(dock.getByText('preview-demo.png', { exact: true })).toBeVisible();
+    await expect(selectedPreview).toHaveValue('preview-demo.png');
     await stop(app);
   } finally {
     await app.close().catch(() => {});

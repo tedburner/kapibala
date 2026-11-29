@@ -1,24 +1,23 @@
 import type { ViewArtifact } from '@kiturone/kapibala-host/view-model';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { classifyPreviewUrl } from '../../../shared/preview-url.js';
 import { HTML_PREVIEW_LIMIT, IMAGE_PREVIEW_LIMIT } from '../../../shared/preview.js';
 import { artifactFileName, isArtifactTooLarge } from '../../artifact-model.js';
 import { clipForDisplay } from '../../display-budget.js';
-import { htmlPreviewSource } from '../../html-preview-model.js';
+import { htmlPreviewSource, textPreviewLabel } from '../../html-preview-model.js';
 import { useI18n } from '../../i18n.js';
+import { MessageMarkdown } from '../../message-markdown.js';
+import { type PreviewFile, classifyPreviewFile } from '../../preview-files.js';
 import {
   Badge,
   Button,
   EmptyState,
   IconButton,
   MiddleTruncate,
-  Segmented,
-  type SegmentedOption,
   TextField,
 } from '../../ui/index.js';
-
-/** `PreviewTab` 三种统一预览源模式（018 §6.1）。 */
-export type PreviewSurfaceMode = 'sandbox' | 'image' | 'url';
+import type { WorkspaceFileReadResult } from './FilesTab.js';
+import { PreviewToolbar } from './PreviewToolbar.js';
 
 /** 格式化文件字节体积为紧凑可读标签。 */
 export function formatPreviewBytes(bytes: number): string {
@@ -29,13 +28,15 @@ export function formatPreviewBytes(bytes: number): string {
 
 /**
  * `PreviewTab` 入参契约（`tab[name="预览"]`）：
- * 统一承载三类受控预览面：
+ * 单一文件入口按文件名选择渲染方式；本地服务需要显式打开。
  * 1. `kpbl-preview://` 断网独立源 HTML/SVG 沙箱（`sandbox="allow-scripts"`，无 `allow-same-origin`）；
  * 2. `window.kapibala.preview.file` 受控图片/SVG data URL 预览（含缩放与尺寸元数据）；
  * 3. `classifyPreviewUrl` 严格白名单裁决的本机回环开发服务预览（`embed_loopback` / `open_external` / `blocked`）。
  */
 export interface PreviewTabProps {
-  readonly defaultMode?: PreviewSurfaceMode;
+  /** 按会话收集的可预览文件；当前文件也可能由正文直接打开而未在列表中。 */
+  readonly files?: readonly PreviewFile[];
+  readonly filePath?: string;
   readonly html?: string;
   readonly htmlLabel?: string;
   readonly initialSandboxUrl?: string;
@@ -43,6 +44,9 @@ export interface PreviewTabProps {
   readonly workspaceRoot?: string;
   readonly initialImageDataUrl?: string;
   readonly initialUrl?: string;
+  readonly onSelectFile?: (path: string) => void;
+  readonly onReadFile?: (path: string) => Promise<WorkspaceFileReadResult>;
+  readonly onReport?: (message: string) => void;
   readonly onCreatePreviewUrl?: (sandboxDocument: string) => Promise<string>;
   readonly onLoadPreviewFile?: (params: {
     readonly path: string;
@@ -53,39 +57,49 @@ export interface PreviewTabProps {
 
 const ZOOM_STEPS = [50, 75, 100, 125, 150, 200] as const;
 
-function resolveInitialMode(props: PreviewTabProps): PreviewSurfaceMode {
-  if (props.defaultMode) return props.defaultMode;
-  if (props.initialUrl) return 'url';
-  if (props.artifact) return 'image';
-  return 'sandbox';
-}
-
 /**
  * 右侧工作台「预览」标签页：严格隔离模型不可信文档与本机开发端口，拦截私网段与危险协议。
  */
 export function PreviewTab(props: PreviewTabProps) {
   const {
-    html,
-    htmlLabel = 'HTML 文件预览',
+    html: inlineHtml,
+    htmlLabel,
     initialSandboxUrl,
-    artifact,
+    artifact: trustedImage,
+    files,
+    filePath,
     workspaceRoot,
     initialImageDataUrl,
     initialUrl = '',
     onCreatePreviewUrl,
     onLoadPreviewFile,
     onOpenExternal,
+    onSelectFile,
+    onReadFile,
   } = props;
   const { t } = useI18n();
-  const modeOptions = useMemo<readonly SegmentedOption<PreviewSurfaceMode>[]>(
-    () => [
-      { value: 'sandbox', label: t('preview.modeSandbox'), icon: 'code' },
-      { value: 'image', label: t('preview.modeImage'), icon: 'image' },
-      { value: 'url', label: t('preview.modeUrl'), icon: 'globe' },
-    ],
-    [t],
+  const kind = filePath ? classifyPreviewFile(filePath) : undefined;
+  const selectedPath = filePath ?? trustedImage?.path;
+  const paths = [
+    ...new Set([...(selectedPath ? [selectedPath] : []), ...(files ?? []).map((f) => f.path)]),
+  ];
+  const artifact = useMemo<ViewArtifact | undefined>(
+    () =>
+      trustedImage ??
+      (filePath && (kind === 'image' || kind === 'svg')
+        ? { kind: 'image', path: filePath, ext: filePath.split('.').at(-1)!.toLowerCase() }
+        : undefined),
+    [filePath, kind, trustedImage],
   );
-  const [mode, setMode] = useState<PreviewSurfaceMode>(() => resolveInitialMode(props));
+  const [showUrl, setShowUrl] = useState(Boolean(initialUrl));
+  const mode = showUrl ? 'url' : artifact ? 'image' : kind === 'markdown' ? 'markdown' : 'sandbox';
+  const [textFile, setTextFile] = useState<WorkspaceFileReadResult>();
+  const [fileError, setFileError] = useState('');
+  const readsText = Boolean(filePath && (kind === 'html' || kind === 'markdown') && onReadFile);
+  const source = readsText ? textFile?.content : inlineHtml;
+  const parentPath = textFile?.path.slice(0, textFile.path.lastIndexOf('/') + 1);
+  const html = mode === 'sandbox' ? source : undefined;
+  const urlInputRef = useRef<HTMLInputElement>(null);
   const [showSource, setShowSource] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [sandboxUrl, setSandboxUrl] = useState<string | undefined>(initialSandboxUrl);
@@ -102,21 +116,30 @@ export function PreviewTab(props: PreviewTabProps) {
   const [committedUrl, setCommittedUrl] = useState(initialUrl);
 
   useEffect(() => {
-    if (initialUrl) {
-      setUrlInput(initialUrl);
-      setCommittedUrl(initialUrl);
-      setMode('url');
-    }
-  }, [initialUrl]);
-  useEffect(() => {
-    if (artifact && !initialUrl) setMode('image');
-  }, [artifact, initialUrl]);
-  useEffect(() => {
-    if (html && !artifact && !initialUrl) setMode('sandbox');
-  }, [artifact, html, initialUrl]);
+    if (!readsText || !filePath || !onReadFile || showUrl) return;
+    let live = true;
+    setFileError('');
+    void onReadFile(filePath)
+      .then((file) => {
+        if (!live) return;
+        if (file.binary || file.truncated) setFileError(t('preview.fileUnavailable'));
+        else setTextFile(file);
+      })
+      .catch((error: unknown) => {
+        if (live)
+          setFileError(error instanceof Error ? error.message : t('preview.fileUnavailable'));
+      });
+    return () => {
+      live = false;
+    };
+  }, [filePath, onReadFile, readsText, showUrl, t]);
 
   useEffect(() => {
-    if (mode !== 'sandbox' || !html) return undefined;
+    if (showUrl && !initialUrl) urlInputRef.current?.focus();
+  }, [initialUrl, showUrl]);
+
+  useEffect(() => {
+    if (html === undefined) return undefined;
     if (html.length > HTML_PREVIEW_LIMIT) {
       setSandboxUrl(undefined);
       setSandboxError(
@@ -124,19 +147,13 @@ export function PreviewTab(props: PreviewTabProps) {
       );
       return undefined;
     }
-    const createFn =
-      onCreatePreviewUrl ??
-      (typeof window !== 'undefined' && window.kapibala?.preview?.url
-        ? (doc: string) => window.kapibala.preview.url(doc)
-        : undefined);
-    if (!createFn) return undefined;
-
+    if (!onCreatePreviewUrl) return undefined;
     let live = true;
     setSandboxError('');
     if (reloadNonce > 0 || !initialSandboxUrl) {
       setSandboxUrl(undefined);
     }
-    void createFn(htmlPreviewSource(html))
+    void onCreatePreviewUrl(htmlPreviewSource(html))
       .then((nextUrl) => {
         if (live) setSandboxUrl(nextUrl);
       })
@@ -148,24 +165,17 @@ export function PreviewTab(props: PreviewTabProps) {
     return () => {
       live = false;
     };
-  }, [html, initialSandboxUrl, mode, onCreatePreviewUrl, reloadNonce]);
+  }, [html, initialSandboxUrl, onCreatePreviewUrl, reloadNonce]);
 
   const artifactTooLarge = isArtifactTooLarge(artifact?.size);
   useEffect(() => {
     if (mode !== 'image' || !artifact || artifactTooLarge) return undefined;
-    const loadFileFn =
-      onLoadPreviewFile ??
-      (typeof window !== 'undefined' && window.kapibala?.preview?.file
-        ? (params: { readonly path: string; readonly root?: string }) =>
-            window.kapibala.preview.file({ path: params.path, root: params.root })
-        : undefined);
-    if (!loadFileFn) return undefined;
-
+    if (!onLoadPreviewFile) return undefined;
     let live = true;
     setImageError('');
     setDimensions(null);
     if (!initialImageDataUrl) setImageUrl(undefined);
-    void loadFileFn({ path: artifact.path, root: workspaceRoot })
+    void onLoadPreviewFile({ path: artifact.path, root: workspaceRoot })
       .then((dataUrl) => {
         if (live) setImageUrl(dataUrl);
       })
@@ -189,35 +199,27 @@ export function PreviewTab(props: PreviewTabProps) {
     [committedUrl],
   );
 
-  const handleOpenExternal = (targetUrl: string) => {
-    if (onOpenExternal) {
-      void onOpenExternal(targetUrl);
-      return;
-    }
-    if (typeof window !== 'undefined' && window.kapibala?.app?.openExternal) {
-      void window.kapibala.app.openExternal(targetUrl);
-    }
-  };
+  const handleOpenExternal = (targetUrl: string) => void onOpenExternal?.(targetUrl);
 
   const handleUrlSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setMode('url');
     setCommittedUrl(urlInput);
   };
 
-  const clippedHtmlSource = useMemo(() => clipForDisplay(html ?? ''), [html]);
-
   return (
     <div className="kpbl-workbench-panel">
-      <div className="kpbl-wb-toolbar">
-        <Segmented
-          aria-label={t('preview.modeAria')}
-          value={mode}
-          options={modeOptions}
-          onValueChange={setMode}
-        />
-
-        {mode === 'sandbox' && html ? (
+      <PreviewToolbar
+        paths={paths}
+        selectedPath={selectedPath}
+        currentLabel={htmlLabel}
+        showUrl={showUrl}
+        onToggleUrl={() => setShowUrl(!showUrl)}
+        onSelectFile={(path) => {
+          setShowUrl(false);
+          onSelectFile?.(path);
+        }}
+      >
+        {(mode === 'sandbox' || mode === 'markdown') && source !== undefined ? (
           <div className="kpbl-wb-toolbar-group">
             <Button
               variant="ghost"
@@ -228,12 +230,14 @@ export function PreviewTab(props: PreviewTabProps) {
             >
               {showSource ? t('preview.viewPreview') : t('preview.viewSource')}
             </Button>
-            <IconButton
-              size="xs"
-              icon="arrow-clockwise"
-              aria-label={t('preview.reloadSandboxAria')}
-              onClick={() => setReloadNonce((n) => n + 1)}
-            />
+            {mode === 'sandbox' ? (
+              <IconButton
+                size="xs"
+                icon="arrow-clockwise"
+                aria-label={t('preview.reloadSandboxAria')}
+                onClick={() => setReloadNonce((n) => n + 1)}
+              />
+            ) : null}
           </div>
         ) : null}
 
@@ -275,54 +279,73 @@ export function PreviewTab(props: PreviewTabProps) {
             />
           </div>
         ) : null}
-      </div>
+      </PreviewToolbar>
 
-      <form className="kpbl-preview-urlbar" onSubmit={handleUrlSubmit}>
-        <TextField
-          mono
-          containerClassName="flex-1"
-          aria-label={t('preview.urlAria')}
-          placeholder={t('preview.urlPlaceholder')}
-          value={urlInput}
-          onValueChange={setUrlInput}
-        />
-        <Button type="submit" variant="outline" size="sm" leadingIcon="arrow-right">
-          {t('preview.goBtn')}
-        </Button>
-        {mode === 'url' && urlDecision?.kind === 'embed_loopback' ? (
-          <>
-            <IconButton
-              size="sm"
-              icon="arrow-clockwise"
-              aria-label={t('preview.reloadUrlAria')}
-              onClick={() => setReloadNonce((n) => n + 1)}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              leadingIcon="arrow-square-out"
-              onClick={() => handleOpenExternal(urlDecision.normalizedUrl)}
-            >
-              {t('preview.openExternalBtn')}
-            </Button>
-          </>
-        ) : null}
-      </form>
+      {showUrl ? (
+        <form className="kpbl-preview-urlbar" onSubmit={handleUrlSubmit}>
+          <TextField
+            ref={urlInputRef}
+            mono
+            containerClassName="flex-1"
+            aria-label={t('preview.urlAria')}
+            placeholder={t('preview.urlPlaceholder')}
+            value={urlInput}
+            onValueChange={setUrlInput}
+          />
+          <Button type="submit" variant="outline" size="sm" leadingIcon="arrow-right">
+            {t('preview.goBtn')}
+          </Button>
+          {mode === 'url' && urlDecision?.kind === 'embed_loopback' ? (
+            <>
+              <IconButton
+                size="sm"
+                icon="arrow-clockwise"
+                aria-label={t('preview.reloadUrlAria')}
+                onClick={() => setReloadNonce((n) => n + 1)}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                leadingIcon="arrow-square-out"
+                onClick={() => handleOpenExternal(urlDecision.normalizedUrl)}
+              >
+                {t('preview.openExternalBtn')}
+              </Button>
+            </>
+          ) : null}
+        </form>
+      ) : null}
 
       <div className="kpbl-preview-stage">
-        {mode === 'sandbox' ? (
-          !html ? (
+        {mode !== 'url' && fileError ? (
+          <div role="alert" data-tone="danger" className="kpbl-wb-banner">
+            {fileError}
+          </div>
+        ) : mode !== 'url' && readsText && source === undefined ? (
+          <EmptyState icon="spinner" title={t('preview.loadingFile')} />
+        ) : mode === 'markdown' ? (
+          showSource ? (
+            <pre className="kpbl-inspector-pre">{source}</pre>
+          ) : (
+            <MessageMarkdown
+              text={source ?? ''}
+              root={workspaceRoot && parentPath ? `${workspaceRoot}/${parentPath}` : workspaceRoot}
+              report={props.onReport ?? (() => {})}
+            />
+          )
+        ) : mode === 'sandbox' ? (
+          html === undefined ? (
             <EmptyState
-              icon="code"
-              title={t('preview.emptySandboxTitle')}
-              description={t('preview.emptySandboxDesc')}
+              icon="file-text"
+              title={t('preview.emptyTitle')}
+              description={t('preview.emptyDesc')}
             />
           ) : sandboxError ? (
             <div role="alert" data-tone="danger" className="kpbl-wb-banner">
               <span>{sandboxError}</span>
             </div>
           ) : showSource ? (
-            <pre className="kpbl-inspector-pre">{clippedHtmlSource.text}</pre>
+            <pre className="kpbl-inspector-pre">{clipForDisplay(html).text}</pre>
           ) : sandboxUrl ? (
             <iframe
               key={`${sandboxUrl}:${reloadNonce}`}
@@ -330,23 +353,16 @@ export function PreviewTab(props: PreviewTabProps) {
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
               src={sandboxUrl}
-              title={htmlLabel}
+              title={filePath ? textPreviewLabel(filePath) : (htmlLabel ?? 'HTML 文件预览')}
             />
           ) : (
             <EmptyState icon="spinner" title={t('preview.preparingSandbox')} />
           )
         ) : mode === 'image' ? (
-          !artifact ? (
-            <EmptyState
-              icon="image"
-              title={t('preview.emptyImageTitle')}
-              description={t('preview.emptyImageDesc')}
-            />
-          ) : (
+          artifact ? (
             <>
               <div className="kpbl-wb-toolbar-group justify-between">
                 <div className="kpbl-wb-toolbar-group">
-                  <MiddleTruncate text={artifactFileName(artifact.path)} mono maxChars={40} />
                   <Badge>{artifact.ext.toUpperCase()}</Badge>
                 </div>
                 <span className="kpbl-wb-meta">
@@ -387,7 +403,7 @@ export function PreviewTab(props: PreviewTabProps) {
                 <EmptyState icon="spinner" title={t('preview.loadingImage')} />
               )}
             </>
-          )
+          ) : null
         ) : !urlDecision ? (
           <EmptyState
             icon="globe"

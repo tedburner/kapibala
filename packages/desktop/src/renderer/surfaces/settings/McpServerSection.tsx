@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type ReactNode, type Ref, useId, useState } from 'react';
 import type { Inspection } from '../../../shared/observations.js';
 import {
   Badge,
@@ -239,7 +239,10 @@ export interface SkillsSectionProps {
   readonly resSkills?: SkillsCatalog;
   readonly busy: boolean;
   readonly hostDown: boolean;
-  readonly onOpenImport: () => void;
+  readonly importPanel?: ReactNode;
+  readonly importBusy: boolean;
+  readonly importTriggerRef: Ref<HTMLButtonElement>;
+  readonly onToggleImport: () => void;
   readonly onToggleMaster: (enabled: boolean) => void;
   readonly onToggleSkill: (name: string, enabled: boolean) => void;
 }
@@ -252,11 +255,15 @@ export function SkillsSection({
   resSkills,
   busy,
   hostDown,
-  onOpenImport,
+  importPanel,
+  importBusy,
+  importTriggerRef,
+  onToggleImport,
   onToggleMaster,
   onToggleSkill,
 }: SkillsSectionProps) {
   const skills = resSkills?.skills ?? [];
+  const importPanelId = useId();
 
   return (
     <SettingSection
@@ -264,14 +271,18 @@ export function SkillsSection({
       description="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具一次性导入。"
       actions={
         <Button
+          ref={importTriggerRef}
           variant="outline"
           size="xs"
-          disabled={!workspaceId || busy || hostDown}
-          onClick={onOpenImport}
+          aria-expanded={Boolean(importPanel)}
+          aria-controls={importPanel ? importPanelId : undefined}
+          disabled={!workspaceId || busy || hostDown || importBusy}
+          onClick={onToggleImport}
         >
           从其它工具导入
         </Button>
       }
+      beforeRows={importPanel ? <div id={importPanelId}>{importPanel}</div> : null}
     >
       <SettingRow
         title="启用技能功能"

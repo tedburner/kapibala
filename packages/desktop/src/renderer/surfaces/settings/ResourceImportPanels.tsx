@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { Output } from '../../../shared/contracts.js';
 import { Badge, Button, MiddleTruncate, Select, SettingRow, Switch } from '../../ui/index.js';
 
@@ -237,7 +238,7 @@ export interface SkillImportPanelProps {
 }
 
 /**
- * 跨工具一次性导入技能折叠面板（严格保持 `region[name="从其它工具导入技能"]` 与 `目标作用域` 选择器契约）。
+ * 折叠面板打开时聚焦标题并滚动到可见位置，让扫描、预览和错误反馈从同一入口可达。
  */
 export function SkillImportPanel({
   projectTrusted,
@@ -254,11 +255,23 @@ export function SkillImportPanel({
   onClearSelection,
   onRunImport,
 }: SkillImportPanelProps) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    const title = titleRef.current;
+    title?.focus({ preventScroll: true });
+    title?.scrollIntoView({ block: 'center' });
+  }, []);
+
   return (
     <section aria-label="从其它工具导入技能" className="kpbl-setting-section">
       <div className="kpbl-setting-box">
         <SettingRow
-          title="从其它工具导入技能"
+          title={
+            <h4 ref={titleRef} tabIndex={-1}>
+              从其它工具导入技能
+            </h4>
+          }
           description="从 Claude Code、Codex、Cursor 或 OpenCode 技能目录执行一次性拷贝。"
           control={
             <Button variant="ghost" size="xs" disabled={busy} onClick={onClose}>
@@ -294,33 +307,41 @@ export function SkillImportPanel({
           />
         ) : null}
 
-        {busy && !scan ? <SettingRow title="正在扫描来源…" /> : null}
+        {busy && !scan ? <SettingRow title={<output>正在扫描来源…</output>} /> : null}
 
         {scan ? (
           <>
             <SettingRow
-              title={`候选 ${scan.candidates.length} 个`}
+              title={
+                <output>
+                  {scan.candidates.length > 0
+                    ? `候选 ${scan.candidates.length} 个`
+                    : '未发现可导入的技能'}
+                </output>
+              }
               description={scan.sources
                 .map((src) => `${src.label}（${src.candidates} 个）`)
                 .join(' · ')}
               control={
-                <>
-                  <Button variant="ghost" size="xs" disabled={busy} onClick={onSelectAll}>
-                    全选
-                  </Button>
-                  <Button variant="ghost" size="xs" disabled={busy} onClick={onClearSelection}>
-                    全不选
-                  </Button>
-                  <Button
-                    variant="solid"
-                    size="xs"
-                    loading={busy}
-                    disabled={selectedKeys.size === 0}
-                    onClick={() => onRunImport()}
-                  >
-                    开始导入
-                  </Button>
-                </>
+                scan.candidates.length > 0 ? (
+                  <>
+                    <Button variant="ghost" size="xs" disabled={busy} onClick={onSelectAll}>
+                      全选
+                    </Button>
+                    <Button variant="ghost" size="xs" disabled={busy} onClick={onClearSelection}>
+                      全不选
+                    </Button>
+                    <Button
+                      variant="solid"
+                      size="xs"
+                      loading={busy}
+                      disabled={selectedKeys.size === 0}
+                      onClick={() => onRunImport()}
+                    >
+                      开始导入
+                    </Button>
+                  </>
+                ) : undefined
               }
             />
             {scan.candidates.map((candidate) => {

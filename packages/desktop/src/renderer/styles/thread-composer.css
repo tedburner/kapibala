@@ -670,6 +670,10 @@
     border-radius: var(--kpbl-r-full);
   }
 
+  .kpbl-stop-btn > svg {
+    color: var(--kpbl-status-danger);
+  }
+
   .kpbl-omni-guidance {
     display: flex;
     flex-wrap: wrap;

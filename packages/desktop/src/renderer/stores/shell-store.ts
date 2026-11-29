@@ -196,7 +196,8 @@ export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOp
         const existingIndex = current.tabs.findIndex(
           (tab) =>
             tab.id === incoming.id ||
-            (tab.kind === incoming.kind && (tab.targetKey ?? '') === (incoming.targetKey ?? '')),
+            (tab.kind === incoming.kind &&
+              (tab.kind === 'preview' || (tab.targetKey ?? '') === (incoming.targetKey ?? ''))),
         );
         let nextTabs: WorkbenchTab[];
         let activeTabId: string;

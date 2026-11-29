@@ -151,9 +151,12 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       const dialog = page.getByRole('dialog', { name: '创建项目', exact: true });
       await checkSurface(dialog, `create-${width}-${height}`, 460);
       await page.getByRole('button', { name: '关闭创建项目', exact: true }).click();
+      const railWasCollapsed = await inlineRail.getAttribute('data-collapsed');
       await inlineRail.getByRole('button', { name: '打开设置', exact: true }).click();
       const settings = page.getByRole('region', { name: '设置中心', exact: true });
+      await expect(inlineRail).toBeHidden();
       await checkSurface(settings, `settings-${width}-${height}`);
+      expect((await settings.boundingBox())?.x).toBe(0);
       const actualInnerWidth = await page.evaluate(() => innerWidth);
       expect(
         await settings
@@ -168,7 +171,12 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
         path: path.join(artifacts, `settings-${width}-${height}.png`),
         animations: 'disabled',
       });
+      await page.keyboard.press('ControlOrMeta+b');
+      await expect(inlineRail).toBeHidden();
       await settings.getByRole('button', { name: '返回工作台', exact: true }).click();
+      await expect(inlineRail).toBeVisible();
+      expect(await inlineRail.getAttribute('data-collapsed')).toBe(railWasCollapsed);
+      await expect(drawerRail).toBeHidden();
     }
     await inlineRail.getByRole('button', { name: '新建对话', exact: true }).click();
     await page.getByRole('button', { name: /会话模式/ }).click();

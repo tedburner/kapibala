@@ -85,7 +85,7 @@ test.describe
       });
     });
 
-    test('技能导入抽屉：切换目标作用域重算冲突并采集真图', async () => {
+    test('长技能清单中打开可见的导入面板，并按目标作用域重算冲突', async () => {
       const extSkill = path.join(home, '.claude/skills/ext-review');
       fs.mkdirSync(extSkill, { recursive: true });
       fs.writeFileSync(
@@ -99,20 +99,33 @@ test.describe
         path.join(globalTarget, 'SKILL.md'),
         '---\nname: ext-review\ndescription: 既有全局副本\n---\nOld.',
       );
+      for (let index = 0; index < 24; index += 1) {
+        const name = `installed-${index.toString().padStart(2, '0')}`;
+        const dir = path.join(home, '.kapibala/skills', name);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: 既有技能\n---\nOld.`,
+        );
+      }
 
       await page.getByRole('button', { name: '打开设置' }).click();
       await page.getByRole('tab', { name: '资源管理' }).click();
+      await expect(page.getByText('installed-23', { exact: true })).toBeVisible();
       // 技能区块的「从其它工具导入」按钮（MCP 区块同名按钮带 aria-label="从其它工具导入 MCP"）
-      await page.getByRole('button', { name: '从其它工具导入', exact: true }).click();
-      const drawer = page.getByRole('region', { name: '从其它工具导入技能' });
-      await expect(drawer).toBeVisible();
-      await expect(drawer.getByText(/已存在（将跳过）/)).toBeVisible();
+      const trigger = page.getByRole('button', { name: '从其它工具导入', exact: true });
+      await trigger.click();
+      const panel = page.getByRole('region', { name: '从其它工具导入技能' });
+      const close = panel.getByRole('button', { name: '关闭导入' });
+      await expect(close).toBeInViewport();
+      await expect(panel.getByRole('heading', { name: '从其它工具导入技能' })).toBeFocused();
+      await expect(panel.getByText(/已存在（将跳过）/)).toBeVisible();
 
       // 切换目标作用域为「项目（需信任）」后重新扫描，项目目录无同名技能，冲突提示消失
-      await drawer.getByLabel('目标作用域').click();
+      await panel.getByLabel('目标作用域').click();
       await page.getByRole('option', { name: '项目（需信任）' }).click();
-      await expect(drawer.getByText('ext-review', { exact: true })).toBeVisible();
-      await expect(drawer.getByText(/已存在（将跳过）/)).toHaveCount(0);
+      await expect(panel.getByText('ext-review', { exact: true })).toBeVisible();
+      await expect(panel.getByText(/已存在（将跳过）/)).toHaveCount(0);
 
       const proofDir = path.resolve('test-results/visual-proof');
       fs.mkdirSync(proofDir, { recursive: true });
@@ -120,6 +133,9 @@ test.describe
         path: path.join(proofDir, 'resource-skill-import-drawer.png'),
         animations: 'disabled',
       });
+      await close.click();
+      await expect(panel).toHaveCount(0);
+      await expect(trigger).toBeFocused();
     });
 
     test('启停开关写回配置文件', async () => {

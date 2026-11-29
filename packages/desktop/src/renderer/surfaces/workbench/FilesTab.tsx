@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { clipForDisplay } from '../../display-budget.js';
 import { useI18n } from '../../i18n.js';
+import { classifyPreviewFile } from '../../preview-files.js';
 import { useSettingsStore } from '../../stores/index.js';
 import { Badge, Button, EmptyState, Icon, MiddleTruncate, SearchField } from '../../ui/index.js';
 import { formatPreviewBytes } from './PreviewTab.js';
@@ -39,6 +40,7 @@ export interface FilesTabProps {
   ) => Promise<WorkspaceFileSearchResult | undefined> | WorkspaceFileSearchResult | undefined;
   readonly onSelectFile?: (path: string) => void;
   readonly onReadFile?: (path: string) => Promise<WorkspaceFileReadResult>;
+  readonly onPreviewFile?: (path: string) => void;
   readonly onInsertFileReference?: (path: string, formattedMention: string) => void;
   readonly onCopyContent?: (content: string) => Promise<void> | void;
 }
@@ -60,6 +62,7 @@ export function FilesTab({
   onSearchFiles,
   onSelectFile,
   onReadFile,
+  onPreviewFile,
   onInsertFileReference,
   onCopyContent,
 }: FilesTabProps) {
@@ -249,6 +252,16 @@ export function FilesTab({
             {activeFile ? <Badge>{formatPreviewBytes(activeFile.byteLength)}</Badge> : null}
           </div>
           <div className="kpbl-wb-toolbar-group">
+            {onPreviewFile && classifyPreviewFile(activePath) ? (
+              <Button
+                size="xs"
+                variant="outline"
+                leadingIcon="eye"
+                onClick={() => onPreviewFile(activePath)}
+              >
+                {t('workbench.tab.preview')}
+              </Button>
+            ) : null}
             <Button
               variant="outline"
               size="xs"

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopAPI, Output, Workspace } from '../../shared/contracts.js';
 import { buildNativeSessionKey } from '../adapters/index.js';
-import { collectViewArtifacts } from '../artifact-model.js';
 import { type WorkspaceHierarchyNode, useShellStore } from '../stores/index.js';
 import { failureMessage } from './desktop-helpers.js';
 import type {
@@ -14,7 +13,7 @@ import type {
 const EVIDENCE_MAX_WAIT_MS = 3000;
 
 /**
- * 桌面目录、证据防抖聚合、新图片产物自动预览与跨空间会话检索子 Hook：
+ * 桌面目录、证据防抖聚合与跨空间会话检索子 Hook：
  * 从 `useDesktopRuntime` 解耦只读目录与检索副作用，保持单模块职责收敛。
  */
 export function useDesktopCatalogs(params: {
@@ -60,9 +59,6 @@ export function useDesktopCatalogs(params: {
   const evidenceFlushedAt = useRef(0);
   const [checkpoints, setCheckpoints] = useState<Output<'checkpoint.list'>['items']>([]);
   const [checkpointReloadTick, setCheckpointReloadTick] = useState(0);
-
-  const artifactBaseline = useRef(new Set<string>());
-  const artifactScope = useRef('');
 
   const [commandList, setCommandList] = useState<Output<'run.commandList'>>();
   const [skillList, setSkillList] = useState<Output<'run.skillCatalog'>>();
@@ -207,38 +203,6 @@ export function useDesktopCatalogs(params: {
     messages.length,
     checkpointReloadTick,
   ]);
-
-  // 基线之外的新图片产物自动展开右侧 Preview 标签一次。
-  useEffect(() => {
-    if (!opened) {
-      artifactScope.current = '';
-      artifactBaseline.current.clear();
-      return;
-    }
-    const scope = `${opened.workspaceId}:${opened.conversationId}`;
-    const found = collectViewArtifacts(messages, scope);
-    if (artifactScope.current !== scope) {
-      artifactScope.current = scope;
-      artifactBaseline.current = new Set(found.map((item) => item.key));
-      return;
-    }
-    const fresh = found.filter((item) => !artifactBaseline.current.has(item.key));
-    for (const item of found) artifactBaseline.current.add(item.key);
-    const first = fresh[0];
-    if (!first) return;
-    const sessionKey = buildNativeSessionKey(opened.workspaceId, opened.conversationId);
-    useShellStore.getState().openWorkbenchTab(sessionKey, {
-      kind: 'preview',
-      targetKey: first.callId,
-      payload: {
-        callId: first.callId,
-        previewKind: 'image',
-        label: first.artifact.path,
-        filePath: first.artifact.path,
-        artifact: first.artifact,
-      },
-    });
-  }, [messages, opened]);
 
   const activeWorktreeId =
     projection?.worktree?.id ?? opened?.worktree?.id ?? activeExternal?.snapshot.worktree?.id;
