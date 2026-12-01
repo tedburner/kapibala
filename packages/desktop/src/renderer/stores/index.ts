@@ -58,6 +58,7 @@ export {
   type SessionLiveStatusKind,
   selectInboxItems,
   selectWorkspaceHierarchy,
+  upsertWorkspaceSpace,
   useWorkspaceStore,
   type WorkspaceHierarchyNode,
   type WorkspaceHierarchyView,

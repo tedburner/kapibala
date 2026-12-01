@@ -5,6 +5,7 @@ import { buildExternalSessionKey, buildNativeSessionKey } from '../adapters/inde
 import { HistoryListClient } from '../history-list-client.js';
 import {
   buildDraftScopeKey,
+  upsertWorkspaceSpace,
   useSessionStore,
   useSettingsStore,
   useWorkspaceStore,
@@ -181,9 +182,7 @@ export function useDesktopRuntime(api: DesktopAPI) {
       currentSpaceRef.current = space;
       setWorkspace(space);
       setSpaces((previous) => {
-        const next = [space, ...previous.filter((item) => item.id !== space.id)].sort(
-          (a, b) => Number(b.kind === 'default') - Number(a.kind === 'default'),
-        );
+        const next = upsertWorkspaceSpace(previous, space);
         spacesRef.current = next;
         return next;
       });
@@ -254,10 +253,7 @@ export function useDesktopRuntime(api: DesktopAPI) {
   const syncUpdatedSpace = useCallback(
     async (updated: Workspace) => {
       setSpaces((previous) => {
-        const exists = previous.some((item) => item.id === updated.id);
-        const next = exists
-          ? previous.map((item) => (item.id === updated.id ? updated : item))
-          : [...previous, updated];
+        const next = upsertWorkspaceSpace(previous, updated);
         spacesRef.current = next;
         return next;
       });

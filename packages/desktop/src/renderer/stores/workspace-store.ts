@@ -424,5 +424,19 @@ export function createWorkspaceStore(initialBridge: WorkspaceStoreBridge = {}) {
   }));
 }
 
+/**
+ * 将工作区写入侧栏列表并保持既有项目顺序稳定：已存在时原地更新，避免点击切换项目触发重排；
+ * 新增默认空间置顶，新增项目空间追加在末尾。
+ */
+export function upsertWorkspaceSpace<T extends Pick<WorkspaceSpace, 'id' | 'kind'>>(
+  previous: readonly T[],
+  space: T,
+): T[] {
+  if (previous.some((item) => item.id === space.id)) {
+    return previous.map((item) => (item.id === space.id ? space : item));
+  }
+  return space.kind === 'default' ? [space, ...previous] : [...previous, space];
+}
+
 /** 渲染进程默认单例 `WorkspaceStore` Hook。 */
 export const useWorkspaceStore = createWorkspaceStore();
