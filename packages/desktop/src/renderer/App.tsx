@@ -219,6 +219,7 @@ export function App() {
         harnesses: availableHarnesses,
         selectedModel: actions.composerModel,
         selectedHarness: actions.composerHarness,
+        queryQuota: api.external.quota,
         role: rt.opened ? actions.effectiveRole : undefined,
         refreshingHarnessId: rt.refreshingHarnessId,
         permissionMode: actions.composerMode,
@@ -314,9 +315,6 @@ export function App() {
             activeWorkspaceId={rt.workspace?.id ?? null}
             draft={launchpadDraft}
             composerSlot={composerDock}
-            onSelectStarter={(starter) => {
-              useSessionStore.getState().setDraft(launchpadScope, starter.prompt);
-            }}
           />
         }
         sessionStage={

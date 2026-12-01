@@ -749,9 +749,11 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'OmniComposer.tsx',
       'OmniComposerBar.tsx',
       'QuestionDeck.tsx',
+      'QuotaPopover.tsx',
       'ReferencePopover.tsx',
       'image-compress.ts',
       'index.ts',
+      'quota-selection.ts',
     ]);
 
     const allCodeFiles = [

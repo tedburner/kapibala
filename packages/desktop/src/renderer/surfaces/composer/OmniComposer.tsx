@@ -26,7 +26,7 @@ import {
   useComposerImageStaging,
 } from './ComposerAttachments.js';
 import type { ModelHarnessPickerProps } from './ModelHarnessPicker.js';
-import { OmniComposerBar } from './OmniComposerBar.js';
+import { OmniComposerBar, type OmniComposerBarProps } from './OmniComposerBar.js';
 import {
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
@@ -76,6 +76,8 @@ export interface OmniComposerProps
   readonly worktreeBranchDraft?: string;
   readonly missingApiKey?: boolean;
   readonly quotaExhausted?: boolean;
+  /** 使用输入框已选代理的额度来源，缺省时不展示查询入口。 */
+  readonly queryQuota?: OmniComposerBarProps['queryQuota'];
   readonly readonlyArchiveActionLabel?: string;
   readonly stagedHintText?: string;
   readonly onDraftChange?: (draft: string) => void;

@@ -404,18 +404,20 @@ export function PermissionRulesSection({
             }}
             options={ACTION_OPTIONS}
           />
+          <Select<ViewPermissionRiskClass>
+            aria-label={t('permissions.rules.maxClass')}
+            value={formMaxClass}
+            onValueChange={setFormMaxClass}
+            options={riskOptions}
+          />
+        </div>
+        <div className="kpbl-rules-add-submit-row">
           <TextField
             containerClassName="kpbl-rules-resource-field"
             aria-label={t('permissions.rules.resource')}
             placeholder={t('permissions.rules.resourcePlaceholder')}
             value={formResource}
             onChange={(e) => setFormResource(e.target.value)}
-          />
-          <Select<ViewPermissionRiskClass>
-            aria-label={t('permissions.rules.maxClass')}
-            value={formMaxClass}
-            onValueChange={setFormMaxClass}
-            options={riskOptions}
           />
           <Button
             size="md"

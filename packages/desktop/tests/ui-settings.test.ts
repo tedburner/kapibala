@@ -713,7 +713,7 @@ describe('M6 设置与业务弹窗静态防线审计（<= 450 行 / 0 硬编码�
     }
   });
 
-  it('[M-5] 英文语言下 SettingsStage 与 LaunchpadView 起手卡标题及提示词完整切换为英文', async () => {
+  it('[M-5] 英文语言下 SettingsStage 与 LaunchpadView 问候及输入提示切换为英文', async () => {
     const settingsStorePath = '../src/renderer/stores/settings-store.js';
     const launchpadPath = '../src/renderer/surfaces/launchpad/index.js';
     const { useSettingsStore } = (await import(settingsStorePath)) as {
@@ -762,21 +762,15 @@ describe('M6 设置与业务弹窗静态防线审计（<= 450 行 / 0 硬编码�
       expect(stageEnHtml).toContain('Reset to Defaults');
       expect(stageEnHtml).toContain('Models &amp; Providers');
 
-      let capturedStarterPrompt = '';
       const launchpadEnHtml = renderToStaticMarkup(
         createElement(LaunchpadView, {
           spaces: [],
           draft: 'typing check',
-          onSelectStarter: (s: { readonly prompt: string }) => {
-            capturedStarterPrompt = s.prompt;
-          },
         }),
       );
       expect(launchpadEnHtml).toContain('What would you like to build today?');
-      expect(launchpadEnHtml).toContain('Map Architecture');
-      expect(launchpadEnHtml).toContain('Review Uncommitted Diff');
-      expect(launchpadEnHtml).toContain('Hunt Bug &amp; Add Tests');
-      expect(capturedStarterPrompt).toBe('');
+      expect(launchpadEnHtml).toContain('Describe a task');
+      expect(launchpadEnHtml).not.toContain('kpbl-starter-card');
     } finally {
       await useSettingsStore.getState().resetGeneralPreferences();
     }

@@ -44,9 +44,15 @@
     gap: var(--kpbl-space-2);
   }
 
+  .kpbl-rules-add-submit-row {
+    display: flex;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+  }
+
   .kpbl-rules-resource-field {
-    min-width: 196px;
-    flex: 1 1 200px;
+    min-width: 0;
+    flex: 1 1 auto;
   }
 
   .kpbl-rules-resource-field .kpbl-input-shell {

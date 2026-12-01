@@ -1090,11 +1090,54 @@ const externalHarness = z
     registryId: id.optional(),
     hasOverride: z.boolean(),
     enabled: z.boolean(),
+    quotaSupported: z.boolean().optional(),
     probe: externalProbe.optional(),
     cachedConfigOptions: z.array(externalConfigOption).max(16).optional(),
     cachedConfigUpdatedAt: z.number().int().nonnegative().optional(),
   })
   .strict();
+const quotaWindow = z
+  .object({
+    id,
+    period: z.enum(['five-hour', 'weekly', 'monthly', 'other']),
+    label: z.string().max(128).optional(),
+    state: z.enum(['available', 'disabled']),
+    remainingPercent: z.number().min(0).max(100).optional(),
+    resetsAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+  })
+  .strict();
+const quotaGroup = z
+  .object({
+    id,
+    label: z.string().max(128),
+    scope: z.enum(['account', 'model-group', 'model']),
+    modelPrefixes: z.array(id).max(64).optional(),
+    windows: z.array(quotaWindow).max(16),
+  })
+  .strict();
+const externalQuotaResult = z.union([
+  z
+    .object({
+      status: z.literal('ok'),
+      snapshot: z
+        .object({
+          observedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
+          refreshable: z.boolean(),
+          groups: z.array(quotaGroup).min(1).max(32),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.enum(['unsupported', 'login_required', 'unavailable', 'failed']),
+    })
+    .strict(),
+]);
+/** 浏览器可消费的额度快照或安全失败状态，由桌面 IPC 校验后交给输入框。 */
+export type DesktopQuotaResult = z.infer<typeof externalQuotaResult>;
+/** 单组可见额度；同组模型共用各窗口，缺省百分比表示未上报。 */
+export type DesktopQuotaGroup = z.infer<typeof quotaGroup>;
 const externalTemplate = z
   .object({
     registryId: id,
@@ -1788,6 +1831,7 @@ export const PARAMS = {
     })
     .strict(),
   'external.harnesses': z.object({ workspaceId: id.optional() }).strict(),
+  'external.quota': z.object({ workspaceId: id, harnessId: id }).strict(),
   'external.saveHarness': z
     .object({
       id,
@@ -2408,6 +2452,7 @@ export const RESULTS = {
   'external.toggleHarness': z.object({ harnesses: z.array(externalHarness).max(200) }).strict(),
   'external.deleteHarness': z.object({ harnesses: z.array(externalHarness).max(200) }).strict(),
   'external.testHarness': externalProbe,
+  'external.quota': externalQuotaResult,
   'external.list': z.object({ items: z.array(externalSession).max(100) }).strict(),
   'external.open': externalSnapshot,
   'external.snapshot': externalSnapshot,
@@ -2849,6 +2894,8 @@ export type DesktopAPI = {
     ): Promise<Output<'external.toggleHarness'>>;
     deleteHarness(id: string): Promise<Output<'external.deleteHarness'>>;
     testHarness(params: Params<'external.testHarness'>): Promise<Output<'external.testHarness'>>;
+    /** 查询当前配置的账户，仅返回有界额度字段和安全状态。 */
+    quota(params: Params<'external.quota'>): Promise<Output<'external.quota'>>;
     list(workspaceId: string): Promise<Output<'external.list'>>;
     open(params: Params<'external.open'>): Promise<Output<'external.open'>>;
     snapshot(params: Params<'external.snapshot'>): Promise<Output<'external.snapshot'>>;

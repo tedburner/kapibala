@@ -39,8 +39,8 @@
     --kpbl-status-warning-soft: color-mix(in oklab, #b45309 10%, transparent);
     --kpbl-status-danger: #c92a2a;
     --kpbl-status-danger-soft: color-mix(in oklab, #c92a2a 10%, transparent);
-    --kpbl-status-info: #2b6cb0;
-    --kpbl-status-info-soft: color-mix(in oklab, #2b6cb0 10%, transparent);
+    --kpbl-status-info: #345666;
+    --kpbl-status-info-soft: color-mix(in oklab, #345666 11%, transparent);
 
     /* 遮罩与浮层投影 */
     --kpbl-overlay-scrim: color-mix(in oklab, #141413 32%, transparent);
@@ -124,15 +124,15 @@
     --kpbl-duration-fast: 120ms;
     --kpbl-duration-panel: 180ms;
 
-    /* 上下文解剖 8 类语义图表调色板（墨工坊低饱和温润墨彩，禁止业务视图内联色值） */
-    --kpbl-chart-1: #3b4a5a;
-    --kpbl-chart-2: #c26b33;
-    --kpbl-chart-3: #2a7c6f;
-    --kpbl-chart-4: #2b6cb0;
-    --kpbl-chart-5: #16794b;
-    --kpbl-chart-6: #b45309;
-    --kpbl-chart-7: #7a5c8d;
-    --kpbl-chart-8: #8a8275;
+    /* 上下文解剖 8 类语义图表调色板（墨工坊低饱和矿物墨彩：岩青/暖褐/苔绿/雾紫，禁止业务视图内联色值） */
+    --kpbl-chart-1: #2f4550;
+    --kpbl-chart-2: #8c6239;
+    --kpbl-chart-3: #55624e;
+    --kpbl-chart-4: #64586f;
+    --kpbl-chart-5: #3d6368;
+    --kpbl-chart-6: #b46e3c;
+    --kpbl-chart-7: #7c7265;
+    --kpbl-chart-8: #8f968b;
   }
 
   :root[data-mode="dark"] {
@@ -172,8 +172,8 @@
     --kpbl-status-warning-soft: color-mix(in oklab, #f0b35c 13%, transparent);
     --kpbl-status-danger: #ff7b72;
     --kpbl-status-danger-soft: color-mix(in oklab, #ff7b72 13%, transparent);
-    --kpbl-status-info: #79c0ff;
-    --kpbl-status-info-soft: color-mix(in oklab, #79c0ff 13%, transparent);
+    --kpbl-status-info: #89a8b5;
+    --kpbl-status-info-soft: color-mix(in oklab, #89a8b5 15%, transparent);
 
     /* 遮罩与浮层投影 */
     --kpbl-overlay-scrim: color-mix(in oklab, #000000 58%, transparent);
@@ -184,14 +184,14 @@
     --kpbl-shadow-dialog: 0 24px 56px color-mix(in oklab, #000000 60%, transparent), 0 2px 10px
       color-mix(in oklab, #000000 40%, transparent);
 
-    /* 上下文解剖 8 类语义图表暗色衍生调色板 */
-    --kpbl-chart-1: #94a7bd;
-    --kpbl-chart-2: #e58b52;
-    --kpbl-chart-3: #5cc9b8;
-    --kpbl-chart-4: #79c0ff;
-    --kpbl-chart-5: #4cc38a;
-    --kpbl-chart-6: #f0b35c;
-    --kpbl-chart-7: #c59de0;
-    --kpbl-chart-8: #a59f94;
+    /* 上下文解剖 8 类语义图表暗色衍生调色板（矿物墨彩暗色版） */
+    --kpbl-chart-1: #7d99a6;
+    --kpbl-chart-2: #c49a6c;
+    --kpbl-chart-3: #95a18b;
+    --kpbl-chart-4: #a79ab2;
+    --kpbl-chart-5: #6ea6a1;
+    --kpbl-chart-6: #e0935c;
+    --kpbl-chart-7: #b3a490;
+    --kpbl-chart-8: #8e938a;
   }
 }

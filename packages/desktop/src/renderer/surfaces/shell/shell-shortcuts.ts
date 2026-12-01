@@ -28,6 +28,8 @@ export interface ShortcutDispatchContext {
   readonly viewportWidth: number;
   readonly activeSurface: 'workspace' | 'settings';
   readonly activeSessionKey: string | null;
+  /** 首页可传工作区作用域给工作台开关，其余会话捷径仍用真实会话。 */
+  readonly workbenchKey?: string | null;
   readonly topApproval?: UnifiedApprovalItem;
   readonly onToggleCommandPalette: () => void;
   readonly onToggleSettings: () => void;
@@ -71,9 +73,10 @@ export function dispatchAppShellShortcut(
       return true;
     }
     if (lower === 'j') {
-      if (ctx.activeSurface === 'workspace' && ctx.activeSessionKey) {
+      const workbenchKey = ctx.workbenchKey ?? ctx.activeSessionKey;
+      if (ctx.activeSurface === 'workspace' && workbenchKey) {
         event.preventDefault?.();
-        ctx.onToggleWorkbench(ctx.activeSessionKey);
+        ctx.onToggleWorkbench(workbenchKey);
         return true;
       }
       return false;

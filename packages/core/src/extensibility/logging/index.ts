@@ -169,7 +169,7 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   'core.media': ['blobSha256', 'mediaType', 'byteLength'],
   'core.net': ['redirectCount', 'hostDigest'],
   'core.process': ['handleId'],
-  'host.external': ['harnessId', 'driverKind'],
+  'host.external': ['harnessId', 'driverKind', 'quotaStatus'],
   'host.worktree': ['worktreeId', 'branch'],
   'host.checkpoint': ['checkpointOrdinal', 'probeMs'],
   'host.watch': ['watchId', 'watchKind', 'cooldownMs'],

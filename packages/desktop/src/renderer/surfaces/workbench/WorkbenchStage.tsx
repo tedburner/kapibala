@@ -48,6 +48,8 @@ const TAB_ICONS: Readonly<Record<WorkbenchTabKind, IconName>> = {
  */
 export interface WorkbenchStageProps {
   readonly sessionKey: string;
+  /** 首页只传入可用标签，键盘顺序与可见标签保持一致。 */
+  readonly tabOrder?: readonly WorkbenchTabKind[];
   readonly shellStore?: StoreApi<ShellStoreState>;
   readonly tabs?: readonly WorkbenchTab[];
   readonly activeKind?: WorkbenchTabKind;
@@ -84,6 +86,7 @@ function readPayloadNumber(
  */
 export function WorkbenchStage({
   sessionKey,
+  tabOrder = WORKBENCH_TAB_ORDER,
   shellStore = useShellStore,
   tabs: controlledTabs,
   activeKind: controlledActiveKind,
@@ -180,10 +183,10 @@ export function WorkbenchStage({
   }, [openTabs, syncTablistOverflow]);
 
   useEffect(() => {
-    const activeIndex = WORKBENCH_TAB_ORDER.indexOf(activeKind);
+    const activeIndex = tabOrder.indexOf(activeKind);
     tabRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     syncTablistOverflow();
-  }, [activeKind, syncTablistOverflow]);
+  }, [activeKind, syncTablistOverflow, tabOrder]);
 
   const handleSelectKind = (kind: WorkbenchTabKind) => {
     if (onActivateKind) {
@@ -242,20 +245,20 @@ export function WorkbenchStage({
   };
 
   const handleTabListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const currentIdx = Math.max(0, WORKBENCH_TAB_ORDER.indexOf(activeKind));
+    const currentIdx = Math.max(0, tabOrder.indexOf(activeKind));
     let nextIdx: number | null = null;
     if (event.key === 'ArrowRight') {
-      nextIdx = (currentIdx + 1) % WORKBENCH_TAB_ORDER.length;
+      nextIdx = (currentIdx + 1) % tabOrder.length;
     } else if (event.key === 'ArrowLeft') {
-      nextIdx = (currentIdx - 1 + WORKBENCH_TAB_ORDER.length) % WORKBENCH_TAB_ORDER.length;
+      nextIdx = (currentIdx - 1 + tabOrder.length) % tabOrder.length;
     } else if (event.key === 'Home') {
       nextIdx = 0;
     } else if (event.key === 'End') {
-      nextIdx = WORKBENCH_TAB_ORDER.length - 1;
+      nextIdx = tabOrder.length - 1;
     }
     if (nextIdx !== null) {
       event.preventDefault();
-      const targetKind = WORKBENCH_TAB_ORDER[nextIdx];
+      const targetKind = tabOrder[nextIdx];
       if (targetKind) {
         tabRefs.current[nextIdx]?.focus();
         handleSelectKind(targetKind);
@@ -300,7 +303,7 @@ export function WorkbenchStage({
             onScroll={syncTablistOverflow}
             onKeyDown={handleTabListKeyDown}
           >
-            {WORKBENCH_TAB_ORDER.map((kind, index) => {
+            {tabOrder.map((kind, index) => {
               const label = tabLabels[kind];
               const isSelected = activeKind === kind;
               const matchedTab = tabByKind.get(kind);
@@ -382,6 +385,7 @@ export function WorkbenchStage({
               />
             ) : activeKind === 'files' ? (
               <FilesTab
+                key={sessionKey}
                 {...filesProps}
                 onPreviewFile={selectPreviewFile}
                 selectedPath={

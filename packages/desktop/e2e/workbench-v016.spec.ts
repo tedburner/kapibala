@@ -45,6 +45,42 @@ function initGitRepoWithCommit(repoDir: string, relFile: string, content: string
   execFileSync('git', ['-C', repoDir, 'commit', '--quiet', '-m', 'chore: initial baseline']);
 }
 
+test('新会话首页可以浏览和预览工作区文件', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-home-preview-'));
+  const workspace = path.join(home, '.kapibala', 'workspaces', 'default');
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'welcome.md'), '# 工作区预览验收\n');
+  const app = await electron.launch({
+    args: [entry],
+    env: environment(home, path.join(home, 'state')),
+  });
+  try {
+    const page = await firstWindow(app);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800));
+    const toggle = page.getByRole('button', { name: '展开或收起工作台', exact: true });
+    const panel = page.getByRole('complementary', { name: '工作台面板' });
+    await expect(toggle).toBeVisible();
+    await expect(panel).toBeHidden();
+    await toggle.click();
+    await expect(panel.getByRole('tab', { name: '文件', selected: true })).toBeVisible();
+    await expect(panel.getByRole('tab')).toHaveCount(2);
+    await panel.getByRole('button', { name: 'welcome.md', exact: true }).click();
+    await panel.getByRole('button', { name: '预览', exact: true }).click();
+    await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
+
+    await panel.getByRole('button', { name: '关闭工作台' }).click();
+    await expect(panel).toBeHidden();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 560));
+    await page.keyboard.press('ControlOrMeta+j');
+    await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
+    await expect(panel).toBeInViewport({ ratio: 0.99 });
+    await stop(app);
+  } finally {
+    await app.close().catch(() => {});
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还原、文件检视引用、PTY 保活终端与回环预览守卫', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-wb016-'));
   const userData = path.join(home, 'desktop-state');

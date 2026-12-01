@@ -21,11 +21,12 @@ export interface PickerProviderOption {
   readonly name: string;
 }
 
-/** 已启用的外部代理目录项。 */
+/** 已启用的外部代理目录项；quotaSupported 决定输入框是否显示独立额度入口。 */
 export interface PickerHarnessOption {
   readonly id: string;
   readonly name: string;
   readonly transport: ViewExternalTransport;
+  readonly quotaSupported?: boolean;
   readonly cachedConfigOptions?: readonly ViewExternalConfigOption[];
   readonly cachedConfigUpdatedAt?: number;
 }

@@ -46,7 +46,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     kind: 'subsystem',
     domain: 'host.external',
     auditEvents: ['external.approval_decided'],
-    description: '外部代理（ACP / Claude / Codex / Pi）进程生命周期与人工审批安全审计',
+    description: '外部代理进程生命周期、额度查询结果分类与人工审批安全审计',
   },
   resource: {
     kind: 'subsystem',

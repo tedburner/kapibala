@@ -231,6 +231,7 @@ const api: DesktopAPI = {
     toggleHarness: (params) => call('external.toggleHarness', params),
     deleteHarness: (id) => call('external.deleteHarness', { id }),
     testHarness: (params) => call('external.testHarness', params),
+    quota: (params) => call('external.quota', params),
     list: (workspaceId) => call('external.list', { workspaceId }),
     open: (params) => call('external.open', params),
     snapshot: (params) => call('external.snapshot', params),

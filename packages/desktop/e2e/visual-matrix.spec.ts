@@ -146,6 +146,19 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
         ({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h),
         [width, height],
       );
+      const homeStage = page.getByRole('region', { name: '新建对话启动台' });
+      await expect(homeStage.locator('.kpbl-starter-card')).toHaveCount(0);
+      await expect
+        .poll(() =>
+          homeStage.evaluate((element) => {
+            const title = element.querySelector('h1')?.getBoundingClientRect();
+            const input = element.querySelector('.kpbl-omni-card')?.getBoundingClientRect();
+            if (!title || !input) return false;
+            const bottomGap = element.getBoundingClientRect().bottom - input.bottom;
+            return title.bottom < input.top && bottomGap >= 0 && bottomGap <= 24;
+          }),
+        )
+        .toBe(true);
       await page.getByRole('button', { name: /会话空间：|选择空间/ }).click();
       await page.getByRole('menuitem', { name: '新建项目' }).click();
       const dialog = page.getByRole('dialog', { name: '创建项目', exact: true });

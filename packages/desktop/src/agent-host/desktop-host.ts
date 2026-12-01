@@ -1147,6 +1147,11 @@ export class DesktopHost {
         if (p.workspaceId) this.workspaces.get(p.workspaceId);
         return this.external.listHarnesses();
       }
+      case 'external.quota': {
+        const p = PARAMS[method].parse(params);
+        this.workspaces.get(p.workspaceId, true);
+        return await this.external.queryQuota(p.harnessId);
+      }
       case 'external.saveHarness': {
         const p = PARAMS[method].parse(params);
         const harnesses = p.builtin

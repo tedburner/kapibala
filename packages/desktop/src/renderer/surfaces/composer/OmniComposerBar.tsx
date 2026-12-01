@@ -1,3 +1,4 @@
+import type { DesktopQuotaResult } from '../../../shared/contracts.js';
 import { useI18n } from '../../i18n.js';
 import {
   type ComposerPermissionMode,
@@ -15,6 +16,7 @@ import {
 } from '../../ui/index.js';
 import { AttachImageButton } from './ComposerAttachments.js';
 import { ModelHarnessPicker, type ModelHarnessPickerProps } from './ModelHarnessPicker.js';
+import { QuotaPopover } from './QuotaPopover.js';
 
 function BarMenu(p: {
   readonly label: string;
@@ -71,6 +73,13 @@ export interface OmniComposerBarProps
   readonly onFilesSelected: (files: readonly File[]) => void;
   readonly onCancel?: () => void;
   readonly onSubmit: () => void;
+  readonly sessionKey?: string | null;
+  readonly workspaceId?: string | null;
+  /** 仅接受工作区及已配置代理标识，查询参数由宿主适配器决定。 */
+  readonly queryQuota?: (input: {
+    workspaceId: string;
+    harnessId: string;
+  }) => Promise<DesktopQuotaResult>;
 }
 
 /** 输入主卡底部控制工具栏（拆分为独立模块以保障 `OmniComposer.tsx` 严守单文件行数上限）。 */
@@ -102,6 +111,13 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
   const currentModeName = modeDisplayName(permissionMode, locale);
   const spaceText = activeSpace?.name ?? t('composer.selectSpace');
   const spaceAria = activeSpace ? t('composer.spaceAria', { name: activeSpace.name }) : spaceText;
+  const { workspaceId, queryQuota, selectedHarness } = props;
+  const quotaHarness = props.harnesses?.find(
+    (harness) => harness.id === selectedHarness?.id && harness.quotaSupported,
+  );
+  const defaultQuotaModel = quotaHarness?.cachedConfigOptions?.find(
+    (option) => option.category === 'model',
+  )?.currentValue;
 
   return (
     <div className="kpbl-omni-toolbar">
@@ -163,6 +179,17 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
           <AttachImageButton
             disabled={busy || isRunning || untrustedBlocked}
             onFilesSelected={props.onFilesSelected}
+          />
+        ) : null}
+        {workspaceId && queryQuota && selectedHarness && quotaHarness ? (
+          <QuotaPopover
+            key={`${workspaceId}:${props.sessionKey ?? 'new'}:${selectedHarness.id}`}
+            sourceLabel={selectedHarness.name}
+            modelNames={[
+              selectedHarness.modelId ?? defaultQuotaModel ?? '',
+              selectedHarness.modelName ?? '',
+            ]}
+            query={() => queryQuota({ workspaceId, harnessId: selectedHarness.id })}
           />
         ) : null}
         {isRunning ? (

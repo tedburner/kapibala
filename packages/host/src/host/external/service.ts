@@ -26,6 +26,7 @@ import type {
   ViewTurnMeta,
   ViewWorktreeSummary,
 } from '../../view-model/index.js';
+import type { ViewQuotaResult } from '../../view-model/quota.js';
 import type {
   CheckpointRecord,
   CheckpointService,
@@ -68,6 +69,7 @@ import { CodexAppServerDriver } from './drivers/codex-app-server.js';
 import { PiRpcDriver } from './drivers/pi-rpc.js';
 import { resolveForwardedEnvSecrets } from './env.js';
 import { ACP_REGISTRY_TEMPLATES } from './presets.js';
+import { findExternalQuotaAdapter } from './quota.js';
 import { type ExternalSessionRecord, ExternalSessionRegistry } from './registry.js';
 import {
   type ExternalApprovalDecision,
@@ -176,6 +178,7 @@ export class ExternalSessionService {
   private readonly registry: ExternalSessionRegistry;
   private readonly drivers: Partial<Record<ExternalTransportKind, ExternalHarnessDriver>>;
   private readonly probeCache = new Map<string, ViewExternalHarnessProbe>();
+  private readonly quotaQueries = new Map<string, Promise<ViewQuotaResult>>();
   private readonly liveSlots = new Map<string, LiveSessionSlot>();
   private readonly openingSessions = new Map<string, OpeningReservation>();
   private readonly activeProbes = new Set<{
@@ -279,7 +282,7 @@ export class ExternalSessionService {
 
   /** 列出合并后的全部外部代理定义（按宿主环境自动评估未覆写内置预设的本机安装默认启用态）及官方 ACP Registry 模板。 */
   listHarnesses(): {
-    readonly harnesses: ViewExternalHarness[];
+    readonly harnesses: (ViewExternalHarness & { readonly quotaSupported?: boolean })[];
     readonly templates: readonly ViewExternalTemplate[];
   } {
     const resolved = listResolvedExternalHarnesses({
@@ -287,7 +290,7 @@ export class ExternalSessionService {
       hostEnv: this.options.hostEnv,
     });
     const configCache = readHarnessConfigCache(this.homeDir);
-    const harnesses: ViewExternalHarness[] = resolved.map(({ definition, hasOverride }) => {
+    const harnesses = resolved.map(({ definition, hasOverride }) => {
       const probe = this.probeCache.get(definition.id);
       const digest = computeHarnessConfigDigest(definition);
       const cachedEntry = Object.hasOwn(configCache, definition.id)
@@ -308,6 +311,7 @@ export class ExternalSessionService {
         ...(definition.registryId ? { registryId: definition.registryId } : {}),
         hasOverride,
         enabled: definition.enabled,
+        ...(findExternalQuotaAdapter(definition) ? { quotaSupported: true } : {}),
         ...(probe ? { probe } : {}),
         ...(cachedConfigOptions
           ? { cachedConfigOptions, cachedConfigUpdatedAt: cachedEntry!.updatedAt }
@@ -318,6 +322,59 @@ export class ExternalSessionService {
       harnesses,
       templates: ACP_REGISTRY_TEMPLATES,
     };
+  }
+
+  /**
+   * 在宿主管理的探测目录查询当前登录范围的额度。同一配置只合并在途查询，账户切换后的数据不从持久缓存回放。
+   */
+  async queryQuota(harnessId: string): Promise<ViewQuotaResult> {
+    if (this.disposed) return { status: 'failed' };
+    const definition = this.requireHarnessDefinition(harnessId);
+    const adapter = findExternalQuotaAdapter(definition);
+    if (!definition.enabled || !adapter) return { status: 'unsupported' };
+
+    const key = computeHarnessConfigDigest(definition);
+    const pending = this.quotaQueries.get(key);
+    if (pending) return pending;
+
+    const abort = new AbortController();
+    const startedAt = Date.now();
+    const promise = (async (): Promise<ViewQuotaResult> => {
+      const cwd = path.join(getExternalStateDirPath(this.homeDir), 'probe-cwd');
+      let result: ViewQuotaResult;
+      try {
+        fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+        result = await adapter.query({
+          definition,
+          cwd,
+          homeDir: this.homeDir,
+          hostEnv: this.options.hostEnv,
+          signal: abort.signal,
+        });
+      } catch {
+        result = { status: 'failed' };
+      }
+      await this.logExternal(
+        result.status === 'failed' ? 'warn' : 'info',
+        'external.quota_query',
+        `quota:${definition.id}`,
+        {
+          harnessId: definition.id,
+          quotaStatus: result.status,
+          durationMs: Date.now() - startedAt,
+        },
+      );
+      return result;
+    })();
+    const tracker = { abort, promise };
+    this.quotaQueries.set(key, promise);
+    this.activeProbes.add(tracker);
+    try {
+      return await promise;
+    } finally {
+      this.quotaQueries.delete(key);
+      this.activeProbes.delete(tracker);
+    }
   }
 
   /** 保存内置代理的增量覆写并使旧探测缓存失效；配置指纹变更后自动回收不匹配的存量会话并降级为只读归档。 */

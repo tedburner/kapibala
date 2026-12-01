@@ -426,32 +426,55 @@
     color: var(--kpbl-ink-strong);
   }
 
-  /* ---------- LaunchpadView（黄金比例居中启动台，零空白断层） ---------- */
+  /* ---------- Launchpad：居中欢迎区 + 底部共用输入坞 ---------- */
+  .kpbl-launchpad-split > .kpbl-split-left {
+    position: relative;
+  }
+
+  .kpbl-launchpad-workbench-toggle {
+    position: absolute;
+    inset-block-start: var(--kpbl-space-2);
+    inset-inline-end: var(--kpbl-space-3);
+    z-index: 1;
+  }
+
+  /* Windows 沉浸式标题栏覆盖层占用右上角 46px 安全区，右侧工作台收起时将首页开关下移避让。 */
+  :root[data-platform="win32"]
+    .kpbl-launchpad-split[data-open="false"]
+    .kpbl-launchpad-workbench-toggle {
+    inset-block-start: calc(env(titlebar-area-height, 46px) + var(--kpbl-space-2));
+  }
+
   .kpbl-launchpad {
-    display: flex;
+    display: grid;
+    min-width: 0;
     min-height: 0;
     width: 100%;
     flex: 1 1 auto;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: var(--kpbl-space-6) var(--kpbl-space-5) clamp(24px, 7vh, 64px);
+    grid-template: minmax(min-content, 1fr) auto / minmax(0, 1fr);
     overflow-y: auto;
-  }
-
-  .kpbl-launchpad-cluster {
-    display: flex;
-    width: min(100%, var(--kpbl-reading-max-width));
-    flex-direction: column;
-    gap: var(--kpbl-space-5);
   }
 
   .kpbl-launchpad-hero {
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: var(--kpbl-space-3);
+    padding: var(--kpbl-space-5) var(--kpbl-space-4);
     text-align: center;
+  }
+
+  .kpbl-launchpad-composer {
+    min-width: 0;
+  }
+
+  .kpbl-launchpad-fallback {
+    display: flex;
+    width: min(calc(100% - 2 * var(--kpbl-space-4)), var(--kpbl-reading-max-width));
+    margin: 0 auto var(--kpbl-space-3);
+    flex-direction: column;
+    gap: var(--kpbl-space-2);
   }
 
   .kapibala-home-mascot {
@@ -499,52 +522,5 @@
     border: 1px solid var(--kpbl-line-default);
     border-radius: var(--kpbl-r-lg);
     background-color: var(--kpbl-bg-elevated);
-  }
-
-  .kpbl-launchpad-starters {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--kpbl-space-2);
-  }
-
-  @media (max-width: 899.98px) {
-    .kpbl-launchpad-starters {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  .kpbl-starter-card {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-    padding: 10px var(--kpbl-space-3);
-    border: 1px solid var(--kpbl-line-default);
-    border-radius: var(--kpbl-r-md);
-    background-color: var(--kpbl-bg-surface);
-    color: var(--kpbl-ink-default);
-    text-align: left;
-    cursor: pointer;
-    transition-property: border-color, background-color;
-    transition-duration: var(--kpbl-duration-fast);
-    transition-timing-function: var(--kpbl-ease-standard);
-  }
-
-  .kpbl-starter-card:hover {
-    border-color: var(--kpbl-line-strong);
-    background-color: var(--kpbl-bg-subtle);
-  }
-
-  .kpbl-starter-card-title {
-    color: var(--kpbl-ink-strong);
-    font-size: var(--kpbl-text-md);
-    font-weight: 500;
-    line-height: 1.4;
-  }
-
-  .kpbl-starter-card-desc {
-    color: var(--kpbl-ink-subtle);
-    font-size: var(--kpbl-text-sm);
-    line-height: 1.5;
   }
 }
