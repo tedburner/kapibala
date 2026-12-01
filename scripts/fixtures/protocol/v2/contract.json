@@ -15,7 +15,8 @@
     "question",
     "multimodal",
     "permission-rules",
-    "hooks"
+    "hooks",
+    "process-watch"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",

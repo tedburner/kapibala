@@ -1643,6 +1643,7 @@ export const PARAMS = {
     .object({
       workspaceId: id,
       relativePath: z.string().min(1).max(1024),
+      worktreeId: id.optional(),
     })
     .strict(),
   'media.readBlobDataUrl': z

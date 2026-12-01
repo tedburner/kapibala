@@ -84,8 +84,12 @@ interface OverlayEntry {
   eol: '\n' | '\r\n';
   /** 最近一次变更语义标记。 */
   lastOp: 'add' | 'update' | 'delete' | 'move';
-  /** 是否已被跨路径移动接管为新路径（若后续同路径被 `add` 或另一 `move` 复活则清零）。 */
+  /** 是否已被跨路径移动接管为新路径（若后续同路径被 `add` 或另一 `move` 复活，或目标随后被删除则清零）。 */
   movedIntoOther?: boolean;
+  /** 本条目经跨路径移动承接的源条目链表，用于目标随后被删除时还原源条目的删除汇总。 */
+  movedSourceEntries?: OverlayEntry[];
+  /** 原文件 POSIX 权限位（仅保留低 9 位 `0o777`）；跨路径移动落盘时沿用以防丢失可执行位。 */
+  fileMode?: number;
 }
 
 function resolveSandbox(ctx: ToolContext): PathSandbox {
@@ -233,6 +237,7 @@ export function executeAtomicEditTransaction(
       hasBom: decoded.hasBom,
       eol: decoded.eol,
       lastOp: 'update',
+      fileMode: stat.mode & 0o777,
     };
     entries.push(loaded);
     return loaded;
@@ -269,6 +274,13 @@ export function executeAtomicEditTransaction(
       entry.exists = false;
       entry.body = '';
       entry.lastOp = 'delete';
+      if (entry.movedSourceEntries && entry.movedSourceEntries.length > 0) {
+        // 同一事务内先跨路径移动再删除目标时，原源条目不再由任何存活目标承接，须恢复其删除事实汇总。
+        for (const sourceEntry of entry.movedSourceEntries) {
+          sourceEntry.movedIntoOther = false;
+        }
+        entry.movedSourceEntries = undefined;
+      }
       continue;
     }
 
@@ -295,23 +307,31 @@ export function executeAtomicEditTransaction(
           entry.lastOp = 'update';
         }
       } else {
-        // 跨路径移动：原条目转为删除态，目标路径承接当前内容与编码风格
+        // 跨路径移动：原条目转为删除态，目标路径承接当前内容、编码风格与文件权限位
         const movedBody = entry.body;
         const movedBom = entry.hasBom;
         const movedEol = entry.eol;
+        const movedMode = entry.fileMode;
         const prevDisplay = entry.originDisplayPath ?? entry.displayPath;
         const prevOriginBody = entry.originNormalizedBody;
         const prevOriginBytes = entry.originByteLength;
         const prevOriginExisted = entry.originExisted;
+        const inheritedSources = [
+          ...(entry.movedSourceEntries ?? []),
+          ...(entry.originExisted ? [entry] : []),
+        ];
 
         entry.exists = false;
         entry.body = '';
         entry.lastOp = 'delete';
+        entry.movedSourceEntries = undefined;
         // 标记已被移动接管，后续汇总时不把源路径重复统计为独立删除行
         entry.movedIntoOther = true;
 
         const destEntry = loadFromDisk(moveOp.moveToSafePath, moveOp.moveToDisplayPath);
         destEntry.movedIntoOther = false;
+        destEntry.movedSourceEntries =
+          inheritedSources.length > 0 ? inheritedSources : destEntry.movedSourceEntries;
         destEntry.displayPath = moveOp.moveToDisplayPath;
         destEntry.targetSafePath = moveOp.moveToSafePath;
         destEntry.originDisplayPath = prevDisplay;
@@ -325,6 +345,9 @@ export function executeAtomicEditTransaction(
         destEntry.body = movedBody;
         destEntry.hasBom = movedBom;
         destEntry.eol = movedEol;
+        if (movedMode !== undefined) {
+          destEntry.fileMode = movedMode;
+        }
         destEntry.lastOp = 'move';
       }
     } else if (entry.lastOp !== 'add' && entry.lastOp !== 'move') {
@@ -333,11 +356,19 @@ export function executeAtomicEditTransaction(
   }
 
   // ── 阶段 3：确定性落盘、大小写重命名两步安全切换与失败尽力回滚 ──
-  const rollbackSnapshots = new Map<string, { existed: boolean; rawBytes?: Buffer }>();
+  const rollbackSnapshots = new Map<
+    string,
+    { existed: boolean; rawBytes?: Buffer; fileMode?: number }
+  >();
   const captureRollbackSnapshot = (filePath: string) => {
     if (rollbackSnapshots.has(filePath)) return;
     if (fs.existsSync(filePath)) {
-      rollbackSnapshots.set(filePath, { existed: true, rawBytes: fs.readFileSync(filePath) });
+      const stat = fs.statSync(filePath);
+      rollbackSnapshots.set(filePath, {
+        existed: true,
+        rawBytes: fs.readFileSync(filePath),
+        fileMode: stat.mode & 0o777,
+      });
     } else {
       rollbackSnapshots.set(filePath, { existed: false });
     }
@@ -390,6 +421,9 @@ export function executeAtomicEditTransaction(
         fs.mkdirSync(dir, { recursive: true });
       }
       fs.writeFileSync(entry.targetSafePath, serialized, 'utf-8');
+      if (process.platform !== 'win32' && entry.fileMode !== undefined) {
+        fs.chmodSync(entry.targetSafePath, entry.fileMode);
+      }
       liveTargets.add(entry.targetSafePath);
     }
 
@@ -441,6 +475,9 @@ export function executeAtomicEditTransaction(
           const dir = path.dirname(filePath);
           if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(filePath, snap.rawBytes);
+          if (process.platform !== 'win32' && snap.fileMode !== undefined) {
+            fs.chmodSync(filePath, snap.fileMode);
+          }
           restoredOriginPaths.add(filePath);
         }
       } catch {

@@ -110,6 +110,8 @@ export class SessionApprovalCache {
           request.rootDir,
           request.shell ?? null,
           request.executionIdentity ?? null,
+          request.impactedPaths ?? null,
+          request.batchItems ?? null,
         ]),
       )
       .digest('hex');
@@ -123,8 +125,14 @@ export class SessionApprovalCache {
     this.choices.set(this.key(request), choice);
   }
 
+  /** 清空会话级精确指纹缓存（权限规则变更或撤销时调用，避免旧批准绕过新规则）。 */
+  clearChoices(): void {
+    this.choices.clear();
+  }
+
   /**
    * 新增或按 `(action, resource, effect)` 幂等覆盖一条会话级结构化规则（写入前强校验）。
+   * 新增 `deny` 规则时同步清空精确指纹缓存，确保拒绝规则立即覆盖历史允许记忆。
    */
   upsertRule(entry: Omit<PermissionRuleEntry, 'id'> & { id?: string }): PermissionRuleEntry {
     const existing = [...this.rules.values()].find(
@@ -145,12 +153,19 @@ export class SessionApprovalCache {
     };
     assertValidPermissionRule(normalized);
     this.rules.set(normalized.id, normalized);
+    if (normalized.effect === 'deny') {
+      this.choices.clear();
+    }
     return normalized;
   }
 
-  /** 按规则 ID 移除单条会话级结构化规则；不存在时返回 false。 */
+  /** 按规则 ID 移除单条会话级结构化规则；移除成功时同步清空精确指纹缓存，防止旧缓存继续放行。 */
   removeRule(ruleId: string): boolean {
-    return this.rules.delete(ruleId);
+    const removed = this.rules.delete(ruleId);
+    if (removed) {
+      this.choices.clear();
+    }
+    return removed;
   }
 
   /** 列出当前会话内存中的全部结构化规则快照。 */

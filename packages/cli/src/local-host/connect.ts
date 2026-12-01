@@ -21,6 +21,43 @@ function object(value: unknown): Record<string, JsonValue> {
   return value as Record<string, JsonValue>;
 }
 
+function isUnsupportedCapabilityError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const data = (error as { data?: { code?: unknown } }).data;
+  return data?.code === 'PROTOCOL_MISMATCH' && /capability/i.test(error.message);
+}
+
+/**
+ * 面向 Wire v2 旧版守护进程的增量能力降级握手：
+ * 当调用方未显式固定 `capabilities` 时，先尝试请求全部当前交互能力，
+ * 若旧守护进程以 `PROTOCOL_MISMATCH (Unsupported capability)` 拒绝，再逐级回退至兼容子集，
+ * 避免新客户端无法连接仍在运行的旧版同协议守护进程。
+ */
+async function connectWithCapabilityFallback(
+  options: ConnectOptions,
+  interactive: boolean,
+  clientOptions: Parameters<typeof connectDaemon>[1],
+): Promise<Awaited<ReturnType<typeof connectDaemon>>> {
+  if (options.capabilities !== undefined) {
+    return connectDaemon(options, clientOptions);
+  }
+  const attempts: ReadonlyArray<readonly string[]> = interactive
+    ? [['retry', 'question', 'permission-rules'], ['retry'], []]
+    : [['retry'], []];
+  let lastError: unknown;
+  for (const capabilities of attempts) {
+    try {
+      return await connectDaemon({ ...options, capabilities }, clientOptions);
+    } catch (error) {
+      lastError = error;
+      if (!isUnsupportedCapabilityError(error)) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
+
 /** 有限文本连接宿主；使用一个输入协调器，审批与聊天不争抢 stdin。 */
 export async function runConnectedClient(options: ConnectOptions): Promise<void> {
   const root = fs.realpathSync.native(path.resolve(options.workspace ?? process.cwd()));
@@ -58,49 +95,40 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
     wantCancel = true;
     if (runId && control) void client.call('run/cancel', { ...control, runId }).catch(() => {});
   };
-  const client = await connectDaemon(
-    {
-      ...options,
-      capabilities: options.capabilities ?? [
-        'retry',
-        ...(input.interactive ? (['question', 'permission-rules'] as const) : []),
-      ],
-    },
-    {
-      approval: async (request, signal) => {
-        if (!input.interactive) return 'cancel';
-        try {
-          const choice = await input.approve(
-            {
-              toolName: request.toolName,
-              capabilities: [],
-              input: {},
-              rootDir: root,
-              sessionAllowed: request.sessionAllowed,
-              formattedTarget: request.target,
-              ...(request.projectRuleAllowed !== undefined
-                ? { projectRuleAllowed: request.projectRuleAllowed }
-                : {}),
-              ...(request.riskClass ? { riskClass: request.riskClass } : {}),
-              ...(request.suggestedRule ? { suggestedRule: request.suggestedRule } : {}),
-              ...(request.impact ? { impact: request.impact } : {}),
-              ...(request.batchItems ? { batchItems: request.batchItems } : {}),
-              ...(request.subagentOrigin ? { subagentOrigin: request.subagentOrigin } : {}),
-            },
-            signal,
-          );
-          if (choice === 'cancel' && !signal.aborted && runId !== undefined) {
-            cancel();
-          }
-          showIdlePrompt();
-          return choice;
-        } catch {
-          if (runId !== undefined) cancel();
-          return 'cancel';
+  const client = await connectWithCapabilityFallback(options, input.interactive, {
+    approval: async (request, signal) => {
+      if (!input.interactive) return 'cancel';
+      try {
+        const choice = await input.approve(
+          {
+            toolName: request.toolName,
+            capabilities: [],
+            input: {},
+            rootDir: root,
+            sessionAllowed: request.sessionAllowed,
+            formattedTarget: request.target,
+            ...(request.projectRuleAllowed !== undefined
+              ? { projectRuleAllowed: request.projectRuleAllowed }
+              : {}),
+            ...(request.riskClass ? { riskClass: request.riskClass } : {}),
+            ...(request.suggestedRule ? { suggestedRule: request.suggestedRule } : {}),
+            ...(request.impact ? { impact: request.impact } : {}),
+            ...(request.batchItems ? { batchItems: request.batchItems } : {}),
+            ...(request.subagentOrigin ? { subagentOrigin: request.subagentOrigin } : {}),
+          },
+          signal,
+        );
+        if (choice === 'cancel' && !signal.aborted && runId !== undefined) {
+          cancel();
         }
-      },
+        showIdlePrompt();
+        return choice;
+      } catch {
+        if (runId !== undefined) cancel();
+        return 'cancel';
+      }
     },
-  );
+  });
   const interrupt = input.onInterrupt(() => {
     if (runId !== undefined || startingRun) cancel();
     else input.close();

@@ -493,6 +493,7 @@
       "core:normalizeUnicodeForSeek",
       "core:parseRetryHeaders",
       "core:parseV4APatch",
+      "core:pinnedNodeFetch",
       "core:processKillTool",
       "core:processOutputTool",
       "core:processTools",

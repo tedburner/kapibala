@@ -721,8 +721,8 @@ export class DesktopHost {
       }
       case 'media.stageWorkspaceFile': {
         const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const sandbox = new PathSandbox({ workspaceRoot: ws.root });
+        const root = this.resolveVerifiedExecutionRoot(p.workspaceId, p.worktreeId);
+        const sandbox = new PathSandbox({ workspaceRoot: root });
         const safePath = sandbox.resolveSafePath(p.relativePath, { mode: 'read' });
         const staged = await this.blobStore.stageFile(safePath, {
           sourcePath: p.relativePath,

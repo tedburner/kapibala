@@ -336,6 +336,7 @@ export function useDesktopCatalogs(params: {
     reloadCheckpoints: () => setCheckpointReloadTick((v) => v + 1),
     commandList,
     skillList,
+    activeWorktreeId,
     fileList: fileIndex?.scope === fileIndexScope ? fileIndex.result : undefined,
     searchSessionsAcrossSpaces,
   };

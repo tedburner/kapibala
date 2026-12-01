@@ -194,6 +194,7 @@ export function App() {
       composerProps={{
         sessionKey: rt.activeThread?.sessionKey ?? null,
         workspaceId: rt.workspace?.id ?? null,
+        worktreeId: rt.activeWorktreeId ?? null,
         spaces: wsSpaces,
         busy: rt.busy || isReadonlyExternalArchive,
         placeholder: isReadonlyExternalArchive

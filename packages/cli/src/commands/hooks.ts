@@ -86,6 +86,65 @@ function buildService(ctx: CommandContext): HooksConfigService {
  * - `/hooks approve-project`：展示当前项目钩子与 SHA-256 摘要并显式批准；
  * - `/hooks enable <id>` / `/hooks disable <id>`：按 ID 启停指定钩子（持久化于用户侧 `hooks-state.json`）。
  */
+/**
+ * 转义终端控制字符（C0/C1、DEL、ESC 与 Unicode BiDi 方向覆盖符），
+ * 防止恶意项目 `.kapibala/hooks.json` 借光标回退或视觉重排在审批预览中篡改真实钩子命令。
+ */
+function escapeTerminalControlChars(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    if (code === 0x09) {
+      out += '\\t';
+    } else if (code === 0x0a) {
+      out += '\\n';
+    } else if (code === 0x0d) {
+      out += '\\r';
+    } else if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      out += `\\x${code.toString(16).padStart(2, '0')}`;
+    } else if (
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      out += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * 格式化钩子命令的终端安全预览：单行直接转义返回；多行命令按真实换行拆行并加固定缩进边界前缀，
+ * 同时转义每行中的控制字符与裸 `\r`，确保用户审阅到的每行命令与实际执行边界一致。
+ */
+function formatSafeHookCommandLines(command: string): string[] {
+  const lines = command.split('\n');
+  if (lines.length === 1) {
+    return [escapeTerminalControlChars(lines[0]!)];
+  }
+  return lines.map((line) => escapeTerminalControlChars(line));
+}
+
+function logHookPreview(
+  out: { log: (line: string) => void },
+  prefix: string,
+  command: string,
+): void {
+  const safeLines = formatSafeHookCommandLines(command);
+  if (safeLines.length === 1) {
+    out.log(`${prefix}${safeLines[0]}`);
+    return;
+  }
+  out.log(`${prefix}(多行命令，共 ${safeLines.length} 行):`);
+  for (const line of safeLines) {
+    out.log(`    │ ${line}`);
+  }
+}
+
 export const hooksCommand: CommandHandler = async (args, ctx) => {
   const parsed = parseHooksCommandArgs(args);
   if (!parsed.value) {
@@ -102,9 +161,11 @@ export const hooksCommand: CommandHandler = async (args, ctx) => {
       out.log('  (无)');
     } else {
       for (const h of snap.globalHooks) {
-        const matcher = h.matcher ? ` matcher=${h.matcher}` : '';
+        const safeId = escapeTerminalControlChars(h.id);
+        const safeEvent = escapeTerminalControlChars(h.event);
+        const matcher = h.matcher ? ` matcher=${escapeTerminalControlChars(h.matcher)}` : '';
         const status = h.enabled ? '已启用' : '已停用';
-        out.log(`  [${h.id}] ${h.event}${matcher} · ${status} · ${h.command}`);
+        logHookPreview(out, `  [${safeId}] ${safeEvent}${matcher} · ${status} · `, h.command);
       }
     }
 
@@ -121,9 +182,11 @@ export const hooksCommand: CommandHandler = async (args, ctx) => {
       out.log('  (无)');
     } else {
       for (const h of ps.hooks) {
-        const matcher = h.matcher ? ` matcher=${h.matcher}` : '';
+        const safeId = escapeTerminalControlChars(h.id);
+        const safeEvent = escapeTerminalControlChars(h.event);
+        const matcher = h.matcher ? ` matcher=${escapeTerminalControlChars(h.matcher)}` : '';
         const stateTag = !h.enabled ? '已停用' : h.active ? '生效中' : '未批准';
-        out.log(`  [${h.id}] ${h.event}${matcher} · ${stateTag} · ${h.command}`);
+        logHookPreview(out, `  [${safeId}] ${safeEvent}${matcher} · ${stateTag} · `, h.command);
       }
     }
     return;
@@ -142,8 +205,10 @@ export const hooksCommand: CommandHandler = async (args, ctx) => {
     }
     out.log(`项目钩子文件 SHA-256: ${ps.currentSha256}`);
     for (const h of ps.hooks) {
-      const matcher = h.matcher ? ` (${h.matcher})` : '';
-      out.log(`  - [${h.id}] ${h.event}${matcher}: ${h.command}`);
+      const safeId = escapeTerminalControlChars(h.id);
+      const safeEvent = escapeTerminalControlChars(h.event);
+      const matcher = h.matcher ? ` (${escapeTerminalControlChars(h.matcher)})` : '';
+      logHookPreview(out, `  - [${safeId}] ${safeEvent}${matcher}: `, h.command);
     }
     if (
       cmd.expectedSha256Prefix &&

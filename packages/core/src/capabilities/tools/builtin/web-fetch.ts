@@ -128,7 +128,7 @@ function isDeniedByPermissionRules(
 /**
  * 零依赖绑定预校验安全 IP 的 Node `http`/`https` 请求执行器，根除 `dns.lookup` 与实际建连之间的 DNS Rebinding 竞态。
  */
-async function pinnedNodeFetch(
+export async function pinnedNodeFetch(
   targetUrl: URL,
   pinnedIp: string,
   headers: Record<string, string>,
@@ -186,15 +186,35 @@ async function pinnedNodeFetch(
         signal.removeEventListener('abort', onAbort);
 
         const responseHeaders = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) {
-          if (typeof v === 'string') responseHeaders.set(k, v);
-          else if (Array.isArray(v)) responseHeaders.set(k, v.join(', '));
+        try {
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === 'string') responseHeaders.set(k, v);
+            else if (Array.isArray(v)) responseHeaders.set(k, v.join(', '));
+          }
+        } catch (error) {
+          res.destroy();
+          reject(
+            new ToolError(
+              `Failed to parse HTTP response headers: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+          return;
         }
 
         const status = res.statusCode ?? 500;
-        if (REDIRECT_STATUSES.has(status) || status === 204 || status === 304) {
+        const isNullBodyStatus =
+          REDIRECT_STATUSES.has(status) || status === 204 || status === 205 || status === 304;
+        if (isNullBodyStatus) {
           res.resume();
-          resolve(new Response(null, { status, headers: responseHeaders }));
+          try {
+            resolve(new Response(null, { status, headers: responseHeaders }));
+          } catch (error) {
+            reject(
+              new ToolError(
+                `Failed to construct HTTP response (status ${status}): ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            );
+          }
           return;
         }
 
@@ -256,7 +276,16 @@ async function pinnedNodeFetch(
           },
         });
 
-        resolve(new Response(bodyStream, { status, headers: responseHeaders }));
+        try {
+          resolve(new Response(bodyStream, { status, headers: responseHeaders }));
+        } catch (error) {
+          res.destroy();
+          reject(
+            new ToolError(
+              `Failed to construct HTTP response (status ${status}): ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+        }
       },
     );
 

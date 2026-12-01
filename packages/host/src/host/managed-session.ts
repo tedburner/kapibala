@@ -1814,6 +1814,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         } else {
           await permissionsConfig.upsertRule(scope, rule);
         }
+        if (rule.effect === 'deny') {
+          approvalHub.cache.clear();
+          current.clearApprovalCache();
+        }
         return permissionsConfig.getSnapshot(current.getSessionPermissionRules());
       },
       removePermission: async (scope, ruleId) => {
@@ -1832,6 +1836,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         } else {
           await permissionsConfig.removeRule(scope, ruleId);
         }
+        approvalHub.cache.clear();
+        current.clearApprovalCache();
         return permissionsConfig.getSnapshot(current.getSessionPermissionRules());
       },
       approveProjectPermissions: async (expectedSha256) => {

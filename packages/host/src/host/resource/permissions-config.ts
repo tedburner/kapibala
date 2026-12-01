@@ -238,7 +238,7 @@ export class PermissionsConfigService {
 
     const normalized = await withFileLock(
       filePath,
-      () => {
+      async () => {
         const loaded = this.loadRulesFile(filePath, scope);
         if (
           scope === 'project' &&
@@ -271,6 +271,15 @@ export class PermissionsConfigService {
 
         const nextRules = loaded.rules.filter((item) => item.id !== nextEntry.id);
         nextRules.push(nextEntry);
+        // 先完成强制 fsync 审计落盘再写入规则与刷新信任摘要，确保审计失败时变更不生效（fail-closed）。
+        await this.recordAudit('permission.rule_upserted', {
+          ruleId: nextEntry.id,
+          ruleScope: scope,
+          toolName: nextEntry.action,
+          decision: nextEntry.effect,
+          maxClass: nextEntry.maxClass,
+          pathDigest: digestLogPath(filePath),
+        });
         const newSha256 = this.writeRulesFileAtomic(filePath, nextRules);
         if (scope === 'project' && this.projectRoot) {
           this.digests.approve(this.projectRoot, 'permissions', newSha256);
@@ -280,14 +289,6 @@ export class PermissionsConfigService {
       { busyCode: 'PERMISSIONS_CONFIG_BUSY' },
     );
 
-    await this.recordAudit('permission.rule_upserted', {
-      ruleId: normalized.id,
-      ruleScope: scope,
-      toolName: normalized.action,
-      decision: normalized.effect,
-      maxClass: normalized.maxClass,
-      pathDigest: digestLogPath(filePath),
-    });
     return normalized;
   }
 
@@ -312,7 +313,7 @@ export class PermissionsConfigService {
 
     const removed = await withFileLock(
       filePath,
-      () => {
+      async () => {
         const loaded = this.loadRulesFile(filePath, scope);
         const wasApproved = Boolean(
           scope === 'project' &&
@@ -324,6 +325,11 @@ export class PermissionsConfigService {
         const nextRules = loaded.rules.filter((item) => item.id !== ruleId);
         if (nextRules.length === loaded.rules.length) return false;
 
+        await this.recordAudit('permission.rule_removed', {
+          ruleId,
+          ruleScope: scope,
+          pathDigest: digestLogPath(filePath),
+        });
         const newSha256 = this.writeRulesFileAtomic(filePath, nextRules);
         if (scope === 'project' && this.projectRoot && (wasApproved || nextRules.length === 0)) {
           this.digests.approve(this.projectRoot, 'permissions', newSha256);
@@ -333,14 +339,7 @@ export class PermissionsConfigService {
       { busyCode: 'PERMISSIONS_CONFIG_BUSY' },
     );
 
-    if (!removed) return false;
-
-    await this.recordAudit('permission.rule_removed', {
-      ruleId,
-      ruleScope: scope,
-      pathDigest: digestLogPath(filePath),
-    });
-    return true;
+    return removed;
   }
 
   /**
@@ -364,28 +363,26 @@ export class PermissionsConfigService {
         'PERMISSION_DIGEST_MISMATCH: 项目权限规则文件内容已变化，请重新检视规则后再确认批准',
       );
     }
-    this.digests.approve(this.projectRoot, 'permissions', loaded.sha256);
     await this.recordAudit('permission.project_digest_approved', {
       ruleScope: 'project',
       decision: 'allow',
       count: loaded.rules.length,
       pathDigest: digestLogPath(projectPath),
     });
+    this.digests.approve(this.projectRoot, 'permissions', loaded.sha256);
     return this.getSnapshot();
   }
 
   /** 撤销当前项目 `.kapibala/permissions.json` 的摘要批准，使项目规则立即停用。 */
   async revokeProjectApproval(): Promise<boolean> {
     if (!this.projectRoot) return false;
-    const removed = this.digests.revoke(this.projectRoot, 'permissions');
-    if (removed) {
-      await this.recordAudit('permission.project_digest_approved', {
-        ruleScope: 'project',
-        decision: 'deny',
-        pathDigest: digestLogPath(getProjectPermissionsPath(this.projectRoot)),
-      });
-    }
-    return removed;
+    if (!this.digests.get(this.projectRoot, 'permissions')) return false;
+    await this.recordAudit('permission.project_digest_approved', {
+      ruleScope: 'project',
+      decision: 'deny',
+      pathDigest: digestLogPath(getProjectPermissionsPath(this.projectRoot)),
+    });
+    return this.digests.revoke(this.projectRoot, 'permissions');
   }
 
   private loadRulesFile(filePath: string, scope: 'project' | 'global'): LoadedRulesFile {
@@ -496,16 +493,15 @@ export class PermissionsConfigService {
     };
   }
 
+  /** 写入安全审计通道（强制 fail-closed，不吞掉审计落盘异常，确保无审计不生效）。 */
   private async recordAudit(event: string, fields: Record<string, unknown>): Promise<void> {
     if (!this.eventLogger) return;
-    await this.eventLogger
-      .recordAudit({
-        level: 'info',
-        domain: 'host.permission',
-        event,
-        sessionId: this.resolveSessionId(),
-        fields,
-      })
-      .catch(() => {});
+    await this.eventLogger.recordAudit({
+      level: 'info',
+      domain: 'host.permission',
+      event,
+      sessionId: this.resolveSessionId(),
+      fields,
+    });
   }
 }

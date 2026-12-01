@@ -106,6 +106,8 @@ interface ManagedProcessEntry {
   totalBytes: number;
   logTruncated: boolean;
   killRequested: boolean;
+  /** 整棵进程树（含脱离直接子进程存活的后代进程组）是否已确认清空。 */
+  treeReaped: boolean;
 }
 
 /** 校验字符串是否为合法的不透明后台进程句柄（`proc_<8hex>`），显式拒绝裸数字 PID。 */
@@ -232,6 +234,7 @@ export class ChildProcessRegistry {
       totalBytes: 0,
       logTruncated: false,
       killRequested: false,
+      treeReaped: false,
     };
     this.entries.set(handleId, entry);
 
@@ -277,6 +280,26 @@ export class ChildProcessRegistry {
       if (settled) return;
       settled = true;
       this.closeDescriptor(entry);
+      // 直接子进程退出时同步探测其 POSIX 进程组是否已清空：
+      // 若已返回 ESRCH，说明无存活后代，立即标记 treeReaped 避免后续 destroyAll 误伤被系统复用的 PID；
+      // 若组内仍有后代存活，该 PGID 在后代退出前不会被复用，留待 kill / destroyAll 统一回收。
+      if (!entry.treeReaped) {
+        if (process.platform === 'win32') {
+          if (!entry.nativeGroup?.pid) {
+            entry.treeReaped = true;
+          }
+        } else if (entry.child.pid) {
+          try {
+            process.kill(-entry.child.pid, 0);
+          } catch (error: unknown) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+              entry.treeReaped = true;
+            }
+          }
+        } else {
+          entry.treeReaped = true;
+        }
+      }
       const nextStatus: BackgroundProcessStatus = entry.killRequested ? 'killed' : 'exited';
       entry.handle = {
         ...entry.handle,
@@ -424,10 +447,20 @@ export class ChildProcessRegistry {
   async kill(handleId: string): Promise<BackgroundProcessHandle> {
     const entry = this.requireEntry(handleId);
     if (entry.handle.status !== 'running') {
+      // 直接子进程已退出但进程组内可能仍有存活后代时，继续回收整棵进程树，避免泄漏孤儿进程。
+      if (!entry.treeReaped) {
+        const stopped = await terminateProcessTree(
+          entry.child,
+          entry.closePromise,
+          entry.nativeGroup,
+        );
+        if (stopped) entry.treeReaped = true;
+      }
       return { ...entry.handle };
     }
     entry.killRequested = true;
-    await terminateProcessTree(entry.child, entry.closePromise, entry.nativeGroup);
+    const stopped = await terminateProcessTree(entry.child, entry.closePromise, entry.nativeGroup);
+    if (stopped) entry.treeReaped = true;
     if (entry.handle.status === 'running') {
       // 极端平台竞态下 close 尚未触发：复用 settled 守卫收敛状态并通知全部 exitListeners，避免上层永久挂起。
       entry.finalize(null, null);
@@ -441,12 +474,12 @@ export class ChildProcessRegistry {
     return { ...entry.handle };
   }
 
-  /** 清理本会话全部存活后台进程树并关闭未释放的文件描述符；由 `AgentSession.destroy()` 调用。 */
+  /** 清理本会话全部存活后台进程树（含直接子进程已退出但后代仍存活的进程组）并关闭未释放的文件描述符；由 `AgentSession.destroy()` 调用。 */
   async destroyAll(): Promise<void> {
-    const runningIds = [...this.entries.values()]
-      .filter((entry) => entry.handle.status === 'running')
+    const activeIds = [...this.entries.values()]
+      .filter((entry) => entry.handle.status === 'running' || !entry.treeReaped)
       .map((entry) => entry.handle.handleId);
-    await Promise.allSettled(runningIds.map((id) => this.kill(id)));
+    await Promise.allSettled(activeIds.map((id) => this.kill(id)));
     for (const entry of this.entries.values()) {
       this.closeDescriptor(entry);
       entry.exitListeners.clear();

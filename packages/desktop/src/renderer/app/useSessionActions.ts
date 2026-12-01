@@ -380,10 +380,13 @@ export function useSessionActions(api: DesktopAPI, rt: RuntimeBag) {
       if (!rt.opened || rt.busy) return;
       const targetMessageId = targetTurn?.userMessage?.id;
       const prompt = targetTurn?.userMessage?.text?.trim() || findLastUserPrompt(rt.messages);
-      if (!prompt) return;
+      // 纯图片首轮没有文本 prompt，但具备 targetMessageId 或历史用户消息，仍须放行进入 run.regenerate。
+      const hasUserTurn =
+        Boolean(targetMessageId) || Boolean(prompt) || rt.messages.some((m) => m.role === 'user');
+      if (!hasUserTurn) return;
       void rt.act(async () => {
         await flushStagedOpenedConfig(rt.opened!);
-        if (restoreFiles || targetMessageId) {
+        if (restoreFiles || targetMessageId || !prompt) {
           await api.run.regenerate({
             ...scopeOf(rt.opened!),
             operationId: crypto.randomUUID(),

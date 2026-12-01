@@ -2,7 +2,7 @@ import path from 'node:path';
 import { type ShellCommandClass, splitSegments } from '../shell/command-class.js';
 import type { Capability } from '../tools/index.js';
 import type { ApprovalRequest } from './approval.js';
-import { normalizePathSegments } from './escape-paths.js';
+import { normalizePathSegments, normalizeWorkspacePathIdentity } from './escape-paths.js';
 import type { ShellScope } from './permissions.js';
 import { isProtectedWorkspacePath } from './sandbox.js';
 
@@ -351,7 +351,7 @@ function escapeRegExp(literal: string): string {
 
 /** 将受控工作区路径 glob（支持 `**` 与单段 `*`/`?`）编译为完整锚定正则。 */
 function compileWorkspaceGlob(pattern: string): RegExp {
-  const cleaned = normalizePathSegments(pattern);
+  const cleaned = normalizeWorkspacePathIdentity(pattern);
   let regexSource = '^';
   for (let i = 0; i < cleaned.length; ) {
     if (cleaned[i] === '*' && cleaned[i + 1] === '*') {
@@ -527,17 +527,18 @@ export function matchPermissionRuleResource(
   }
   if (FILE_WRITE_RULE_ACTIONS.has(action)) {
     if (!target.path) return false;
-    const rawSlash = target.path.replace(/\\/g, '/');
+    const isWin = process.platform === 'win32';
+    const rawSlash = isWin ? target.path.replace(/\\/g, '/') : target.path;
     const isAbsoluteLike =
       rawSlash.startsWith('/') ||
       rawSlash.startsWith('~/') ||
       rawSlash === '~' ||
-      /^[A-Za-z]:/.test(rawSlash);
+      (isWin ? /^[A-Za-z]:/.test(rawSlash) : /^[A-Za-z]:[/\\]/.test(rawSlash));
     const hasTraversal = rawSlash.split('/').some((segment) => segment === '..');
     if (forAllow && (isAbsoluteLike || hasTraversal)) {
       return false;
     }
-    const normalizedPath = normalizePathSegments(path.posix.normalize(rawSlash)).replace(
+    const normalizedPath = normalizeWorkspacePathIdentity(path.posix.normalize(rawSlash)).replace(
       /^\/+/,
       '',
     );
@@ -621,7 +622,9 @@ export function evaluatePermissionRuleEntries(
   if (relevant.length === 0) return undefined;
 
   const isFileWrite = FILE_WRITE_RULE_ACTIONS.has(context.toolName);
-  const paths = (context.impactedPaths ?? []).map((p) => normalizePathSegments(p)).filter(Boolean);
+  const paths = (context.impactedPaths ?? [])
+    .map((p) => normalizeWorkspacePathIdentity(p))
+    .filter(Boolean);
 
   // 1. 最严优先：先扫描全部作用域的 deny 规则（含多路径任一命中）
   for (const item of relevant) {
@@ -723,7 +726,7 @@ export function evaluatePermissionRuleEntries(
 /** 计算多条工作区相对路径的最长公共目录前缀（不含文件名本身）；无公共子目录返回空串。 */
 function commonRelativeDirectory(relativePaths: readonly string[]): string {
   const dirs = relativePaths.map((p) => {
-    const norm = normalizePathSegments(p);
+    const norm = normalizeWorkspacePathIdentity(p);
     const idx = norm.lastIndexOf('/');
     return idx > 0 ? norm.slice(0, idx).split('/') : [];
   });
@@ -793,7 +796,7 @@ export function deriveSuggestedRule(input: {
     if (rawPaths.length === 0) return undefined;
     const relPaths = rawPaths.map((p) => {
       const candidate = path.isAbsolute(p) ? path.relative(input.rootDir, p) : p;
-      return normalizePathSegments(candidate);
+      return normalizeWorkspacePathIdentity(candidate);
     });
     if (
       relPaths.some(

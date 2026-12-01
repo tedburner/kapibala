@@ -237,8 +237,44 @@ export async function queryLogEvents(
   return queryLogEventsSync(kapibalaDir, filter);
 }
 
+/** 历史不可变审计分片的行数统计缓存（按路径 + size + mtimeMs 命中），避免反复扫描全量永久审计历史阻塞事件循环。 */
+const HISTORICAL_AUDIT_COUNT_CACHE = new Map<
+  string,
+  { readonly size: number; readonly mtimeMs: number; readonly count: number }
+>();
+const MAX_AUDIT_COUNT_CACHE_ENTRIES = 1024;
+
+/** 异步流式统计单个 JSONL 分片的非空行数，避免一次性同步读入大文件阻塞宿主事件循环。 */
+async function countNonEmptyLinesAsync(fullPath: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let count = 0;
+    let lineHasContent = false;
+    const stream = fs.createReadStream(fullPath);
+    stream.on('data', (chunk: string | Buffer) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      for (let i = 0; i < buf.length; i++) {
+        const byte = buf[i]!;
+        if (byte === 0x0a) {
+          if (lineHasContent) {
+            count++;
+            lineHasContent = false;
+          }
+        } else if (byte !== 0x0d && byte !== 0x20 && byte !== 0x09) {
+          lineHasContent = true;
+        }
+      }
+    });
+    stream.on('end', () => {
+      if (lineHasContent) count++;
+      resolve(count);
+    });
+    stream.on('error', reject);
+  });
+}
+
 /**
  * 汇总 `<kapibalaDir>` 下运行日志与安全审计分片的磁盘占用、文件数、累计审计条数及今日（UTC 日期）告警/错误计数。
+ * 全程采用异步文件 IO 并缓存历史只读审计分片的行数统计，避免永久审计目录增长后阻塞宿主事件循环。
  */
 export async function getLogStats(kapibalaDir: string): Promise<LogStorageStats> {
   const logsDir = path.join(kapibalaDir, 'logs');
@@ -256,14 +292,16 @@ export async function getLogStats(kapibalaDir: string): Promise<LogStorageStats>
   for (const name of opShards) {
     const fullPath = path.join(logsDir, name);
     try {
-      logsBytes += fs.statSync(fullPath).size;
+      const stat = await fs.promises.stat(fullPath);
+      logsBytes += stat.size;
     } catch {
       continue;
     }
     const shardDate = name.slice('operation-'.length, 'operation-'.length + 10);
     if (shardDate === todayPrefix) {
       try {
-        const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
+        const content = await fs.promises.readFile(fullPath, 'utf8');
+        const lines = content.split(/\r?\n/);
         for (const line of lines) {
           const parsed = parseLogLine(line, 'operation');
           if (!parsed || !parsed.timestamp.startsWith(todayPrefix)) continue;
@@ -279,10 +317,12 @@ export async function getLogStats(kapibalaDir: string): Promise<LogStorageStats>
   for (const name of auditShards) {
     const fullPath = path.join(auditDir, name);
     try {
-      auditBytes += fs.statSync(fullPath).size;
+      const stat = await fs.promises.stat(fullPath);
+      auditBytes += stat.size;
       const shardDate = name.slice('audit-'.length, 'audit-'.length + 10);
       if (shardDate === todayPrefix) {
-        const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
+        const content = await fs.promises.readFile(fullPath, 'utf8');
+        const lines = content.split(/\r?\n/);
         for (const line of lines) {
           const parsed = parseLogLine(line, 'audit');
           if (!parsed) continue;
@@ -293,21 +333,22 @@ export async function getLogStats(kapibalaDir: string): Promise<LogStorageStats>
           }
         }
       } else {
-        // 历史永久审计分片只做轻量换行扫描计条，避免全量 JSON.parse 长期阻塞事件循环。
-        const raw = fs.readFileSync(fullPath);
-        let lineHasContent = false;
-        for (let i = 0; i < raw.length; i++) {
-          const byte = raw[i]!;
-          if (byte === 0x0a) {
-            if (lineHasContent) {
-              auditEventCount++;
-              lineHasContent = false;
-            }
-          } else if (byte !== 0x0d && byte !== 0x20 && byte !== 0x09) {
-            lineHasContent = true;
+        const cached = HISTORICAL_AUDIT_COUNT_CACHE.get(fullPath);
+        if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+          auditEventCount += cached.count;
+        } else {
+          const count = await countNonEmptyLinesAsync(fullPath);
+          auditEventCount += count;
+          if (HISTORICAL_AUDIT_COUNT_CACHE.size >= MAX_AUDIT_COUNT_CACHE_ENTRIES) {
+            const oldestKey = HISTORICAL_AUDIT_COUNT_CACHE.keys().next().value;
+            if (oldestKey !== undefined) HISTORICAL_AUDIT_COUNT_CACHE.delete(oldestKey);
           }
+          HISTORICAL_AUDIT_COUNT_CACHE.set(fullPath, {
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+            count,
+          });
         }
-        if (lineHasContent) auditEventCount++;
       }
     } catch {
       // 容忍单分片读取异常。

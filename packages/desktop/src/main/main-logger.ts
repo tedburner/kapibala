@@ -450,8 +450,35 @@ export function queryLogsFromMainDisk(
   return collected.slice(0, limit);
 }
 
+/** 主进程回退统计路径的历史审计分片行数缓存（按路径 + size + mtimeMs 命中），避免逐条 JSON.parse 阻塞主进程。 */
+const MAIN_HISTORICAL_AUDIT_COUNT_CACHE = new Map<
+  string,
+  { readonly size: number; readonly mtimeMs: number; readonly count: number }
+>();
+const MAX_MAIN_AUDIT_COUNT_CACHE = 1024;
+
+function countNonEmptyLinesFast(filePath: string): number {
+  const raw = fs.readFileSync(filePath);
+  let count = 0;
+  let lineHasContent = false;
+  for (let i = 0; i < raw.length; i++) {
+    const byte = raw[i]!;
+    if (byte === 0x0a) {
+      if (lineHasContent) {
+        count += 1;
+        lineHasContent = false;
+      }
+    } else if (byte !== 0x0d && byte !== 0x20 && byte !== 0x09) {
+      lineHasContent = true;
+    }
+  }
+  if (lineHasContent) count += 1;
+  return count;
+}
+
 /**
  * 当 `agent-host` 不可用时由主进程直接统计 `~/.kapibala/{logs,audit}` 磁盘字节与今日告警计数。
+ * 历史只读审计分片通过 `(size, mtimeMs)` 缓存 + 原始字节换行计条，避免反复全量 `JSON.parse` 阻塞主进程。
  */
 export function getLogStatsFromMainDisk(homeDir: string): MainDiskLogStats {
   const kapibalaDir = path.join(homeDir, '.kapibala');
@@ -480,14 +507,34 @@ export function getLogStatsFromMainDisk(homeDir: string): MainDiskLogStats {
   }
   for (const shard of auditShards) {
     try {
-      auditBytes += fs.statSync(shard).size;
+      const stat = fs.statSync(shard);
+      auditBytes += stat.size;
       const isToday = path.basename(shard).startsWith(`audit-${todayTag}-`);
-      for (const line of fs.readFileSync(shard, 'utf8').split(/\r?\n/)) {
-        const ev = parseSafeDiskLine(line);
-        if (!ev) continue;
-        auditEventCount += 1;
-        if (isToday && ev.level === 'warn') todayWarnCount += 1;
-        else if (isToday && ev.level === 'error') todayErrorCount += 1;
+      if (isToday) {
+        for (const line of fs.readFileSync(shard, 'utf8').split(/\r?\n/)) {
+          const ev = parseSafeDiskLine(line);
+          if (!ev) continue;
+          auditEventCount += 1;
+          if (ev.level === 'warn') todayWarnCount += 1;
+          else if (ev.level === 'error') todayErrorCount += 1;
+        }
+      } else {
+        const cached = MAIN_HISTORICAL_AUDIT_COUNT_CACHE.get(shard);
+        if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+          auditEventCount += cached.count;
+        } else {
+          const count = countNonEmptyLinesFast(shard);
+          auditEventCount += count;
+          if (MAIN_HISTORICAL_AUDIT_COUNT_CACHE.size >= MAX_MAIN_AUDIT_COUNT_CACHE) {
+            const oldest = MAIN_HISTORICAL_AUDIT_COUNT_CACHE.keys().next().value;
+            if (oldest !== undefined) MAIN_HISTORICAL_AUDIT_COUNT_CACHE.delete(oldest);
+          }
+          MAIN_HISTORICAL_AUDIT_COUNT_CACHE.set(shard, {
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+            count,
+          });
+        }
       }
     } catch {
       // 跳过不可读分片。

@@ -25,6 +25,22 @@ export function normalizePathSegments(relativePath: string): string {
 }
 
 /**
+ * 按目标平台归一化工作区相对路径，作为权限规则求值与审批缓存的文件真实身份：
+ * - Windows 上沿用 `normalizePathSegments`，折叠 `\`、NTFS 数据流后缀（`::$DATA`）与段尾空白/点以对齐 Win32 落盘身份；
+ * - POSIX（macOS / Linux）上仅剥除前导 `./` 与尾随 `/`，保留 `:`、尾随 `.`、尾随空格与 `\` 等合法文件名字符，
+ *   防止两个不同 POSIX 文件被折叠成同一授权标识。
+ */
+export function normalizeWorkspacePathIdentity(
+  relativePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') {
+    return normalizePathSegments(relativePath);
+  }
+  return relativePath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+}
+
+/**
  * 「escape 类」敏感路径清单：向这些位置写入等于取得 CI 执行权
  * 或完成凭据注入，属「跨边界」行为而非普通工作区写入。
  *
@@ -125,10 +141,11 @@ function resolveCanonicalWorkspaceRelativePath(
   const safePath = effectiveSandbox.resolveSafePath(targetPath);
   const realRoot = resolveAncestorRealpath(effectiveSandbox.workspaceRoot);
   const realTarget = resolveAncestorRealpath(safePath);
-  const relative = normalizePathSegments(path.relative(realRoot, realTarget)).replace(/^\/+/, '');
+  const rawRelative = path.relative(realRoot, realTarget);
+  const relative = normalizeWorkspacePathIdentity(rawRelative).replace(/^\/+/, '');
   return {
     canonicalPath: relative,
-    requiresAsk: isEscapeClassPath(relative),
+    requiresAsk: isEscapeClassPath(rawRelative),
   };
 }
 
@@ -169,7 +186,7 @@ export function inspectFileWriteTargets(
         }
       } catch (error) {
         if (error instanceof ToolError) {
-          const fallbackPath = normalizePathSegments(targetPath) || targetPath;
+          const fallbackPath = normalizeWorkspacePathIdentity(targetPath) || targetPath;
           return {
             protectedTarget: fallbackPath,
             impactedPaths: [...canonicalPaths, fallbackPath],
@@ -188,7 +205,7 @@ export function inspectFileWriteTargets(
         requiresAsk = true;
       }
     } catch (error) {
-      const fallbackPath = normalizePathSegments(targetPath) || targetPath;
+      const fallbackPath = normalizeWorkspacePathIdentity(targetPath) || targetPath;
       if (error instanceof ToolError && error.code === 'PERMISSION_DENIED') {
         return {
           protectedTarget: fallbackPath,

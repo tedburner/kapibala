@@ -246,28 +246,26 @@ export class HooksConfigService {
         'HOOKS_DIGEST_MISMATCH: 项目钩子文件内容已变化，请重新检视钩子命令后再确认批准',
       );
     }
-    this.digests.approve(this.projectRoot, 'hooks', loaded.sha256);
     await this.recordAudit('hook.project_digest_approved', {
       hookSource: 'project',
       decision: 'allow',
       count: loaded.entries.length,
       pathDigest: digestLogPath(projectPath),
     });
+    this.digests.approve(this.projectRoot, 'hooks', loaded.sha256);
     return this.getSnapshot();
   }
 
   /** 撤销当前项目 `.kapibala/hooks.json` 的摘要批准，使项目钩子立即停用。 */
   async revokeProjectApproval(): Promise<boolean> {
     if (!this.projectRoot) return false;
-    const removed = this.digests.revoke(this.projectRoot, 'hooks');
-    if (removed) {
-      await this.recordAudit('hook.project_digest_approved', {
-        hookSource: 'project',
-        decision: 'deny',
-        pathDigest: digestLogPath(getProjectHooksPath(this.projectRoot)),
-      });
-    }
-    return removed;
+    if (!this.digests.get(this.projectRoot, 'hooks')) return false;
+    await this.recordAudit('hook.project_digest_approved', {
+      hookSource: 'project',
+      decision: 'deny',
+      pathDigest: digestLogPath(getProjectHooksPath(this.projectRoot)),
+    });
+    return this.digests.revoke(this.projectRoot, 'hooks');
   }
 
   /**
@@ -296,7 +294,12 @@ export class HooksConfigService {
     const statePath = getHooksStatePath(this.homeDir);
     await withFileLock(
       statePath,
-      () => {
+      async () => {
+        await this.recordAudit('hook.toggled', {
+          hookEvent: target.event,
+          hookSource: target.scope,
+          status: enabled ? 'enabled' : 'disabled',
+        });
         const overrides = this.readStateOverrides();
         overrides[this.overrideKey(target.scope, target.id)] = enabled;
         this.writeStateOverridesAtomic(overrides);
@@ -304,11 +307,6 @@ export class HooksConfigService {
       { busyCode: 'HOOKS_STATE_BUSY' },
     );
 
-    await this.recordAudit('hook.toggled', {
-      hookEvent: target.event,
-      hookSource: target.scope,
-      status: enabled ? 'enabled' : 'disabled',
-    });
     return this.getSnapshot();
   }
 
@@ -450,16 +448,15 @@ export class HooksConfigService {
     };
   }
 
+  /** 写入安全审计通道（强制 fail-closed，不吞掉审计落盘异常，确保无审计不生效）。 */
   private async recordAudit(event: string, fields: Record<string, unknown>): Promise<void> {
     if (!this.eventLogger) return;
-    await this.eventLogger
-      .recordAudit({
-        level: 'info',
-        domain: 'host.hook',
-        event,
-        sessionId: this.sessionId,
-        fields,
-      })
-      .catch(() => {});
+    await this.eventLogger.recordAudit({
+      level: 'info',
+      domain: 'host.hook',
+      event,
+      sessionId: this.sessionId,
+      fields,
+    });
   }
 }

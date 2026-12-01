@@ -294,11 +294,9 @@ export class SessionApprovalHub {
     }
 
     if (activeItems.every((item) => item.canWriteTreeCache)) {
-      const cacheAllow =
-        (choice === 'allow_session' && mergedRequest.sessionAllowed) ||
-        (choice === 'allow_project' && Boolean(mergedRequest.projectRuleAllowed)) ||
-        choice === 'allow_global';
-      if (cacheAllow) {
+      // 仅 allow_session / deny_session 进入会话树内存缓存；
+      // allow_project / allow_global 交由持久化规则与摘要门禁实时求值，避免规则删除、写入失败或项目摘要失效后仍被缓存放行。
+      if (choice === 'allow_session' && mergedRequest.sessionAllowed) {
         for (const item of activeItems) {
           this.cache.set(item.request, 'allow');
           this.resolveMatchingSiblings(
@@ -399,11 +397,8 @@ export class SessionApprovalHub {
       const choice = await Promise.race([upstreamPromise, siblingPromise]);
       const finalChoice = settledBySibling ?? choice;
       if (settledBySibling === undefined && options.canWriteTreeCache) {
-        if (
-          (finalChoice === 'allow_session' && request.sessionAllowed) ||
-          (finalChoice === 'allow_project' && Boolean(request.projectRuleAllowed)) ||
-          finalChoice === 'allow_global'
-        ) {
+        // 仅 allow_session / deny_session 写入同树缓存；项目与全局规则始终走实时规则表与信任摘要求值。
+        if (finalChoice === 'allow_session' && request.sessionAllowed) {
           this.cache.set(request, 'allow');
           this.resolveMatchingSiblings(entryId, fingerprint, 'allow_once', true);
         } else if (finalChoice === 'deny_session') {

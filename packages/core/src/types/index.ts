@@ -221,6 +221,14 @@ export interface ToolResultBlock {
   execution?: ToolResultExecution;
   /** 可选随工具结果附带的轻量图片块（如 `read_file` 读图）；非视觉模型发送前自动降级为文本存根。 */
   attachments?: readonly ImageBlock[];
+  /**
+   * 宿主动态注入到该工具结果中的子目录指令结构化清单（不发送到 Provider wire）。
+   * 用于重开会话去重与 L1/L2 淘汰后按需重注，严禁从普通工具文本输出解析标记，防止外部文档伪造干扰加载。
+   */
+  nestedInstructions?: readonly {
+    readonly relativePath: string;
+    readonly bytes: number;
+  }[];
 }
 
 export interface ThinkingBlock {

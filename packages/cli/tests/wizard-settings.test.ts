@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createModelBinding } from '@kiturone/kapibala-host/internal';
 import {
   API_KEY_ENV_NONE,
@@ -22,7 +25,16 @@ describe('wizard user overrides and credential groups', () => {
   );
   let original: UserSettings;
   let persisted: UserSettings | undefined;
+  let tempHome = '';
+  const sanitizeSettingsForAssert = (settings: UserSettings) => ({
+    ...settings,
+    profiles: settings.profiles.map(({ apiKey: _apiKey, ...rest }) => rest),
+  });
   beforeEach(() => {
+    tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-wizard-settings-'));
+    vi.spyOn(os, 'homedir').mockReturnValue(tempHome);
+    vi.stubEnv('HOME', tempHome);
+    vi.stubEnv('USERPROFILE', tempHome);
     for (const stream of [process.stdin, process.stdout])
       Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
     original = {
@@ -56,6 +68,11 @@ describe('wizard user overrides and credential groups', () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    if (tempHome) {
+      fs.rmSync(tempHome, { recursive: true, force: true });
+      tempHome = '';
+    }
     [process.stdin, process.stdout].forEach((stream, index) => {
       const descriptor = descriptors[index];
       if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
@@ -113,7 +130,10 @@ describe('wizard user overrides and credential groups', () => {
         onCredentialsUpdated: refreshed,
       } as never),
     ).rejects.toThrow('disk full');
-    expect(original).toEqual(before);
+    expect(sanitizeSettingsForAssert(original)).toEqual(sanitizeSettingsForAssert(before));
+    expect(original.profiles.map((p) => p.apiKey === 'old-fixture-key')).toEqual(
+      before.profiles.map((p) => p.apiKey === 'old-fixture-key'),
+    );
     expect(switched).not.toHaveBeenCalled();
     expect(refreshed).not.toHaveBeenCalled();
   });

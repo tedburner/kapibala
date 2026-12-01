@@ -182,7 +182,8 @@ export const contextCommand: CommandHandler = (_args, ctx) => {
   const childTasks = ctx.runtime?.listTasks({ parentSessionId: ctx.session.conversationId }) ?? [];
   const childTokens = childTasks.reduce((sum, t) => sum + (t.usage?.totalTokens ?? 0), 0);
   const fleetCosts: Partial<Record<'CNY' | 'USD', number>> = { ...stats.costsByCurrency };
-  let fleetCostAvailable = Boolean(stats.costAvailable);
+  let anyPricedMember = Boolean(stats.costAvailable);
+  let anyUnpricedMember = stats.totalTokens.totalTokens > 0 && !stats.costAvailable;
   for (const t of childTasks) {
     if (t.costsByCurrency?.CNY !== undefined) {
       fleetCosts.CNY = (fleetCosts.CNY ?? 0) + t.costsByCurrency.CNY;
@@ -190,8 +191,10 @@ export const contextCommand: CommandHandler = (_args, ctx) => {
     if (t.costsByCurrency?.USD !== undefined) {
       fleetCosts.USD = (fleetCosts.USD ?? 0) + t.costsByCurrency.USD;
     }
-    if (t.costAvailable) fleetCostAvailable = true;
+    if (t.costAvailable) anyPricedMember = true;
+    if ((t.usage?.totalTokens ?? 0) > 0 && !t.costAvailable) anyUnpricedMember = true;
   }
+  const fleetCostAvailable = !anyUnpricedMember && anyPricedMember;
   const currentCostText = formatCurrencyLedger(stats.costsByCurrency, Boolean(stats.costAvailable));
   const fleetCostText = formatCurrencyLedger(
     Object.keys(fleetCosts).length > 0 ? fleetCosts : undefined,

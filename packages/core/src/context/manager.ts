@@ -329,6 +329,7 @@ export class ContextManager {
           if (block.type === 'tool_result' && block.toolUseId === target.toolCallId) {
             block.content = target.description;
             block.attachments = undefined;
+            block.nestedInstructions = undefined;
           }
       }
     }

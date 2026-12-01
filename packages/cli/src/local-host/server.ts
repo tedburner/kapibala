@@ -547,8 +547,9 @@ export class LocalHostServer {
           return { detached: true };
         }
         case 'session/close': {
-          this.clearPendingQuestionsForSession(request.params.sessionId);
+          // 先通过控制权与 idle 校验并完成关闭，再清理待答问题与订阅，避免关闭失败（如 SESSION_BUSY）误取消原轮次待答问题。
           await this.registry.close(request.params, clientId);
+          this.clearPendingQuestionsForSession(request.params.sessionId);
           subscriptions.get(request.params.sessionId)?.();
           subscriptions.delete(request.params.sessionId);
           pager.forget(request.params.sessionId);
@@ -1139,17 +1140,24 @@ export class LocalHostServer {
           // 与 session/snapshot 同门禁：先 attach 才允许读取该会话的观察面。
           if (!subscriptions.has(request.params.sessionId)) throw new Error('CONTROL_REQUIRED');
           const entry = this.registry.get(request.params.sessionId);
+          // 兼容 v0.1.6 等未协商 process-watch/hooks/permission-rules 能力的 Wire v2 客户端：过滤掉旧版校验器不认识的 process_exit 监视项。
+          const includeProcessExit =
+            negotiatedCapabilities.has('process-watch') ||
+            negotiatedCapabilities.has('hooks') ||
+            negotiatedCapabilities.has('permission-rules');
           return {
-            items: (entry.resources.watches?.list() ?? []).map((item) => ({
-              watchId: item.watchId,
-              kind: item.kind,
-              target: item.target,
-              state: item.state,
-              armedAt: item.armedAt,
-              deadlineAt: item.deadlineAt,
-              closedAt: item.closedAt ?? null,
-              detail: item.detail ?? null,
-            })),
+            items: (entry.resources.watches?.list() ?? [])
+              .filter((item) => includeProcessExit || item.kind !== 'process_exit')
+              .map((item) => ({
+                watchId: item.watchId,
+                kind: item.kind,
+                target: item.target,
+                state: item.state,
+                armedAt: item.armedAt,
+                deadlineAt: item.deadlineAt,
+                closedAt: item.closedAt ?? null,
+                detail: item.detail ?? null,
+              })),
           };
         }
         case 'watch/cancel': {

@@ -100,39 +100,146 @@ function isLikelyLoggerReceiver(expr: ts.Expression): boolean {
   return false;
 }
 
+/** 从对象字面量中读取指定属性的字符串字面量值。 */
+function getObjectStringProperty(
+  obj: ts.ObjectLiteralExpression,
+  propName: string,
+): string | undefined {
+  for (const prop of obj.properties) {
+    if (
+      ts.isPropertyAssignment(prop) &&
+      ((ts.isIdentifier(prop.name) && prop.name.text === propName) ||
+        (ts.isStringLiteralLike(prop.name) && prop.name.text === propName)) &&
+      ts.isStringLiteralLike(prop.initializer)
+    ) {
+      return prop.initializer.text;
+    }
+  }
+  return undefined;
+}
+
+/** 判断 AST 子树内是否包含真实的审计通道写入（`.recordAudit(...)` 或 `.record({ channel: 'audit', ... })`）。 */
+function subtreeWritesAuditChannel(root: ts.Node): boolean {
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      if (method === 'recordAudit' && isLikelyLoggerReceiver(node.expression.expression)) {
+        found = true;
+        return;
+      }
+      if (
+        method === 'record' &&
+        isLikelyLoggerReceiver(node.expression.expression) &&
+        node.arguments[0] &&
+        ts.isObjectLiteralExpression(node.arguments[0]) &&
+        getObjectStringProperty(node.arguments[0], 'channel') === 'audit'
+      ) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+
 /**
- * 基于 TypeScript AST 检查源码文件是否包含真实的日志调用（`.record(...)` / `.recordAudit(...)` / `.forDomain(...)`），
- * 要求接收者语义归属日志/审计/可观测对象，排除注释、未使用接口字段与无关对象（如 `metrics.record()`）绕过门禁。
+ * 基于 TypeScript AST 检查源码文件：
+ * 1. 是否包含真实的日志调用（`.record(...)` / `.recordAudit(...)` / `.forDomain(...)`），排除注释与无关对象；
+ * 2. 提取真实写入 `audit` 通道的事件名集合（直接 `.recordAudit({ event })`、`.record({ channel: 'audit', event })`，
+ *    或经由已证实内部写入 `audit` 通道的本地包装方法/回调如 `this.recordAudit('...')` / `this.auditExternal('...')` / `audit('...')` 发出），
+ *    杜绝普通字符串字面量或 `operation` 通道日志绕过审计覆盖门禁。
  */
 function analyzeLoggerAst(files: readonly string[]): {
   readonly hasRealLoggerCall: boolean;
-  readonly stringLiterals: ReadonlySet<string>;
+  readonly auditEvents: ReadonlySet<string>;
 } {
   let hasRealLoggerCall = false;
-  const stringLiterals = new Set<string>();
+  const auditEvents = new Set<string>();
 
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf8');
     const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+
+    // 第一遍：识别本文件内真实转发到 audit 通道的本地辅助方法/函数名（以及注入的 audit 回调参数）
+    const verifiedAuditHelpers = new Set<string>();
+    const collectHelpers = (node: ts.Node): void => {
+      if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && node.body) {
+        if (subtreeWritesAuditChannel(node.body)) {
+          verifiedAuditHelpers.add(node.name.text);
+        }
+      } else if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+        if (subtreeWritesAuditChannel(node.body)) {
+          verifiedAuditHelpers.add(node.name.text);
+        }
+      } else if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer &&
+        (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+      ) {
+        if (subtreeWritesAuditChannel(node.initializer.body)) {
+          verifiedAuditHelpers.add(node.name.text);
+        }
+      } else if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.name.text === 'audit') {
+        verifiedAuditHelpers.add('audit');
+      } else if (
+        ts.isBindingElement(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'audit'
+      ) {
+        verifiedAuditHelpers.add('audit');
+      }
+      ts.forEachChild(node, collectHelpers);
+    };
+    collectHelpers(ast);
+
+    // 第二遍：提取真实日志调用与审计通道发出的事件名
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const expr = node.expression;
-        if (
-          ts.isPropertyAccessExpression(expr) &&
-          LOGGER_CALL_METHODS.has(expr.name.text) &&
-          isLikelyLoggerReceiver(expr.expression)
-        ) {
-          hasRealLoggerCall = true;
+        if (ts.isPropertyAccessExpression(expr)) {
+          const method = expr.name.text;
+          if (LOGGER_CALL_METHODS.has(method) && isLikelyLoggerReceiver(expr.expression)) {
+            hasRealLoggerCall = true;
+            const firstArg = node.arguments[0];
+            if (firstArg && ts.isObjectLiteralExpression(firstArg)) {
+              if (method === 'recordAudit') {
+                const ev = getObjectStringProperty(firstArg, 'event');
+                if (ev) auditEvents.add(ev);
+              } else if (
+                method === 'record' &&
+                getObjectStringProperty(firstArg, 'channel') === 'audit'
+              ) {
+                const ev = getObjectStringProperty(firstArg, 'event');
+                if (ev) auditEvents.add(ev);
+              }
+            }
+          } else if (
+            expr.expression.kind === ts.SyntaxKind.ThisKeyword &&
+            verifiedAuditHelpers.has(method)
+          ) {
+            const firstArg = node.arguments[0];
+            if (firstArg && ts.isStringLiteralLike(firstArg)) {
+              auditEvents.add(firstArg.text);
+            }
+          }
+        } else if (ts.isIdentifier(expr) && verifiedAuditHelpers.has(expr.text)) {
+          const firstArg = node.arguments[0];
+          if (firstArg && ts.isStringLiteralLike(firstArg)) {
+            auditEvents.add(firstArg.text);
+          }
         }
-      } else if (ts.isStringLiteralLike(node)) {
-        stringLiterals.add(node.text);
       }
       ts.forEachChild(node, visit);
     };
     visit(ast);
   }
 
-  return { hasRealLoggerCall, stringLiterals };
+  return { hasRealLoggerCall, auditEvents };
 }
 
 /**
@@ -245,19 +352,19 @@ export function checkObservability(options: CheckObservabilityOptions = {}): voi
     }
   }
 
-  // 4. 校验子系统与内置工具声明的 auditEvents 均在对应实现域的真实源码字符串字面量中落点
+  // 4. 校验子系统与内置工具声明的 auditEvents 均在对应实现域经真实 audit 通道发出
   if (usingDefaultRepo) {
     const observabilityManifestPath = path.resolve(
       repositoryRoot,
       'packages/host/src/host/observability.ts',
     );
     const managedSessionPath = path.join(hostSrcDir, 'managed-session.ts');
-    const coreAuditLiterals = analyzeLoggerAst([
+    const coreAuditEvents = analyzeLoggerAst([
       ...collectTsFiles(coreSrcDir),
       ...collectTsFiles(hostSrcDir).filter(
         (file) => path.resolve(file) !== observabilityManifestPath,
       ),
-    ]).stringLiterals;
+    ]).auditEvents;
 
     for (const [key, entry] of Object.entries(manifest)) {
       if (!entry.auditEvents?.length) continue;
@@ -281,21 +388,21 @@ export function checkObservability(options: CheckObservabilityOptions = {}): voi
           const subagentApprovalPath = path.join(hostSrcDir, 'subagent-approval.ts');
           if (fs.existsSync(subagentApprovalPath)) scopedFiles.push(subagentApprovalPath);
         }
-        const scopedLiterals = analyzeLoggerAst(
+        const scopedAuditEvents = analyzeLoggerAst(
           scopedFiles.filter((file) => path.resolve(file) !== observabilityManifestPath),
-        ).stringLiterals;
+        ).auditEvents;
         for (const auditEvent of entry.auditEvents) {
-          if (!scopedLiterals.has(auditEvent)) {
+          if (!scopedAuditEvents.has(auditEvent)) {
             violations.push(
-              `Subsystem "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but its subsystem files do not emit that event.`,
+              `Subsystem "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but its subsystem files do not emit that event to the audit channel.`,
             );
           }
         }
       } else if (entry.kind === 'tool') {
         for (const auditEvent of entry.auditEvents) {
-          if (!coreAuditLiterals.has(auditEvent)) {
+          if (!coreAuditEvents.has(auditEvent)) {
             violations.push(
-              `Built-in tool "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but no core/host implementation emits that event.`,
+              `Built-in tool "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but no core/host implementation emits that event to the audit channel.`,
             );
           }
         }

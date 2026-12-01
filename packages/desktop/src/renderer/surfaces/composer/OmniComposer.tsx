@@ -59,6 +59,7 @@ export interface OmniComposerProps
     ComposerCompletionCatalogProps {
   readonly sessionKey?: string | null;
   readonly workspaceId?: string | null;
+  readonly worktreeId?: string | null;
   readonly spaces?: readonly WorkspaceSpace[];
   readonly isOpenedSession?: boolean;
   readonly isRunning?: boolean;
@@ -141,6 +142,7 @@ export function OmniComposer(props: OmniComposerProps) {
     staged: stagedImages,
     disabled: busy || isRunning || untrustedBlocked || isExternalHarness,
     workspaceId: activeSpace?.id ?? workspaceId,
+    worktreeId: props.worktreeId,
     bridge: props.mediaBridge,
     onAdd: addImage,
   });

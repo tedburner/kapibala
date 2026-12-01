@@ -602,6 +602,11 @@ export class AgentSession {
     return this.approvalCache.removeRule(ruleId);
   }
 
+  /** 清空当前会话的精确审批指纹缓存，供宿主在权限规则变更或撤销后统一失效旧记忆。 */
+  clearApprovalCache(): void {
+    this.approvalCache.clearChoices();
+  }
+
   /** 返回当前会话已生效的全部指令来源物理路径（含启动目录链与运行期按需注入的子目录指令），不暴露指令正文。 */
   getInstructionSources(): string[] {
     const seen = new Set<string>();
@@ -660,21 +665,16 @@ export class AgentSession {
       }
 
       const validFilenames = new Set<string>(PROJECT_INSTRUCTION_FILENAMES);
-      const nestedBlockRe =
-        /<nested-instructions\s+path="([^"\r\n]+)">\n([\s\S]*?)\n<\/nested-instructions>/g;
       const activeNestedMap = new Map<string, string>();
       const countedPaths = new Set<string>();
       for (const msg of this.context.project(this.history)) {
         if (msg.role !== 'tool') continue;
         for (const block of msg.content) {
           if (block.type !== 'tool_result' || block.isError) continue;
-          if (!block.content || !block.content.includes('<nested-instructions')) continue;
-          nestedBlockRe.lastIndex = 0;
-          let match: RegExpExecArray | null = nestedBlockRe.exec(block.content);
-          while (match !== null) {
-            const relPath = match[1]?.trim();
-            const bodyText = match[2] ?? '';
-            match = nestedBlockRe.exec(block.content);
+          // 仅信任宿主写入的结构化 nestedInstructions 元数据，不解析普通工具文本输出，防止文档内容伪造标记跳过真实指令。
+          if (!block.nestedInstructions || block.nestedInstructions.length === 0) continue;
+          for (const item of block.nestedInstructions) {
+            const relPath = item.relativePath?.trim();
             if (!relPath || path.isAbsolute(relPath)) continue;
             const candidate = path.resolve(root, relPath);
             if (!isPathInside(root, candidate)) continue;
@@ -692,7 +692,7 @@ export class AgentSession {
             activeNestedMap.set(dirKey, canonical);
             if (!countedPaths.has(fileKey)) {
               countedPaths.add(fileKey);
-              activeBytes += Buffer.byteLength(bodyText, 'utf8');
+              activeBytes += Math.max(0, item.bytes);
             }
           }
         }
@@ -762,6 +762,10 @@ export class AgentSession {
       if (discovery.loaded.length > 0) {
         const blockText = formatNestedInstructionsBlock(discovery.loaded);
         result.content = result.content ? `${result.content}\n\n${blockText}` : blockText;
+        result.nestedInstructions = discovery.loaded.map((item) => ({
+          relativePath: item.relativePath,
+          bytes: Buffer.byteLength(item.content, 'utf8'),
+        }));
         for (const item of discovery.loaded) {
           this.dynamicInstructionPaths.set(
             normalizeInstructionPathKey(path.dirname(item.path)),
@@ -877,11 +881,10 @@ export class AgentSession {
       costsByCurrency.USD = this.costMicrosByCurrency.USD / 1_000_000;
     }
     const hasCosts = Object.keys(costsByCurrency).length > 0;
+    // 只要会话内出现过未配置单价的用量，即视为账本不完整（costAvailable = false），防止把已知小计误当全量合计。
     const costAvailable =
-      this.costAvailable ||
-      (!this.unpricedUsageSeen &&
-        this.accountedAttempts.size === 0 &&
-        Boolean(activeProfile.pricing));
+      !this.unpricedUsageSeen &&
+      (this.costAvailable || (this.accountedAttempts.size === 0 && Boolean(activeProfile.pricing)));
     return structuredClone({
       conversationId: this.persistentId,
       usageKnown: this.usageKnown,
@@ -1432,6 +1435,7 @@ export class AgentSession {
     };
     const runCostMicros: Partial<Record<PricingCurrency, number>> = {};
     let runCostAvailable = false;
+    let runUnpricedSeen = false;
     let lastPromptTokens: number | undefined;
     let lastEstimatedPromptTokens: number | undefined;
     let runStatus: RunMetrics['status'] = 'completed';
@@ -1472,7 +1476,7 @@ export class AgentSession {
         ...aggregate,
         ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
         ...(Object.keys(costsByCurrency).length > 0 ? { costsByCurrency } : {}),
-        costAvailable: runCostAvailable || Boolean(profile.pricing),
+        costAvailable: !runUnpricedSeen && (runCostAvailable || Boolean(profile.pricing)),
         status,
         ...(modelFailure ? { failure: modelFailure } : {}),
         contextUsage: this.createContextUsage(
@@ -2003,6 +2007,12 @@ export class AgentSession {
               runCostMicros[event.metrics.currency] =
                 (runCostMicros[event.metrics.currency] ?? 0) + event.metrics.costMicros;
               runCostAvailable = true;
+            } else if (
+              event.metrics.totalTokens > 0 ||
+              event.metrics.promptTokens > 0 ||
+              event.metrics.completionTokens > 0
+            ) {
+              runUnpricedSeen = true;
             }
             aggregate.turns++;
             aggregate.toolCalls += event.metrics.toolCallsCount;

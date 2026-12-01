@@ -106,11 +106,24 @@ describe('Plan C Track 2 Host remediation regression suite', () => {
     expect(resumed).toEqual(['item1']);
     expect(capturedSignal?.aborted).toBe(false);
 
-    // Resolve batch with allow_project -> item 2 receives allow_project and caches allow
+    // Resolve batch with allow_project -> item 2 receives allow_project and does NOT populate tree allow cache
+    // (project/global rules are evaluated live via PermissionsConfigService so deletion/digest invalidation takes effect immediately)
     resolveUpstream('allow_project');
     expect(await p2).toBe('allow_project');
     expect(resumed).toEqual(['item1', 'item2']);
-    expect(hub.cache.get(makeReq('src/b.ts'))).toBe('allow');
+    expect(hub.cache.get(makeReq('src/b.ts'))).toBeUndefined();
+
+    // 1b. Batch request fingerprint binds all members: caching item A must NOT allow a merged batch [A, B]
+    const batchFpHub = new SessionApprovalHub({
+      requestApproval: async () => 'allow_once',
+    });
+    const reqA = makeReq('src/a.ts');
+    const reqB = makeReq('src/b.ts');
+    batchFpHub.cache.set(reqA, 'allow');
+    expect(batchFpHub.cache.get(reqA)).toBe('allow');
+    const { mergeApprovalBatchRequests } = await import('@kiturone/kapibala');
+    const mergedAB = mergeApprovalBatchRequests([reqA, reqB]);
+    expect(batchFpHub.cache.get(mergedAB)).toBeUndefined();
 
     // 2. Single upstream allow_project when projectRuleAllowed=false does NOT populate tree allow cache
     const hubNoProj = new SessionApprovalHub({

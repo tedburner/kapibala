@@ -36,6 +36,14 @@
 
 外部代理直接复用你本机已有的订阅和登录态（比如 `claude auth login`、`codex login`、`agy acp --login`），不转售 Token，也不在应用内重复保管第三方明文密钥。你熟悉哪个代理就用哪个，需要切模型或换代理时不用离开当前工作区。
 
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workbench-dark.png" />
+    <img src="assets/screenshots/workbench-light.png" width="100%" alt="卡皮巴拉桌面工作台与实时变更 Diff 预览" />
+  </picture>
+  <p><sub>UI 2.0「墨工坊」桌面工作台：流式思考、工具调用、实时变更 Diff 与检查点回滚（自动随深浅主题切换）</sub></p>
+</div>
+
 ## 客户端核心体验
 
 ### 一个窗口统管所有本地代理
@@ -44,9 +52,25 @@
 
 桌面端自 `v0.1.7` 支持通过默认接入的 Antigravity 预设查询额度。选中该代理后点击发送按钮左侧的圆环，即可查看模型组的 5 小时与周额度及重置时间。首次打开会查询本机 CLI 当前登录账号，浮层内可手动刷新。详见[外部代理额度](docs/design/017-ui-v2-workbench.md#外部代理额度)。
 
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/external-agents-dark.png" />
+    <img src="assets/screenshots/external-agents-light.png" width="100%" alt="卡皮巴拉外部代理管理中心" />
+  </picture>
+  <p><sub>外部代理管理中心：一键启停、连接探测、模型缓存拉取与自定义 ACP 模板接入</sub></p>
+</div>
+
 ### 六标签工程工作台、工作树隔离与检查点回滚
 
 桌面端采用 UI 2.0「墨工坊」架构。检视代码变更、产物、命令或上下文构成时，右侧打开可调宽的六标签工作台（**变更** / **预览** / **文件** / **终端** / **详情与证据** / **上下文**，`Ctrl+6` / `⌘6`）。HTML、SVG、图片和 Markdown 共用「预览」，可点击对话里的文件引用打开，也可在右侧按文件名切换；终端在切换标签时保持运行；「上下文」面板实时呈现 8 维 Token 构成、耗时与吞吐率、Prompt Cache 命中率、父子编队分币种费用与 DNA/分类内容浏览器。
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/context-dark.png" />
+    <img src="assets/screenshots/context-light.png" width="100%" alt="卡皮巴拉上下文解剖与成本账本面板" />
+  </picture>
+  <p><sub>右侧「上下文」标签：8 维 Token 构成、Prompt Cache 命中率、执行耗时分布与分币种成本账本</sub></p>
+</div>
 
 新建本地会话、`/delegate` 与外部代理均支持创建受管 **Git Worktree**，在同一仓库中隔离多 Agent 的改动，并先在工作树内处理合并冲突。**Shadow Git 检查点**提供本地与外部代理的整轮文件 Diff，也支持按归因路径回滚。
 

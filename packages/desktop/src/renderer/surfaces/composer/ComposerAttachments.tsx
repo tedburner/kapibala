@@ -24,6 +24,7 @@ export interface ComposerMediaBridge {
   readonly stageWorkspaceFile?: (params: {
     readonly workspaceId: string;
     readonly relativePath: string;
+    readonly worktreeId?: string;
   }) => Promise<ViewImageAttachment>;
 }
 
@@ -35,10 +36,11 @@ export function useComposerImageStaging(options: {
   readonly staged: readonly StagedImageAttachment[];
   readonly disabled: boolean;
   readonly workspaceId?: string | null;
+  readonly worktreeId?: string | null;
   readonly bridge?: ComposerMediaBridge;
   readonly onAdd: (item: StagedImageAttachment) => void;
 }) {
-  const { staged, disabled, workspaceId, bridge, onAdd } = options;
+  const { staged, disabled, workspaceId, worktreeId, bridge, onAdd } = options;
   const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -97,7 +99,11 @@ export function useComposerImageStaging(options: {
       return;
     }
     try {
-      const attachment = await stageWsFile({ workspaceId, relativePath });
+      const attachment = await stageWsFile({
+        workspaceId,
+        relativePath,
+        ...(worktreeId ? { worktreeId } : {}),
+      });
       onAdd({ attachment });
     } catch (err) {
       setErrorText(

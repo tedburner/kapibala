@@ -10,11 +10,14 @@ let home = '';
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   if (home) fs.rmSync(home, { recursive: true, force: true });
 });
 it('向导在交互和探测后按字段提交，保留同时提交的其它配置', async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-wizard-transaction-'));
   vi.spyOn(os, 'homedir').mockReturnValue(home);
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const answers = [
     String(listBuiltinProviders().length + 1),
@@ -47,12 +50,17 @@ it('向导在交互和探测后按字段提交，保留同时提交的其它配�
     },
   });
   const stored = loadGlobalSettingsForWrite({ homeDir: home });
-  expect(stored).toMatchObject({
+  const sanitizedStored = {
+    trustedProjects: stored.trustedProjects,
+    modelRouting: stored.modelRouting,
+    defaultModel: stored.defaultModel,
+  };
+  expect(sanitizedStored).toMatchObject({
     trustedProjects: ['/other-writer'],
     modelRouting: { fast: 'unrelated' },
     defaultModel: result.profile.id,
   });
   expect(stored.profiles).toHaveLength(1);
-  expect(stored.profiles[0].apiKey).toBe('fixture-new-key');
+  expect(stored.profiles[0]?.apiKey === 'fixture-new-key').toBe(true);
   expect(fs.existsSync(path.join(home, '.kapibala/settings.json.lock'))).toBe(false);
 });

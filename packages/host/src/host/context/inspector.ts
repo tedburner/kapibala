@@ -128,6 +128,7 @@ function readDetachedSessionUsageFromDisk(
   const costsByCurrency: Partial<Record<PricingCurrency, number>> = {};
   let tokens = 0;
   let costAvailable = false;
+  let unpricedSeen = false;
   try {
     const files = fs
       .readdirSync(sessionDir)
@@ -165,13 +166,15 @@ function readDetachedSessionUsageFromDisk(
         if (calc.available) {
           costsByCurrency[calc.currency] = (costsByCurrency[calc.currency] ?? 0) + calc.cost;
           costAvailable = true;
+        } else if (usage.totalTokens > 0 || usage.promptTokens > 0 || usage.completionTokens > 0) {
+          unpricedSeen = true;
         }
       }
     }
   } catch {
     /* 损坏或并发移动文件静默回退 0，不阻断父会话上下文检视 */
   }
-  return { tokens, costsByCurrency, costAvailable };
+  return { tokens, costsByCurrency, costAvailable: !unpricedSeen && costAvailable };
 }
 
 /**
@@ -696,7 +699,8 @@ export class ContextInspector {
 
     const totalCostsByCurrency: Partial<Record<PricingCurrency, number>> = {};
     addCurrencyLedgers(totalCostsByCurrency, stats.costsByCurrency);
-    let fleetCostAvailable = parentCostAvailable;
+    let anyPricedMember = parentCostAvailable;
+    let anyUnpricedMember = stats.totalTokens.totalTokens > 0 && !parentCostAvailable;
 
     const subagents: ViewFleetSubagentItem[] = [];
     const seenDetachedSessionIds = new Set<string>();
@@ -719,7 +723,8 @@ export class ContextInspector {
       }
 
       addCurrencyLedgers(totalCostsByCurrency, taskCosts);
-      if (taskCostAvailable) fleetCostAvailable = true;
+      if (taskCostAvailable) anyPricedMember = true;
+      if (tokens > 0 && !taskCostAvailable) anyUnpricedMember = true;
 
       subagents.push({
         agentId: task.agentId,
@@ -745,7 +750,8 @@ export class ContextInspector {
           resolvePricing,
         );
         addCurrencyLedgers(totalCostsByCurrency, disk.costsByCurrency);
-        if (disk.costAvailable) fleetCostAvailable = true;
+        if (disk.costAvailable) anyPricedMember = true;
+        if (disk.tokens > 0 && !disk.costAvailable) anyUnpricedMember = true;
         subagents.push({
           agentId: `detached:${del.sessionId}`,
           sessionId: del.sessionId,
@@ -761,6 +767,8 @@ export class ContextInspector {
         });
       }
     }
+
+    const fleetCostAvailable = !anyUnpricedMember && anyPricedMember;
 
     const totalFleetTokens =
       stats.totalTokens.totalTokens + subagents.reduce((sum, s) => sum + s.tokens, 0);
@@ -1097,11 +1105,19 @@ export function inspectExternalSessionContext(input: {
       totalDurationMs: toolDurationMs,
       throughputTokPerSec: null,
     },
-    stepTrends: turnTrends.map((pt) => ({ ...pt, kind: 'step', label: `S${pt.index}` })),
-    turnTrends,
-    browserItems: rawItems.map((item) => ({
-      ...item,
-      shareRatio: estimatedTotal > 0 ? item.tokens / denom : 0,
-    })),
+    stepTrends: (turnTrends.length > MAX_WIRE_TREND_POINTS
+      ? turnTrends.slice(-MAX_WIRE_TREND_POINTS)
+      : turnTrends
+    ).map((pt) => ({ ...pt, kind: 'step' as const, label: `S${pt.index}` })),
+    turnTrends:
+      turnTrends.length > MAX_WIRE_TREND_POINTS
+        ? turnTrends.slice(-MAX_WIRE_TREND_POINTS)
+        : turnTrends,
+    browserItems: capBrowserItemsForWire(
+      rawItems.map((item) => ({
+        ...item,
+        shareRatio: estimatedTotal > 0 ? item.tokens / denom : 0,
+      })),
+    ),
   };
 }

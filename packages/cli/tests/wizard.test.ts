@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const readlineMocks = vi.hoisted(() => ({
   close: vi.fn(),
@@ -23,9 +26,24 @@ vi.mock('@kiturone/kapibala-host/internal', async (importOriginal) => {
 
 import { probeEndpoint, runSetupWizard } from '../src/wizard.js';
 
+let tempHome = '';
+
+beforeEach(() => {
+  tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-wizard-test-'));
+  vi.spyOn(os, 'homedir').mockReturnValue(tempHome);
+  vi.stubEnv('HOME', tempHome);
+  vi.stubEnv('USERPROFILE', tempHome);
+});
+
 afterEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  if (tempHome) {
+    fs.rmSync(tempHome, { recursive: true, force: true });
+    tempHome = '';
+  }
 });
 
 describe('runSetupWizard resource cleanup', () => {

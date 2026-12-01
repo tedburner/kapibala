@@ -99,7 +99,9 @@ function formatSingleCurrency(symbol: string, amount: number): string {
 /**
  * 将分币种累计账本格式化为紧凑人类可读字符串（如 `'¥0.042 + $0.08'`）。
  *
- * 约束：CNY 与 USD 分桶独立展示、不乘固定汇率；无任何可用单价记录且 `costAvailable === false` 时返回 `unavailableLabel`。
+ * 约束：CNY 与 USD 分桶独立展示、不乘固定汇率；
+ * - 当 `costAvailable === false` 且存在已知币种小计时，附加 `+ ${unavailableLabel}` 明确标注账本含未定价用量，防止将已知小计误示为全量合计；
+ * - 无任何可用单价记录且 `costAvailable === false` 时返回 `unavailableLabel`。
  */
 export function formatCurrencyLedger(
   costsByCurrency: Partial<Record<PricingCurrency, number>> | undefined,
@@ -113,7 +115,9 @@ export function formatCurrencyLedger(
   if (costsByCurrency?.USD !== undefined) {
     entries.push(formatSingleCurrency('$', costsByCurrency.USD));
   }
-  if (entries.length > 0) return entries.join(' + ');
+  if (entries.length > 0) {
+    return costAvailable ? entries.join(' + ') : `${entries.join(' + ')} + ${unavailableLabel}`;
+  }
   return costAvailable ? '$0.00' : unavailableLabel;
 }
 
