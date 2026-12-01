@@ -39,6 +39,50 @@ export interface ProviderStateBlock {
   };
 }
 
+/** 支持的四大栅格图片 MIME 白名单（零外部图像库依赖，拒绝 PDF 与 SVG 二进制直传）。 */
+export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+
+/** 受支持的图片 MIME 联合类型。 */
+export type ImageMediaType = (typeof IMAGE_MEDIA_TYPES)[number];
+
+/**
+ * 协议无关的轻量图片内容块。
+ *
+ * 设计取舍与边界：
+ * - 宿主路径仅落盘 `blobSha256`（内容寻址于 `~/.kapibala/blobs/`），保持会话 JSONL 极度轻量且不膨胀磁盘；
+ * - 纯 SDK 无宿主调用允许携带 `<= 5 MiB` 内联 Base64 `data`；两者至少提供其一，否则在协议校验期拒绝；
+ * - 目标模型不支持视觉时，由 Provider 在请求投影阶段自动降级为文本占位，不破坏原始历史。
+ */
+export interface ImageBlock {
+  readonly type: 'image';
+  readonly mediaType: ImageMediaType;
+  readonly blobSha256?: string;
+  readonly data?: string;
+  readonly byteLength: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly name?: string;
+  readonly sourcePath?: string;
+}
+
+/**
+ * 宿主向 Core / Provider 注入的按需 Blob 解析回调；发送请求前按 `blobSha256` 读取原始字节或 Base64，
+ * 避免在会话内存与 JSONL 历史中驻留大体积二进制编码。
+ */
+export type ImageBlobResolver = (
+  sha256: string,
+  mediaType: ImageMediaType,
+) => Promise<Uint8Array | string | undefined> | Uint8Array | string | undefined;
+
+/**
+ * 宿主向工具执行器注入的图片暂存回调；`read_file` 读到合法栅格图时经此落盘至内容寻址库，
+ * 返回仅含 `blobSha256` 的轻量 `ImageBlock`。
+ */
+export type ImageBlobStager = (
+  bytes: Uint8Array,
+  meta?: { readonly name?: string; readonly sourcePath?: string },
+) => Promise<ImageBlock> | ImageBlock;
+
 /** canonical 历史的内容块联合；provider_state 等私有块只在同 run、同模型与端点续答回传。 */
 export type ContentBlock =
   | TextBlock
@@ -46,7 +90,8 @@ export type ContentBlock =
   | ToolResultBlock
   | ThinkingBlock
   | RedactedThinkingBlock
-  | ProviderStateBlock;
+  | ProviderStateBlock
+  | ImageBlock;
 
 /**
  * 宿主准备受控 Prompt 时的来源元数据（v1）。
@@ -136,10 +181,20 @@ export interface ToolResultExecution {
   facts?: ToolExecutionFacts;
 }
 
+/** 单文件变更摘要事实；供 `apply_patch` 等多目标文件工具逐文件记录精确增删统计与移名溯源。 */
+export interface ToolFileChangeFacts {
+  path: string;
+  operation?: 'add' | 'update' | 'delete' | 'move';
+  previousPath?: string;
+  diff: ToolDiffFacts;
+}
+
 /** 文件类工具的行数事实；只由执行时的真实内容差分生成，不做投影期重算。 */
 export interface ToolExecutionFacts {
   version: 1;
   diff?: ToolDiffFacts;
+  /** 多文件或原子编辑工具的逐文件变更明细；单文件工具可省略或仅含单项。 */
+  files?: ToolFileChangeFacts[];
 }
 
 /** 单次写入的精确行数；`truncated` 表示差分超出预算，调用方不得把它当成 0 行变更。 */
@@ -164,6 +219,8 @@ export interface ToolResultBlock {
    * 随 canonical 结果持久化；不直接上 Provider wire，不从历史中推断不存在的事实。
    */
   execution?: ToolResultExecution;
+  /** 可选随工具结果附带的轻量图片块（如 `read_file` 读图）；非视觉模型发送前自动降级为文本存根。 */
+  attachments?: readonly ImageBlock[];
 }
 
 export interface ThinkingBlock {
@@ -188,6 +245,12 @@ export interface Usage {
   totalTokens: number;
   /** Provider 明确提供的缓存命中输入量；缺失表示未知，不能按零推断。 */
   cachedPromptTokens?: number;
+  /** Provider 明确提供的缓存新建写入输入量（如 Anthropic `cache_creation_input_tokens`）；缺失表示未知。 */
+  cacheCreationTokens?: number;
+  /** Provider 明确拆分的推理输出 Token 量（已包含在 `completionTokens` 内，不重复计入总输出）。 */
+  reasoningTokens?: number;
+  /** 网关或 Provider 直接回报的当次请求实际美元费用（如 OpenRouter `usage.cost`）；存在时优先于本地单价换算。 */
+  reportedCostUsd?: number;
 }
 
 /** canonical 消息角色；'tool' 仅用于工具结果消息，wire 角色转换只发生在请求投影阶段。 */
@@ -258,6 +321,11 @@ export function isThinkingBlock(block: ContentBlock): block is ThinkingBlock {
   return block.type === 'thinking';
 }
 
+/** 判别并收窄为图片块。 */
+export function isImageBlock(block: ContentBlock): block is ImageBlock {
+  return block.type === 'image';
+}
+
 /** 单个 turn 的指标快照；错误与熔断路径也以统一构造产出（工具字段为零），保证结构一致。 */
 export interface TurnMetrics {
   turn: number;
@@ -266,10 +334,22 @@ export interface TurnMetrics {
   totalDurationMs: number;
   ttftMs?: number; // 首 token 耗时 Time To First Token
   modelDurationMs: number;
+  /** 可见思考阶段耗时（毫秒）；无显式思考增量时为 0 或缺省。 */
+  thinkingDurationMs?: number;
+  /** 正文与工具参数流式输出耗时（毫秒）；供计算 `outputTokensPerSecond`。 */
+  generationDurationMs?: number;
   toolDurationMs: number;
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cachedPromptTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  /** 输出吞吐速率（Token/秒），仅在 `generationDurationMs > 0` 且 `completionTokens > 0` 时计算。 */
+  outputTokensPerSecond?: number;
+  /** 当步精确费用（微货币单位，1e-6）；仅在配置了单价或网关回报账单时存在。 */
+  costMicros?: number;
+  currency?: 'CNY' | 'USD';
   toolCallsCount: number;
 }
 
@@ -279,11 +359,20 @@ export interface RunMetrics {
   endTime: number;
   totalDurationMs: number;
   modelDurationMs: number;
+  thinkingDurationMs?: number;
+  generationDurationMs?: number;
   toolDurationMs: number;
   ttftMs?: number;
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cachedPromptTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  outputTokensPerSecond?: number;
+  /** 本次 run 内按币种累加的精确费用（元 / 美元）。 */
+  costsByCurrency?: Partial<Record<'CNY' | 'USD', number>>;
+  costAvailable?: boolean;
   turns: number;
   toolCalls: number;
   status: 'completed' | 'failed' | 'aborted';
@@ -438,7 +527,63 @@ export type SessionEvent =
       category: ModelErrorCategory;
       message: string;
     }
+  | { type: 'question_requested'; request: QuestionRequest }
+  | { type: 'question_resolved'; requestId: string; resolution: QuestionResolution }
   | { type: 'error'; error: Error; modelError?: ModelErrorInfo };
+
+/** 单个结构化澄清问题的预设候选项；客户端在预设列表外自动追加「其他（自由输入）」入口。 */
+export interface QuestionOption {
+  readonly label: string;
+  readonly description?: string;
+}
+
+/** 单道结构化澄清问题契约；`id` 在单次提问请求内唯一，用于精确回填答案映射。 */
+export interface QuestionItem {
+  readonly id: string;
+  readonly header?: string;
+  readonly question: string;
+  readonly multiSelect?: boolean;
+  readonly options: readonly QuestionOption[];
+}
+
+/**
+ * `ask_question` 发起的挂起提问请求载荷。
+ *
+ * 约束：零文件/网络副作用，仅用于向当前交互宿主请求用户结构化选择；非交互宿主不挂起等待。
+ */
+export interface QuestionRequest {
+  readonly requestId: string;
+  readonly questions: readonly QuestionItem[];
+  readonly sessionId?: string;
+  readonly runId?: string;
+  readonly toolCallId?: string;
+}
+
+/** 用户对单道问题的作答结果；允许预设项选择与自由补充说明组合返回。 */
+export interface QuestionAnswer {
+  readonly selectedLabels: string[];
+  readonly customText?: string;
+}
+
+/**
+ * 提问挂起通道的闭合结果。
+ *
+ * - `answered`：用户提交了明确选项或自由文本；
+ * - `skipped`：用户主动点击「跳过，由 AI 自行决定」；
+ * - `unavailable`：无 TTY、后台子代理或旧版客户端未声明 `'question'` 能力时的即时回退。
+ */
+export interface QuestionResolution {
+  readonly status: 'answered' | 'skipped' | 'unavailable';
+  readonly answers: Record<string, QuestionAnswer>;
+}
+
+/**
+ * 宿主注入的结构化提问挂起回调；缺省视为非交互环境并立即走 `unavailable` 回退。
+ */
+export type QuestionHandler = (
+  request: QuestionRequest,
+  signal?: AbortSignal,
+) => Promise<QuestionResolution>;
 
 /**
  * 模型单步请求的自动退避重试与断流恢复策略。
@@ -512,6 +657,10 @@ export interface ModelRequest {
   context?: { runId: string; modelId?: string };
   /** 可选覆盖流式 SSE 分块最大空闲等待毫秒数；缺省沿用适配器配置（默认 90_000ms）。 */
   streamIdleTimeoutMs?: number;
+  /** 目标模型是否声明支持视觉输入；为 `false` 时 Provider 自动将图片块降级为文本占位，杜绝切换模型 HTTP 400。 */
+  supportsVision?: boolean;
+  /** 可选按需 Blob 解析器；将轻量 `ImageBlock.blobSha256` 在发包瞬间还原为 Base64，不污染持久化历史。 */
+  resolveImageBlob?: ImageBlobResolver;
 }
 
 /** runtime 通用请求准备契约；实现可以预算或投影，Loop 不依赖具体上下文管理器。 */

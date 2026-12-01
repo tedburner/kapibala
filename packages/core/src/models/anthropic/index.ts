@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import {
+  formatImageTextPlaceholder,
+  resolveImageBlockBase64,
+} from '../../capabilities/media/image.js';
 import { AbortError, ContextOverflowError, ModelError } from '../../errors/index.js';
 import type {
   CanonicalMessage,
@@ -24,6 +28,8 @@ export interface AnthropicProviderOptions {
   baseURL: string;
   apiKey: string;
   modelName: string;
+  /** 模型是否声明支持视觉输入；缺省允许按请求级 `supportsVision` 决定。 */
+  supportsVision?: boolean;
   connectTimeoutMs?: number;
   /** SSE 分块读取最大空闲等待毫秒数；缺省 90 秒。 */
   streamIdleTimeoutMs?: number;
@@ -69,6 +75,7 @@ export class AnthropicProvider implements ModelProvider {
   readonly name = 'anthropic';
   readonly baseURL: string;
   readonly modelName: string;
+  readonly supportsVision?: boolean;
   readonly workspaceId?: string;
   readonly connectTimeoutMs: number;
   readonly streamIdleTimeoutMs?: number;
@@ -119,6 +126,7 @@ export class AnthropicProvider implements ModelProvider {
     }
     this.baseURL = options.baseURL.replace(/\/+$/, '');
     this.modelName = options.modelName;
+    this.supportsVision = options.supportsVision;
     this.apiKey = options.apiKey;
     this.workspaceId = options.workspaceId;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 60_000;
@@ -139,7 +147,7 @@ export class AnthropicProvider implements ModelProvider {
    */
   async *create(req: ModelRequest): AsyncIterable<ModelEvent> {
     if (req.signal?.aborted) throw new AbortError();
-    const payload = this.createPayload(req);
+    const payload = await this.createPayload(req);
     const origin = createProtocolOrigin(this.binding, req.context);
     const startedAt = Date.now();
     const opened = await openModelResponse({
@@ -179,7 +187,7 @@ export class AnthropicProvider implements ModelProvider {
         'cache_read_input_tokens',
         'cache_creation_input_tokens',
       ]) {
-        if (usage[key] === undefined) continue;
+        if (usage[key] === undefined || usage[key] === null) continue;
         if (
           !Number.isSafeInteger(usage[key]) ||
           (usage[key] as number) < 0 ||
@@ -420,6 +428,9 @@ export class AnthropicProvider implements ModelProvider {
           ...(counters.cache_read_input_tokens !== undefined
             ? { cachedPromptTokens: counters.cache_read_input_tokens }
             : {}),
+          ...(counters.cache_creation_input_tokens !== undefined
+            ? { cacheCreationTokens: counters.cache_creation_input_tokens }
+            : {}),
         };
       }
       yield {
@@ -445,10 +456,11 @@ export class AnthropicProvider implements ModelProvider {
   }
 
   /**
-   * 投影 system、普通内容与工具结果；连续结果合并为下一 user 内容并置于文字之前。
-   * 私有块由共享来源规则筛选，原始消息和工具 ID 不被改写；不发送能力标签推测的思考参数。
+   * 投影 system、普通内容与工具结果，并按 Anthropic 4 断点上限注入 `ephemeral` 缓存控制。
+   * 断点顺序：工具列表最末定义 → system 块末尾 → 倒数第 2 条（及可选倒数第 4 条）完整消息的最末可缓存块；
+   * 严禁在 `thinking`、`redacted_thinking` 或空文本块上标记 `cache_control`。
    */
-  private createPayload(req: ModelRequest): Record<string, unknown> {
+  private async createPayload(req: ModelRequest): Promise<Record<string, unknown>> {
     const maxTokens = req.maxTokens ?? 4096;
     if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0)
       throw new ModelError('Invalid Anthropic output token budget', {
@@ -456,6 +468,7 @@ export class AnthropicProvider implements ModelProvider {
         stage: 'request',
         retryable: false,
       });
+    const visionEnabled = req.supportsVision ?? this.supportsVision ?? true;
     const messages: WireMessage[] = [];
     const system: string[] = req.systemPrompt ? [req.systemPrompt] : [];
     for (const message of projectProtocolHistory(req.messages, this.binding, req.context)) {
@@ -466,21 +479,84 @@ export class AnthropicProvider implements ModelProvider {
       const content: WireBlock[] = [];
       for (const block of message.content) {
         if (block.type === 'text') content.push({ type: 'text', text: block.text });
-        else if (block.type === 'tool_use')
+        else if (block.type === 'image') {
+          if (!visionEnabled) {
+            content.push({
+              type: 'text',
+              text: formatImageTextPlaceholder(block, { unsupportedVision: true }),
+            });
+          } else {
+            const data = await resolveImageBlockBase64(block, req.resolveImageBlob);
+            if (data) {
+              content.push({
+                type: 'image',
+                source: { type: 'base64', media_type: block.mediaType, data },
+              });
+            } else {
+              content.push({
+                type: 'text',
+                text: formatImageTextPlaceholder(block, { reason: '图片缓存不可用' }),
+              });
+            }
+          }
+        } else if (block.type === 'tool_use')
           content.push({
             type: 'tool_use',
             id: wireToolId(block.id),
             name: block.name,
             input: block.input,
           });
-        else if (block.type === 'tool_result')
-          content.push({
-            type: 'tool_result',
-            tool_use_id: wireToolId(block.toolUseId),
-            content: block.content,
-            ...(block.isError !== undefined ? { is_error: block.isError } : {}),
-          });
-        else if (block.type === 'thinking') {
+        else if (block.type === 'tool_result') {
+          if (block.attachments?.length) {
+            if (!visionEnabled) {
+              const degraded = [
+                block.content,
+                ...block.attachments.map((att) =>
+                  formatImageTextPlaceholder(att, { unsupportedVision: true }),
+                ),
+              ]
+                .filter(Boolean)
+                .join('\n');
+              content.push({
+                type: 'tool_result',
+                tool_use_id: wireToolId(block.toolUseId),
+                content: degraded,
+                ...(block.isError !== undefined ? { is_error: block.isError } : {}),
+              });
+            } else {
+              const parts: WireBlock[] = [
+                { type: 'text', text: block.content || '(see attached image)' },
+              ];
+              for (const att of block.attachments) {
+                const data = await resolveImageBlockBase64(att, req.resolveImageBlob);
+                if (data) {
+                  parts.push({
+                    type: 'image',
+                    source: { type: 'base64', media_type: att.mediaType, data },
+                  });
+                } else {
+                  parts.push({
+                    type: 'text',
+                    text: formatImageTextPlaceholder(att, { reason: '图片缓存不可用' }),
+                  });
+                }
+              }
+              content.push({
+                type: 'tool_result',
+                tool_use_id: wireToolId(block.toolUseId),
+                content: parts,
+                ...(block.isError !== undefined ? { is_error: block.isError } : {}),
+              });
+            }
+          } else {
+            content.push({
+              type: 'tool_result',
+              tool_use_id: wireToolId(block.toolUseId),
+              content: block.content,
+              ...(block.isError !== undefined ? { is_error: block.isError } : {}),
+            });
+          }
+        } else if (block.type === 'thinking') {
           if (!block.signature)
             throw new ModelError('Invalid Anthropic thinking history', {
               code: 'MODEL_INVALID_RESPONSE',
@@ -493,6 +569,15 @@ export class AnthropicProvider implements ModelProvider {
       }
       if (!content.length) continue;
       const role = message.role === 'assistant' ? 'assistant' : 'user';
+      // Anthropic 拒绝仅含图片而无任何文本的纯 user 消息，自动前置短占位文本。
+      if (
+        role === 'user' &&
+        content.some((b) => b.type === 'image') &&
+        !content.some((b) => b.type === 'tool_result') &&
+        !content.some((b) => b.type === 'text' && typeof b.text === 'string' && b.text.trim())
+      ) {
+        content.unshift({ type: 'text', text: '(see attached image)' });
+      }
       const previous = messages.at(-1);
       if (role === 'user' && previous?.role === 'user') {
         const all = [...previous.content, ...content];
@@ -502,22 +587,74 @@ export class AnthropicProvider implements ModelProvider {
         ];
       } else messages.push({ role, content });
     }
+
+    let breakpointsUsed = 0;
+    const wireTools = req.tools?.length
+      ? req.tools.map((tool, idx) => {
+          const isLast = idx === req.tools!.length - 1;
+          if (isLast && breakpointsUsed < 4) {
+            breakpointsUsed += 1;
+            return {
+              name: tool.name,
+              description: tool.description,
+              input_schema: tool.parameters,
+              cache_control: { type: 'ephemeral' as const },
+            };
+          }
+          return {
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.parameters,
+          };
+        })
+      : undefined;
+
+    const systemText = system.join('\n\n');
+    let wireSystem: Array<Record<string, unknown>> | undefined;
+    if (systemText.length > 0) {
+      const canCacheSystem = systemText.trim().length > 0 && breakpointsUsed < 4;
+      if (canCacheSystem) breakpointsUsed += 1;
+      wireSystem = [
+        {
+          type: 'text',
+          text: systemText,
+          ...(canCacheSystem ? { cache_control: { type: 'ephemeral' } } : {}),
+        },
+      ];
+    }
+
+    const markMessageBreakpoint = (msg: WireMessage | undefined): void => {
+      if (!msg || breakpointsUsed >= 4) return;
+      for (let i = msg.content.length - 1; i >= 0; i--) {
+        const block = msg.content[i];
+        if (!block || block.cache_control) continue;
+        const cacheable =
+          block.type === 'tool_use' ||
+          block.type === 'tool_result' ||
+          (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0);
+        if (cacheable) {
+          block.cache_control = { type: 'ephemeral' };
+          breakpointsUsed += 1;
+          return;
+        }
+      }
+    };
+
+    if (messages.length >= 2) {
+      markMessageBreakpoint(messages[messages.length - 2]);
+    }
+    if (messages.length >= 4 && breakpointsUsed < 4) {
+      markMessageBreakpoint(messages[messages.length - 4]);
+    }
+
     return {
       model: this.modelName,
       messages,
       stream: true,
       max_tokens: maxTokens,
-      ...(system.length ? { system: system.join('\n\n') } : {}),
+      ...(wireSystem ? { system: wireSystem } : {}),
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-      ...(req.tools?.length
-        ? {
-            tools: req.tools.map((tool) => ({
-              name: tool.name,
-              description: tool.description,
-              input_schema: tool.parameters,
-            })),
-          }
-        : {}),
+      ...(wireTools ? { tools: wireTools } : {}),
     };
   }
 }

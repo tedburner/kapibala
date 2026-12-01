@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Inspection } from '../../../shared/observations.js';
 import { EmptyState } from '../../ui/index.js';
+import { HooksSection } from './HooksSection.js';
 import { type McpFormDraft, McpServerModal } from './McpServerModal.js';
 import { McpServerSection, SkillsSection } from './McpServerSection.js';
 import {
@@ -378,6 +379,8 @@ export function ResourcesPage({
           )
         }
       />
+
+      <HooksSection workspaceId={workspaceId} hostDown={hostDown} report={report} />
 
       <McpServerModal
         draft={mcpDraft}

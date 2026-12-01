@@ -20,17 +20,29 @@ export * from './context/summary.js';
 export * from './errors/index.js';
 export * from './extensibility/logging/index.js';
 export * from './extensibility/logging/file-sink.js';
+export * from './extensibility/logging/query.js';
 export * from './capabilities/instructions/index.js';
 export * from './capabilities/skills/index.js';
 export * from './capabilities/shell/detect.js';
+export * from './capabilities/shell/process-tree.js';
 export * from './capabilities/shell/tool.js';
 export * from './capabilities/security/sandbox.js';
 export * from './capabilities/security/permissions.js';
+export * from './capabilities/security/rules.js';
 export * from './capabilities/security/approval.js';
 export * from './capabilities/security/subagent-policy.js';
+export * from './capabilities/net/ip-security.js';
+export * from './capabilities/net/html-markdown.js';
+export * from './capabilities/media/image.js';
 export * from './capabilities/tools/index.js';
+export * from './capabilities/tools/model-visibility.js';
 export * from './capabilities/tools/registry.js';
 export * from './capabilities/tools/builtin/fs.js';
+export * from './capabilities/tools/builtin/patch.js';
+export * from './capabilities/tools/builtin/multi-edit.js';
+export * from './capabilities/tools/builtin/web-fetch.js';
+export * from './capabilities/tools/builtin/ask-question.js';
+export * from './capabilities/tools/builtin/process.js';
 export * from './extensibility/hooks/index.js';
 export * from './extensibility/hooks/registry.js';
 export * from './extensibility/plugin/index.js';
@@ -45,5 +57,15 @@ export * from './context/store/index.js';
 export * from './capabilities/prompt/index.js';
 export * from './runtime/loop/index.js';
 export * from './runtime/agent/index.js';
+export * from './runtime/process/index.js';
 export * from './runtime/watch/index.js';
 export * from './context/session/index.js';
+export {
+  type UsageAccountOutcome,
+  type UsageCostResult,
+  calculateUsageCost,
+  computeContextUsage,
+  formatCurrencyLedger,
+  recordSummaryUsage,
+  recordUsage,
+} from './context/session/usage.js';

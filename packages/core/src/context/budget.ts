@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { estimateImageTokens } from '../capabilities/media/image.js';
 import { ModelError } from '../errors/index.js';
 import { type ContextWindowValue, resolveContextWindow } from '../models/router.js';
-import type { ModelRequest } from '../types/index.js';
+import type { ContentBlock, ImageBlock, ModelRequest } from '../types/index.js';
 import { stableSerialize } from '../types/serialization.js';
 export { stableSerialize } from '../types/serialization.js';
 
@@ -88,6 +89,44 @@ export function createContextBudget(
   };
 }
 
+function fingerprintImageBlock(block: ImageBlock): Record<string, unknown> {
+  return {
+    type: block.type,
+    mediaType: block.mediaType,
+    byteLength: block.byteLength,
+    width: block.width,
+    height: block.height,
+    name: block.name,
+    blobKey:
+      block.blobSha256 ??
+      (block.data ? createHash('sha256').update(block.data).digest('hex') : undefined),
+  };
+}
+
+function fingerprintMessages(messages: ModelRequest['messages']): unknown {
+  let hasMedia = false;
+  for (const msg of messages) {
+    for (const block of msg.content) {
+      if (block.type === 'image' || (block.type === 'tool_result' && block.attachments?.length)) {
+        hasMedia = true;
+        break;
+      }
+    }
+    if (hasMedia) break;
+  }
+  if (!hasMedia) return messages;
+  return messages.map((msg) => ({
+    ...msg,
+    content: msg.content.map((block) => {
+      if (block.type === 'image') return fingerprintImageBlock(block);
+      if (block.type === 'tool_result' && block.attachments?.length) {
+        return { ...block, attachments: block.attachments.map(fingerprintImageBlock) };
+      }
+      return block;
+    }),
+  }));
+}
+
 /** 请求 fingerprint 不包含 AbortSignal 等宿主对象，包含实际指令、schema、正文和输出配置。 */
 export function requestFingerprint(request: ModelRequest, modelFingerprint = ''): string {
   return createHash('sha256')
@@ -95,7 +134,7 @@ export function requestFingerprint(request: ModelRequest, modelFingerprint = '')
       stableSerialize({
         modelFingerprint,
         systemPrompt: request.systemPrompt,
-        messages: request.messages,
+        messages: fingerprintMessages(request.messages),
         tools: request.tools,
         maxTokens: request.maxTokens,
         temperature: request.temperature,
@@ -122,12 +161,35 @@ export class UnicodeTokenEstimator implements TokenEstimator {
       }
       return Math.ceil(ascii / 4) + unicode;
     };
+    const estimateContent = (blocks: readonly ContentBlock[]): number => {
+      const hasMedia = blocks.some(
+        (b) => b.type === 'image' || (b.type === 'tool_result' && b.attachments?.length),
+      );
+      if (!hasMedia) return count(stableSerialize(blocks));
+      let tokens = 0;
+      const nonImageBlocks: ContentBlock[] = [];
+      for (const block of blocks) {
+        if (block.type === 'image') {
+          tokens += estimateImageTokens(block);
+        } else if (block.type === 'tool_result' && block.attachments?.length) {
+          for (const att of block.attachments) tokens += estimateImageTokens(att);
+          const { attachments: _omitted, ...rest } = block;
+          nonImageBlocks.push(rest);
+        } else {
+          nonImageBlocks.push(block);
+        }
+      }
+      if (nonImageBlocks.length > 0) {
+        tokens += count(stableSerialize(nonImageBlocks));
+      }
+      return tokens;
+    };
     const system = count(request.systemPrompt ?? '');
     const tools = request.tools?.length
       ? count(stableSerialize(request.tools)) + request.tools.length * 8
       : 0;
     const history = request.messages.reduce(
-      (total, message) => total + count(stableSerialize(message.content)) + 6,
+      (total, message) => total + estimateContent(message.content) + 6,
       0,
     );
     const overhead = 12;

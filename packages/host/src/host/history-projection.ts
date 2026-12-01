@@ -1,6 +1,7 @@
-import type { CanonicalMessage, ToolResultBlock } from '@kiturone/kapibala';
+import type { CanonicalMessage, ImageBlock, ToolResultBlock } from '@kiturone/kapibala';
 import type {
   ViewBlock,
+  ViewImageAttachment,
   ViewMessage,
   ViewTodoItem,
   ViewTodoState,
@@ -35,6 +36,19 @@ export const EXPLICIT_SKILL_KICKOFF = '开始执行该技能。';
 /** canonical ID 优先；旧消息按源序号补展示身份，同正文不合并，不伪造 Core ID。 */
 export function displayMessageId(message: CanonicalMessage, index: number, scope: string): string {
   return JSON.stringify([scope, 'message', message.id ?? null, message.id ? null : index]);
+}
+
+function toViewImageAttachment(block: ImageBlock): ViewImageAttachment | undefined {
+  if (!block.blobSha256) return undefined;
+  return {
+    blobSha256: block.blobSha256,
+    mediaType: block.mediaType,
+    byteLength: block.byteLength,
+    ...(block.width !== undefined ? { width: block.width } : {}),
+    ...(block.height !== undefined ? { height: block.height } : {}),
+    ...(block.name ? { name: sanitizeUntrustedOutput(block.name) } : {}),
+    ...(block.sourcePath ? { sourcePath: sanitizeUntrustedOutput(block.sourcePath) } : {}),
+  };
 }
 
 /** 块身份依附原消息与原内容序号，剥离私有块后也不重新编号。 */
@@ -136,6 +150,23 @@ export function projectHistory(
             ? { skillName: block.skillSource.name }
             : {}),
         });
+      } else if (block.type === 'image') {
+        const attachment = toViewImageAttachment(block);
+        if (attachment) {
+          blocks.push({
+            id: blockId,
+            kind: 'image',
+            state:
+              message.state === 'draft' ||
+              message.state === 'failed' ||
+              message.state === 'interrupted'
+                ? 'interrupted'
+                : 'completed',
+            revision: 0,
+            text: attachment.name ?? attachment.mediaType,
+            image: attachment,
+          });
+        }
       } else if (block.type === 'tool_use') {
         const result = results.get(blockId);
         const activity = describeToolActivity(block.name, block.input);
@@ -143,6 +174,9 @@ export function projectHistory(
           result && !result.block.isError
             ? options?.artifacts?.(block.name, block.input, true)
             : undefined;
+        const toolAttachments = result?.block.attachments
+          ?.map(toViewImageAttachment)
+          .filter((item): item is ViewImageAttachment => item !== undefined);
         const tool: ViewTool = {
           callId: block.id,
           name: sanitizeToolName(block.name),
@@ -161,6 +195,7 @@ export function projectHistory(
               }
             : {}),
           ...(artifacts?.length ? { artifacts } : {}),
+          ...(toolAttachments?.length ? { attachments: toolAttachments } : {}),
         };
         blocks.push({
           id: blockId,

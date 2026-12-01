@@ -164,6 +164,7 @@ export function App() {
       statusStripProps={{
         gitBranch: rt.facts.inspection?.status?.gitBranch,
         contextUsage: rt.facts.inspection?.status?.contextUsage,
+        statusFacts: rt.facts.inspection?.status,
         watches: (
           rt.facts.inspection as
             | { readonly watches?: readonly ActiveWatchSummaryItem[] }

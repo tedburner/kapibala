@@ -5,6 +5,7 @@ import {
   createAgentTools,
   createRunCommandTool,
   detectShell,
+  processTools,
 } from '@kiturone/kapibala';
 
 /** CLI 默认工具集的注册参数；shell 与 detect 供测试注入或显式覆盖解释器选择。 */
@@ -85,6 +86,9 @@ export function registerBuiltinTools(
         execute: (input, ctx) => resolve().execute(input, ctx),
       };
       registry.register(fallback);
+    }
+    for (const tool of processTools) {
+      registry.register(tool);
     }
   }
   if (options.runtime) {

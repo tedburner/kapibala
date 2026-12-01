@@ -292,5 +292,55 @@ describe('MCP Lifecycle, State Machine & Ownership', () => {
       // 第二次调用无异常返回
       await expect(manager.teardown()).resolves.toBeUndefined();
     });
+
+    it('MCP LOW: emits symmetric operational log events on reconnectServer and disableServer', async () => {
+      const { StructuredLogger } = await import('@kiturone/kapibala');
+      const serverScript = writeToolsServerScript('log-srv.mjs', 'log_tool');
+      const opEvents: Array<{ event: string; fields: Record<string, unknown> }> = [];
+      const logger = new StructuredLogger({
+        operationSink: {
+          async write(ev) {
+            opEvents.push({ event: ev.event, fields: ev.fields });
+          },
+        },
+        auditSink: { async write() {} },
+      });
+
+      const manager = new McpServerManager({
+        authorizer: allowAuthorizer,
+        eventLogger: logger,
+        sessionId: 'sess-mcp-logs',
+      });
+      await manager.startupAll({
+        logServer: {
+          command: process.execPath,
+          args: [serverScript],
+          cwd: tmpDir,
+        },
+      });
+      opEvents.length = 0;
+
+      await manager.reconnectServer('logServer');
+      expect(
+        opEvents.some(
+          (e) =>
+            e.event === 'mcp.connected' &&
+            e.fields.mcpServer === 'logServer' &&
+            e.fields.transport === 'stdio',
+        ),
+      ).toBe(true);
+
+      await manager.disableServer('logServer');
+      expect(
+        opEvents.some(
+          (e) =>
+            e.event === 'mcp.disconnected' &&
+            e.fields.mcpServer === 'logServer' &&
+            e.fields.status === 'disabled',
+        ),
+      ).toBe(true);
+
+      await manager.teardown();
+    });
   });
 });

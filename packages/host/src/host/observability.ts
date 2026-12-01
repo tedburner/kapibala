@@ -1,0 +1,374 @@
+import os from 'node:os';
+import path from 'node:path';
+import {
+  type EventLogger,
+  type LogDomain,
+  type LogEvent,
+  type LogInput,
+  type LogProcess,
+  type LogQueryFilter,
+  type LogSink,
+  type LogStorageStats,
+  StructuredLogger,
+  createDefaultLogSinks,
+  getLogStats,
+  projectSafeFields,
+  queryLogEvents,
+} from '@kiturone/kapibala';
+
+/**
+ * 宿主子系统与内置工具的可观测性注册表项。
+ *
+ * 设计取舍：
+ * - 非纯展示子系统（`pure !== true`）必须在其实现源码中显式接入 `EventLogger` / `observability`，由 `scripts/check-observability.ts` 静态扫描拦截；
+ * - 纯无状态格式化目录（如 `ui/`）必须同时声明 `pure: true` 与非空 `pureJustification`，杜绝以「纯函数」为借口静默漏接真正的状态机模块。
+ */
+export interface HostSubsystemLogEntry {
+  readonly domain: LogDomain;
+  readonly kind: 'subsystem' | 'tool';
+  readonly auditEvents?: readonly string[];
+  readonly pure?: boolean;
+  readonly pureJustification?: string;
+  readonly description: string;
+}
+
+/**
+ * 宿主全量子系统目录与内置工具的编译期日志/审计归属清单（`check-observability` 门禁唯一真源）。
+ */
+export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemLogEntry>> = {
+  // ── packages/host/src/host/* 一级子系统目录与核心服务 ──
+  checkpoint: {
+    kind: 'subsystem',
+    domain: 'host.checkpoint',
+    description: 'Shadow Git 工作区检查点采样、归因回滚与前置 5s 慢盘超时熔断',
+  },
+  external: {
+    kind: 'subsystem',
+    domain: 'host.external',
+    auditEvents: ['external.approval_decided'],
+    description: '外部代理（ACP / Claude / Codex / Pi）进程生命周期与人工审批安全审计',
+  },
+  resource: {
+    kind: 'subsystem',
+    domain: 'host.permission',
+    auditEvents: [
+      'mcp.approval_decided',
+      'mcp.server_approved',
+      'mcp.server_revoked',
+      'permission.rule_upserted',
+      'permission.rule_removed',
+      'permission.project_digest_approved',
+      'permission.project_rule_stripped',
+      'permission.batch_decided',
+    ],
+    description: 'MCP、技能与三级权限规则快照、信任摘要账本（trust-digests.json）及安全审计存储',
+  },
+  ui: {
+    kind: 'subsystem',
+    domain: 'core.tool',
+    pure: true,
+    pureJustification: '纯无状态工具显示名映射与错误文案净化函数，无 I/O、子进程或权限状态变迁',
+    description: 'CLI 与桌面共享的无状态展示格式化辅助层',
+  },
+  watch: {
+    kind: 'subsystem',
+    domain: 'host.watch',
+    description: '会话级文件/端口监视布置、水位推进与 60s 自动续跑冷却抑制',
+  },
+  worktree: {
+    kind: 'subsystem',
+    domain: 'host.worktree',
+    description: '受管 Git Worktree 创建、冲突隔离预合并、NTFS Junction 安全摘除与执行根门闩',
+  },
+  mcp: {
+    kind: 'subsystem',
+    domain: 'host.mcp',
+    auditEvents: ['mcp.approval_decided'],
+    description: 'MCP 服务连接池上下线、目录协商与会话启动审批适配',
+  },
+  terminal: {
+    kind: 'subsystem',
+    domain: 'host.terminal',
+    description: '桌面宿主保活伪终端（node-pty 惰性加载、异常降级与进程退出）',
+  },
+  context: {
+    kind: 'subsystem',
+    domain: 'core.context',
+    description: '宿主上下文 8 维构成探针、工具定义 Schema 计量与父子编队多币种账本聚合',
+  },
+  media: {
+    kind: 'subsystem',
+    domain: 'core.media',
+    description: '内容寻址多模态图片 Blob 存储库（魔数验真、SHA-256 去重与 512 MiB LRU 配额清理）',
+  },
+  hooks: {
+    kind: 'subsystem',
+    domain: 'host.hook',
+    auditEvents: ['hook.project_digest_approved', 'hook.blocked', 'hook.toggled'],
+    description: '声明式 .kapibala/hooks.json 生命周期钩子配置、SHA-256 信任门禁与隔离进程执行',
+  },
+
+  // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
+  read_file: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '受沙箱约束的工作区文件读取',
+  },
+  write_file: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '受沙箱与写租约保护的工作区文件覆写/新建',
+  },
+  edit_file: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '受沙箱与写租约保护的工作区文件精确片段替换',
+  },
+  multi_edit: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '受沙箱与写租约保护的单文件多处原子顺序修改',
+  },
+  apply_patch: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '受沙箱与写租约保护的多文件 V4A 原子补丁应用与移名',
+  },
+  glob: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '工作区相对路径通配符匹配检索',
+  },
+  grep: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '工作区文件内容正则检索',
+  },
+  web_fetch: {
+    kind: 'tool',
+    domain: 'core.net',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished', 'net.ssrf_blocked'],
+    description: '带严格公网 SSRF 防护与逐跳 DNS 复核的受控只读网页抓取',
+  },
+  ask_question: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '全模式可用的零副作用结构化交互澄清提问卡',
+  },
+  run_command: {
+    kind: 'tool',
+    domain: 'core.process',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '受命令分类与执行指纹绑定的 Shell 子进程执行（含后台句柄模式）',
+  },
+  process_output: {
+    kind: 'tool',
+    domain: 'core.process',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '只读查询当前会话受管后台子进程状态、退出码与脱敏尾部日志',
+  },
+  process_kill: {
+    kind: 'tool',
+    domain: 'core.process',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '按不透明 proc_<8hex> 句柄终止当前会话受管后台子进程整棵进程树',
+  },
+  spawn_agent: {
+    kind: 'tool',
+    domain: 'core.session',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '派发隔离上下文或独立 Worktree 的受管子代理',
+  },
+  send_agent: {
+    kind: 'tool',
+    domain: 'core.session',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '向保留态委派子代理发送续聊任务',
+  },
+  list_agents: {
+    kind: 'tool',
+    domain: 'core.session',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '查询当前会话树中的子代理运行状态',
+  },
+  wait_agent: {
+    kind: 'tool',
+    domain: 'core.session',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '阻塞等待目标子代理进入终态',
+  },
+  cancel_agent: {
+    kind: 'tool',
+    domain: 'core.session',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '中止运行中的目标子代理任务',
+  },
+  load_skill: {
+    kind: 'tool',
+    domain: 'core.skill',
+    auditEvents: ['skill.decided', 'skill.loaded'],
+    description: '按权限策略校验并加载技能指令正文',
+  },
+  list_skills: {
+    kind: 'tool',
+    domain: 'core.skill',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '查询当前会话可见的技能摘要列表',
+  },
+  read_skill_resource: {
+    kind: 'tool',
+    domain: 'core.skill',
+    auditEvents: ['skill.resource_read'],
+    description: '分页读取已激活技能包内的附属参考文件并记录摘要审计',
+  },
+  watch_start: {
+    kind: 'tool',
+    domain: 'host.watch',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '登记工作区文件变更或本地回环端口就绪监视',
+  },
+  watch_cancel: {
+    kind: 'tool',
+    domain: 'host.watch',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '取消尚未触发的会话监视条目',
+  },
+  todo_write: {
+    kind: 'tool',
+    domain: 'core.tool',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '更新会话内结构化步骤进度清单',
+  },
+};
+
+/** 面向外部排障导出的零密钥、零正文、零裸路径诊断摘要包。 */
+export interface DiagnosticBundle {
+  readonly schemaVersion: 1;
+  readonly generatedAt: string;
+  readonly appVersion: string;
+  readonly platform: string;
+  readonly arch: string;
+  readonly nodeVersion: string;
+  readonly stats: LogStorageStats;
+  /** 最近最多 200 条 `warn` / `error` 运行事件（经二次白名单字段重投影）。 */
+  readonly recentIssues: readonly LogEvent[];
+  /** 最近最多 200 条安全与审批审计事件（经二次白名单字段重投影）。 */
+  readonly recentAudit: readonly LogEvent[];
+}
+
+/** `HostObservabilityHub` 构造配置；支持自定义隔离主目录、宿主进程角色与测试内存 Sink。 */
+export interface HostObservabilityHubOptions {
+  readonly homeDir?: string;
+  readonly kapibalaDir?: string;
+  readonly process?: LogProcess;
+  readonly debug?: boolean;
+  readonly operationSink?: LogSink;
+  readonly auditSink?: LogSink;
+  readonly onDiagnostic?: (message: string) => void;
+}
+
+/**
+ * 宿主统一可观测性中枢。
+ *
+ * 职责：
+ * 1. 集中管理 `<homeDir>/.kapibala/{logs,audit}` 下的 `StructuredLogger` 与文件分片 Sink；
+ * 2. 通过 `forDomain(domain)` 为各宿主子系统派生预绑定 `LogDomain` 的 `EventLogger` 视图；
+ * 3. 提供同源倒序多维查询 `query()`、磁盘与今日异常统计 `stats()` 以及二次脱敏的 `buildDiagnosticBundle()`。
+ */
+export class HostObservabilityHub {
+  readonly kapibalaDir: string;
+  readonly logsDirectory: string;
+  readonly auditDirectory: string;
+  readonly logger: StructuredLogger;
+  readonly process?: LogProcess;
+
+  constructor(options: HostObservabilityHubOptions = {}) {
+    const resolvedKapibalaDir =
+      options.kapibalaDir ?? path.join(options.homeDir ?? os.homedir(), '.kapibala');
+    this.kapibalaDir = path.resolve(resolvedKapibalaDir);
+    this.logsDirectory = path.join(this.kapibalaDir, 'logs');
+    this.auditDirectory = path.join(this.kapibalaDir, 'audit');
+    this.process = options.process;
+
+    const defaultSinks =
+      options.operationSink && options.auditSink
+        ? undefined
+        : createDefaultLogSinks(this.kapibalaDir);
+    this.logger = new StructuredLogger({
+      operationSink: options.operationSink ?? defaultSinks!.operationSink,
+      auditSink: options.auditSink ?? defaultSinks!.auditSink,
+      debug: options.debug ?? false,
+      process: options.process,
+      onDiagnostic: options.onDiagnostic,
+    });
+  }
+
+  /**
+   * 派生默认绑定指定 `LogDomain`（及可选默认 `sessionId` 或惰性 getter）的子系统级 `EventLogger`。
+   * 调用方显式传入的 `input.domain` 或 `input.sessionId` 优先，缺省时回填绑定值。
+   */
+  forDomain(domain: LogDomain, defaultSessionId?: string | (() => string)): EventLogger {
+    const resolveDefaultSessionId = (): string =>
+      (typeof defaultSessionId === 'function' ? defaultSessionId() : defaultSessionId) || 'host';
+    const withDefaults = (input: LogInput): LogInput => ({
+      ...input,
+      domain: input.domain ?? domain,
+      sessionId: input.sessionId || resolveDefaultSessionId(),
+    });
+    return {
+      record: (input) => this.logger.record(withDefaults(input)),
+      recordAudit: (input) => this.logger.recordAudit(withDefaults(input)),
+    };
+  }
+
+  /** 按多维过滤条件倒序查询当前 `.kapibala` 目录下的运行与审计日志（最新在前，上限 200）。 */
+  async query(filter?: LogQueryFilter): Promise<LogEvent[]> {
+    return queryLogEvents(this.kapibalaDir, filter);
+  }
+
+  /** 获取当前 `.kapibala` 日志与审计分片字节用量及今日告警/错误计数。 */
+  async stats(): Promise<LogStorageStats> {
+    return getLogStats(this.kapibalaDir);
+  }
+
+  /**
+   * 生成可安全外发的脱敏诊断包：聚合应用版本、平台架构、存储统计、最近 200 条告警/错误与最近 200 条审计记录。
+   * 对历史分片读取出的所有 `fields` 再次执行 `projectSafeFields` 净化，确保旧版本遗留字段也不可能带出路径或密钥。
+   */
+  async buildDiagnosticBundle(meta?: {
+    readonly appVersion?: string;
+    readonly platform?: string;
+    readonly arch?: string;
+  }): Promise<DiagnosticBundle> {
+    const [stats, rawIssues, rawAudit] = await Promise.all([
+      this.stats(),
+      this.query({ channel: 'operation', minLevel: 'warn', limit: 200 }),
+      this.query({ channel: 'audit', limit: 200 }),
+    ]);
+
+    const sanitizeEvent = (event: LogEvent): LogEvent => ({
+      ...event,
+      fields: projectSafeFields(event.fields),
+    });
+
+    return {
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      appVersion: meta?.appVersion ?? '0.0.0',
+      platform: meta?.platform ?? process.platform,
+      arch: meta?.arch ?? process.arch,
+      nodeVersion: process.version,
+      stats,
+      recentIssues: rawIssues.map(sanitizeEvent),
+      recentAudit: rawAudit.map(sanitizeEvent),
+    };
+  }
+}

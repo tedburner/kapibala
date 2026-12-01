@@ -4,6 +4,7 @@ import type {
   DesktopAPI,
   InteractionRequest,
   Notification,
+  PendingQuestion,
   RunReceipt,
 } from '../shared/contracts.js';
 import type { Inspection, RuntimeSnapshot } from '../shared/observations.js';
@@ -16,6 +17,7 @@ export interface ClientFacts {
   valid: boolean;
   runs: Readonly<Record<string, RunReceipt>>;
   approvals: readonly Approval[];
+  questions: readonly PendingQuestion[];
   interactions: readonly InteractionRequest[];
   error?: string;
   runtime?: RuntimeSnapshot;
@@ -24,7 +26,13 @@ export interface ClientFacts {
 }
 /** Renderer 展示安装器；暂存块不污染当前状态，真正缺口冻结发送，不重试 run.start。 */
 export class ViewClient {
-  private facts: ClientFacts = { valid: false, runs: {}, approvals: [], interactions: [] };
+  private facts: ClientFacts = {
+    valid: false,
+    runs: {},
+    approvals: [],
+    questions: [],
+    interactions: [],
+  };
   private scope?: Scope;
   private runtimeSubscription?: string;
   private inspectionHalted = false;
@@ -114,6 +122,7 @@ export class ViewClient {
         readonly recordId?: string;
         readonly branchId?: string;
       }[];
+      attachments?: readonly import('@kiturone/kapibala-host/view-model').ViewImageAttachment[];
     },
   ): Promise<void> {
     try {
@@ -125,6 +134,9 @@ export class ViewClient {
         ...(options?.handoff ? { handoff: options.handoff } : {}),
         ...(options?.references?.length
           ? { references: options.references.map((item) => ({ ...item })) }
+          : {}),
+        ...(options?.attachments?.length
+          ? { attachments: options.attachments.map((item) => ({ ...item })) }
           : {}),
       });
     } catch (error) {
@@ -163,6 +175,14 @@ export class ViewClient {
     this.update({
       ...this.facts,
       approvals: this.facts.approvals.filter((item) => item.approvalId !== approvalId),
+    });
+  }
+  /** 澄清提问应答或跳过完成后就地移除挂起项，与 `question.closed` 通知保持幂等对齐。 */
+  dismissQuestion(requestId: string): void {
+    if (!this.facts.questions.some((item) => item.requestId === requestId)) return;
+    this.update({
+      ...this.facts,
+      questions: this.facts.questions.filter((item) => item.requestId !== requestId),
     });
   }
   /** 全应用仅一份后台摘要，不随详细消息列表切换；旧初始回复不能覆盖较新通知。 */
@@ -231,6 +251,7 @@ export class ViewClient {
         valid: false,
         error: event.error.message,
         approvals: [],
+        questions: [],
         interactions: [],
         runtime: undefined,
         runtimeValid: false,
@@ -274,6 +295,23 @@ export class ViewClient {
       this.update({
         ...this.facts,
         interactions: this.facts.interactions.filter((item) => item.requestId !== event.requestId),
+      });
+      return;
+    }
+    if (event.type === 'question.requested') {
+      this.update({
+        ...this.facts,
+        questions: [
+          ...this.facts.questions.filter((item) => item.requestId !== event.requestId),
+          event,
+        ],
+      });
+      return;
+    }
+    if (event.type === 'question.closed') {
+      this.update({
+        ...this.facts,
+        questions: this.facts.questions.filter((item) => item.requestId !== event.requestId),
       });
       return;
     }

@@ -57,6 +57,8 @@ describe('readonly context snapshots', () => {
       const plain = log.mock.calls.flat().join('\n');
       expect(plain).not.toContain('\u001b');
       expect(plain).toContain('缓存 usage: 10');
+      expect(plain).toContain('8维构成:');
+      expect(plain).toContain('编队账本:');
       expect(plain).toContain('窗口保守估算');
       Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
       log.mockClear();

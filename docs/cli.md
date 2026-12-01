@@ -38,7 +38,9 @@ pnpm build && node packages/cli/dist/bin.js
   -h, --help             查看帮助信息
 ```
 
-当前工作区默认保存脱敏的运行日志和逐工具审计于 `~/.kapibala/logs/`、`~/.kapibala/audit/`；使用 `/logs [count]` 查看最近记录，`/status` 查看路径。审计记录操作 ID、工具调用 ID、审批来源和结果，不保存原始提示词、命令输出、密钥或完整命令；完整命令可能出现在已有会话历史中。`--debug` 增加的诊断也经过脱敏。命令的大输出保存在全局受管目录 `~/.kapibala/tool-results/<项目哈希>/<会话ID>/`（项目目录内不落运行时产物；裸 SDK 退回系统临时目录），可用 `read_file` 按行读取——沙箱对本会话的结果桶开放只读豁免，其余会话与写入仍按工作区边界约束；文件按 7 天保留期清理，删除会话时联动清除该会话的产物。
+当前工作区默认保存脱敏的运行日志和强制 `fsync` 永久审计日志于 `~/.kapibala/logs/`、`~/.kapibala/audit/`；使用 `/logs [count] [--level <级别>] [--domain <前缀>] [--session <id>] [--audit]` 多维检索最近记录（`1–200` 条），`/status` 查看路径。审计覆盖工具裁决、权限规则与钩子配置变更、项目信任摘要确认、外部代理审批及 `web_fetch` SSRF/禁区拦截，不保存原始提示词、命令输出、密钥或完整命令。`--debug` 增加的诊断也经过脱敏。命令的大输出与后台子进程输出（`run_command(run_in_background: true)`，单会话上限 4 个后台进程、单日志上限 16 MiB，由 `process_output` / `process_kill` 访问）统一保存在全局受管目录 `~/.kapibala/tool-results/<项目哈希>/<会话ID>/`（项目目录内不落运行时产物；裸 SDK 退回系统临时目录），可用 `read_file` 按行读取——沙箱对本会话的结果桶开放只读豁免，其余会话与写入仍按工作区边界约束；文件按 7 天保留期清理，删除会话时联动清除该会话的产物。
+
+在交互终端（REPL）或单次问答（`kpbl -p`）中，可直接在输入文本内使用 `@<相对路径.png|jpg|jpeg|gif|webp>` 挂载光栅图片附件（单条消息上限 5 张、单图上限 10 MiB，经字节头魔数校验存入 `~/.kapibala/blobs/`；若当前模型不支持视觉输入会自动降级为纯文本占位符而不报错）。
 
 历史正文存放在 `~/.kapibala/sessions/<project-key>/`，每会话独立 JSONL，列表缓存可重建。保护范围外、成功完成旧轮次的成功读取/搜索结果先剪裁，仍超过阈值再滚动摘要；原文保留，各级提交后激活。当前任务、最近成功轮次及失败尾部完整保护，超限明确停止，任务内部压缩留到后续。迁移、命令和 SDK 接入见 [v0.0.3 迁移说明](migration/v0.0.3.md)，实测证据见 [v0.0.3 验收记录](verification/v0.0.3.md)。
 
@@ -132,15 +134,16 @@ pnpm build && node packages/cli/dist/bin.js
 | `/external ...` | 管理外部代理（`harnesses`、`harness test\|add\|enable\|disable\|remove\|reset`）并操作独立外部会话（`list`、`start <harnessId> [--worktree [--branch <name>]] [--model <id>] [--thought <level>] [--mode <mode>] <任务>`，选项可置于 `<harnessId>` 前或后、`config`、`show\|prompt\|approve\|cancel\|close\|delete`） | `/external start codex --worktree 检查测试` |
 | `/checkpoints [list\|diff [n]\|restore <n> [--force]]` | 查看本会话 Shadow Git 轮次检查点、审阅真实文件 Diff 或按归因路径回滚磁盘文件（不动用户原有未跟踪文件） | `/checkpoints restore 1` |
 | `/worktrees [list\|create [name] [--branch <branch>] [--base <ref>]\|status <id>\|diff <id>\|merge <id> [--commit <msg>]\|remove <id> [--force]\|prune]` | 管理当前仓库受管 Git Worktree：本地切出、双向回链状态核查、差异审阅、冲突隔离合并回主分支与安全清理 | `/worktrees merge a3f9` |
-| `/watches [cancel <watchId>]` | 查看当前会话的外部条件监视（文件变化 / 端口就绪）或取消其中一条 | `/watches cancel w1` |
+| `/watches [cancel <watchId>]` | 查看当前会话的外部条件监视（文件变化 / 端口就绪 / 后台进程退出 `process_exit`）或取消其中一条 | `/watches cancel w1` |
 | `/evidence` | 只读汇总当前会话证据（文件变更行数、跨会话引用、MCP 调用统计、委派会话状态） | `/evidence` |
 | `/todos` | 查看当前活动分支最近一次成功写入的会话任务清单（完成度与四态分组） | `/todos` |
 | `/rename <title>` | 修改当前会话标题 | `/rename 上下文设计` |
-| `/context` | 查看保护范围、预算、剪裁与有效检查点 | `/context` |
+| `/context` | 查看 8 维 Token 构成、最大工具 Schema 归因、保护范围、预算、剪裁与分币种费用账本 | `/context` |
 | `/compact` | 空闲时手动摘要旧完整交互 | `/compact` |
-| `/permissions [mode]`、`/mode` | 查询或切换权限；FullAccess 显式确认 | `/permissions plan` |
+| `/permissions [mode\|list\|allow\|deny\|remove\|approve-project]`、`/mode` | 查询/切换权限档位（FullAccess 显式确认）并管理 `session`/`project`/`global` 三级持久化规则与项目 SHA-256 摘要确认 | `/permissions allow run_command "pnpm test*" --project` |
+| `/hooks [list\|approve-project [sha256前缀]\|enable <id>\|disable <id>]` | 查看全局与项目 `.kapibala/hooks.json` 四事件声明式钩子、批准项目摘要及启停单条钩子 | `/hooks approve-project` |
 | `/status` | 打印当前会话已载入工具列表及运行状态 | `/status` |
-| `/logs [count]` | 最近 1–100 条运行与审批日志，默认 20 条 | `/logs 20` |
+| `/logs [count] [--level <级别>] [--domain <前缀>] [--session <id>] [--audit]` | 多维倒序检索最近 1–200 条系统运行或安全审计日志，默认 20 条 | `/logs 50 --level warn --audit` |
 | `/instructions` | 查看当前加载的项目指令来源 | `/instructions` |
 | `/skills [query]` | 检索已发现且已信任的技能清单（不加载正文） | `/skills pdf` |
 | `/skills inspect [--json]` | 输出技能发现环境、扫描根、逐技能来源、生命周期事件与扫描诊断 | `/skills inspect --json` |
@@ -170,4 +173,4 @@ pnpm build && node packages/cli/dist/bin.js
 
 在本仓库构建后，可使用 `kpbl daemon start` 启动本地宿主，`kpbl connect --workspace /absolute/project` 进入连接模式，`kpbl daemon stop` 等待清理并停止。非交互问答使用 `kpbl connect --workspace /absolute/project -p "解释项目结构"`；父进程托管使用 `kpbl serve --stdio`。
 
-默认 CLI 行为保持不变；能力范围与预算见 [本地宿主说明](local-host.md)，当前协议契约与迁移边界见 [本地宿主协议 2](local-protocol.md)、[v0.1.4 迁移说明](migration/v0.1.4.md)、[v0.1.5 迁移说明](migration/v0.1.5.md)、[v0.1.6 迁移说明](migration/v0.1.6.md) 及 [SDK 兼容性说明](sdk-compatibility.md)。
+默认 CLI 行为保持不变；能力范围与预算见 [本地宿主说明](local-host.md)，当前协议契约与迁移边界见 [本地宿主协议 2](local-protocol.md)、[v0.1.4 迁移说明](migration/v0.1.4.md)、[v0.1.5 迁移说明](migration/v0.1.5.md)、[v0.1.6 迁移说明](migration/v0.1.6.md)、[v0.1.7 迁移说明](migration/v0.1.7.md) 及 [SDK 兼容性说明](sdk-compatibility.md)。

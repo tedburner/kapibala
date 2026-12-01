@@ -15,7 +15,14 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { KapibalaError, isPathInside, isSamePath } from '@kiturone/kapibala';
+import {
+  type EventLogger,
+  KapibalaError,
+  type LogLevel,
+  digestLogPath,
+  isPathInside,
+  isSamePath,
+} from '@kiturone/kapibala';
 import {
   MAX_SNAPSHOT_REPLAY_TOTAL_BYTES,
   type TerminalDataBatcher,
@@ -126,6 +133,8 @@ export interface TerminalServiceOptions {
   readonly batchIntervalMs?: number;
   /** 可选注入进程树异步清理钩子（测试替身用；生产在 Windows 下缺省执行异步 `taskkill /T /F`）。 */
   readonly processTreeKiller?: (pid: number) => Promise<void>;
+  /** 可选宿主日志记录器；注入后在 `'host.terminal'` 域记录 `node-pty` 加载、降级、拉起与退出。 */
+  readonly eventLogger?: EventLogger;
 }
 
 interface ManagedTerminalEntry {
@@ -384,12 +393,14 @@ export class TerminalService {
   private readonly shellDetector: () => readonly TerminalShellCandidate[];
   private readonly batchIntervalMs?: number;
   private readonly processTreeKiller?: (pid: number) => Promise<void>;
+  private readonly eventLogger?: EventLogger;
   private readonly bySession = new Map<string, ManagedTerminalEntry[]>();
   private readonly activeBySession = new Map<string, string>();
   private readonly sessionLocks = new Map<string, Promise<void>>();
   private readonly sessionInvalidationEpoch = new Map<string, number>();
   private readonly pendingCreateCwds = new Map<string, Map<string, number>>();
   private cachedPtyPromise?: Promise<PtyModuleLike>;
+  private ptyLoadLogged = false;
   private disposed = false;
 
   constructor(options: TerminalServiceOptions = {}) {
@@ -399,6 +410,25 @@ export class TerminalService {
     this.shellDetector = options.shellDetector ?? (() => detectInteractiveShells(this.hostEnv));
     this.batchIntervalMs = options.batchIntervalMs;
     this.processTreeKiller = options.processTreeKiller;
+    this.eventLogger = options.eventLogger;
+  }
+
+  private logTerminal(
+    level: LogLevel,
+    event: string,
+    sessionKey: string,
+    fields: Record<string, unknown>,
+  ): void {
+    if (!this.eventLogger) return;
+    void this.eventLogger
+      .record({
+        level,
+        domain: 'host.terminal',
+        event,
+        sessionId: sessionKey || 'terminal',
+        fields,
+      })
+      .catch(() => {});
   }
 
   /** 当前存活中的底层伪终端子进程总数（已退出或降级项不占用进程配额）。 */
@@ -544,6 +574,11 @@ export class TerminalService {
     const title = `终端 ${ordinal} · ${cwdLabel}`;
 
     if (!chosenShell) {
+      this.logTerminal('warn', 'terminal.pty_fallback', input.sessionKey, {
+        ptyBackend: 'none',
+        status: 'no_shell',
+        cwdDigest: digestLogPath(input.cwd),
+      });
       const unavailableEntry = this.createUnavailableEntry({
         id: terminalId,
         workspaceId: input.workspaceId,
@@ -561,8 +596,19 @@ export class TerminalService {
     try {
       this.cachedPtyPromise ??= this.ptyLoader();
       ptyModule = await this.cachedPtyPromise;
+      if (!this.ptyLoadLogged) {
+        this.ptyLoadLogged = true;
+        this.logTerminal('info', 'terminal.pty_loaded', input.sessionKey, {
+          ptyBackend: 'node-pty',
+          status: 'ready',
+        });
+      }
     } catch (loadErr) {
       this.cachedPtyPromise = undefined;
+      this.logTerminal('warn', 'terminal.pty_fallback', input.sessionKey, {
+        ptyBackend: 'unavailable',
+        status: 'module_load_failed',
+      });
       if (this.disposed) throw new Error('HOST_UNAVAILABLE');
       if ((this.sessionInvalidationEpoch.get(input.sessionKey) ?? 0) !== startEpoch) {
         return this.snapshotSession(input.sessionKey);
@@ -629,6 +675,12 @@ export class TerminalService {
         env,
       });
     } catch (spawnErr) {
+      this.logTerminal('warn', 'terminal.pty_fallback', input.sessionKey, {
+        ptyBackend: 'node-pty',
+        shell: chosenShell.id,
+        status: 'spawn_failed',
+        cwdDigest: digestLogPath(input.cwd),
+      });
       const reason = `拉起终端进程失败（TERMINAL_UNAVAILABLE）：${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`;
       const unavailableEntry = this.createUnavailableEntry({
         id: terminalId,
@@ -699,6 +751,12 @@ export class TerminalService {
       entry.exitCode = Number.isFinite(exitCode) ? exitCode : 0;
       entry.pty = undefined;
       entry.resolveExit?.();
+      this.logTerminal('info', 'terminal.exited', entry.sessionKey, {
+        shell: entry.shellId,
+        exitCode: entry.exitCode,
+        pid: entry.pid ?? null,
+        status: 'exited',
+      });
       if (!this.disposed) {
         this.onEvent?.({
           type: 'exit',
@@ -711,6 +769,14 @@ export class TerminalService {
     });
 
     this.installEntry(input.sessionKey, list, replaceIndex, entry);
+    this.logTerminal('info', 'terminal.spawned', input.sessionKey, {
+      shell: chosenShell.id,
+      cols,
+      rows,
+      pid: recordedPid ?? null,
+      cwdDigest: digestLogPath(input.cwd),
+      status: 'running',
+    });
     return this.snapshotSession(input.sessionKey);
   }
 

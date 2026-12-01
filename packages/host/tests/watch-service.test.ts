@@ -225,16 +225,15 @@ describe('WatchService', () => {
     env.service.dispose();
   });
 
-  it('watch_start 拒绝已摘除的 process_exit 并说明支持范围', async () => {
+  it('watch_start 拒绝未知的监视类型并说明错误码', async () => {
     const env = harness({ now: () => 1_000_000 });
-    // 类型联合已摘除 process_exit；wire 与模型输入仍可能带来该遗留值，走字符串断言。
     await expect(
       env.service.register({
-        kind: 'process_exit',
+        kind: 'legacy_unknown_kind',
         target: '4242',
         deadlineAt: 2_000_000,
       } as unknown as Parameters<WatchService['register']>[0]),
-    ).rejects.toMatchObject({ code: 'WATCH_KIND_UNSUPPORTED' });
+    ).rejects.toMatchObject({ code: 'WATCH_KIND_INVALID' });
     expect(env.service.list()).toHaveLength(0);
     env.service.dispose();
   });

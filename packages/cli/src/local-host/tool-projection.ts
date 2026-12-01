@@ -1,3 +1,4 @@
+import { extractPatchTargetPaths } from '@kiturone/kapibala';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 
 /** 工具目标与结果预览的字符上限；预览不能占满单帧预算，也不冒充完整结果。 */
@@ -31,6 +32,41 @@ export function summarizeToolTarget(
   input: Record<string, unknown>,
   redact?: (text: string) => string,
 ): string {
+  if (name === 'apply_patch' && typeof input.patch === 'string') {
+    const paths = extractPatchTargetPaths(input.patch);
+    if (paths.length > 0) {
+      const joined = paths.length === 1 ? paths[0]! : `${paths[0]} 等 ${paths.length} 个文件`;
+      const summary = clean(joined, redact, MAX_TOOL_TARGET_LENGTH);
+      if (summary) return summary;
+    }
+  }
+  if (name === 'web_fetch' && typeof input.url === 'string') {
+    let rawUrl = input.url.trim();
+    try {
+      const parsed = new URL(rawUrl);
+      rawUrl = `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      rawUrl = rawUrl.split(/[?#]/)[0] ?? '';
+    }
+    const summary = clean(rawUrl, redact, MAX_TOOL_TARGET_LENGTH);
+    if (summary) return summary;
+  }
+  if (name === 'ask_question' && Array.isArray(input.questions) && input.questions.length > 0) {
+    const first = input.questions[0];
+    if (first && typeof first === 'object') {
+      const header = (first as Record<string, unknown>).header;
+      const question = (first as Record<string, unknown>).question;
+      const rawLabel =
+        (typeof header === 'string' && header.trim()) ||
+        (typeof question === 'string' && question.trim()) ||
+        '';
+      if (rawLabel) {
+        const suffix = input.questions.length > 1 ? `（共 ${input.questions.length} 题）` : '';
+        const summary = clean(`${rawLabel}${suffix}`, redact, MAX_TOOL_TARGET_LENGTH);
+        if (summary) return summary;
+      }
+    }
+  }
   for (const field of TARGET_FIELDS) {
     const value = input[field];
     if (typeof value !== 'string' || !value.trim()) continue;

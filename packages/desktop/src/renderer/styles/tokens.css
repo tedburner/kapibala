@@ -123,6 +123,16 @@
     --kpbl-ease-standard: cubic-bezier(0.2, 0, 0, 1);
     --kpbl-duration-fast: 120ms;
     --kpbl-duration-panel: 180ms;
+
+    /* 上下文解剖 8 类语义图表调色板（墨工坊低饱和温润墨彩，禁止业务视图内联色值） */
+    --kpbl-chart-1: #3b4a5a;
+    --kpbl-chart-2: #c26b33;
+    --kpbl-chart-3: #2a7c6f;
+    --kpbl-chart-4: #2b6cb0;
+    --kpbl-chart-5: #16794b;
+    --kpbl-chart-6: #b45309;
+    --kpbl-chart-7: #7a5c8d;
+    --kpbl-chart-8: #8a8275;
   }
 
   :root[data-mode="dark"] {
@@ -173,5 +183,15 @@
       color-mix(in oklab, #000000 32%, transparent);
     --kpbl-shadow-dialog: 0 24px 56px color-mix(in oklab, #000000 60%, transparent), 0 2px 10px
       color-mix(in oklab, #000000 40%, transparent);
+
+    /* 上下文解剖 8 类语义图表暗色衍生调色板 */
+    --kpbl-chart-1: #94a7bd;
+    --kpbl-chart-2: #e58b52;
+    --kpbl-chart-3: #5cc9b8;
+    --kpbl-chart-4: #79c0ff;
+    --kpbl-chart-5: #4cc38a;
+    --kpbl-chart-6: #f0b35c;
+    --kpbl-chart-7: #c59de0;
+    --kpbl-chart-8: #a59f94;
   }
 }

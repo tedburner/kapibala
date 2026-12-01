@@ -102,11 +102,29 @@ export {
 } from './delegations.js';
 export type { DelegationSessionSummary, PruneDelegationOptions } from './delegations.js';
 export {
+  PERMISSIONS_CONFIG_FILE,
+  PermissionsConfigService,
+  getGlobalPermissionsPath,
+  getProjectPermissionsPath,
+} from './resource/permissions-config.js';
+export type { PermissionsConfigServiceOptions } from './resource/permissions-config.js';
+export {
+  TRUST_DIGESTS_FILE,
+  TrustDigestsStore,
+  computeContentSha256,
+  computeFileSha256,
+  normalizeTrustProjectRoot,
+} from './resource/trust-digests.js';
+export type { TrustDigestKind, TrustDigestRecord } from './resource/trust-digests.js';
+export {
   SessionApprovalHub,
   TreeApprovalCache,
   createSubagentApprovalChannel,
 } from './subagent-approval.js';
-export type { SubagentApprovalChannelOptions } from './subagent-approval.js';
+export type {
+  SessionApprovalHubOptions,
+  SubagentApprovalChannelOptions,
+} from './subagent-approval.js';
 export { createCliSubagentResumer, createCliSubagentRunner } from './subagent-runner.js';
 export type { CliSubagentResumerOptions, CliSubagentRunnerOptions } from './subagent-runner.js';
 export { TaskObservation } from './task-observation.js';
@@ -124,6 +142,7 @@ export { formatModelError, formatModelFailureSummary } from './ui/model-errors.j
 export { describeRuntimeError } from './ui/runtime-errors.js';
 export { sanitizeUntrustedOutput } from './ui/text-safety.js';
 export {
+  BUILTIN_TOOL_DISPLAY,
   formatMcpToolLabel,
   formatToolDetail,
   formatToolInvocation,
@@ -132,6 +151,47 @@ export {
   sanitizeToolName,
 } from './ui/tool-presentation.js';
 export type { ToolDisplay } from './ui/tool-presentation.js';
+export {
+  HOST_SUBSYSTEM_LOG_MANIFEST,
+  HostObservabilityHub,
+} from './observability.js';
+export type {
+  DiagnosticBundle,
+  HostObservabilityHubOptions,
+  HostSubsystemLogEntry,
+} from './observability.js';
+export {
+  ContextInspector,
+  inspectExternalSessionContext,
+} from './context/index.js';
+export type {
+  ContextInspectorOptions,
+  InspectManagedContextInput,
+  SubagentUsageSnapshot,
+} from './context/index.js';
+export { BlobStore, DEFAULT_BLOB_STORE_MAX_BYTES } from './media/index.js';
+export type { BlobStoreOptions, StageImageOptions } from './media/index.js';
+export {
+  DEFAULT_HOOK_TIMEOUT_MS,
+  HOOKS_CONFIG_FILE,
+  HOOKS_STATE_FILE,
+  HooksConfigService,
+  MAX_HOOK_TIMEOUT_MS,
+  attachHooksToSession,
+  clampHookTimeoutMs,
+  executeHookCommand,
+  getGlobalHooksPath,
+  getHooksStatePath,
+  getProjectHooksPath,
+  matchesHookTool,
+} from './hooks/index.js';
+export type {
+  AttachHooksOptions,
+  HookExecutionResult,
+  HookStdinPayload,
+  HooksConfigServiceOptions,
+  ResolvedHookEntry,
+} from './hooks/index.js';
 export {
   getGlobalMcpConfigPath,
   getProjectMcpConfigPath,

@@ -11,6 +11,47 @@ interface BoundaryState {
   fault: RenderFault | null;
 }
 
+const CLIENT_ERROR_WINDOW_MS = 60_000;
+const CLIENT_ERROR_MAX_PER_WINDOW = 20;
+const clientErrorTimestamps: number[] = [];
+
+/**
+ * 在渲染层侧执行第一道每分钟 20 条滑窗限流与页面路径剥离，再异步上报主进程/Agent Host 落盘，
+ * 避免渲染循环抛错或高频未捕获 Promise 拒绝淹没 IPC 控制通道。
+ */
+export function reportRendererDiagnosticError(params: {
+  readonly source: 'error-boundary' | 'uncaught-error' | 'unhandled-rejection';
+  readonly error: unknown;
+  readonly componentStack?: string | null;
+}): void {
+  if (typeof window === 'undefined' || !window.kapibala?.diagnostics) return;
+  const now = Date.now();
+  while (
+    clientErrorTimestamps.length > 0 &&
+    now - (clientErrorTimestamps[0] ?? 0) >= CLIENT_ERROR_WINDOW_MS
+  ) {
+    clientErrorTimestamps.shift();
+  }
+  if (clientErrorTimestamps.length >= CLIENT_ERROR_MAX_PER_WINDOW) return;
+  clientErrorTimestamps.push(now);
+
+  const errorName =
+    params.error instanceof Error && params.error.name
+      ? params.error.name.slice(0, 128)
+      : 'ClientError';
+  const rawPathname = typeof window.location?.pathname === 'string' ? window.location.pathname : '';
+  const surface = rawPathname.split('/').filter(Boolean).pop()?.slice(0, 64);
+
+  void window.kapibala.diagnostics
+    .reportClientError({
+      source: params.source,
+      errorName,
+      ...(surface ? { surface } : {}),
+      ...(params.componentStack ? { componentStack: params.componentStack.slice(0, 8192) } : {}),
+    })
+    .catch(() => {});
+}
+
 /**
  * 渲染层最后一道防线的错误边界：任何子树渲染异常都落到独立恢复界面，
  * 不依赖已崩溃的会话视图或代码高亮 Provider。
@@ -25,8 +66,13 @@ export class RendererErrorBoundary extends Component<{ children: ReactNode }, Bo
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    // 结构化报告便于 E2E 与日志检索；恢复动作由兜底界面承担，这里不做副作用。
+    // 结构化报告便于 E2E 与日志检索；恢复动作由兜底界面承担，上报走受控限流异步通道。
     console.error('[kapibala] 渲染层异常已由错误边界兜底', error, info.componentStack);
+    reportRendererDiagnosticError({
+      source: 'error-boundary',
+      error,
+      componentStack: info.componentStack,
+    });
   }
 
   render(): ReactNode {

@@ -1,12 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AbortError, ToolError } from '../../../errors/index.js';
-import type { ToolDiffFacts } from '../../../types/index.js';
+import type { ImageBlock, ToolDiffFacts } from '../../../types/index.js';
+import {
+  MAX_IMAGE_BYTES,
+  MAX_INLINE_IMAGE_BYTES,
+  isImageFilePath,
+  sniffImageMetadata,
+} from '../../media/image.js';
 import { PathSandbox } from '../../security/sandbox.js';
 import { defineTool } from '../index.js';
+import { askQuestionTool } from './ask-question.js';
+import { multiEditTool } from './multi-edit.js';
+import { applyPatchTool } from './patch.js';
 import { todoWriteTool } from './todo.js';
+import { webFetchTool } from './web-fetch.js';
 
-import type { ToolContext, ToolExecutionResult } from '../index.js';
+export { applyPatchTool, askQuestionTool, multiEditTool, webFetchTool };
+
+import type { Tool, ToolContext, ToolExecutionResult } from '../index.js';
 import { MAX_DIFF_BYTES, countLineDiff, countTextLines } from './file-diff.js';
 
 /** 写入工具的成功返回：正文保持原有字符串语义，另附可落盘的行数事实。 */
@@ -39,10 +51,61 @@ function resolveToolSandbox(ctx: ToolContext): PathSandbox {
   return new PathSandbox({ workspaceRoot: ctx.workspaceRoot ?? ctx.rootDir });
 }
 
+/** `read_file` 返回值：文本文件保持纯字符串，合法栅格图携带元信息正文与可选 `ImageBlock` 附件。 */
+type ReadFileOutput =
+  | string
+  | { readonly content: string; readonly attachments?: readonly ImageBlock[] };
+
+function hasImageMagicHeader(prefix: Uint8Array): boolean {
+  if (prefix.length >= 8) {
+    if (
+      prefix[0] === 0x89 &&
+      prefix[1] === 0x50 &&
+      prefix[2] === 0x4e &&
+      prefix[3] === 0x47 &&
+      prefix[4] === 0x0d &&
+      prefix[5] === 0x0a &&
+      prefix[6] === 0x1a &&
+      prefix[7] === 0x0a
+    ) {
+      return true;
+    }
+  }
+  if (prefix.length >= 3 && prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) {
+    return true;
+  }
+  if (
+    prefix.length >= 6 &&
+    prefix[0] === 0x47 &&
+    prefix[1] === 0x49 &&
+    prefix[2] === 0x46 &&
+    prefix[3] === 0x38 &&
+    (prefix[4] === 0x37 || prefix[4] === 0x39) &&
+    prefix[5] === 0x61
+  ) {
+    return true;
+  }
+  if (
+    prefix.length >= 12 &&
+    prefix[0] === 0x52 &&
+    prefix[1] === 0x49 &&
+    prefix[2] === 0x46 &&
+    prefix[3] === 0x46 &&
+    prefix[8] === 0x57 &&
+    prefix[9] === 0x45 &&
+    prefix[10] === 0x42 &&
+    prefix[11] === 0x50
+  ) {
+    return true;
+  }
+  return false;
+}
+
 // 1. read_file
 export const readFileTool = defineTool({
   name: 'read_file',
-  description: 'Read the text contents of a file at the specified path.',
+  description:
+    'Read the text contents of a file, or inspect a supported raster image (PNG/JPEG/GIF/WebP) at the specified path.',
   metadata: {
     source: 'builtin',
     permissions: ['fs:read'],
@@ -65,7 +128,23 @@ export const readFileTool = defineTool({
     },
     required: ['path'],
   },
-  async execute(input: { path: string; startLine?: number; endLine?: number }, ctx) {
+  toExecutionResult(raw: ReadFileOutput): ToolExecutionResult {
+    if (typeof raw === 'string') {
+      return {
+        content: raw,
+        execution: { version: 1, dispatchOutcome: 'succeeded' },
+      };
+    }
+    return {
+      content: raw.content,
+      ...(raw.attachments?.length ? { attachments: raw.attachments } : {}),
+      execution: { version: 1, dispatchOutcome: 'succeeded' },
+    };
+  },
+  async execute(
+    input: { path: string; startLine?: number; endLine?: number },
+    ctx,
+  ): Promise<ReadFileOutput> {
     const sandbox = resolveToolSandbox(ctx);
     // read 模式允许 PathSandbox 的只读豁免（本会话受管结果目录），写入工具不得传此模式。
     const safePath = sandbox.resolveSafePath(input.path, { mode: 'read' });
@@ -79,6 +158,68 @@ export const readFileTool = defineTool({
       throw new ToolError(`Target path is a directory, not a file: ${input.path}`);
     }
 
+    // 先读取首 8KB 前缀以同时支持图像魔数检测与通用二进制 NUL 拦截。
+    const prefixSize = Math.min(stat.size, 8192);
+    const prefix = Buffer.alloc(prefixSize);
+    if (prefixSize > 0) {
+      const fileDescriptor = fs.openSync(safePath, 'r');
+      try {
+        fs.readSync(fileDescriptor, prefix, 0, prefixSize, 0);
+      } finally {
+        fs.closeSync(fileDescriptor);
+      }
+    }
+
+    if (isImageFilePath(safePath) || hasImageMagicHeader(prefix)) {
+      if (stat.size > MAX_IMAGE_BYTES) {
+        throw new ToolError(
+          `Image file too large to read: ${input.path} (${stat.size} bytes > ${MAX_IMAGE_BYTES} bytes).`,
+        );
+      }
+      const bytes = fs.readFileSync(safePath);
+      let meta: ReturnType<typeof sniffImageMetadata>;
+      try {
+        meta = sniffImageMetadata(bytes);
+      } catch (err) {
+        throw new ToolError(
+          `Invalid or unsupported image file ${input.path}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const dims =
+        meta.width !== undefined && meta.height !== undefined
+          ? `${meta.width}x${meta.height}`
+          : 'unknown dimensions';
+      const metaText = `[Image file: ${input.path} (${meta.mediaType}, ${dims}, ${meta.byteLength} bytes)]`;
+      if (ctx.supportsVision === false) {
+        return {
+          content: `${metaText}\n[注意: 当前模型不支持视觉输入，仅返回图片尺寸元信息，未附带图像内容。]`,
+        };
+      }
+      if (ctx.stageImageBlob) {
+        const block = await ctx.stageImageBlob(bytes, {
+          name: path.basename(safePath),
+          sourcePath: input.path,
+        });
+        return { content: metaText, attachments: [block] };
+      }
+      if (bytes.byteLength <= MAX_INLINE_IMAGE_BYTES) {
+        const block: ImageBlock = {
+          type: 'image',
+          mediaType: meta.mediaType,
+          data: bytes.toString('base64'),
+          byteLength: meta.byteLength,
+          ...(meta.width !== undefined ? { width: meta.width } : {}),
+          ...(meta.height !== undefined ? { height: meta.height } : {}),
+          name: path.basename(safePath),
+          sourcePath: input.path,
+        };
+        return { content: metaText, attachments: [block] };
+      }
+      return {
+        content: `${metaText}\n[注意: 当前运行环境未配置图片缓存库且文件超过 5 MiB 内联上限，仅返回图片元信息。]`,
+      };
+    }
+
     // 大小上限：避免把超大文件整段读进模型上下文撑爆 token
     const maxReadBytes = 512 * 1024;
     const hasLineRange = input.startLine !== undefined || input.endLine !== undefined;
@@ -89,14 +230,6 @@ export const readFileTool = defineTool({
     }
 
     // 二进制嗅探：首 8KB 出现 NUL 字节基本可判定为二进制文件，避免乱码进入上下文
-    const prefixSize = Math.min(stat.size, 8192);
-    const prefix = Buffer.alloc(prefixSize);
-    const fileDescriptor = fs.openSync(safePath, 'r');
-    try {
-      fs.readSync(fileDescriptor, prefix, 0, prefixSize, 0);
-    } finally {
-      fs.closeSync(fileDescriptor);
-    }
     if (prefix.includes(0)) {
       throw new ToolError(`Cannot read binary file: ${input.path}`);
     }
@@ -591,11 +724,15 @@ function simpleMatch(str: string, pattern: string): boolean {
  * 内置工具聚合：五个文件工具（全部经 PathSandbox 校验，路径越界或符号链接穿透一律拒绝）
  * 加会话任务清单写入工具（无文件副作用，见 todo.ts）。宿主按此数组整体注册。
  */
-export const builtinTools = [
-  readFileTool,
-  writeFileTool,
-  editFileTool,
-  globTool,
-  grepTool,
-  todoWriteTool,
+export const builtinTools: Tool[] = [
+  readFileTool as unknown as Tool,
+  writeFileTool as unknown as Tool,
+  editFileTool as unknown as Tool,
+  multiEditTool as unknown as Tool,
+  applyPatchTool as unknown as Tool,
+  globTool as unknown as Tool,
+  grepTool as unknown as Tool,
+  webFetchTool as unknown as Tool,
+  askQuestionTool as unknown as Tool,
+  todoWriteTool as unknown as Tool,
 ];

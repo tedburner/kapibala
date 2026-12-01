@@ -1,15 +1,27 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { ShellCommandClass } from '../shell/command-class.js';
 import type { Capability, ToolExecutionIdentity } from '../tools/index.js';
 import type { ShellScope } from './permissions.js';
+import {
+  type ApprovalBatchItem,
+  type ApprovalImpact,
+  type PermissionRuleEntry,
+  type ScopedPermissionRuleEntry,
+  type SuggestedPermissionRule,
+  assertValidPermissionRule,
+} from './rules.js';
 
 /**
- * 人工审批的五选一结果。allow_once / deny_once 只作用于本次执行；
- * allow_session / deny_session 由执行器按精确调用范围写入会话缓存（allow_session 还要求请求允许会话级缓存）；
+ * 人工审批的七选一结果。allow_once / deny_once 只作用于本次执行；
+ * allow_session / deny_session 由执行器写入会话级结构化规则或精确指纹缓存（allow_session 还要求请求允许会话级缓存）；
+ * allow_project / allow_global 放行本次调用并指示宿主把建议规则持久化到项目级（受 `maxClass <= workspace-write` 与信任门禁约束）或全局级；
  * cancel 表示放弃审批，一律拒绝且绝不进入缓存。
  */
 export type ApprovalChoice =
   | 'allow_once'
   | 'allow_session'
+  | 'allow_project'
+  | 'allow_global'
   | 'deny_once'
   | 'deny_session'
   | 'cancel';
@@ -41,6 +53,18 @@ export interface ApprovalRequest {
   executionIdentity?: ToolExecutionIdentity;
   /** 宿主是否允许本次请求写入会话级允许缓存；deny_session 的缓存不受此限制。 */
   sessionAllowed: boolean;
+  /** 多目标文件写操作（如 `apply_patch`）静态提取的全部受影响工作区路径列表。 */
+  readonly impactedPaths?: readonly string[];
+  /** 本次调用的风险类别（用于审批卡风险标签与 `maxClass` 封顶校验）。 */
+  readonly riskClass?: ShellCommandClass;
+  /** 审批卡自动推导的建议记忆规则；无安全窄规则（如复合 shell 命令）时缺省。 */
+  readonly suggestedRule?: SuggestedPermissionRule;
+  /** 本次建议规则是否满足项目级持久化风险上限（`maxClass <= workspace-write`）；宿主仍需叠加项目信任校验。 */
+  readonly projectRuleAllowed?: boolean;
+  /** 本次审批的影响面摘要（写入路径集合与是否访问公网）。 */
+  readonly impact?: ApprovalImpact;
+  /** `P2.1` 同批同类合并审批的子调用明细列表；单次常规审批时缺省。 */
+  readonly batchItems?: readonly ApprovalBatchItem[];
   /** 子代理冒泡审批时的最内层发起者身份；根会话直接调用时缺省。 */
   readonly subagentOrigin?: SubagentApprovalOrigin;
 }
@@ -63,9 +87,18 @@ export function stableJsonStringify(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(obj[k])}`).join(',')}}`;
 }
 
-/** 只在当前 Session 内复用精确调用范围，不存储原始工具参数。 */
+/**
+ * 会话内审批记忆容器：同时维护结构化会话权限规则（受 `maxClass` 封顶）与精确执行身份指纹缓存。
+ *
+ * 设计取舍：
+ * - 普通受控工具（`run_command`、`write_file`、`web_fetch` 等）选择 `allow_session` 时，写入带 `maxClass` 的结构化会话规则，
+ *   消除原先按完整 JSON 入参 SHA-256 绑死导致的重复弹窗，同时可在 `/permissions` 与设置页可见、可撤销；
+ * - 携带 `executionIdentity`（MCP）或 `shell.scriptDigest`（工作区直引脚本）的调用仍按精确指纹记忆，
+ *   确保连接纪元变化或脚本内容漂移后旧会话批准立即失效。
+ */
 export class SessionApprovalCache {
   private readonly choices = new Map<string, 'allow' | 'deny'>();
+  private readonly rules = new Map<string, PermissionRuleEntry>();
 
   key(request: ApprovalRequest): string {
     return createHash('sha256')
@@ -88,5 +121,48 @@ export class SessionApprovalCache {
 
   set(request: ApprovalRequest, choice: 'allow' | 'deny'): void {
     this.choices.set(this.key(request), choice);
+  }
+
+  /**
+   * 新增或按 `(action, resource, effect)` 幂等覆盖一条会话级结构化规则（写入前强校验）。
+   */
+  upsertRule(entry: Omit<PermissionRuleEntry, 'id'> & { id?: string }): PermissionRuleEntry {
+    const existing = [...this.rules.values()].find(
+      (item) =>
+        (entry.id && item.id === entry.id) ||
+        (item.action === entry.action &&
+          item.resource === entry.resource &&
+          item.effect === entry.effect),
+    );
+    const normalized: PermissionRuleEntry = {
+      id: entry.id?.trim() || existing?.id || `sess_${randomUUID().slice(0, 8)}`,
+      action: entry.action.trim(),
+      resource: entry.resource.trim(),
+      effect: entry.effect,
+      maxClass: entry.maxClass,
+      createdAt: entry.createdAt ?? existing?.createdAt ?? Date.now(),
+      ...(entry.note !== undefined ? { note: entry.note } : {}),
+    };
+    assertValidPermissionRule(normalized);
+    this.rules.set(normalized.id, normalized);
+    return normalized;
+  }
+
+  /** 按规则 ID 移除单条会话级结构化规则；不存在时返回 false。 */
+  removeRule(ruleId: string): boolean {
+    return this.rules.delete(ruleId);
+  }
+
+  /** 列出当前会话内存中的全部结构化规则快照。 */
+  listRules(): PermissionRuleEntry[] {
+    return [...this.rules.values()].map((item) => ({ ...item }));
+  }
+
+  /** 导出带 `'session'` 作用域标签的规则视图，供策略求值层直接合并。 */
+  listScopedRules(): ScopedPermissionRuleEntry[] {
+    return [...this.rules.values()].map((rule) => ({
+      scope: 'session',
+      rule: { ...rule },
+    }));
   }
 }

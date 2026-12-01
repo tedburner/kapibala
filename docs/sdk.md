@@ -42,7 +42,8 @@ const session = new AgentSession({
   systemPrompt: 'You are an expert AI assistant powered by Kapibala.',
 });
 
-// 4. 注册内置安全文件工具 (read_file, write_file, edit_file, glob, grep)
+// 4. 注册内置安全工具集（10 项：read_file、write_file、edit_file、multi_edit、apply_patch、glob、grep、web_fetch、ask_question、todo_write；
+//    如需后台进程工具另可注册 processTools 与 createRunCommandTool；发送给模型时按 filterToolsForModel 动态适配模型族）
 for (const tool of builtinTools) {
   session.tools.register(tool);
 }
@@ -120,7 +121,8 @@ const session = new AgentSession({
   workspaceRoot,
 });
 
-// Hook 观察不代表授权；执行器还会裁决最终参数。
+// Hook 观察与阻断只能收紧，绝不能绕过 Core 权限审批或硬禁区；
+// 支持四个生命周期钩子点：prompt:submit / tool:before（可返回 block） / tool:after / turn:stop（单轮最多阻断续跑 3 次）。
 session.hooks.on('tool:before', async (_ctx, call) => {
   console.log(`即将调用工具: ${call.name}`);
   return { action: 'continue' };
@@ -167,4 +169,4 @@ CLI 从 `modelRouting` 装载角色绑定，普通任务仍使用 `defaultModel`
 
 协议由 Profile 的 `provider` 决定：`anthropic` 使用原生 Messages，`openai-responses` 使用原生 Responses，`openai-compatible` 保留 Chat Completions。自建 Claude/OpenAI 网关可以继续显式使用 Chat；不会凭模型名称猜协议。SDK 对应构造 `AnthropicProvider`、`OpenAIResponsesProvider` 或 `OpenAICompatibleProvider` 后调用 `switchModel(profile, role, provider)`；Profile 与实际 Provider 的模型、协议、端点及工作区必须一致。
 
-内置 OpenAI 原生输出上限为 32768，Claude 为 16384，兼容模型缺省为 4096。`maxOutputTokens` 表示含思考的总输出预算，合法的用户更低配置会保留，最终还受上下文窗口约束。Chat 端点的参数和 DONE 例外通过显式 `chatCapabilities` 配置，见[兼容 Chat 说明](models/openai-compatible.md)；跨协议历史和新私有块的边界见 [v0.0.4 迁移说明](migration/v0.0.4.md)。各协议的详细差异见 [docs/models/](models/output-budget.md)。
+内置 OpenAI 原生输出上限为 32768，Claude 为 16384，兼容模型缺省为 4096。`maxOutputTokens` 表示含思考的总输出预算，合法的用户更低配置会保留，最终还受上下文窗口约束。Chat 端点的参数和 DONE 例外通过显式 `chatCapabilities` 配置，见[兼容 Chat 说明](models/openai-compatible.md)；`ModelProfile` 支持配置 `supportsVision`（多模态图片编码与非视觉模型降级）与 `pricing`（经 `calculateUsageCost` / `formatCurrencyLedger` 做分币种缓存计费），并可结合 `StructuredLogger` / `queryLogEvents` 与 `ToolContext.askQuestion` 扩展宿主观测和交互提问。跨协议历史与最新扩展边界见 [v0.0.4 迁移说明](migration/v0.0.4.md) 与 [v0.1.7 迁移说明](migration/v0.1.7.md)，各协议细节见 [docs/models/](models/output-budget.md)。

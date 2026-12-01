@@ -6,13 +6,19 @@ import {
   type ApprovalChoice,
   type ApprovalRequest,
   CrossProjectSessionCatalog,
+  type ImageBlock,
   KapibalaError,
+  PathSandbox,
+  type QuestionHandler,
+  type QuestionRequest,
+  type QuestionResolution,
   SessionLock,
   type SessionManager,
   SessionReferenceReader,
   type SessionWorktreeBinding,
   WorkspaceLeaseCoordinator,
   computeProjectKey,
+  digestLogPath,
   isSamePath,
   toNativePhysicalPath,
 } from '@kiturone/kapibala';
@@ -23,6 +29,8 @@ import {
   createDefaultCommandDispatcher,
 } from '@kiturone/kapibala-cli/commands';
 import {
+  BlobStore,
+  HostObservabilityHub,
   type LoadedSettings,
   type ManagedHostSession,
   createManagedSession,
@@ -35,6 +43,8 @@ import {
   EXPLICIT_SKILL_KICKOFF,
   ExecutionRootCoordinator,
   ExternalSessionService,
+  HooksConfigService,
+  PermissionsConfigService,
   WorktreeError,
   WorktreeService,
   importSkills,
@@ -126,6 +136,23 @@ function clampDesktopDiffFiles(files: readonly ViewFileDiff[]): {
 }
 
 /**
+ * 剥离渲染层错误上报中的查询串、锚点与本地目录路径，仅保留末段安全页面名或路由标识符，
+ * 杜绝崩溃堆栈或 `file://` URL 把用户本地目录名或临时查询令牌带入系统日志。
+ */
+function sanitizeClientSurface(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const noQuery = raw.split(/[?#]/)[0]?.trim() ?? '';
+  if (!noQuery) return undefined;
+  const lastSegment = noQuery.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '';
+  const cleaned = lastSegment.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+  return cleaned || undefined;
+}
+
+function sanitizeClientErrorName(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 64) || 'ClientError';
+}
+
+/**
  * 桌面端不承接的斜杠命令：这些命令把实际工作委托给 CLI 宿主回调（模型切换/退出）
  * 或需要运行收据管线适配（提示词任务），桌面首版未接入对应适配面。
  * 门禁在 dispatch 前拦截并给出明确反馈，`run.commandList` 同步过滤——
@@ -171,20 +198,35 @@ interface PendingApproval {
   slot: Slot;
   runId: string;
   sessionAllowed: boolean;
+  projectRuleAllowed: boolean;
   /** reason 必须随裁决一并上报：超时自动拒绝与用户主动拒绝在渲染层需要不同的解释文案。 */
   finish(choice: ApprovalChoice, reason: 'resolved' | 'timeout' | 'aborted'): void;
+}
+interface PendingQuestionEntry {
+  slot: Slot;
+  runId: string;
+  finish(resolution: QuestionResolution, reason: 'resolved' | 'aborted'): void;
 }
 
 /** 单 utility Host 的资源所有者；所有父子会话显式共享同一个工作区租约协调器。 */
 export class DesktopHost {
   readonly workspaces: Workspaces;
+  readonly observability: HostObservabilityHub;
   readonly settings: SettingsService;
   readonly resources: ResourceService;
   readonly checkpoints: CheckpointService;
   readonly worktrees: WorktreeService;
   readonly external: ExternalSessionService;
   readonly terminals: TerminalService;
+  readonly blobStore: BlobStore;
+  private readonly pendingBlobUploads = new Map<
+    string,
+    { chunks: string[]; total: number; name?: string; sourcePath?: string; updatedAt: number }
+  >();
   private readonly executionCoordinator: ExecutionRootCoordinator;
+  private readonly clientErrorWindowMs = 60_000;
+  private readonly clientErrorMaxPerWindow = 20;
+  private readonly clientErrorTimestamps: number[] = [];
   private readonly externalStreams = new Map<
     string,
     {
@@ -200,7 +242,18 @@ export class DesktopHost {
     { digest: string; receipt: RunReceipt; pending?: Promise<RunReceipt> }
   >();
   private readonly approvals = new Map<string, PendingApproval>();
+  private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
   private readonly openings = new Set<Promise<unknown>>();
+  /**
+   * 有界内存 LRU 缓存（上限 8 条、15s TTL），避免客户端分片拉取大图 `dataUrl` 时
+   * 重复从磁盘读取并重新 Base64 编码同一个 Blob。
+   */
+  private readonly blobDataUrlCache = new Map<
+    string,
+    { readonly dataUrl: string; readonly expiresAt: number }
+  >();
+  private readonly blobDataUrlCacheMax = 8;
+  private readonly blobDataUrlCacheTtlMs = 15_000;
   private dead = false;
   private runtimeRevision = 0;
   private readonly runtimeStream: LatestSnapshot<RuntimeSnapshot>;
@@ -221,20 +274,35 @@ export class DesktopHost {
       },
     );
     this.workspaces = new Workspaces(home);
+    this.observability = new HostObservabilityHub({
+      homeDir: this.workspaces.home,
+      process: 'agent-host',
+    });
+    this.blobStore = new BlobStore({
+      homeDir: this.workspaces.home,
+      eventLogger: this.observability.forDomain('core.media', 'desktop-media'),
+      sessionId: 'desktop-media',
+    });
     this.settings = new SettingsService(this.workspaces);
-    this.resources = new ResourceService(this.workspaces);
+    this.resources = new ResourceService(
+      this.workspaces,
+      this.observability.forDomain('host.mcp', 'desktop-resources'),
+    );
     this.executionCoordinator = new ExecutionRootCoordinator();
     this.checkpoints = new CheckpointService({
       homeDir: this.workspaces.home,
       hostEnv: externalHostEnv,
+      eventLogger: this.observability.forDomain('host.checkpoint', 'desktop-checkpoint'),
     });
     this.worktrees = new WorktreeService({
       homeDir: this.workspaces.home,
       coordinator: this.executionCoordinator,
       hostEnv: externalHostEnv,
+      eventLogger: this.observability.forDomain('host.worktree', 'desktop-worktree'),
     });
     this.terminals = new TerminalService({
       hostEnv: externalHostEnv,
+      eventLogger: this.observability.forDomain('host.terminal', 'desktop-terminal'),
       onEvent: (evt) => {
         if (this.dead) return;
         if (evt.type === 'data') {
@@ -268,6 +336,7 @@ export class DesktopHost {
       checkpoints: this.checkpoints,
       worktrees: this.worktrees,
       executionCoordinator: this.executionCoordinator,
+      eventLogger: this.observability.forDomain('host.external', 'desktop-external'),
       onAttentionEvent: (evt) => {
         if (this.dead) return;
         const ownerRoot = evt.session.worktree?.projectRoot ?? evt.session.workspaceRoot;
@@ -389,11 +458,11 @@ export class DesktopHost {
       }
       case 'resources.approveMcpServer': {
         const p = PARAMS[method].parse(params);
-        return this.resources.approveMcpServer(p);
+        return await this.resources.approveMcpServer(p);
       }
       case 'resources.revokeMcpServer': {
         const p = PARAMS[method].parse(params);
-        return this.resources.revokeMcpServer(p);
+        return await this.resources.revokeMcpServer(p);
       }
       case 'resources.inspectMcpImport': {
         const p = PARAMS[method].parse(params);
@@ -536,6 +605,23 @@ export class DesktopHost {
         const slot = this.slot(PARAMS[method].parse(params));
         return slot.handle.evidence();
       }
+      case 'session.contextInspect': {
+        const p = PARAMS[method].parse(params);
+        if (p.externalSessionId) {
+          const ws = this.workspaces.get(p.workspaceId, true);
+          const snap = this.external.getSnapshot(p.externalSessionId);
+          if (!isSamePath(snap.session.workspaceRoot, ws.root)) {
+            const ownedWt = snap.session.worktree;
+            if (!ownedWt || !isSamePath(ownedWt.projectRoot, ws.root)) {
+              throw new Error('FORBIDDEN');
+            }
+          }
+          return this.external.inspectContext(p.externalSessionId);
+        }
+        if (!p.sessionId) throw new Error('SESSION_NOT_FOUND');
+        const slot = this.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId });
+        return await slot.handle.inspectContext();
+      }
       case 'session.branchWithSummary': {
         const p = PARAMS[method].parse(params);
         return await this.branchConversationWithSummary(
@@ -544,6 +630,16 @@ export class DesktopHost {
           p.branchName,
           p.baseRecordId,
         );
+      }
+      case 'session.answerQuestion': {
+        const p = PARAMS[method].parse(params);
+        const slot = this.slot(p);
+        const pending = this.pendingQuestions.get(p.requestId);
+        if (!pending || pending.slot !== slot) {
+          throw new Error('OPERATION_UNKNOWN');
+        }
+        pending.finish(p.resolution, 'resolved');
+        return { resolved: true as const };
       }
       case 'session.configure': {
         const p = PARAMS[method].parse(params);
@@ -561,6 +657,103 @@ export class DesktopHost {
       }
       case 'run.start':
         return await this.startWithOptionalRestore(PARAMS[method].parse(params));
+      case 'media.stageBlob': {
+        const p = PARAMS[method].parse(params);
+        const staged = await this.blobStore.stageBase64(p.base64, {
+          name: p.name,
+          sourcePath: p.sourcePath,
+        });
+        return {
+          blobSha256: staged.blobSha256!,
+          mediaType: staged.mediaType,
+          byteLength: staged.byteLength,
+          ...(staged.width !== undefined ? { width: staged.width } : {}),
+          ...(staged.height !== undefined ? { height: staged.height } : {}),
+          ...(staged.name !== undefined ? { name: staged.name } : {}),
+          ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
+        };
+      }
+      case 'media.stageBlobChunk': {
+        const p = PARAMS[method].parse(params);
+        const now = Date.now();
+        // 清理超过 2 分钟的未完成分片暂存，防止内存泄漏。
+        for (const [id, entry] of this.pendingBlobUploads) {
+          if (now - entry.updatedAt > 120_000) this.pendingBlobUploads.delete(id);
+        }
+        let upload = this.pendingBlobUploads.get(p.uploadId);
+        if (!upload) {
+          if (this.pendingBlobUploads.size >= 8) throw new Error('RESOURCE_LIMIT');
+          upload = {
+            chunks: Array.from({ length: p.total }, () => ''),
+            total: p.total,
+            name: p.name,
+            sourcePath: p.sourcePath,
+            updatedAt: now,
+          };
+          this.pendingBlobUploads.set(p.uploadId, upload);
+        }
+        if (p.index >= upload.total || p.total !== upload.total) {
+          this.pendingBlobUploads.delete(p.uploadId);
+          throw new Error('INVALID_PARAMS');
+        }
+        upload.chunks[p.index] = p.chunk;
+        upload.updatedAt = now;
+        if (p.index < upload.total - 1) {
+          return { done: false };
+        }
+        this.pendingBlobUploads.delete(p.uploadId);
+        const staged = await this.blobStore.stageBase64(upload.chunks.join(''), {
+          name: upload.name,
+          sourcePath: upload.sourcePath,
+        });
+        return {
+          done: true,
+          attachment: {
+            blobSha256: staged.blobSha256!,
+            mediaType: staged.mediaType,
+            byteLength: staged.byteLength,
+            ...(staged.width !== undefined ? { width: staged.width } : {}),
+            ...(staged.height !== undefined ? { height: staged.height } : {}),
+            ...(staged.name !== undefined ? { name: staged.name } : {}),
+            ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
+          },
+        };
+      }
+      case 'media.stageWorkspaceFile': {
+        const p = PARAMS[method].parse(params);
+        const ws = this.workspaces.get(p.workspaceId, true);
+        const sandbox = new PathSandbox({ workspaceRoot: ws.root });
+        const safePath = sandbox.resolveSafePath(p.relativePath, { mode: 'read' });
+        const staged = await this.blobStore.stageFile(safePath, {
+          sourcePath: p.relativePath,
+        });
+        return {
+          blobSha256: staged.blobSha256!,
+          mediaType: staged.mediaType,
+          byteLength: staged.byteLength,
+          ...(staged.width !== undefined ? { width: staged.width } : {}),
+          ...(staged.height !== undefined ? { height: staged.height } : {}),
+          ...(staged.name !== undefined ? { name: staged.name } : {}),
+          ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
+        };
+      }
+      case 'media.readBlobDataUrl': {
+        const p = PARAMS[method].parse(params);
+        const dataUrl = await this.readCachedBlobDataUrl(p.blobSha256, p.mediaType);
+        if (!dataUrl) return { dataUrl: null };
+        const CHUNK_SIZE = 500_000;
+        if (dataUrl.length <= CHUNK_SIZE) {
+          return { dataUrl };
+        }
+        const totalChunks = Math.ceil(dataUrl.length / CHUNK_SIZE);
+        const idx = p.chunkIndex ?? 0;
+        if (idx >= totalChunks) return { dataUrl: null };
+        return {
+          dataUrl: null,
+          totalChunks,
+          chunk: dataUrl.slice(idx * CHUNK_SIZE, (idx + 1) * CHUNK_SIZE),
+        };
+      }
       case 'run.regenerate':
         return await this.regenerate(PARAMS[method].parse(params));
       case 'run.cancel': {
@@ -593,6 +786,9 @@ export class DesktopHost {
         if (!pending || pending.slot !== slot || pending.runId !== p.runId)
           throw new Error('APPROVAL_EXPIRED');
         if (p.choice === 'allow_session' && !pending.sessionAllowed) throw new Error('FORBIDDEN');
+        if (p.choice === 'allow_project' && !pending.projectRuleAllowed) {
+          throw new Error('FORBIDDEN');
+        }
         pending.finish(p.choice, 'resolved');
         return {};
       }
@@ -1224,6 +1420,185 @@ export class DesktopHost {
         }
         return { deleted };
       }
+      case 'diagnostics.queryLogs': {
+        const p = PARAMS[method].parse(params);
+        return await this.observability.query(p);
+      }
+      case 'diagnostics.getLogStats': {
+        PARAMS[method].parse(params);
+        return await this.observability.stats();
+      }
+      case 'diagnostics.buildBundle': {
+        const p = PARAMS[method].parse(params);
+        return await this.observability.buildDiagnosticBundle(p);
+      }
+      case 'diagnostics.recordMainEvent': {
+        const p = PARAMS[method].parse(params);
+        await this.observability.logger.record({
+          level: p.level,
+          domain: 'desktop.main',
+          process: 'main',
+          event: p.event,
+          sessionId: p.sessionId ?? 'desktop-main',
+          fields: p.fields ?? {},
+        });
+        return {};
+      }
+      case 'diagnostics.reportClientError': {
+        const p = PARAMS[method].parse(params);
+        const now = Date.now();
+        while (
+          this.clientErrorTimestamps.length > 0 &&
+          now - (this.clientErrorTimestamps[0] ?? 0) >= this.clientErrorWindowMs
+        ) {
+          this.clientErrorTimestamps.shift();
+        }
+        if (this.clientErrorTimestamps.length >= this.clientErrorMaxPerWindow) {
+          return {};
+        }
+        this.clientErrorTimestamps.push(now);
+        const surface = sanitizeClientSurface(p.surface);
+        const componentStackDigest = p.componentStack ? digestLogPath(p.componentStack) : undefined;
+        await this.observability.logger.record({
+          level: 'error',
+          domain: 'desktop.renderer',
+          process: 'renderer',
+          event:
+            p.source === 'error-boundary'
+              ? 'renderer.error_boundary'
+              : p.source === 'unhandled-rejection'
+                ? 'renderer.unhandled_rejection'
+                : 'renderer.uncaught_error',
+          sessionId: 'desktop-renderer',
+          fields: {
+            source: p.source,
+            errorName: sanitizeClientErrorName(p.errorName),
+            ...(surface ? { surface } : {}),
+            ...(componentStackDigest ? { componentStackDigest } : {}),
+          },
+        });
+        return {};
+      }
+      case 'permissions.list': {
+        const p = PARAMS[method].parse(params);
+        const activeSlot =
+          p.workspaceId && p.sessionId ? this.sessions.get(p.sessionId) : undefined;
+        if (
+          activeSlot &&
+          activeSlot.scope.workspaceId === p.workspaceId &&
+          activeSlot.handle.listPermissions
+        ) {
+          return activeSlot.handle.listPermissions();
+        }
+        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
+        const service = new PermissionsConfigService({
+          homeDir: this.workspaces.home,
+          ...(ws ? { projectRoot: ws.root } : {}),
+          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        return service.getSnapshot();
+      }
+      case 'permissions.upsert': {
+        const p = PARAMS[method].parse(params);
+        const activeSlot =
+          p.workspaceId && p.sessionId ? this.sessions.get(p.sessionId) : undefined;
+        if (
+          activeSlot &&
+          activeSlot.scope.workspaceId === p.workspaceId &&
+          activeSlot.handle.upsertPermission
+        ) {
+          return activeSlot.handle.upsertPermission(p.scope, p.rule);
+        }
+        if (p.scope === 'session') {
+          throw new Error('SESSION_NOT_FOUND');
+        }
+        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
+        const service = new PermissionsConfigService({
+          homeDir: this.workspaces.home,
+          ...(ws ? { projectRoot: ws.root } : {}),
+          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        await service.upsertRule(p.scope, p.rule);
+        return service.getSnapshot();
+      }
+      case 'permissions.remove': {
+        const p = PARAMS[method].parse(params);
+        const activeSlot =
+          p.workspaceId && p.sessionId ? this.sessions.get(p.sessionId) : undefined;
+        if (
+          activeSlot &&
+          activeSlot.scope.workspaceId === p.workspaceId &&
+          activeSlot.handle.removePermission
+        ) {
+          return activeSlot.handle.removePermission(p.scope, p.ruleId);
+        }
+        if (p.scope === 'session') {
+          throw new Error('SESSION_NOT_FOUND');
+        }
+        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
+        const service = new PermissionsConfigService({
+          homeDir: this.workspaces.home,
+          ...(ws ? { projectRoot: ws.root } : {}),
+          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        await service.removeRule(p.scope, p.ruleId);
+        return service.getSnapshot();
+      }
+      case 'permissions.approveProject': {
+        const p = PARAMS[method].parse(params);
+        const activeSlot = p.sessionId ? this.sessions.get(p.sessionId) : undefined;
+        if (
+          activeSlot &&
+          activeSlot.scope.workspaceId === p.workspaceId &&
+          activeSlot.handle.approveProjectPermissions
+        ) {
+          return activeSlot.handle.approveProjectPermissions(p.sha256);
+        }
+        const ws = this.workspaces.get(p.workspaceId);
+        const service = new PermissionsConfigService({
+          homeDir: this.workspaces.home,
+          projectRoot: ws.root,
+          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        return service.approveProject(p.sha256);
+      }
+      case 'hooks.list': {
+        const p = PARAMS[method].parse(params);
+        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
+        const service = new HooksConfigService({
+          homeDir: this.workspaces.home,
+          ...(ws ? { projectRoot: ws.root } : {}),
+          eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        return service.getSnapshot();
+      }
+      case 'hooks.toggle': {
+        const p = PARAMS[method].parse(params);
+        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
+        const service = new HooksConfigService({
+          homeDir: this.workspaces.home,
+          ...(ws ? { projectRoot: ws.root } : {}),
+          eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        return service.setHookEnabled(p.hookId, p.enabled, p.scope);
+      }
+      case 'hooks.approveProject': {
+        const p = PARAMS[method].parse(params);
+        const ws = this.workspaces.get(p.workspaceId);
+        const service = new HooksConfigService({
+          homeDir: this.workspaces.home,
+          projectRoot: ws.root,
+          eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
+          sessionId: 'desktop-host',
+        });
+        return service.approveProject(p.sha256);
+      }
       default:
         throw new Error('FORBIDDEN');
     }
@@ -1232,6 +1607,7 @@ export class DesktopHost {
   /** 控制失联先撤销审批再清理全部句柄；任何失败均阻断新控制连接。 */
   async disconnect(): Promise<void> {
     this.dead = true;
+    this.blobDataUrlCache.clear();
     this.runtimeStream.close();
     for (const sub of this.externalStreams.values()) {
       sub.unsubscribe();
@@ -1239,6 +1615,9 @@ export class DesktopHost {
     }
     this.externalStreams.clear();
     for (const pending of [...this.approvals.values()]) pending.finish('deny_once', 'aborted');
+    for (const pending of [...this.pendingQuestions.values()]) {
+      pending.finish({ status: 'unavailable', answers: {} }, 'aborted');
+    }
     for (const [reqId, pending] of [...this.interactionPending.entries()]) {
       this.interactionPending.delete(reqId);
       clearTimeout(pending.timer);
@@ -1330,6 +1709,10 @@ export class DesktopHost {
           ? this.approve(slotRef.current, request, signal)
           : Promise.resolve('deny_once'),
     };
+    const questionHandler: QuestionHandler = (request, signal) =>
+      slotRef.current
+        ? this.askQuestion(slotRef.current, request, signal)
+        : Promise.resolve({ status: 'unavailable', answers: {} });
     let allocatedWorktree: Awaited<ReturnType<WorktreeService['create']>> | undefined;
     if (!conversationId && worktreeOption?.enabled) {
       allocatedWorktree = await this.worktrees.create({
@@ -1347,10 +1730,14 @@ export class DesktopHost {
         checkpoints: this.checkpoints,
         worktrees: this.worktrees,
         executionCoordinator: this.executionCoordinator,
+        observability: this.observability,
+        blobStore: this.blobStore,
+        process: 'agent-host',
         homeDirectory: this.workspaces.home,
         conversationId,
         initialProfileId,
         approvalChannel,
+        questionHandler,
         leaseCoordinator: this.leases,
         maxReadBytes: LIMITS.history,
         // 监视终态通知只携带身份与状态：窗口在后台时由主进程转成系统通知。
@@ -1787,6 +2174,11 @@ export class DesktopHost {
     slot.closing = (async () => {
       for (const pending of [...this.approvals.values()])
         if (pending.slot === slot) pending.finish('deny_once', 'aborted');
+      for (const pending of [...this.pendingQuestions.values()]) {
+        if (pending.slot === slot) {
+          pending.finish({ status: 'unavailable', answers: {} }, 'aborted');
+        }
+      }
       for (const [reqId, pending] of [...this.interactionPending.entries()]) {
         if (pending.sessionId === slot.scope.sessionId) {
           this.interactionPending.delete(reqId);
@@ -2393,6 +2785,9 @@ export class DesktopHost {
       checkpoints: this.checkpoints,
       worktrees: this.worktrees,
       executionCoordinator: this.executionCoordinator,
+      observability: this.observability,
+      blobStore: this.blobStore,
+      process: 'agent-host',
       homeDirectory: this.workspaces.home,
       conversationId,
       approvalChannel: { requestApproval: async () => 'deny_once' },
@@ -2693,6 +3088,16 @@ export class DesktopHost {
         readonly recordId?: string;
         readonly branchId?: string;
       }[];
+      /** 已入库的多模态图片附件列表（单条消息上限 5 张）。 */
+      attachments?: readonly {
+        readonly blobSha256: string;
+        readonly mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+        readonly byteLength: number;
+        readonly width?: number;
+        readonly height?: number;
+        readonly name?: string;
+        readonly sourcePath?: string;
+      }[];
     },
     execute?: (handle: ManagedHostSession) => Promise<void>,
   ): Promise<RunReceipt> {
@@ -2749,18 +3154,33 @@ export class DesktopHost {
     };
     this.operations.set(p.operationId, operationEntry);
     this.emitRun(slot);
+    const imageAttachments: ImageBlock[] | undefined =
+      p.attachments && p.attachments.length > 0
+        ? p.attachments.map((att) => ({
+            type: 'image',
+            mediaType: att.mediaType,
+            blobSha256: att.blobSha256,
+            byteLength: att.byteLength,
+            ...(att.width !== undefined ? { width: att.width } : {}),
+            ...(att.height !== undefined ? { height: att.height } : {}),
+            ...(att.name !== undefined ? { name: att.name } : {}),
+            ...(att.sourcePath !== undefined ? { sourcePath: att.sourcePath } : {}),
+          }))
+        : undefined;
     slot.running = (
       execute
         ? execute(slot.handle)
         : p.references && p.references.length > 0 && !p.regenerate
-          ? slot.handle.runWithReferences(
-              p.input,
-              p.references.map((ref) => ({
+          ? (() => {
+              const mappedRefs = p.references.map((ref) => ({
                 sessionId: ref.sessionId,
                 ...(ref.recordId !== undefined ? { recordIds: [ref.recordId] } : {}),
                 ...(ref.branchId !== undefined ? { branchId: ref.branchId } : {}),
-              })),
-            )
+              }));
+              return imageAttachments?.length
+                ? slot.handle.runWithReferences(p.input, mappedRefs, undefined, imageAttachments)
+                : slot.handle.runWithReferences(p.input, mappedRefs);
+            })()
           : slot.handle.run(p.input, undefined, {
               regenerate: p.regenerate,
               restoreFiles: p.restoreFiles,
@@ -2768,6 +3188,7 @@ export class DesktopHost {
               ...(p.targetMessageId ? { targetMessageId: p.targetMessageId } : {}),
               ...(awaitPreFlight ? { onBeforeModelStart: resolvePreFlight } : {}),
               ...(p.handoff ? { handoff: p.handoff } : {}),
+              ...(imageAttachments?.length ? { attachments: imageAttachments } : {}),
             })
     )
       .then(
@@ -2931,19 +3352,43 @@ export class DesktopHost {
       const abort = () => finish('deny_once', 'aborted');
       // 超时按拒绝收尾并显式广播 reason，让渲染层能解释「没有审批入口却出现 PERMISSION_DENIED」。
       const timer = setTimeout(() => finish('deny_once', 'timeout'), LIMITS.approvalTimeout);
+      const ws = this.workspaces.get(slot.scope.workspaceId);
+      const projectRuleAllowed = Boolean(request.projectRuleAllowed && ws.trusted);
       this.approvals.set(approvalId, {
         slot,
         runId,
         sessionAllowed: request.sessionAllowed === true,
+        projectRuleAllowed,
         finish,
       });
       this.runtimeChanged();
       signal?.addEventListener('abort', abort, { once: true });
+      const clampWrites = (writes: readonly string[]): string[] =>
+        writes.slice(0, 64).map((w) => slot.redact(w).slice(0, 1024));
+      // 建议规则的 resource 必须先脱敏；若脱敏改变了原文（说明混入了凭证/敏感片段）或超长/为空，
+      // 则整条省略，既防止敏感串外泄又避免渲染端 Zod 契约校验失败。
+      const safeSuggestedRule = (() => {
+        if (!request.suggestedRule) return undefined;
+        const rawResource = request.suggestedRule.resource;
+        const redactedResource = slot.redact(rawResource);
+        if (
+          redactedResource !== rawResource ||
+          redactedResource.length === 0 ||
+          redactedResource.length > 512
+        ) {
+          return undefined;
+        }
+        return {
+          action: slot.redact(request.suggestedRule.action),
+          resource: redactedResource,
+          maxClass: request.suggestedRule.maxClass,
+        };
+      })();
       void this.notify(
         {
           type: 'approval.requested',
-          workspaceName: this.workspaces.get(slot.scope.workspaceId).name,
-          workspaceRoot: this.workspaces.get(slot.scope.workspaceId).root,
+          workspaceName: ws.name,
+          workspaceRoot: ws.root,
           conversationId: slot.handle.conversationId,
           ...slot.scope,
           runId,
@@ -2952,8 +3397,137 @@ export class DesktopHost {
           capabilities: [...(request.capabilities ?? [])],
           description: slot.redact(JSON.stringify(request.input ?? {})).slice(0, 10_000),
           sessionAllowed: request.sessionAllowed === true,
+          projectRuleAllowed,
+          ...(request.riskClass ? { riskClass: request.riskClass } : {}),
+          ...(safeSuggestedRule ? { suggestedRule: safeSuggestedRule } : {}),
+          ...(request.impact
+            ? {
+                impact: {
+                  writes: clampWrites(request.impact.writes),
+                  network: request.impact.network,
+                },
+              }
+            : {}),
+          ...(request.batchItems && request.batchItems.length > 0
+            ? {
+                batchItems: request.batchItems.slice(0, 32).map((item) => ({
+                  id: item.id,
+                  toolName: slot.redact(item.toolName),
+                  summary:
+                    sanitizeDisplayText(slot.redact(item.summary), 400) ||
+                    slot.redact(item.toolName),
+                  impact: {
+                    writes: clampWrites(item.impact.writes),
+                    network: item.impact.network,
+                  },
+                })),
+              }
+            : {}),
           expiresAt: Date.now() + LIMITS.approvalTimeout,
           ...(subagentOrigin ? { subagentOrigin } : {}),
+        },
+        'control',
+      ).catch(abort);
+    });
+  }
+
+  /**
+   * 带 8 条上限与 15s TTL 的 `BlobStore.readDataUrl` LRU 读取包装，
+   * 防止多片连续拉取同一张大图时反复触盘并重复 Base64 编码。
+   */
+  private async readCachedBlobDataUrl(
+    blobSha256: string,
+    mediaType: Parameters<BlobStore['readDataUrl']>[1],
+  ): Promise<string | null> {
+    const key = `${blobSha256}:${mediaType}`;
+    const now = Date.now();
+    const cached = this.blobDataUrlCache.get(key);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        this.blobDataUrlCache.delete(key);
+        this.blobDataUrlCache.set(key, cached);
+        return cached.dataUrl;
+      }
+      this.blobDataUrlCache.delete(key);
+    }
+    const dataUrl = await this.blobStore.readDataUrl(blobSha256, mediaType);
+    if (!dataUrl) return null;
+    for (const [entryKey, entryVal] of this.blobDataUrlCache) {
+      if (entryVal.expiresAt <= now) {
+        this.blobDataUrlCache.delete(entryKey);
+      }
+    }
+    while (this.blobDataUrlCache.size >= this.blobDataUrlCacheMax) {
+      const oldest = this.blobDataUrlCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.blobDataUrlCache.delete(oldest);
+    }
+    this.blobDataUrlCache.set(key, {
+      dataUrl,
+      expiresAt: now + this.blobDataUrlCacheTtlMs,
+    });
+    return dataUrl;
+  }
+  private askQuestion(
+    slot: Slot,
+    request: QuestionRequest,
+    signal?: AbortSignal,
+  ): Promise<QuestionResolution> {
+    this.settleIfDone(slot);
+    if (
+      this.dead ||
+      slot.closing ||
+      !this.sessions.has(slot.scope.sessionId) ||
+      signal?.aborted ||
+      this.pendingQuestions.size >= LIMITS.approvals
+    ) {
+      return Promise.resolve({ status: 'unavailable', answers: {} });
+    }
+    const requestId = request.requestId || randomUUID();
+    const runId = slot.run && slot.run.phase !== 'idle' ? slot.run.runId : (request.runId ?? 'run');
+    return new Promise((resolve) => {
+      const finish = (resolution: QuestionResolution, reason: 'resolved' | 'aborted') => {
+        if (!this.pendingQuestions.delete(requestId)) return;
+        signal?.removeEventListener('abort', abort);
+        if (!this.dead) {
+          void this.notify({ type: 'question.closed', requestId, reason }, 'control').catch(
+            () => {},
+          );
+        }
+        resolve(resolution);
+      };
+      const abort = () => finish({ status: 'skipped', answers: {} }, 'aborted');
+      this.pendingQuestions.set(requestId, {
+        slot,
+        runId,
+        finish,
+      });
+      signal?.addEventListener('abort', abort, { once: true });
+      void this.notify(
+        {
+          type: 'question.requested',
+          ...slot.scope,
+          conversationId: slot.handle.conversationId,
+          runId,
+          requestId,
+          ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+          questions: request.questions.map((q) => ({
+            id: q.id,
+            ...(q.header
+              ? { header: sanitizeDisplayText(slot.redact(q.header), 120) ?? q.id }
+              : {}),
+            question: sanitizeDisplayText(slot.redact(q.question), 1_000) ?? q.id,
+            ...(q.multiSelect ? { multiSelect: true } : {}),
+            options: q.options.map((opt) => ({
+              label: sanitizeDisplayText(slot.redact(opt.label), 240) ?? opt.label.slice(0, 240),
+              ...(opt.description
+                ? {
+                    description:
+                      sanitizeDisplayText(slot.redact(opt.description), 800) ?? undefined,
+                  }
+                : {}),
+            })),
+          })),
         },
         'control',
       ).catch(abort);

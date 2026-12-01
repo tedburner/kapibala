@@ -276,6 +276,33 @@
     background-color: var(--kpbl-status-success-soft);
     color: var(--kpbl-status-success);
   }
+  .kpbl-settings-banner[data-tone="warning"] {
+    border-color: var(--kpbl-status-warning);
+    background-color: var(--kpbl-status-warning-soft);
+    color: var(--kpbl-ink-strong);
+  }
+  .kpbl-settings-banner-stacked {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: var(--kpbl-space-2);
+  }
+  .kpbl-settings-banner-head {
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-2);
+  }
+  .kpbl-settings-banner-pills {
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--kpbl-space-1);
+  }
   .kpbl-providers-search {
     min-width: 220px;
     flex: 1 1 260px;

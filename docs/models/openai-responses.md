@@ -40,9 +40,9 @@ Item 与流事件格式依据 [Responses streaming events](https://developers.op
 
 `response.incomplete`、failed、error、缺少终态、未完成 Item、非法或非对象工具参数、重复 Item/调用身份、流与最终内容冲突都使响应失败。只有 commentary 且无工具或最终回答也失败。拒绝生成明确文本及 `refusal: true`；拒绝与工具混合的响应失败。
 
-首版支持 message、reasoning、function_call、function_call_output；不支持 hosted tools、多模态或远端 response 链。影响执行的未知 Item/事件明确失败，普通非关键元数据不影响完成判断。
+当前支持 `message`、`reasoning`、`function_call`、`function_call_output` 以及光栅图片多模态输入（启用 `supportsVision` 时将用户 `ImageBlock` 与 `tool_result.attachments` 映射为 `{ type: 'input_image', detail: 'auto', image_url }`，非视觉模型或缺少 Blob 缓存时自动降级为 `input_text` 占位符）；不支持 hosted tools 或远端 response 链。影响执行的未知 Item/事件明确失败，普通非关键元数据不影响完成判断。
 
-HTTP/流错误保留安全状态和错误码，不回显服务端正文、请求内容或密文。usage 缺失保持未知；存在时 input/output/total 和缓存 token 必须为合法非负整数。output_tokens 已包括推理 token，不重复累加。
+HTTP/流错误保留安全状态和错误码，不回显服务端正文、请求内容或密文。usage 缺失保持未知；存在时 input/output/total、缓存 token、推理 token（`output_tokens_details.reasoning_tokens`）与可信上报费用（`reportedCostUsd`）须为合法数值。output_tokens 已包括推理 token，不重复累加。
 
 共享 HTTP 工具保持调用者 abort 在整个流读取期间生效；SSE reader 在取消、消费者提前退出、成功或失败时清理。
 

@@ -120,7 +120,8 @@ export async function executeComposerSend(params: {
   } = params;
 
   const rawInput = payload.text.trim();
-  if (!rawInput || rt.busy) return false;
+  const attachments = payload.attachments ?? [];
+  if ((!rawInput && attachments.length === 0) || rt.busy) return false;
   const sessStore = useSessionStore.getState();
 
   const { input: finalInput, references } = extractComposerSendReferences(
@@ -199,18 +200,24 @@ export async function executeComposerSend(params: {
       buildNativeSessionKey(target.workspaceId, target.conversationId),
       target.workspaceId,
     );
-    sessStore.recordSubmittedPrompt(scopeKey, rawInput);
+    if (rawInput) sessStore.recordSubmittedPrompt(scopeKey, rawInput);
+    else sessStore.setDraft(scopeKey, '');
     sessStore.clearReferenceChips(scopeKey);
+    sessStore.clearImageAttachments(scopeKey);
     let dispatched = false;
     await rt.act(async () => {
       try {
         await flushStagedOpenedConfig(target);
         await rt.client.start(scopeOf(target), finalInput, {
           ...(references.length > 0 ? { references } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
         });
         dispatched = true;
       } catch (err) {
         restoreDraftAndChips(scopeKey, rawInput, payload.references);
+        for (const att of attachments) {
+          useSessionStore.getState().addImageAttachment(scopeKey, { attachment: att });
+        }
         throw err;
       }
     });
@@ -224,9 +231,11 @@ export async function executeComposerSend(params: {
   }
   const targetSpace = rt.workspace;
   const launchScope = buildDraftScopeKey(null, targetSpace.id);
-  sessStore.recordSubmittedPrompt(launchScope, rawInput);
+  if (rawInput) sessStore.recordSubmittedPrompt(launchScope, rawInput);
+  else sessStore.setDraft(launchScope, '');
   sessStore.clearReferenceChips(launchScope);
-  rt.setPendingLaunchPrompt(finalInput);
+  sessStore.clearImageAttachments(launchScope);
+  rt.setPendingLaunchPrompt(finalInput || '[图片]');
   let dispatched = false;
   await rt.act(async () => {
     let newScope: string | undefined;
@@ -236,14 +245,19 @@ export async function executeComposerSend(params: {
         buildNativeSessionKey(created.workspaceId, created.conversationId),
         created.workspaceId,
       );
-      sessStore.recordSubmittedPrompt(newScope, finalInput);
+      if (finalInput) sessStore.recordSubmittedPrompt(newScope, finalInput);
       await rt.client.start(scopeOf(created), finalInput, {
         ...(references.length > 0 ? { references } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
       });
       dispatched = true;
       await rt.refreshHistory(targetSpace);
     } catch (err) {
-      restoreDraftAndChips(newScope ?? launchScope, rawInput, payload.references);
+      const restoreScope = newScope ?? launchScope;
+      restoreDraftAndChips(restoreScope, rawInput, payload.references);
+      for (const att of attachments) {
+        useSessionStore.getState().addImageAttachment(restoreScope, { attachment: att });
+      }
       throw err;
     } finally {
       rt.setPendingLaunchPrompt(undefined);

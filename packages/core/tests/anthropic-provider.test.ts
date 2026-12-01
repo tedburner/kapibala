@@ -75,10 +75,17 @@ describe('Anthropic Messages requests', () => {
     });
     expect(JSON.parse(init.body as string)).toMatchObject({
       model: 'claude-fixture',
-      system: 'system',
+      system: [{ type: 'text', text: 'system', cache_control: { type: 'ephemeral' } }],
       max_tokens: 16384,
       stream: true,
-      tools: [{ name: 'read', description: 'read a file', input_schema: { type: 'object' } }],
+      tools: [
+        {
+          name: 'read',
+          description: 'read a file',
+          input_schema: { type: 'object' },
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
     });
     expect(JSON.parse(init.body as string)).not.toHaveProperty('thinking');
     expect(provider.binding).toEqual({
@@ -738,5 +745,71 @@ describe('Anthropic ordered streaming', () => {
     }
     expect(cleaned).toBe(true);
     expect(signal?.aborted).toBe(true);
+  });
+
+  it('I4: never attaches cache_control to whitespace-only text blocks and falls back to previous eligible block', async () => {
+    const fetch = mockResponse(textResponse());
+    const provider = new AnthropicProvider(options);
+    const messages: CanonicalMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'first question' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'meaningful answer' },
+          { type: 'text', text: '   \n\t  ' },
+        ],
+      },
+      { role: 'user', content: [{ type: 'text', text: 'follow up' }] },
+    ];
+    await collect(provider, { ...request, messages });
+    const payload = JSON.parse(
+      (fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string,
+    );
+    const secondLastContent = payload.messages[1].content as Array<Record<string, unknown>>;
+    expect(secondLastContent[1]?.cache_control).toBeUndefined();
+    expect(secondLastContent[0]?.cache_control).toEqual({ type: 'ephemeral' });
+  });
+
+  it('HIGH-1: tolerates explicit null token counters in message_start and message_delta usage payloads', async () => {
+    mockResponse([
+      event('message_start', {
+        message: {
+          id: 'msg_null_usage',
+          type: 'message',
+          role: 'assistant',
+          content: [],
+          usage: {
+            input_tokens: 42,
+            output_tokens: 1,
+            cache_creation_input_tokens: null,
+            cache_read_input_tokens: null,
+          },
+        },
+      }),
+      blockStart(0, { type: 'text', text: '' }),
+      delta(0, { type: 'text_delta', text: 'ok' }),
+      blockStop(0),
+      event('message_delta', {
+        delta: { stop_reason: 'end_turn' },
+        usage: {
+          input_tokens: null,
+          output_tokens: 10,
+          cache_creation_input_tokens: null,
+          cache_read_input_tokens: null,
+        },
+      }),
+      event('message_stop'),
+    ]);
+
+    const events = await collect(new AnthropicProvider(options));
+    const stop = events.at(-1);
+    expect(stop).toMatchObject({
+      type: 'message_stop',
+      usage: {
+        promptTokens: 42,
+        completionTokens: 10,
+        totalTokens: 52,
+      },
+    });
   });
 });

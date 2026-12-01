@@ -471,11 +471,22 @@ describe('builtin fs tools', () => {
   });
 
   describe('注册表装配', () => {
-    it('builtinTools 应导出 6 个工具且名称无重复', () => {
-      expect(builtinTools).toHaveLength(6);
+    it('builtinTools 应导出 10 个工具且名称无重复', () => {
+      expect(builtinTools).toHaveLength(10);
       const names = builtinTools.map((t) => t.name);
       expect(new Set(names).size).toBe(names.length);
-      expect(names).toEqual(['read_file', 'write_file', 'edit_file', 'glob', 'grep', 'todo_write']);
+      expect(names).toEqual([
+        'read_file',
+        'write_file',
+        'edit_file',
+        'multi_edit',
+        'apply_patch',
+        'glob',
+        'grep',
+        'web_fetch',
+        'ask_question',
+        'todo_write',
+      ]);
     });
 
     it('每个工具都应声明 minimal 契约：name/description/parameters/execute', () => {
@@ -487,23 +498,29 @@ describe('builtin fs tools', () => {
       }
     });
 
-    it('应能整体注册进 ToolRegistry 并产出 6 条 definitions', () => {
+    it('应能整体注册进 ToolRegistry 并产出 10 条 definitions', () => {
       const registry = new ToolRegistry();
       registry.registerSource('builtin', builtinTools);
-      expect(registry.list()).toHaveLength(6);
-      expect(registry.definitions()).toHaveLength(6);
+      expect(registry.list()).toHaveLength(10);
+      expect(registry.definitions()).toHaveLength(10);
       expect(registry.resolve('read_file').name).toBe('read_file');
     });
 
-    it('权限声明应与读写语义一致', () => {
+    it('权限声明应与读写/网络/零副作用语义一致', () => {
       const readOnly = ['read_file', 'glob', 'grep', 'todo_write'];
-      const writable = ['write_file', 'edit_file'];
+      const writable = ['write_file', 'edit_file', 'multi_edit', 'apply_patch'];
+      const network = ['web_fetch'];
+      const sideEffectFree = ['ask_question'];
       for (const tool of builtinTools) {
         const expected = readOnly.includes(tool.name)
           ? ['fs:read']
           : writable.includes(tool.name)
             ? ['fs:write']
-            : null;
+            : network.includes(tool.name)
+              ? ['net:outbound']
+              : sideEffectFree.includes(tool.name)
+                ? []
+                : null;
         expect(expected).not.toBeNull();
         expect(tool.metadata?.permissions).toEqual(expected);
       }

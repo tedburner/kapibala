@@ -12,6 +12,7 @@ export interface PickerModelOption {
   readonly name: string;
   readonly modelName: string;
   readonly providerKey: string;
+  readonly supportsVision?: boolean;
 }
 
 /** 服务商分组名项。 */

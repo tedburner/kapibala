@@ -499,6 +499,58 @@
     overflow-wrap: anywhere;
   }
 
+  /* 019 §4.3：内联结构化澄清提问叠卡（QuestionDeck），左缘 3px 信息强调色条与审批卡同槽位。 */
+  .kpbl-question-deck {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: var(--kpbl-space-2);
+  }
+
+  .kpbl-question-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-3);
+    border: 1px solid var(--kpbl-line-default);
+    border-left: 3px solid var(--kpbl-status-info);
+    border-radius: var(--kpbl-r-md);
+    background-color: var(--kpbl-bg-elevated);
+    box-shadow: var(--kpbl-shadow-popover);
+  }
+
+  .kpbl-question-option {
+    display: flex;
+    width: 100%;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-2) 10px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-canvas);
+    color: var(--kpbl-ink-default);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .kpbl-question-option:hover:not(:disabled) {
+    border-color: var(--kpbl-line-strong);
+    background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-question-option[data-selected="true"] {
+    border-color: var(--kpbl-status-info);
+    background-color: var(--kpbl-status-info-soft);
+    color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-question-option:focus-visible {
+    outline: 2px solid var(--kpbl-line-strong);
+    outline-offset: 1px;
+  }
+
   /* 017 §6.4 确认层：破坏性操作确认卡，左缘 3px 危险色条（与审批卡的琥珀条区分语义）。 */
   .kpbl-confirm-deck {
     display: flex;
@@ -756,5 +808,183 @@
     gap: var(--kpbl-space-2);
     padding: 6px var(--kpbl-space-2);
     border-top: 1px solid var(--kpbl-line-subtle);
+  }
+
+  /* ---------- 多模态图片附件托盘、非视觉警告横幅与会话缩略图 ---------- */
+  .kpbl-omni-card[data-dragging="true"] {
+    border-color: var(--kpbl-pulse);
+    box-shadow: var(--kpbl-shadow-card);
+  }
+
+  .kpbl-drop-overlay {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-2) var(--kpbl-space-3);
+    border: 1px dashed var(--kpbl-pulse);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-pulse-soft);
+    color: var(--kpbl-ink-strong);
+    font-size: var(--kpbl-text-sm);
+    font-weight: 500;
+  }
+
+  .kpbl-vision-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-2);
+    padding: 6px var(--kpbl-space-3);
+    border: 1px solid var(--kpbl-status-warning);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-status-warning-soft);
+    color: var(--kpbl-status-warning);
+    font-size: var(--kpbl-text-sm);
+  }
+
+  .kpbl-image-tray {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-1) 0;
+  }
+
+  .kpbl-image-chip {
+    display: inline-flex;
+    max-width: 240px;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    padding: 4px 6px 4px 4px;
+    border: 1px solid var(--kpbl-line-default);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-subtle);
+    color: var(--kpbl-ink-default);
+    font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-image-thumb-btn {
+    display: inline-flex;
+    flex: 0 0 auto;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-xs);
+    overflow: hidden;
+    background-color: var(--kpbl-bg-surface);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .kpbl-image-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .kpbl-image-chip-meta {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .kpbl-image-chip-name {
+    overflow: hidden;
+    color: var(--kpbl-ink-strong);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kpbl-image-chip-dims {
+    color: var(--kpbl-ink-subtle);
+    font-family: var(--kpbl-font-mono);
+    font-size: 10px;
+  }
+
+  .kpbl-image-error {
+    color: var(--kpbl-status-danger);
+    font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-thread-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--kpbl-space-2);
+    margin-bottom: var(--kpbl-space-2);
+  }
+
+  .kpbl-thread-image-btn {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--kpbl-line-default);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-surface);
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-xs);
+    cursor: pointer;
+    transition-property: border-color, background-color;
+    transition-duration: var(--kpbl-duration-fast);
+    transition-timing-function: var(--kpbl-ease-standard);
+  }
+
+  .kpbl-thread-image-btn:hover {
+    border-color: var(--kpbl-line-strong);
+    background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-thread-image-img {
+    max-width: 180px;
+    max-height: 132px;
+    border-radius: var(--kpbl-r-xs);
+    object-fit: cover;
+    display: block;
+  }
+
+  .kpbl-thread-image-img[data-compact="true"] {
+    max-width: 96px;
+    max-height: 72px;
+  }
+
+  .kpbl-image-lightbox {
+    max-width: min(92vw, 960px);
+    max-height: 90vh;
+    padding: var(--kpbl-space-3);
+    border: 1px solid var(--kpbl-line-default);
+    border-radius: var(--kpbl-r-lg);
+    background-color: var(--kpbl-bg-elevated);
+    color: var(--kpbl-ink-default);
+    box-shadow: var(--kpbl-shadow-dialog);
+  }
+
+  .kpbl-image-lightbox::backdrop {
+    background-color: var(--kpbl-overlay-scrim);
+  }
+
+  .kpbl-image-lightbox-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-3);
+    margin-bottom: var(--kpbl-space-2);
+  }
+
+  .kpbl-image-lightbox-img {
+    max-width: 100%;
+    max-height: 74vh;
+    border-radius: var(--kpbl-r-sm);
+    object-fit: contain;
+    display: block;
+    margin: 0 auto;
   }
 }

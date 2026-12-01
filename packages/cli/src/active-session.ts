@@ -1,5 +1,6 @@
 import type {
   AgentSession,
+  ImageBlock,
   ManagedSession,
   PreparedTaskContext,
   PreparedTaskResult,
@@ -103,8 +104,18 @@ export class ActiveSessionController {
   }
 
   /** 运行当前任务，同时拥有取消与退出等待句柄；不在切换期间缓存旧实例。 */
-  async *run(prompt: string, options?: { signal?: AbortSignal }): AsyncGenerator<SessionEvent> {
-    yield* this.execute((signal) => this.session.run(prompt, { signal }), options?.signal);
+  async *run(
+    prompt: string,
+    options?: { signal?: AbortSignal; attachments?: readonly ImageBlock[] },
+  ): AsyncGenerator<SessionEvent> {
+    yield* this.execute(
+      (signal) =>
+        this.session.run(prompt, {
+          signal,
+          ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
+        }),
+      options?.signal,
+    );
   }
 
   /** 显式技能任务沿用执行门与取消句柄，消费者提前结束时等待 Session 清理后才解锁。 */
@@ -120,10 +131,14 @@ export class ActiveSessionController {
   async *runPreparedTask(
     task: string,
     prepare: (context: PreparedTaskContext) => Promise<PreparedTaskResult>,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; attachments?: readonly ImageBlock[] },
   ): AsyncGenerator<SessionEvent> {
     yield* this.execute(
-      (signal) => this.session.runPreparedTask(task, prepare, { signal }),
+      (signal) =>
+        this.session.runPreparedTask(task, prepare, {
+          signal,
+          ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
+        }),
       options?.signal,
     );
   }

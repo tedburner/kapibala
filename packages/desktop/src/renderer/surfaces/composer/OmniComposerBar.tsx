@@ -1,0 +1,194 @@
+import { useI18n } from '../../i18n.js';
+import {
+  type ComposerPermissionMode,
+  buildOmniBarMenus,
+  modeDisplayName,
+} from '../../mode-labels.js';
+import type { WorkspaceSpace } from '../../stores/index.js';
+import {
+  ActionMenu,
+  type ActionMenuEntry,
+  Button,
+  IconButton,
+  type IconName,
+  TextField,
+} from '../../ui/index.js';
+import { AttachImageButton } from './ComposerAttachments.js';
+import { ModelHarnessPicker, type ModelHarnessPickerProps } from './ModelHarnessPicker.js';
+
+function BarMenu(p: {
+  readonly label: string;
+  readonly aria: string;
+  readonly text: string;
+  readonly icon: IconName;
+  readonly disabled: boolean;
+  readonly items: readonly ActionMenuEntry[];
+}) {
+  return (
+    <ActionMenu
+      label={p.label}
+      placement="top-start"
+      items={p.items}
+      renderTrigger={(mp) => (
+        <Button
+          size="sm"
+          variant="ghost"
+          leadingIcon={p.icon}
+          trailingIcon="caret-down"
+          disabled={p.disabled}
+          aria-label={p.aria}
+          aria-haspopup={mp['aria-haspopup']}
+          aria-expanded={mp['aria-expanded']}
+          onClick={mp.toggle}
+        >
+          <span className="max-w-36 truncate">{p.text}</span>
+        </Button>
+      )}
+    />
+  );
+}
+
+/** `OmniComposerBar` 入参契约：封装输入卡底栏空间菜单、模型/代理选择、模式、工作树与选图/发送按钮。 */
+export interface OmniComposerBarProps
+  extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>> {
+  readonly spaces: readonly WorkspaceSpace[];
+  readonly activeSpace?: WorkspaceSpace;
+  readonly isOpenedSession: boolean;
+  readonly busy: boolean;
+  readonly isRunning: boolean;
+  readonly isCancelling?: boolean;
+  readonly untrustedBlocked: boolean;
+  readonly canSubmit: boolean;
+  readonly permissionMode: ComposerPermissionMode;
+  readonly canSwitchPermissionMode?: boolean;
+  readonly wtEnabled: boolean;
+  readonly wtBranch: string;
+  readonly onSelectWorkspace?: (space: WorkspaceSpace) => void;
+  readonly onCreateProject?: () => void;
+  readonly onSelectPermissionMode?: (mode: ComposerPermissionMode) => void;
+  readonly onToggleWorktree: () => void;
+  readonly onWorktreeBranchChange: (branch: string) => void;
+  readonly onFilesSelected: (files: readonly File[]) => void;
+  readonly onCancel?: () => void;
+  readonly onSubmit: () => void;
+}
+
+/** 输入主卡底部控制工具栏（拆分为独立模块以保障 `OmniComposer.tsx` 严守单文件行数上限）。 */
+export function OmniComposerBar(props: OmniComposerBarProps) {
+  const { locale, t } = useI18n();
+  const {
+    spaces,
+    activeSpace,
+    isOpenedSession,
+    busy,
+    isRunning,
+    untrustedBlocked,
+    canSubmit,
+    permissionMode,
+    wtEnabled,
+    wtBranch,
+    models = [],
+  } = props;
+  const { spaceItems, modeItems } = buildOmniBarMenus(
+    spaces,
+    props.onSelectWorkspace,
+    props.onCreateProject,
+    props.onSelectPermissionMode,
+    locale,
+  );
+  const showWtToggle =
+    !isOpenedSession &&
+    Boolean(activeSpace?.kind === 'project' && activeSpace.gitCapable !== false);
+  const currentModeName = modeDisplayName(permissionMode, locale);
+  const spaceText = activeSpace?.name ?? t('composer.selectSpace');
+  const spaceAria = activeSpace ? t('composer.spaceAria', { name: activeSpace.name }) : spaceText;
+
+  return (
+    <div className="kpbl-omni-toolbar">
+      <div className="kpbl-omni-controls">
+        {spaceItems.length > 0 ? (
+          <BarMenu
+            label={t('composer.spaceMenuLabel')}
+            aria={spaceAria}
+            text={spaceText}
+            icon="folder"
+            disabled={busy}
+            items={spaceItems}
+          />
+        ) : null}
+        <ModelHarnessPicker
+          {...props}
+          models={models}
+          role={isOpenedSession ? (props.role ?? 'default') : undefined}
+          contextMode={isOpenedSession ? 'session' : 'new'}
+          disabled={busy}
+          onSelectModel={(id) => props.onSelectModel?.(id)}
+          onSelectRole={isOpenedSession ? props.onSelectRole : undefined}
+          onSelectHarness={(c) => props.onSelectHarness?.(c)}
+        />
+        {(props.canSwitchPermissionMode ?? true) && !props.selectedHarness ? (
+          <BarMenu
+            label={t('composer.modeMenuLabel')}
+            aria={t('composer.modeAria', { mode: currentModeName })}
+            text={currentModeName}
+            icon={permissionMode === 'Approval' ? 'hand' : 'shield-check'}
+            disabled={busy || isRunning}
+            items={modeItems}
+          />
+        ) : null}
+        {showWtToggle ? (
+          <Button
+            size="xs"
+            variant={wtEnabled ? 'solid' : 'outline'}
+            leadingIcon="git-branch"
+            aria-pressed={wtEnabled}
+            onClick={props.onToggleWorktree}
+          >
+            {t('composer.worktreeToggle')}
+          </Button>
+        ) : null}
+        {showWtToggle && wtEnabled ? (
+          <TextField
+            mono
+            aria-label={t('composer.worktreeBranchAria')}
+            placeholder={t('composer.worktreeBranchPlaceholder')}
+            value={wtBranch}
+            onValueChange={props.onWorktreeBranchChange}
+          />
+        ) : null}
+      </div>
+
+      <div className="inline-flex shrink-0 items-center gap-1.5">
+        {!props.selectedHarness ? (
+          <AttachImageButton
+            disabled={busy || isRunning || untrustedBlocked}
+            onFilesSelected={props.onFilesSelected}
+          />
+        ) : null}
+        {isRunning ? (
+          <Button
+            size="sm"
+            variant="outline"
+            leadingIcon="stop"
+            className="kpbl-stop-btn"
+            aria-label={t('composer.stopBtn')}
+            disabled={props.isCancelling}
+            onClick={() => props.onCancel?.()}
+          >
+            {props.isCancelling ? t('composer.cancelling') : t('composer.stopBtn')}
+          </Button>
+        ) : (
+          <IconButton
+            size="sm"
+            variant="solid"
+            icon="arrow-up"
+            aria-label={t('composer.sendBtn')}
+            className="kpbl-send-btn"
+            disabled={!canSubmit}
+            onClick={props.onSubmit}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

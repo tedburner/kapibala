@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { type ApprovalChannel, type SessionWorktreeBinding, isSamePath } from '@kiturone/kapibala';
+import {
+  type ApprovalChannel,
+  type ImageBlock,
+  type QuestionHandler,
+  type SessionWorktreeBinding,
+  isSamePath,
+} from '@kiturone/kapibala';
 import { type ReferenceSelection, detectProjectRoot } from '@kiturone/kapibala-host/internal';
 import {
   DEFAULT_LIMITS,
@@ -8,11 +14,19 @@ import {
   type PendingApproval,
   type SessionControl,
   type SnapshotMetadata,
+  type WireEvent,
+  type WireImageAttachment,
+  type WireQuestionAnswer,
   type WireReferenceSelection,
   type WireWorktreeSummary,
 } from '@kiturone/kapibala-host/protocol';
 import { LocalHostError } from './errors.js';
-import { SessionEventFeed, isRetryWireEvent } from './events.js';
+import {
+  type EventCapabilityFilter,
+  SessionEventFeed,
+  isQuestionWireEvent,
+  isRetryWireEvent,
+} from './events.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 import { previewToolResult, summarizeToolTarget } from './tool-projection.js';
 import type { ResourceFactory, SessionResources } from './types.js';
@@ -33,6 +47,8 @@ interface ActiveRun {
 export interface RegisteredSession {
   readonly sessionId: string;
   readonly workspaceRoot: string;
+  /** 物理项目主仓根路径（受管工作树会话指向主仓而非 worktreePath，确保 hooks/permissions 定位一致）。 */
+  readonly projectRoot: string;
   readonly streamEpoch: string;
   readonly resources: SessionResources;
   readonly feed: SessionEventFeed;
@@ -43,13 +59,20 @@ export interface RegisteredSession {
   disposal?: Promise<void>;
   /** Core 仍忙时保留可重试围栏：拒绝新运行，但 close/disconnect/shutdown 必须继续可用。 */
   needsCleanup?: boolean;
-  live?: { events: JsonValue[]; baseEvents: JsonValue[]; bytes: number; complete: boolean };
+  live?: {
+    rawEvents: WireEvent[];
+    events: JsonValue[];
+    baseEvents: JsonValue[];
+    bytes: number;
+    complete: boolean;
+  };
   operations: Map<string, { inputHash: string; runId: string }>;
 }
 
-/** 宿主扩展审批路由，不持久化客户端身份或旧批准。 */
+/** 宿主扩展审批与结构化提问路由，不持久化客户端身份或旧批准。 */
 export interface RegistryOptions extends ResourceFactory {
   approval?(entry: RegisteredSession): ApprovalChannel;
+  question?(entry: RegisteredSession): QuestionHandler;
 }
 
 /**
@@ -101,8 +124,13 @@ export class SessionRegistry {
               ? this.options.approval(holder.entry).requestApproval(request, signal)
               : Promise.resolve('cancel'),
         };
+        const questionHandler: QuestionHandler = (request, signal) =>
+          holder.entry && this.options.question
+            ? this.options.question(holder.entry)(request, signal)
+            : Promise.resolve({ status: 'unavailable', answers: {} });
         const resources = await this.options.create(root, conversationId, approval, {
           ...(openOptions?.worktree ? { worktree: openOptions.worktree } : {}),
+          questionHandler,
           isHostIdle: () =>
             Boolean(holder.entry) &&
             !this.shuttingDown &&
@@ -114,19 +142,20 @@ export class SessionRegistry {
           onAutoResume: (input, signal) =>
             holder.entry ? this.autoResume(holder.entry, input, signal) : Promise.resolve(),
         });
+        const wt = resources.worktree?.();
         const sessionId = randomUUID();
         const streamEpoch = randomUUID();
         const entry: RegisteredSession = {
           sessionId,
           streamEpoch,
           workspaceRoot: root,
+          projectRoot: openOptions?.worktree?.projectRoot ?? wt?.projectRoot ?? root,
           resources,
           operations: new Map(),
           feed: new SessionEventFeed(this.serverInstanceId, sessionId, streamEpoch),
         };
         holder.entry = entry;
         this.sessions.set(sessionId, entry);
-        const wt = resources.worktree?.();
         return {
           sessionId,
           conversationId: resources.conversationId,
@@ -174,7 +203,7 @@ export class SessionRegistry {
     clientId: string,
     mode: 'control' | 'observe',
     pendingApprovals: PendingApproval[] = [],
-    options?: { includeRetry?: boolean; capabilities?: ReadonlySet<string> },
+    options?: EventCapabilityFilter & { capabilities?: ReadonlySet<string> },
   ): SnapshotMetadata {
     const entry = this.get(sessionId);
     if (entry.closing || this.shuttingDown) throw new Error('SHUTTING_DOWN');
@@ -212,15 +241,16 @@ export class SessionRegistry {
     entry: RegisteredSession,
     clientId: string,
     pendingApprovals: PendingApproval[] = [],
-    options?: { includeRetry?: boolean },
+    options?: EventCapabilityFilter,
   ): SnapshotMetadata {
     const includeRetry = options?.includeRetry ?? true;
+    const includeQuestion = options?.includeQuestion ?? false;
     return {
       sessionId: entry.sessionId,
       streamEpoch: entry.streamEpoch,
       controlEpoch: entry.controller?.clientId === clientId ? entry.controller.epoch : '',
       serverInstanceId: this.serverInstanceId,
-      seq: entry.feed.highWaterMarkFor(includeRetry),
+      seq: entry.feed.highWaterMarkFor({ includeRetry, includeQuestion }),
       conversationId: entry.resources.conversationId,
       runId: entry.active?.id ?? null,
       pendingApprovals: pendingApprovals.map((approval) => ({ ...approval })),
@@ -236,11 +266,14 @@ export class SessionRegistry {
     clientOperationId: string,
     input: string,
     references?: readonly WireReferenceSelection[],
+    attachments?: readonly WireImageAttachment[],
   ): { runId: string; accepted: true } {
     const entry = this.control(control.sessionId, clientId, control);
     if (this.shuttingDown) throw new Error('SHUTTING_DOWN');
     const hashPayload =
-      references && references.length > 0 ? JSON.stringify({ input, references }) : input;
+      (references && references.length > 0) || (attachments && attachments.length > 0)
+        ? JSON.stringify({ input, references, attachments })
+        : input;
     const inputHash = createHash('sha256').update(hashPayload).digest('hex');
     const prior = entry.operations.get(clientOperationId);
     if (prior) {
@@ -264,7 +297,28 @@ export class SessionRegistry {
             ...(ref.branchId !== undefined ? { branchId: ref.branchId } : {}),
           }))
         : undefined;
-    this.launchRun(entry, clientOperationId, runId, input, undefined, hostReferences);
+    const hostAttachments: ImageBlock[] | undefined =
+      attachments && attachments.length > 0
+        ? attachments.map((att) => ({
+            type: 'image',
+            mediaType: att.mediaType,
+            blobSha256: att.blobSha256,
+            byteLength: att.byteLength,
+            ...(att.width !== undefined ? { width: att.width } : {}),
+            ...(att.height !== undefined ? { height: att.height } : {}),
+            ...(att.name !== undefined ? { name: att.name } : {}),
+            ...(att.sourcePath !== undefined ? { sourcePath: att.sourcePath } : {}),
+          }))
+        : undefined;
+    this.launchRun(
+      entry,
+      clientOperationId,
+      runId,
+      input,
+      undefined,
+      hostReferences,
+      hostAttachments,
+    );
     return { runId, accepted: true };
   }
 
@@ -300,6 +354,7 @@ export class SessionRegistry {
     input: string,
     externalSignal?: AbortSignal,
     references?: readonly ReferenceSelection[],
+    attachments?: readonly ImageBlock[],
   ): ActiveRun {
     const abort = new AbortController();
     const onExternalAbort = () => abort.abort();
@@ -310,6 +365,7 @@ export class SessionRegistry {
     const active: ActiveRun = { id: runId, abort, done: Promise.resolve() };
     entry.active = active;
     const live = {
+      rawEvents: [] as WireEvent[],
       events: [] as JsonValue[],
       baseEvents: [] as JsonValue[],
       bytes: 0,
@@ -325,7 +381,19 @@ export class SessionRegistry {
         return;
       }
       if (live.complete) {
-        live.events.push(JSON.parse(encoded));
+        const parsedEvent = JSON.parse(encoded) as WireEvent;
+        live.rawEvents.push(parsedEvent);
+        if (!isQuestionWireEvent(event)) {
+          const retryOnlySeq = entry.feed.highWaterMarkFor({
+            includeRetry: true,
+            includeQuestion: false,
+          });
+          live.events.push(
+            (retryOnlySeq === event.seq
+              ? parsedEvent
+              : { ...parsedEvent, seq: retryOnlySeq }) as unknown as JsonValue,
+          );
+        }
         if (event.type === 'stream_reset') {
           // 流中重置时从非 retry 观察者基线快照中裁掉本轮尾部未提交的文本/思考增量，防晚挂载观察者拼出重复正文。
           while (live.baseEvents.length > 0) {
@@ -335,10 +403,15 @@ export class SessionRegistry {
             if (tailType !== 'text_delta' && tailType !== 'thinking_delta') break;
             live.baseEvents.pop();
           }
-        } else if (!isRetryWireEvent(event)) {
-          const baseSeq = entry.feed.highWaterMarkFor(false);
+        } else if (!isRetryWireEvent(event) && !isQuestionWireEvent(event)) {
+          const baseSeq = entry.feed.highWaterMarkFor({
+            includeRetry: false,
+            includeQuestion: false,
+          });
           live.baseEvents.push(
-            baseSeq === event.seq ? JSON.parse(encoded) : { ...JSON.parse(encoded), seq: baseSeq },
+            (baseSeq === event.seq
+              ? parsedEvent
+              : { ...parsedEvent, seq: baseSeq }) as unknown as JsonValue,
           );
         }
         live.bytes += bytes;
@@ -356,6 +429,7 @@ export class SessionRegistry {
         entry.feed.publish({ type: 'run_started', payload: { clientOperationId }, runId });
         for await (const event of entry.resources.run(input, abort.signal, references, {
           allowMidStreamRetry,
+          ...(attachments?.length ? { attachments } : {}),
         })) {
           if (event.type === 'text_delta' || event.type === 'thinking_delta') {
             const text = event.type === 'text_delta' ? event.text : event.thinking;
@@ -419,6 +493,65 @@ export class SessionRegistry {
                 nextRetryAt: event.nextRetryAt,
                 category: sanitizeDisplayText(event.category, 64) || 'unknown',
                 message: sanitizeDisplayText(rawMessage, 2_000) ?? '正在自动重试',
+              },
+            });
+          } else if (event.type === 'question_requested') {
+            const redactStr = (val: string) =>
+              entry.resources.redact ? entry.resources.redact(val) : redactText(val, []);
+            entry.feed.publish({
+              type: 'question_requested',
+              runId,
+              payload: {
+                requestId: event.request.requestId,
+                sessionId: entry.sessionId,
+                runId,
+                ...(event.request.toolCallId ? { toolCallId: event.request.toolCallId } : {}),
+                questions: event.request.questions.map((q) => ({
+                  id: q.id,
+                  ...(q.header
+                    ? { header: sanitizeDisplayText(redactStr(q.header), 120) ?? q.id }
+                    : {}),
+                  question: sanitizeDisplayText(redactStr(q.question), 1_000) ?? q.id,
+                  ...(q.multiSelect ? { multiSelect: true } : {}),
+                  options: q.options.map((opt) => ({
+                    label:
+                      sanitizeDisplayText(redactStr(opt.label), 240) ?? opt.label.slice(0, 240),
+                    ...(opt.description
+                      ? {
+                          description:
+                            sanitizeDisplayText(redactStr(opt.description), 800) ?? undefined,
+                        }
+                      : {}),
+                  })),
+                })),
+              },
+            });
+          } else if (event.type === 'question_resolved') {
+            const redactStr = (val: string) =>
+              entry.resources.redact ? entry.resources.redact(val) : redactText(val, []);
+            const wireAnswers: Record<string, WireQuestionAnswer> = {};
+            for (const [qId, ans] of Object.entries(event.resolution.answers ?? {})) {
+              wireAnswers[qId] = {
+                selectedLabels: (ans.selectedLabels ?? [])
+                  .map((item) => sanitizeDisplayText(redactStr(item), 240) ?? '')
+                  .filter(Boolean),
+                ...(ans.customText
+                  ? {
+                      customText:
+                        sanitizeDisplayText(redactStr(ans.customText), 2_000) ?? undefined,
+                    }
+                  : {}),
+              };
+            }
+            entry.feed.publish({
+              type: 'question_resolved',
+              runId,
+              payload: {
+                requestId: event.requestId,
+                resolution: {
+                  status: event.resolution.status,
+                  answers: wireAnswers,
+                },
               },
             });
           } else if (event.type === 'error') {

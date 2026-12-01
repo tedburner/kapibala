@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   AgentRuntime,
   AgentSession,
+  type ScopedPermissionRuleEntry,
   SessionManager,
   type SessionMode,
   ToolRegistry,
@@ -30,11 +31,16 @@ import {
 } from '@kiturone/kapibala-host/internal';
 import { readDelegationRequestEntries } from '@kiturone/kapibala-host/internal';
 import {
+  BlobStore,
   CheckpointService,
   ExecutionRootCoordinator,
   ExternalSessionService,
+  HooksConfigService,
+  HostObservabilityHub,
+  PermissionsConfigService,
   WatchService,
   WorktreeService,
+  attachHooksToSession,
   createWatchTools,
   importSkills,
   registerBuiltinTools,
@@ -54,7 +60,7 @@ import {
   openStartupSession,
   validateSessionStartup,
 } from './session-startup.js';
-import { CliApprovalChannel } from './ui/approval.js';
+import { CliApprovalChannel, CliQuestionChannel } from './ui/approval.js';
 import { parseOutputDetail } from './ui/events.js';
 import { theme } from './ui/theme.js';
 import { CLI_VERSION } from './version.js';
@@ -288,15 +294,45 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       trustResult.status === 'trusted' || isProjectTrusted(settings, manager.project.projectRoot);
     const leaseCoordinator = new WorkspaceLeaseCoordinator();
     const homeDirectory = os.homedir();
+    const observability = new HostObservabilityHub({
+      homeDir: homeDirectory,
+      process: 'cli',
+      debug: Boolean(args.debug),
+      onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
+    });
     const executionCoordinator = new ExecutionRootCoordinator();
-    const checkpointService = new CheckpointService({ homeDir: homeDirectory });
+    const checkpointService = new CheckpointService({
+      homeDir: homeDirectory,
+      eventLogger: observability.forDomain('host.checkpoint'),
+    });
     const worktreeService = new WorktreeService({
       homeDir: homeDirectory,
       coordinator: executionCoordinator,
+      eventLogger: observability.forDomain('host.worktree'),
     });
     const approvalChannel = new CliApprovalChannel();
-    const approvalHub = new SessionApprovalHub(approvalChannel);
+    const questionChannel = new CliQuestionChannel();
+    const approvalHub = new SessionApprovalHub(approvalChannel, {
+      eventLogger: observability.forDomain('host.permission'),
+      sessionId: () => controller?.session.conversationId ?? 'cli',
+    });
     const rootApprovalChannel = approvalHub.createRootChannel();
+    const sharedPermissionsConfig = new PermissionsConfigService({
+      homeDir: homeDirectory,
+      projectRoot: projectIdentity.projectRoot,
+      eventLogger: observability.forDomain('host.permission'),
+      onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
+    });
+    const sharedBlobStore = new BlobStore({
+      homeDir: homeDirectory,
+      eventLogger: observability.forDomain('core.media'),
+    });
+    const resolveSubagentScopedRules = (): ScopedPermissionRuleEntry[] => {
+      const sessionRules: ScopedPermissionRuleEntry[] = (
+        controller?.session.getSessionPermissionRules() ?? []
+      ).map((rule) => ({ scope: 'session', rule }));
+      return [...sessionRules, ...sharedPermissionsConfig.getEffectiveScopedRules()];
+    };
     const buildSubagentOptions = () => ({
       manager,
       models,
@@ -309,6 +345,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       leaseCoordinator,
       homeDirectory,
       executionCoordinator,
+      eventLogger: observability.logger,
+      resolvePermissionRuleEntries: resolveSubagentScopedRules,
+      resolveImageBlob: sharedBlobStore.createBlobResolver(),
+      stageImageBlob: sharedBlobStore.createBlobStager(),
     });
     agentRuntime = new AgentRuntime({
       worktreeProvider: worktreeService.asSubagentWorktreeProvider(),
@@ -415,10 +455,23 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             );
           }
         }
+        const blobStore = new BlobStore({
+          eventLogger: observability.forDomain('core.media', handle.conversationId),
+          sessionId: handle.conversationId,
+        });
+        const permissionsConfig = new PermissionsConfigService({
+          projectRoot: projectIdentity.projectRoot,
+          eventLogger: observability.forDomain('host.permission', handle.conversationId),
+          sessionId: handle.conversationId,
+          onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
+        });
         const created = new AgentSession({
           leaseCoordinator,
           loggingDirectory: path.join(os.homedir(), '.kapibala'),
           auditRecoveryDirectory: path.join(os.homedir(), '.kapibala/audit'),
+          eventLogger: observability.logger,
+          resolveImageBlob: blobStore.createBlobResolver(),
+          stageImageBlob: blobStore.createBlobStager(handle.conversationId),
           defaultProfile: models.defaultBinding.profile,
           skills: getCliSkillOptions(settings, {
             cwd: execCwd,
@@ -437,7 +490,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
           mode: controller?.session.getMode() ?? mode,
           permissionRules: settings.permissionRules,
+          resolvePermissionRuleEntries: () => permissionsConfig.getEffectiveScopedRules(),
+          onPersistApprovalRule: async (scope, rule) => {
+            await permissionsConfig.upsertRule(scope, rule);
+          },
           approvalChannel: rootApprovalChannel,
+          questionHandler: questionChannel.handle,
         });
         if (persistedWorktree) {
           try {
@@ -459,6 +517,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         const watches = new WatchService({
           workspaceRoot: execRoot,
           store: handle.store,
+          processRegistry: created.processRegistry,
+          eventLogger: observability.forDomain('host.watch', handle.conversationId),
+          sessionId: handle.conversationId,
           deliver: async (notification, branchId) => {
             const written = await watchInbox.consume(notification, branchId);
             if (written && branchId === handle.store.getActiveBranchId()) {
@@ -471,6 +532,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         });
         sessionWatches.set(created, watches);
         for (const tool of createWatchTools(watches)) created.tools.register(tool);
+        const hookLogger = observability.forDomain('host.hook', handle.conversationId);
+        const hooksConfig = new HooksConfigService({
+          projectRoot: projectIdentity.projectRoot,
+          eventLogger: hookLogger,
+          sessionId: handle.conversationId,
+        });
+        attachHooksToSession(created, hooksConfig, {
+          projectRoot: projectIdentity.projectRoot,
+          executionRoot: execRoot,
+          shellPreference: preference,
+          eventLogger: hookLogger,
+        });
         models.attach(created, controller ? models.selectedRole : requestedRole);
         try {
           await attachMcpToSession(
@@ -478,6 +551,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             mcpOptions,
             inputCoordinator,
             inputCoordinator.interactive,
+            observability.forDomain('host.mcp', created.conversationId),
           );
         } catch (attachErr: unknown) {
           const msg = attachErr instanceof Error ? attachErr.message : String(attachErr);
@@ -513,6 +587,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         checkpoints: checkpointService,
         worktrees: worktreeService,
         executionCoordinator,
+        eventLogger: observability.forDomain('host.external'),
         isWorkspaceTrusted: (root) =>
           isProjectTrusted(settings, root) ||
           isProjectTrusted(
@@ -529,6 +604,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         },
         controller: active,
         dispatcher,
+        eventLogger: observability.logger,
         runtime: agentRuntime,
         external: externalService,
         checkpoints: checkpointService,
@@ -621,6 +697,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         debug: Boolean(args.debug),
         outputDetail,
         approvalChannel,
+        questionChannel,
       });
     } finally {
       setActiveWatchService(undefined);

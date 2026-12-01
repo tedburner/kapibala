@@ -441,6 +441,8 @@ export class SettingsService {
           : resolveContextWindow(profile.contextWindow).tokens,
       maxOutputTokens: profile.maxOutputTokens,
       supportsThinking: profile.supportsThinking,
+      supportsVision: profile.supportsVision,
+      pricing: profile.pricing ? { ...profile.pricing } : undefined,
       effectiveBaseURL: (() => {
         const actual = new URL(resolveBaseURL(profile));
         actual.username = '';

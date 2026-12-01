@@ -11,7 +11,9 @@
 @import "./shell.css";
 @import "./thread-composer.css";
 @import "./workbench-tabs.css";
+@import "./context-tab.css";
 @import "./settings.css";
+@import "./diagnostics.css";
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 @source '../../node_modules/streamdown/dist';

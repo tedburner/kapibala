@@ -1,6 +1,12 @@
+import {
+  formatImageTextPlaceholder,
+  resolveImageBlockBase64,
+} from '../../capabilities/media/image.js';
 import { AbortError, ContextOverflowError, ModelError } from '../../errors/index.js';
 import type {
   CanonicalMessage,
+  ImageBlobResolver,
+  ImageBlock,
   ModelEvent,
   ModelRequest,
   ToolResultBlock,
@@ -22,6 +28,8 @@ export interface OpenAIProviderOptions {
   apiKey: string;
   modelName: string;
   supportsThinking?: boolean;
+  /** 模型是否声明支持视觉输入；缺省允许按请求级 `supportsVision` 决定。 */
+  supportsVision?: boolean;
   /** 回传 assistant 思考历史；默认仅为 DeepSeek 官方端点启用，自建兼容网关可显式开启。 */
   replayReasoningContent?: boolean;
   /** 显式端点能力；缺省保留 max_tokens、usage 和 temperature 请求基线，要求 DONE。 */
@@ -52,9 +60,13 @@ interface WireToolCall {
   };
 }
 
+type WireContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 interface WireMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content?: string | null;
+  content?: string | WireContentPart[] | null;
   reasoning_content?: string;
   tool_call_id?: string;
   tool_calls?: WireToolCall[];
@@ -71,6 +83,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
   }
   readonly modelName: string;
   readonly supportsThinking: boolean;
+  readonly supportsVision?: boolean;
   readonly replayReasoningContent: boolean;
   readonly connectTimeoutMs: number;
   readonly streamIdleTimeoutMs?: number;
@@ -94,6 +107,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     this.apiKey = options.apiKey;
     this.modelName = options.modelName;
     this.supportsThinking = options.supportsThinking ?? false;
+    this.supportsVision = options.supportsVision;
     this.chatCapabilities = Object.freeze({ ...options.chatCapabilities });
     this.replayReasoningContent =
       this.chatCapabilities.replayReasoningContent ??
@@ -112,7 +126,13 @@ export class OpenAICompatibleProvider implements ModelProvider {
    */
   async *create(req: ModelRequest): AsyncIterable<ModelEvent> {
     const url = `${this.baseURL}/chat/completions`;
-    const wireMessages = this.translateMessagesToWire(req.messages, req.systemPrompt);
+    const visionEnabled = req.supportsVision ?? this.supportsVision ?? true;
+    const wireMessages = await this.translateMessagesToWire(
+      req.messages,
+      req.systemPrompt,
+      visionEnabled,
+      req.resolveImageBlob,
+    );
 
     const wireTools =
       req.tools && req.tools.length > 0
@@ -236,6 +256,21 @@ export class OpenAICompatibleProvider implements ModelProvider {
           const cached =
             json.usage.prompt_tokens_details?.cached_tokens ?? json.usage.prompt_cache_hit_tokens;
           if (Number.isSafeInteger(cached) && cached >= 0) usage.cachedPromptTokens = cached;
+          const cacheCreation =
+            json.usage.prompt_tokens_details?.cache_creation_tokens ??
+            json.usage.cache_creation_input_tokens;
+          if (Number.isSafeInteger(cacheCreation) && cacheCreation >= 0) {
+            usage.cacheCreationTokens = cacheCreation;
+          }
+          const reasoning =
+            json.usage.completion_tokens_details?.reasoning_tokens ?? json.usage.reasoning_tokens;
+          if (Number.isSafeInteger(reasoning) && reasoning >= 0) {
+            usage.reasoningTokens = reasoning;
+          }
+          const rawCost = json.usage.cost ?? json.usage.total_cost;
+          if (typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0) {
+            usage.reportedCostUsd = rawCost;
+          }
         }
 
         const choice = json.choices?.[0];
@@ -433,17 +468,47 @@ export class OpenAICompatibleProvider implements ModelProvider {
    * @param systemPrompt 可选全局提示词，去除首尾空白后作为首条 system。
    * @returns 与输入历史独立的 Chat wire 消息数组。
    */
-  private translateMessagesToWire(
+  private async translateMessagesToWire(
     messages: CanonicalMessage[],
     systemPrompt?: string,
-  ): WireMessage[] {
+    visionEnabled = true,
+    resolveImageBlob?: ImageBlobResolver,
+  ): Promise<WireMessage[]> {
     const wire: WireMessage[] = [];
+    let pendingToolImages: ImageBlock[] = [];
+
+    const flushPendingToolImages = async (): Promise<void> => {
+      if (!pendingToolImages.length) return;
+      const images = pendingToolImages;
+      pendingToolImages = [];
+      const parts: WireContentPart[] = [
+        { type: 'text', text: 'Attached image(s) from tool result(s):' },
+      ];
+      for (const img of images) {
+        const data = await resolveImageBlockBase64(img, resolveImageBlob);
+        if (data) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mediaType};base64,${data}` },
+          });
+        } else {
+          parts.push({
+            type: 'text',
+            text: formatImageTextPlaceholder(img, { reason: '图片缓存不可用' }),
+          });
+        }
+      }
+      wire.push({ role: 'user', content: parts });
+    };
 
     if (systemPrompt?.trim()) {
       wire.push({ role: 'system', content: systemPrompt.trim() });
     }
 
     for (const msg of messages) {
+      if (msg.role !== 'tool') {
+        await flushPendingToolImages();
+      }
       if (msg.role === 'system') {
         const text = msg.content
           .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
@@ -451,15 +516,55 @@ export class OpenAICompatibleProvider implements ModelProvider {
           .join('\n');
         if (text) wire.push({ role: 'system', content: text });
       } else if (msg.role === 'user') {
-        const text = msg.content
-          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-          .map((b) => b.text)
-          .join('\n');
-        const previous = wire[wire.length - 1];
-        if (previous?.role === 'user' && typeof previous.content === 'string') {
-          previous.content = [previous.content, text].filter(Boolean).join('\n\n');
+        const hasImages = msg.content.some((b) => b.type === 'image');
+        if (!hasImages || !visionEnabled) {
+          const textParts: string[] = [];
+          for (const b of msg.content) {
+            if (b.type === 'text') textParts.push(b.text);
+            else if (b.type === 'image') {
+              textParts.push(formatImageTextPlaceholder(b, { unsupportedVision: true }));
+            }
+          }
+          const text = textParts.join('\n');
+          const previous = wire[wire.length - 1];
+          if (previous?.role === 'user' && typeof previous.content === 'string') {
+            previous.content = [previous.content, text].filter(Boolean).join('\n\n');
+          } else if (previous?.role === 'user' && Array.isArray(previous.content)) {
+            if (text) previous.content.push({ type: 'text', text });
+          } else {
+            wire.push({ role: 'user', content: text });
+          }
         } else {
-          wire.push({ role: 'user', content: text });
+          const parts: WireContentPart[] = [];
+          for (const b of msg.content) {
+            if (b.type === 'text') {
+              if (b.text) parts.push({ type: 'text', text: b.text });
+            } else if (b.type === 'image') {
+              const data = await resolveImageBlockBase64(b, resolveImageBlob);
+              if (data) {
+                parts.push({
+                  type: 'image_url',
+                  image_url: { url: `data:${b.mediaType};base64,${data}` },
+                });
+              } else {
+                parts.push({
+                  type: 'text',
+                  text: formatImageTextPlaceholder(b, { reason: '图片缓存不可用' }),
+                });
+              }
+            }
+          }
+          const previous = wire[wire.length - 1];
+          if (previous?.role === 'user') {
+            const prevParts: WireContentPart[] = Array.isArray(previous.content)
+              ? previous.content
+              : previous.content
+                ? [{ type: 'text', text: previous.content }]
+                : [];
+            previous.content = [...prevParts, ...parts];
+          } else {
+            wire.push({ role: 'user', content: parts });
+          }
         }
       } else if (msg.role === 'assistant') {
         const text = msg.content
@@ -500,16 +605,43 @@ export class OpenAICompatibleProvider implements ModelProvider {
       } else if (msg.role === 'tool') {
         for (const block of msg.content) {
           if (block.type === 'tool_result') {
-            wire.push({
-              role: 'tool',
-              tool_call_id: block.toolUseId,
-              content: block.content,
-            });
+            if (block.attachments?.length) {
+              if (!visionEnabled) {
+                const degraded = [
+                  block.content,
+                  ...block.attachments.map((att) =>
+                    formatImageTextPlaceholder(att, { unsupportedVision: true }),
+                  ),
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+                wire.push({
+                  role: 'tool',
+                  tool_call_id: block.toolUseId,
+                  content: degraded,
+                });
+              } else {
+                // 严格闭合整批纯文本 role: 'tool' 后再统一追加一条合成 role: 'user' 承载全部 image_url。
+                wire.push({
+                  role: 'tool',
+                  tool_call_id: block.toolUseId,
+                  content: block.content,
+                });
+                pendingToolImages.push(...block.attachments);
+              }
+            } else {
+              wire.push({
+                role: 'tool',
+                tool_call_id: block.toolUseId,
+                content: block.content,
+              });
+            }
           }
         }
       }
     }
 
+    await flushPendingToolImages();
     return wire;
   }
 }

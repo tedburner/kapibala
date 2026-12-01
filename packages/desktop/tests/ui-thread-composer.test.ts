@@ -726,6 +726,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       .filter((f) => /\.(ts|tsx)$/.test(f))
       .sort();
     expect(threadFiles).toEqual([
+      'ImageAttachmentGallery.tsx',
       'ProcessGroup.tsx',
       'SessionHeader.tsx',
       'SessionStage.tsx',
@@ -740,12 +741,16 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       .sort();
     expect(composerFiles).toEqual([
       'ApprovalDeck.tsx',
+      'ComposerAttachments.tsx',
       'ComposerDock.tsx',
       'ConfirmDeck.tsx',
       'LiveStatusStrip.tsx',
       'ModelHarnessPicker.tsx',
       'OmniComposer.tsx',
+      'OmniComposerBar.tsx',
+      'QuestionDeck.tsx',
       'ReferencePopover.tsx',
+      'image-compress.ts',
       'index.ts',
     ]);
 

@@ -1,4 +1,5 @@
 import { ModelError } from '../errors/index.js';
+import type { Usage } from '../types/index.js';
 import type { ModelProvider } from './index.js';
 
 /** 逻辑模型角色：default 为回退绑定，planning / execution / fast 是主任务可选场景，summary 仅用于独立的上下文压缩。 */
@@ -7,6 +8,114 @@ export type ModelRole = 'default' | 'planning' | 'execution' | 'summary' | 'fast
 export type PrimaryModelRole = Exclude<ModelRole, 'summary'>;
 /** wire 协议族；决定适配器实现、私有状态格式与错误解析方式。 */
 export type ModelProtocol = 'openai-compatible' | 'anthropic' | 'openai-responses';
+
+/** 模型计费币种：国产直连厂商用 CNY，海外厂商与本地零单价端点用 USD，跨币种账本独立累加不硬乘汇率。 */
+export type PricingCurrency = 'CNY' | 'USD';
+
+/**
+ * 模型百万 Token 挂牌单价（纯展示与本地分币种账本换算元数据，不参与协议绑定校验）。
+ *
+ * 约束：全部费率均为非负有限数（单位：`currency / 1M tokens`）；`cacheReadPerMillion` /
+ * `cacheWritePerMillion` 缺省时回退 `inputPerMillion`，换算前必须先从 `promptTokens` 扣除缓存读/写份额避免双重计费。
+ */
+export interface ModelPricing {
+  readonly currency: PricingCurrency;
+  readonly inputPerMillion: number;
+  readonly outputPerMillion: number;
+  readonly cacheReadPerMillion?: number;
+  readonly cacheWritePerMillion?: number;
+}
+
+/**
+ * 单次模型请求费用换算结果。
+ *
+ * 约束：仅当网关回报 `reportedCostUsd` 或模型配置了合法 `ModelPricing`（含本地 `$0`）时 `available: true`；
+ * 未配置单价的自定义模型返回 `{ available: false }`，禁止静默把缺失单价伪装成免费 `$0`。
+ */
+export type UsageCostResult =
+  | {
+      readonly available: true;
+      readonly currency: PricingCurrency;
+      readonly cost: number;
+      readonly costMicros: number;
+    }
+  | {
+      readonly available: false;
+    };
+
+/**
+ * 按跨协议零双重计费公式换算单次模型请求费用。
+ *
+ * 前置约束与边界：
+ * - 三套内置 Provider 的 `usage.promptTokens` 均为总输入 Token（已含缓存读取与缓存新建部分），
+ *   必须先扣除 `cachedPromptTokens` 与 `cacheCreationTokens` 再乘以未命中输入单价 `inputPerMillion`；
+ * - 若 `usage.reportedCostUsd` 为非负有限数，直接信任网关实收美元账单而跳过本地单价换算；
+ * - 本地零单价模型（如 Ollama 各项费率全为 `0`）返回 `{ available: true, currency: 'USD', cost: 0, costMicros: 0 }`。
+ */
+export function calculateUsageCost(usage: Usage, pricing?: ModelPricing): UsageCostResult {
+  if (
+    usage.reportedCostUsd !== undefined &&
+    Number.isFinite(usage.reportedCostUsd) &&
+    usage.reportedCostUsd >= 0
+  ) {
+    return {
+      available: true,
+      currency: 'USD',
+      cost: usage.reportedCostUsd,
+      costMicros: Math.round(usage.reportedCostUsd * 1_000_000),
+    };
+  }
+  if (!pricing) {
+    return { available: false };
+  }
+  const cachedRead = Math.max(0, usage.cachedPromptTokens ?? 0);
+  const cacheWrite = Math.max(0, usage.cacheCreationTokens ?? 0);
+  const uncachedInput = Math.max(0, usage.promptTokens - cachedRead - cacheWrite);
+  const completion = Math.max(0, usage.completionTokens);
+  const readRate = pricing.cacheReadPerMillion ?? pricing.inputPerMillion;
+  const writeRate = pricing.cacheWritePerMillion ?? pricing.inputPerMillion;
+  const rawMicros =
+    uncachedInput * pricing.inputPerMillion +
+    cachedRead * readRate +
+    cacheWrite * writeRate +
+    completion * pricing.outputPerMillion;
+  return {
+    available: true,
+    currency: pricing.currency,
+    cost: rawMicros / 1_000_000,
+    costMicros: Math.round(rawMicros),
+  };
+}
+
+function formatSingleCurrency(symbol: string, amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return `${symbol}0.00`;
+  if (amount < 0.0001) return `<${symbol}0.0001`;
+  if (amount < 1) {
+    return `${symbol}${Number(amount.toFixed(4)).toString()}`;
+  }
+  return `${symbol}${amount.toFixed(2)}`;
+}
+
+/**
+ * 将分币种累计账本格式化为紧凑人类可读字符串（如 `'¥0.042 + $0.08'`）。
+ *
+ * 约束：CNY 与 USD 分桶独立展示、不乘固定汇率；无任何可用单价记录且 `costAvailable === false` 时返回 `unavailableLabel`。
+ */
+export function formatCurrencyLedger(
+  costsByCurrency: Partial<Record<PricingCurrency, number>> | undefined,
+  costAvailable = true,
+  unavailableLabel = '未配置单价',
+): string {
+  const entries: string[] = [];
+  if (costsByCurrency?.CNY !== undefined) {
+    entries.push(formatSingleCurrency('¥', costsByCurrency.CNY));
+  }
+  if (costsByCurrency?.USD !== undefined) {
+    entries.push(formatSingleCurrency('$', costsByCurrency.USD));
+  }
+  if (entries.length > 0) return entries.join(' + ');
+  return costAvailable ? '$0.00' : unavailableLabel;
+}
 
 /** 兼容 Chat 端点的显式参数/完成能力；缺省保持既有参数并要求完整 DONE。 */
 export interface ChatCapabilities {
@@ -85,6 +194,10 @@ export interface ModelProfile {
   /** 未声明时按 DEFAULT_CONTEXT_WINDOW_TOKENS 估算；解析规则见 resolveContextWindow。 */
   contextWindow?: ContextWindowValue;
   supportsThinking?: boolean;
+  /** 是否原生支持图像等多模态输入；纯能力标签，不参与协议绑定校验。 */
+  supportsVision?: boolean;
+  /** 百万 Token 挂牌单价元数据；缺省时本地成本标记为未配置单价，不按零伪造免费。 */
+  pricing?: ModelPricing;
   /**
    * 自定义厂商的展示名（如 'magpie'）。
    *

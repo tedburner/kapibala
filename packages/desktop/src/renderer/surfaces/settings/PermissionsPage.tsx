@@ -10,6 +10,7 @@ import {
   StatusDot,
 } from '../../ui/index.js';
 import { FullAccessConfirmDialog, WorkspaceTrustDialog } from '../dialogs/index.js';
+import { PermissionRulesSection } from './PermissionRulesSection.js';
 import { type SettingsCatalog, withSettingsWatchdog } from './settings-helpers.js';
 
 const DEFAULT_MODES = [
@@ -59,6 +60,7 @@ const PROTECTED_BOUNDARIES = [
 export interface PermissionsPageProps {
   readonly catalog?: SettingsCatalog;
   readonly spaces?: readonly Workspace[];
+  readonly workspaceId?: string;
   readonly activeSessionScope?: { readonly workspaceId: string; readonly sessionId: string };
   readonly currentSessionMode?: 'Approval' | 'Plan' | 'Auto' | 'FullAccess';
   readonly hostDown?: boolean;
@@ -74,6 +76,7 @@ export interface PermissionsPageProps {
 export function PermissionsPage({
   catalog,
   spaces: propSpaces,
+  workspaceId,
   activeSessionScope,
   currentSessionMode,
   hostDown = false,
@@ -93,6 +96,10 @@ export function PermissionsPage({
   const [notice, setNotice] = useState('');
 
   const activeDefaultMode = catalog?.permissionMode ?? 'Approval';
+  const activeRulesWorkspaceId = activeSessionScope?.workspaceId ?? workspaceId;
+  const activeWorkspaceTrusted = activeRulesWorkspaceId
+    ? resolvedSpaces.find((space) => space.id === activeRulesWorkspaceId)?.trusted
+    : undefined;
 
   async function selectDefaultMode(mode: 'Plan' | 'Approval' | 'Auto'): Promise<void> {
     if (savingMode || hostDown || typeof window === 'undefined' || !window.kapibala) return;
@@ -225,6 +232,14 @@ export function PermissionsPage({
           }
         />
       </SettingSection>
+
+      <PermissionRulesSection
+        workspaceId={activeRulesWorkspaceId}
+        workspaceTrusted={activeWorkspaceTrusted}
+        sessionId={activeSessionScope?.sessionId}
+        hostDown={hostDown}
+        report={report}
+      />
 
       <SettingSection
         title="工作区目录信任"

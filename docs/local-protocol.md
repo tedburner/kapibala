@@ -9,7 +9,7 @@
 1. 服务端接受连接后分配 `clientId`；客户端**第一条**请求必须是 `initialize`，5 秒内未完成握手即关闭连接。重复 `initialize` 直接 `UNAUTHORIZED`。
 2. 服务端配置了 token 时，`initialize.params.token` 必须等长且时序安全比较通过；token 不进 argv、日志、历史或错误响应，凭证文件模式为 POSIX 0600、运行目录 0700。
 3. 版本协商：整数 `protocolVersion` 必须严格等于 2，不接受区间协商，也不承诺字段级降级。v0.1.3 及更早的 `{major, minMinor, maxMinor}` 报价已废弃，初始化参数白名单直接判定 `INVALID_PARAMS`（不再有“放行到协商层”的兼容分支）。
-4. 能力协商：`capabilities` 声明本次真正依赖的能力，当前集合为 `sessions`、`approval`、`cancel`、`watch`、`evidence`、`external-session`、`references`、`retry`、`checkpoint`、`worktree`。任一项不被支持都返回 `PROTOCOL_MISMATCH`，不做静默降级；未知能力拼写一律拒绝而不是忽略；客户端未声明使用的能力，服务端不推送对应事件（服务端对 `session/event` 采用按连接能力分流的双序列发生器，未声明 `'retry'` 的旧客户端不会收到重试事件且 `seq` 仍严格连续无缺口）。
+4. 能力协商：`capabilities` 声明本次真正依赖的能力，当前集合为 `sessions`、`approval`、`cancel`、`watch`、`evidence`、`external-session`、`references`、`retry`、`checkpoint`、`worktree`、`logs`、`context-inspect`、`question`、`multimodal`、`permission-rules`、`hooks`。任一项不被支持都返回 `PROTOCOL_MISMATCH`，不做静默降级；未知能力拼写一律拒绝而不是忽略；客户端未声明使用的能力，服务端不推送对应事件（服务端对 `session/event` 采用按连接能力位掩码分流的独立序列发生器，未声明 `'retry'` 或 `'question'` 的旧客户端不会收到对应新增事件且 `seq` 仍严格连续无缺口）。
 5. 服务端返回 `limits`（全部正值整数）。客户端校验任何字段都不得大于自身硬上限，随后调用 `LocalTransport.setLimits()` 在握手后同步收紧帧大小与发送队列；现存缓冲超限时传输关闭并抛错。缺少 `setLimits` 能力的自定义传输在连接期失败，不静默使用默认值。
 
 `DEFAULT_LIMITS`（服务端下发即采用值）：
@@ -45,9 +45,22 @@
 | `session/snapshot` | `sessionId`、可选 `cursor` | 无 `cursor`：完整快照；带 `cursor`：`{ chunk, cursor }` 原始续块 |
 | `session/detach` | `sessionId` | `{ detached: true }` |
 | `session/close` | `SessionControl` | `{ closed: true }` |
-| `run/start` | `SessionControl` + `clientOperationId`、`input`、可选 `references?: WireReferenceSelection[]`（携带时需能力 `references`；未声明 `'retry'` 的控制连接自动以 `allowMidStreamRetry: false` 运行） | `{ runId, accepted: true }` |
+| `run/start` | `SessionControl` + `clientOperationId`、`input`、可选 `references?: WireReferenceSelection[]`（需能力 `references`）、可选 `attachments?: WireImageAttachment[]`（上限 5 张，需能力 `multimodal`；未声明 `'retry'` 的控制连接自动以 `allowMidStreamRetry: false` 运行） | `{ runId, accepted: true }` |
 | `run/cancel` | `SessionControl` + `runId` | `{ cancellationRequested: true }` |
-| `approval/request` | `ApprovalPrompt`（服务端 → 控制连接发起；声明任一 v0.1.6 能力时含可选子代理溯源 `subagentOrigin`） | `{ choice: ApprovalChoice }` |
+| `run/answerQuestion` | `SessionControl` + `requestId`、`resolution`（能力 `question`；须为当前控制连接） | `{ resolved: true }` |
+| `approval/request` | `ApprovalPrompt`（服务端 → 控制连接发起；声明任一 v0.1.6 能力时含可选子代理溯源 `subagentOrigin`；声明 `permission-rules` 时含可选 `suggestedRule`、`projectRuleAllowed`、`riskClass`、`impact` 与 `batchItems`） | `{ choice: ApprovalChoice }` |
+| `logs/query` | 可选 `channel`、`minLevel`、`domain`、`sessionId`、`keyword`、`limit`（`1..200`，能力 `logs`） | `{ items: WireLogEvent[] }` |
+| `logs/stats` | `{}`（能力 `logs`） | `WireLogStats`（含两通道磁盘字节数、文件数与今日告警/错误计数） |
+| `context/inspect` | `{ sessionId, external? }`（能力 `context-inspect`；本地需先 attach，外部会话传 `external: true`） | `WireContextInspection`（8 维构成、工具 Schema 估算与来源、耗时、逐轮趋势、父子编队费用及外部会话降级说明） |
+| `media/stageBlob` | `{ base64, name?, sourcePath?, uploadId?, chunkIndex?, totalChunks? }`（能力 `multimodal`；单帧 `<= 1 MiB` 约束下支持小图直传或按片上传，末片合并经魔数验真与 `10 MiB` 门禁写入 `~/.kapibala/blobs/`） | 单次/末片返回 `WireImageAttachment`；中间分片返回 `{ staged: false, uploadId, receivedChunks, totalChunks }` |
+| `media/readBlob` | `{ blobSha256, mediaType, offset?, limit? }`（能力 `multimodal`；大图按 `offset`/`limit` 分片读取以严守 `1 MiB` 单帧上限） | `{ dataUrl: string \| null, totalLength?: number, nextOffset?: number \| null }` |
+| `permissions/list` | `{ workspaceRoot?, sessionId? }`（能力 `permission-rules`；传 `sessionId` 需已订阅，裸 `workspaceRoot` 须绝对路径） | `WirePermissionRulesSnapshot`（全局/项目/会话三级规则及项目 SHA-256 摘要审核态） |
+| `permissions/upsert` | `{ scope, workspaceRoot?, sessionId?, streamEpoch?, controlEpoch?, rule }`（能力 `permission-rules`；传 `sessionId` 须为当前控制连接且校验代际；校验资源模式与项目 `maxClass <= workspace-write`） | `WirePermissionRulesSnapshot` |
+| `permissions/remove` | `{ scope, workspaceRoot?, sessionId?, streamEpoch?, controlEpoch?, ruleId }`（能力 `permission-rules`；传 `sessionId` 须为当前控制连接） | `WirePermissionRulesSnapshot` |
+| `permissions/approveProject` | `{ workspaceRoot?, projectRoot?, sessionId?, streamEpoch?, controlEpoch?, sha256 }`（能力 `permission-rules`；传 `sessionId` 须为当前控制连接；写入用户全局 `~/.kapibala/trust-digests.json` 并记审计） | `WirePermissionRulesSnapshot` |
+| `hooks/list` | `{ workspaceRoot?, sessionId? }`（能力 `hooks`；传 `sessionId` 需已订阅并优先解析 `projectRoot`） | `WireHooksSnapshot`（全局/项目四事件钩子清单、启停态与项目 SHA-256 摘要审核态） |
+| `hooks/toggle` | `{ hookId, enabled, scope?, workspaceRoot?, sessionId?, streamEpoch?, controlEpoch? }`（能力 `hooks`；传 `sessionId` 须为当前控制连接；持久化至用户侧启停状态并记审计） | `WireHooksSnapshot` |
+| `hooks/approveProject` | `{ workspaceRoot?, projectRoot?, sessionId?, streamEpoch?, controlEpoch?, sha256 }`（能力 `hooks`；传 `sessionId` 须为当前控制连接；写入用户全局 `~/.kapibala/trust-digests.json` 并记审计） | `WireHooksSnapshot` |
 | `reference/candidates` | `{ workspaceRoot, limit? }`（能力 `references`；工作区须已信任） | `{ items: WireReferenceCandidateItem[] }` |
 | `reference/search` | `{ workspaceRoot, query, limit? }`（能力 `references`；工作区须已信任） | `{ hits: WireReferenceSearchHit[] }` |
 | `reference/read` | `{ workspaceRoot, sessionId, recordIds?, branchId?, limit? }`（能力 `references`；只读冻结快照并默认脱敏） | `{ sessionId, title?, branchId, records: WireReferenceRecord[], partial? }` |
@@ -63,7 +76,7 @@
 | `worktree/remove` | `{ workspaceRoot, id, force? }`（能力 `worktree`；三路脏检查与 Windows Junction 安全摘除） | `{ removed: boolean, reason: 'dirty' \| 'unmerged_commits' \| 'at_risk_ignored_files' \| null, details: string[] }` |
 | `watch/list` | `sessionId`（需先 attach） | `{ items: WatchWireItem[] }` |
 | `watch/cancel` | `SessionControl` + `watchId` | `{ cancelled: true }` |
-| `evidence/read` | `sessionId`（需先 attach；能力 `evidence`） | `ViewEvidence`：`{ summary, changes, references, mcp, delegations }` |
+| `evidence/read` | `sessionId`（需先 attach；能力 `evidence`） | `EvidenceWire`：`{ summary, changes, references, mcp, delegations }` |
 | `external/harnesses` | `{}`（能力 `external-session`） | `{ harnesses: ExternalHarnessWireItem[], templates: ExternalTemplateWireItem[] }` |
 | `external/harnessSave` | 内置覆写或自定义定义（`id`、`builtin`、可选 `name`/`command`（内置允许空串清空覆写）/`args`/`envFrom`/`registryId`/`enabled`） | `{ harnesses: ExternalHarnessWireItem[] }` |
 | `external/harnessReset` | `{ id }` | `{ harnesses: ExternalHarnessWireItem[] }` |
@@ -82,11 +95,11 @@
 
 `ExternalProbeWire.status` 的 `auth_unverified` 表示已检测到外部代理，凭据状态要等其模型调用才能确认，`available` 此时为 `false`。其他宿主持有外部会话期间，允许读取归档，继续、关闭与删除请求返回 `SESSION_BUSY`。
 
-`WatchWireItem = { watchId, kind: 'file_change' \| 'port_ready', target, state: 'armed' \| 'fired' \| 'timeout' \| 'cancelled' \| 'orphaned', armedAt, deadlineAt, closedAt: number \| null, detail: string \| null }`。`process_exit` 自 v0.1.4 起整体摘除，不再出现在 wire 上；历史落盘的遗留记录由读取侧按残缺数据跳过并输出诊断。`watch/list` 与 `session/snapshot` 同门禁：未 attach 返回 `CONTROL_REQUIRED`；默认 `createResourceFactory`（`kpbl serve`）经 `createManagedSessionResources` 在会话单写者锁（`SessionLock`）内完整布置监视触发源，若自定义 `ResourceFactory` 未注入监视门面，则 `watch/list` 返回空列表、`watch/cancel` 返回 `INVALID_REQUEST`。
+`WatchWireItem = { watchId, kind: 'file_change' \| 'port_ready' \| 'process_exit', target, state: 'armed' \| 'fired' \| 'timeout' \| 'cancelled' \| 'orphaned', armedAt, deadlineAt, closedAt: number \| null, detail: string \| null }`。自 v0.1.7 起恢复受控的 `process_exit` 类型：`target` 仅接受当前会话 `ChildProcessRegistry` 签发的不透明句柄（`proc_<8hex>`，显式拒绝裸 OS PID）；宿主进程重启恢复历史会话时，无内存句柄支撑的已布防 `process_exit` 记录自动落盘转为 `orphaned`。`watch/list` 与 `session/snapshot` 同门禁：未 attach 返回 `CONTROL_REQUIRED`；默认 `createResourceFactory`（`kpbl serve`）经 `createManagedSessionResources` 在会话单写者锁（`SessionLock`）内完整布置监视触发源，若自定义 `ResourceFactory` 未注入监视门面，则 `watch/list` 返回空列表、`watch/cancel` 返回 `INVALID_REQUEST`。
 
-`ViewEvidence` 的 `changes` 按用户发言轮次（0-based）逐轮对齐变更来源：已被 Shadow Git `turn` 检查点覆盖的轮次采用检查点捕获的真实磁盘增删改（涵盖 `write_file`、`edit_file` 与 `run_command` 间接改写）；未被检查点覆盖的轮次（如未启用检查点、该轮超时/熔断跳过、或正在运行尚未结算后置快照）无损回退统计成功的 `write_file` / `edit_file` 落盘事实（`status` 为 `recorded` 时带精确 `additions` / `deletions`，`truncated` 与 `missing` 均将数字置为 `null`，调用方必须显示「未记录」而不是 0）。`mcp` 按 `mcp__<server>__<tool>` 归组，失败只认工具结果的 `isError`；`delegations` 只含当前父会话派生的子会话，父会话已收尾但子任务仍在活动时 `state` 为 `ended`。该方法是只读聚合，宿主不提供证据面时返回 `INVALID_REQUEST`。
+`EvidenceWire` 的 `changes` 按用户发言轮次（0-based）逐轮对齐变更来源：已被 Shadow Git `turn` 检查点覆盖的轮次采用检查点捕获的真实磁盘增删改（涵盖 `write_file`、`edit_file`、`multi_edit`、`apply_patch` 与 `run_command` 间接改写）；未被检查点覆盖的轮次（如未启用检查点、该轮超时/熔断跳过、或正在运行尚未结算后置快照）无损回退统计成功的 `write_file` / `edit_file` / `multi_edit` / `apply_patch` 落盘事实（`status` 为 `recorded` 时带精确 `additions` / `deletions`，`truncated` 与 `missing` 均将数字置为 `null`，调用方必须显示「未记录」而不是 0）。`mcp` 按 `mcp__<server>__<tool>` 归组，失败只认工具结果的 `isError`；`delegations` 只含当前父会话派生的子会话，父会话已收尾但子任务仍在活动时 `state` 为 `ended`。该方法是只读聚合，宿主不提供证据面时返回 `INVALID_REQUEST`。
 
-`SessionControl = { sessionId, streamEpoch, controlEpoch }`。写类方法（`session/close`、`run/start`、`run/cancel`、`watch/cancel`）只有当前控制连接可调用：观察或未 attach 的连接返回 `CONTROL_REQUIRED`，代际过期返回 `STALE_CONTROL`。宿主进入停机流程后除 `ping`、`host/shutdown` 外一律 `SHUTTING_DOWN`。
+`SessionControl = { sessionId, streamEpoch, controlEpoch }`。写类方法（`session/close`、`run/start`、`run/cancel`、`run/answerQuestion`、`watch/cancel`）只有当前控制连接可调用：观察或未 attach 的连接返回 `CONTROL_REQUIRED`，代际过期返回 `STALE_CONTROL`。宿主进入停机流程后除 `ping`、`host/shutdown` 外一律 `SHUTTING_DOWN`。
 
 `session/list` 的标题来自首条用户消息，与历史、审批提示共用同一套凭据替换与单行化规则（打码后截断到 200 字符），不承诺识别任意无标签秘密。
 
@@ -105,6 +118,8 @@
 | `run_settled` | `{ outcome: 'completed' \| 'failed' \| 'cancelled' }` |
 | `stream_reset` | `{ step, attempt }`（仅向声明能力 `'retry'` 的连接下发：清空当前未落盘模型步的半截流式增量，已落盘工具步保留） |
 | `retry_scheduled` | `{ step, attempt, maxRetries, delayMs, nextRetryAt, category, message }`（仅向声明能力 `'retry'` 的连接下发：展示指数退避倒计时） |
+| `question_requested` | `{ requestId, questions, sessionId?, runId?, toolCallId? }`（仅向声明能力 `'question'` 的连接下发：`ask_question` 结构化提问卡挂起请求；未声明 `'question'` 的旧客户端不会收到该帧，服务端自动按非交互回退） |
+| `question_resolved` | `{ requestId, resolution: { status: 'answered' \| 'skipped' \| 'unavailable', answers } }`（仅向声明能力 `'question'` 的连接下发） |
 | `approval_closed` | `{ approvalId }` |
 | `diagnostic` | `{ code, message }` |
 
@@ -140,7 +155,7 @@
 
 审批是服务端向**控制连接**发起的反向请求，`ApprovalPrompt` 携带 `approvalId`、`runId`、`toolName`、`target`、`sessionAllowed`、`expiresAt` 及可选 `subagentOrigin`（当客户端协商了任一 v0.1.6 新能力时下发，子代理审批向父会话控制连接冒泡时保留最内层子代理 `agentId`、`role`、`description`、`childSessionId` 与 `parentSessionId`；含父轮次结束后后台 `detached` 子代理发起的延迟审批，此时服务端将 `runId` 回退为 `subagentOrigin.agentId ?? 'background'`）。客户端可订阅 `approval/request`（`LocalClientOptions.approval`），缺省为 `cancel`：不能从模型输出自动推导允许。
 
-- 五种选择与 Core 语义一致：`allow_once`、`allow_session`、`deny_once`、`deny_session`、`cancel`；客户端不能通过批准回复改写执行参数，执行身份由服务端保留。
+- 七种选择与 Core 语义一致：`allow_once`、`allow_session`、`allow_project`、`allow_global`、`deny_once`、`deny_session`、`cancel`（未声明 `'permission-rules'` 的旧客户端仍可继续使用既有五种选择）；客户端不能通过批准回复改写执行参数，执行身份由服务端保留。`allow_project` 仅在工作区已信任且风险等级 `<= 'workspace-write'` 时允许持久化至 `<project>/.kapibala/permissions.json` 并同步刷新用户全局 `~/.kapibala/trust-digests.json`。
 - 展示只包含可解释目标：文件路径、绑定后的完整 shell 命令与工作目录/解释器、子代理角色与任务摘要、技能名、MCP 服务名称/来源/传输/目标，以及 MCP 工具白名单定位字段。含控制字符以可见转义表示；超出预算或脱敏后无法完整说明执行目标时拒绝审批，不截断后放行。
 - 同一 `approvalId` 重复请求拒绝；每会话待审批超过协商预算返回 `RESOURCE_LIMIT`；到期或 `approval_closed` 会中止对应回调 signal 并按取消处理。观察连接可展示摘要但不能代替控制者回复。
 

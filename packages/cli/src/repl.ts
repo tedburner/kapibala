@@ -3,8 +3,9 @@ import type { ActiveSessionController } from './active-session.js';
 import type { CommandContext, CommandDispatcher } from './commands/dispatcher.js';
 import { getCurrentGitBranch } from './git.js';
 import { CliInputCoordinator } from './input-coordinator.js';
+import { extractCliImageAttachments } from './media-attachments.js';
 import { QuoteDraft, prepareReferenceTask } from './quote-draft.js';
-import type { CliApprovalChannel } from './ui/approval.js';
+import type { CliApprovalChannel, CliQuestionChannel } from './ui/approval.js';
 import { type EventRenderer, type OutputDetail, createEventRenderer } from './ui/events.js';
 import { writeInteractiveWelcome } from './ui/welcome.js';
 import { CLI_VERSION } from './version.js';
@@ -24,6 +25,7 @@ export interface REPLOptions {
   /** 过程显示策略，回答文本始终完整流式显示。 */
   outputDetail?: OutputDetail;
   approvalChannel?: CliApprovalChannel;
+  questionChannel?: CliQuestionChannel;
 }
 
 /** 统一输入和活动引用的 REPL；取消后等待清理，不缓存旧 Session，不创建额外 stdin 消费者。 */
@@ -66,6 +68,15 @@ export async function startREPL(options: REPLOptions): Promise<void> {
     if (!exiting && !busy() && !input.isBusy()) prompt();
     return choice;
   });
+  options.questionChannel?.bind(
+    input.interactive
+      ? async (request, signal) => {
+          const resolution = await input.askStructuredQuestion(request, signal);
+          if (!exiting && !busy() && !input.isBusy()) prompt();
+          return resolution;
+        }
+      : undefined,
+  );
   const statusRenderer = createEventRenderer({
     debug,
     outputDetail: options.outputDetail,
@@ -280,10 +291,21 @@ export async function startREPL(options: REPLOptions): Promise<void> {
         console.log('会话忙，请等待执行与清理完成；只读命令仍可查询。');
         return;
       }
+      const activeTarget = session();
+      const extracted = await extractCliImageAttachments({
+        input: raw.trim(),
+        workspaceRoot: activeTarget.workspaceRoot,
+        homeDir: context.homeDir,
+        supportsVision: activeTarget.getActiveProfile().supportsVision === true,
+      });
+      for (const indicator of extracted.indicators) console.log(indicator);
+      for (const warning of extracted.warnings) console.log(warning);
+      const imageAttachments = extracted.attachments;
+
       const references = quoteDraft.list();
       if (references.length) {
         // 引用统一基于主仓库 projectRoot 读取与校验；仅在校验解析全部通过后清空 quoteDraft，失败保留草稿供重试或删减。
-        const target = session();
+        const target = activeTarget;
         const projectRoot =
           context.projectRoot ??
           options.controller?.manager.project.projectRoot ??
@@ -297,17 +319,27 @@ export async function startREPL(options: REPLOptions): Promise<void> {
         };
         await runTask((signal) =>
           options.controller
-            ? options.controller.runPreparedTask(raw.trim(), prepareResolvedReferences, { signal })
+            ? options.controller.runPreparedTask(raw.trim(), prepareResolvedReferences, {
+                signal,
+                ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
+              })
             : target.runPreparedTask(raw.trim(), prepareResolvedReferences, {
                 signal,
+                ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
               }),
         );
         return;
       }
       await runTask((signal) =>
         options.controller
-          ? options.controller.run(raw.trim(), { signal })
-          : session().run(raw.trim(), { signal }),
+          ? options.controller.run(raw.trim(), {
+              signal,
+              ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
+            })
+          : session().run(raw.trim(), {
+              signal,
+              ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
+            }),
       );
     })();
     operations.add(operation);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { DesktopAPI, Workspace } from '../../shared/contracts.js';
 import { type UnifiedTurn, parseSessionKey } from '../adapters/index.js';
 import { type WorkspaceHierarchyNode, useSessionStore } from '../stores/index.js';
@@ -13,6 +13,7 @@ import { failureMessage, findLastUserPrompt } from './desktop-helpers.js';
 import { executeComposerSend, prependCommandFeedback } from './useComposerSend.js';
 import type { OpenedSession, useDesktopRuntime } from './useDesktopRuntime.js';
 import type { StagedExternalNext } from './useExternalHandoffs.js';
+import { useInteractionBridge } from './useInteractionBridge.js';
 import { useSessionLifecycle } from './useSessionLifecycle.js';
 
 type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
@@ -253,58 +254,7 @@ export function useSessionActions(api: DesktopAPI, rt: RuntimeBag) {
     );
   };
 
-  const replyApproval = useCallback(
-    async (params: {
-      readonly sessionKey: string;
-      readonly approvalId: string;
-      readonly actionId: string;
-      readonly source: 'native' | 'delegation' | 'external';
-    }) => {
-      if (params.source === 'external') {
-        const cur = rt.activeExternalRef.current;
-        if (!cur) return;
-        const isCancel = params.actionId === '__cancel__';
-        await api.external.approve({
-          workspaceId: cur.workspaceId,
-          sessionId: cur.sessionId,
-          approvalId: params.approvalId,
-          ...(isCancel ? { cancel: true } : { optionId: params.actionId }),
-        });
-        return;
-      }
-      const approval = rt.facts.approvals.find((a) => a.approvalId === params.approvalId);
-      if (!approval) return;
-      try {
-        await api.approval.reply({
-          workspaceId: approval.workspaceId,
-          sessionId: approval.sessionId,
-          runId: approval.runId,
-          approvalId: approval.approvalId,
-          choice: params.actionId as 'allow_once' | 'allow_session' | 'deny_once',
-        });
-        rt.client.dismissApproval(approval.approvalId);
-      } catch (reason) {
-        const code = (reason as { code?: string } | undefined)?.code;
-        const msg = failureMessage(reason);
-        if (
-          code === 'APPROVAL_EXPIRED' ||
-          code === 'SESSION_NOT_FOUND' ||
-          code === 'SESSION_CLOSED' ||
-          code === 'HOST_UNAVAILABLE' ||
-          msg.includes('CONTROL_CLOSED') ||
-          msg.includes('PEER_CLOSED')
-        ) {
-          rt.client.dismissApproval(approval.approvalId);
-        }
-        rt.setError(msg);
-      }
-    },
-    [api, rt],
-  );
-
-  useEffect(() => {
-    useSessionStore.getState().setBridge({ replyApproval });
-  }, [replyApproval]);
+  useInteractionBridge(api, rt);
 
   return {
     ...lifecycle,

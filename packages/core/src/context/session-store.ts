@@ -71,8 +71,8 @@ export function isGlobalControlRecordType(type: SessionRecordType): boolean {
   );
 }
 
-/** 当前实现支持的触发源集合；与 `WatchKind` 联合保持同步，已摘除的遗留类型按残缺数据处理。 */
-const WATCH_STATE_KINDS: readonly WatchKind[] = ['file_change', 'port_ready'];
+/** 当前实现支持的触发源集合；与 `WatchKind` 联合保持同步，未知类型按残缺数据处理。 */
+const WATCH_STATE_KINDS: readonly WatchKind[] = ['file_change', 'port_ready', 'process_exit'];
 
 /** 监视生命周期全集；回放 `watch_state` 时用于校验状态字段。 */
 const WATCH_STATE_STATUSES: readonly WatchStatus[] = [

@@ -82,6 +82,38 @@ export class PromptAssembler {
     return sections.filter(Boolean).join('\n\n---\n\n');
   }
 
+  /**
+   * 拆解系统提示词各语义段落文本，供上下文探针精确归入 `system`、`skills`（目录）与 `injections`（L4 指令）。
+   *
+   * 保证：各段内容与 `assemble()` 完全同源，不做二次扫描或副作用文件读取。
+   */
+  inspectSections(): {
+    readonly baseSystem: string;
+    readonly skillCatalog: string;
+    readonly instructionSources: readonly InstructionSource[];
+    readonly l4InstructionsText: string;
+  } {
+    const baseParts = [
+      this.getL1Behavior(),
+      this.tools ? this.getL2Tools() : '',
+      this.getL3Environment(),
+      this.customInstructions?.trim() ?? '',
+    ].filter(Boolean);
+    const skillCatalog = this.getSkillCatalog().text;
+    const l4InstructionsText =
+      this.instructionSources.length > 0
+        ? `# L4 Project Instructions\n${this.instructionSources
+            .map((source, index) => `## ${index + 1}. ${source.path}\n${source.content}`)
+            .join('\n\n')}`
+        : '';
+    return {
+      baseSystem: baseParts.join('\n\n---\n\n'),
+      skillCatalog,
+      instructionSources: this.instructionSources,
+      l4InstructionsText,
+    };
+  }
+
   /** 返回与 assemble 相同的目录统计；加载器被隐藏、替换或禁用时省略执行目录。 */
   getSkillCatalog(): SkillCatalog {
     const visible = this.visibleTools ?? this.tools?.list() ?? [];

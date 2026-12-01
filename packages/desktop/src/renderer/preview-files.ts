@@ -44,7 +44,7 @@ export function workspacePreviewPath(path: string, root: string | undefined): st
 export function previewPathForTool(tool: ViewTool, root?: string): string | undefined {
   if (
     tool.status !== 'succeeded' ||
-    !['write_file', 'edit_file', 'write', 'edit'].includes(tool.name)
+    !['write_file', 'edit_file', 'multi_edit', 'write', 'edit'].includes(tool.name)
   )
     return undefined;
   let rawPath = tool.chip;

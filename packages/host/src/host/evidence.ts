@@ -1,8 +1,10 @@
 import {
   type AgentTaskRecord,
   type CanonicalMessage,
+  type ToolDiffFacts,
   type ToolResultBlock,
   type ToolUseBlock,
+  extractPatchTargetPaths,
   isActiveTaskStatus,
 } from '@kiturone/kapibala';
 import type {
@@ -41,8 +43,14 @@ export interface SessionEvidenceInput {
   readonly checkpoints?: readonly CheckpointRecord[];
 }
 
-const CHANGE_TOOLS = new Set(['write_file', 'edit_file']);
-const CHECKPOINT_CALL_TOOLS = new Set(['write_file', 'edit_file', 'run_command']);
+const CHANGE_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch']);
+const CHECKPOINT_CALL_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'multi_edit',
+  'apply_patch',
+  'run_command',
+]);
 const DELEGATION_ORDER: Readonly<Record<ViewEvidenceDelegationState, number>> = {
   running: 0,
   ended: 1,
@@ -94,45 +102,65 @@ export function buildSessionEvidence(
   const truncatedPaths = new Set<string>();
   const missingPaths = new Set<string>();
 
+  const pushDiffEntry = (rawPath: string, callId: string, diff: ToolDiffFacts | undefined) => {
+    const cleanPath = redact(sanitizeUntrustedOutput(rawPath));
+    if (!diff) {
+      changes.push({
+        path: cleanPath,
+        callId,
+        status: 'missing',
+        additions: null,
+        deletions: null,
+      });
+      missingPaths.add(cleanPath);
+      return;
+    }
+    if ('truncated' in diff) {
+      changes.push({
+        path: cleanPath,
+        callId,
+        status: 'truncated',
+        additions: null,
+        deletions: null,
+      });
+      truncatedPaths.add(cleanPath);
+      return;
+    }
+    changes.push({
+      path: cleanPath,
+      callId,
+      status: 'recorded',
+      additions: diff.additions,
+      deletions: diff.deletions,
+    });
+    additions += diff.additions;
+    deletions += diff.deletions;
+  };
+
   const appendFactsChangesForCalls = (turnCalls: readonly ToolUseBlock[]) => {
     for (const call of turnCalls) {
       if (!CHANGE_TOOLS.has(call.name)) continue;
       const result = results.get(call.id);
       // 失败或尚未闭合的写入不产生变更；不把未完成的事实算进摘要。
       if (!result || result.isError) continue;
-      const path = redact(sanitizeUntrustedOutput(readPath(call.input)));
-      const diff = result.execution?.facts?.diff;
-      if (!diff) {
-        changes.push({
-          path,
-          callId: call.id,
-          status: 'missing',
-          additions: null,
-          deletions: null,
-        });
-        missingPaths.add(path);
+      const fileFacts = result.execution?.facts?.files;
+      if (fileFacts && fileFacts.length > 0) {
+        for (const item of fileFacts) {
+          pushDiffEntry(item.path || '(未记录路径)', call.id, item.diff);
+        }
         continue;
       }
-      if ('truncated' in diff) {
-        changes.push({
-          path,
-          callId: call.id,
-          status: 'truncated',
-          additions: null,
-          deletions: null,
-        });
-        truncatedPaths.add(path);
-        continue;
+      if (call.name === 'apply_patch') {
+        const targets =
+          typeof call.input.patch === 'string' ? extractPatchTargetPaths(call.input.patch) : [];
+        if (targets.length > 0) {
+          for (const target of targets) {
+            pushDiffEntry(target, call.id, undefined);
+          }
+          continue;
+        }
       }
-      changes.push({
-        path,
-        callId: call.id,
-        status: 'recorded',
-        additions: diff.additions,
-        deletions: diff.deletions,
-      });
-      additions += diff.additions;
-      deletions += diff.deletions;
+      pushDiffEntry(readPath(call.input), call.id, result.execution?.facts?.diff);
     }
   };
 
@@ -236,20 +264,29 @@ function groupToolCallsByUserTurn(
   return byTurn;
 }
 
-/** 优先匹配显式操作同一路径的 `write_file`/`edit_file`，否则退回本轮执行过的 `run_command` 调用。 */
+/** 优先匹配显式操作同一路径的文件修改工具（含 `apply_patch` 多目标列表），否则退回本轮执行过的 `run_command` 调用。 */
 function findMatchingCallForPath(
   calls: readonly ToolUseBlock[],
   relPath: string,
 ): ToolUseBlock | undefined {
   const normalizedTarget = relPath.replaceAll('\\', '/');
+  const matchesTarget = (rawCandidate: string): boolean => {
+    const raw = rawCandidate.replaceAll('\\', '/');
+    return (
+      Boolean(raw) &&
+      (raw === normalizedTarget ||
+        raw.endsWith(`/${normalizedTarget}`) ||
+        normalizedTarget.endsWith(`/${raw}`))
+    );
+  };
   for (const call of calls) {
     if (!CHANGE_TOOLS.has(call.name)) continue;
-    const raw = typeof call.input.path === 'string' ? call.input.path.replaceAll('\\', '/') : '';
-    if (
-      raw === normalizedTarget ||
-      raw.endsWith(`/${normalizedTarget}`) ||
-      normalizedTarget.endsWith(`/${raw}`)
-    ) {
+    if (call.name === 'apply_patch' && typeof call.input.patch === 'string') {
+      const targets = extractPatchTargetPaths(call.input.patch);
+      if (targets.some(matchesTarget)) return call;
+      continue;
+    }
+    if (typeof call.input.path === 'string' && matchesTarget(call.input.path)) {
       return call;
     }
   }

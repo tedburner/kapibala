@@ -2,9 +2,15 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SessionWorktreeBinding } from '@kiturone/kapibala';
+import {
+  type EventLogger,
+  type LogLevel,
+  type SessionWorktreeBinding,
+  digestLogPath,
+} from '@kiturone/kapibala';
 import type {
   ViewCheckpointItem,
+  ViewContextInspection,
   ViewDiffSummary,
   ViewExternalApproval,
   ViewExternalConfigCategory,
@@ -25,6 +31,7 @@ import type {
   CheckpointService,
   RestoreCheckpointResult,
 } from '../checkpoint/index.js';
+import { inspectExternalSessionContext } from '../context/index.js';
 import { loadCredentialSecrets } from '../managed-session.js';
 import { redactViewMessage } from '../public-projection.js';
 import { redactText, sanitizeDisplayText } from '../redaction.js';
@@ -151,6 +158,8 @@ export interface ExternalSessionServiceOptions {
     readonly kind: 'approval_requested' | 'turn_completed' | 'turn_failed';
     readonly session: ViewExternalSession;
   }) => void;
+  /** 可选宿主日志与审计记录器；在 `'host.external'` 域记录外部会话生命周期，并将人工审批决断写入 `audit` 通道。 */
+  readonly eventLogger?: EventLogger;
 }
 
 /**
@@ -226,6 +235,41 @@ export class ExternalSessionService {
       }
     }
     return pids;
+  }
+
+  private async logExternal(
+    level: LogLevel,
+    event: string,
+    sessionId: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.options.eventLogger) return;
+    try {
+      await this.options.eventLogger.record({
+        level,
+        domain: 'host.external',
+        event,
+        sessionId,
+        fields,
+      });
+    } catch {
+      /* 运行日志异常不中断外部代理会话。 */
+    }
+  }
+
+  private async auditExternal(
+    event: string,
+    sessionId: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.options.eventLogger) return;
+    await this.options.eventLogger.recordAudit({
+      level: 'info',
+      domain: 'host.external',
+      event,
+      sessionId,
+      fields,
+    });
   }
 
   /** 注册或替换指定传输类型的驱动（供注入自定义驱动或单测替身）。 */
@@ -624,6 +668,13 @@ export class ExternalSessionService {
     ]);
     if (!slot.closing) this.armIdleTimer(slot);
     this.flushSlotImmediate(slot);
+    await this.logExternal('info', 'external.session_opened', slot.record.id, {
+      harnessId: slot.record.harnessId,
+      driverKind: slot.record.transport,
+      cwdDigest: digestLogPath(nativeExecutionRoot),
+      pid: slot.handle.pid ?? null,
+      status: slot.record.status,
+    });
     return this.buildLiveSnapshot(slot);
   }
 
@@ -1276,20 +1327,50 @@ export class ExternalSessionService {
     clearTimeout(entry.timer);
     slot.approvals.delete(input.approvalId);
 
-    if (input.cancel || !input.optionId) {
+    const finalizeSlot = () => {
+      if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
+        const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
+        this.updateSlotRecord(slot, { status: nextStatus });
+        if (nextStatus === 'idle') {
+          this.armIdleTimer(slot);
+        }
+      }
+      this.flushSlotImmediate(slot);
+    };
+
+    try {
+      if (input.cancel || !input.optionId) {
+        await this.auditExternal('external.approval_decided', slot.record.id, {
+          harnessId: slot.record.harnessId,
+          driverKind: slot.record.transport,
+          decision: 'deny',
+          decisionSource: 'human',
+          approvalChoice: 'cancel',
+        });
+        entry.respond({ outcome: 'cancelled' });
+      } else {
+        const chosen = entry.view.options.find((o) => o.optionId === input.optionId);
+        const isDeny =
+          chosen?.kind === 'reject_once' ||
+          chosen?.kind === 'reject_always' ||
+          Boolean(chosen?.kind?.startsWith('reject'));
+        await this.auditExternal('external.approval_decided', slot.record.id, {
+          harnessId: slot.record.harnessId,
+          driverKind: slot.record.transport,
+          decision: isDeny ? 'deny' : 'allow',
+          decisionSource: 'human',
+          approvalChoice: input.optionId,
+        });
+        entry.respond({ outcome: 'selected', optionId: input.optionId });
+      }
+    } catch (error) {
+      // 审计落盘异常时仍须释放底层驱动审批等待并退出 waiting_approval，维持 fail-closed 且不挂死子进程。
       entry.respond({ outcome: 'cancelled' });
-    } else {
-      entry.respond({ outcome: 'selected', optionId: input.optionId });
+      finalizeSlot();
+      throw error;
     }
 
-    if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
-      const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
-      this.updateSlotRecord(slot, { status: nextStatus });
-      if (nextStatus === 'idle') {
-        this.armIdleTimer(slot);
-      }
-    }
-    this.flushSlotImmediate(slot);
+    finalizeSlot();
   }
 
   /** 取消当前外部会话正在执行的轮次或握手启动。 */
@@ -1352,6 +1433,11 @@ export class ExternalSessionService {
         slot.projector.interruptTurn();
         slot.operation = undefined;
         this.finishSlot(slot, { status: 'ended', lastError: undefined });
+        await this.logExternal('info', 'external.session_closed', slot.record.id, {
+          harnessId: slot.record.harnessId,
+          driverKind: slot.record.transport,
+          status: 'ended',
+        });
       })
       .catch((err) => {
         slot.closing = undefined;
@@ -1904,6 +1990,13 @@ export class ExternalSessionService {
         const timer = setTimeout(() => {
           if (!slot.approvals.has(approvalId)) return;
           slot.approvals.delete(approvalId);
+          void this.auditExternal('external.approval_decided', slot.record.id, {
+            harnessId: slot.record.harnessId,
+            driverKind: slot.record.transport,
+            decision: 'deny',
+            decisionSource: 'timeout',
+            approvalChoice: 'cancel',
+          }).catch(() => {});
           event.respond({ outcome: 'cancelled' });
           this.pushSlotNotice(slot, {
             id: `notice-${randomUUID().slice(0, 8)}`,
@@ -1963,6 +2056,18 @@ export class ExternalSessionService {
           status: crashed ? 'failed' : 'ended',
           lastError: crashed ? (errTail ?? fallbackCrashMsg) : undefined,
         });
+        void this.logExternal(
+          crashed ? 'error' : 'info',
+          crashed ? 'external.session_failed' : 'external.session_closed',
+          slot.record.id,
+          {
+            harnessId: slot.record.harnessId,
+            driverKind: slot.record.transport,
+            exitCode: event.code,
+            signal: event.signal ?? null,
+            status: crashed ? 'failed' : 'ended',
+          },
+        );
         if (running)
           this.options.onAttentionEvent?.({
             kind: 'turn_failed',
@@ -2652,5 +2757,25 @@ export class ExternalSessionService {
         );
       }
     }
+  }
+
+  /**
+   * 为外部代理会话生成优雅降级的只读上下文探针视图（不伪造外部未公开的系统提示词与工具 Schema）。
+   */
+  inspectContext(sessionId: string): ViewContextInspection {
+    const snap = this.getSnapshot(sessionId);
+    const record =
+      this.liveSlots.get(snap.session.id)?.record ?? this.registry.getRecord(snap.session.id);
+    const projectRoot = record
+      ? this.recordProjectRootOf(record)
+      : (snap.session.worktree?.projectRoot ?? snap.session.workspaceRoot);
+    const secrets = loadCredentialSecrets(projectRoot, this.homeDir);
+    return inspectExternalSessionContext({
+      sessionId: snap.session.id,
+      harnessName: snap.session.harnessName,
+      modelLabel: snap.session.modelLabel,
+      messages: snap.messages,
+      redact: (text) => redactText(text, secrets),
+    });
   }
 }

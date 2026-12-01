@@ -64,7 +64,20 @@
     "builtinCatalogVersion": {
       "type": "integer",
       "minimum": 0,
-      "description": "本配置所依据的内置模型清单版本，写入时由程序自动盖章，无需手改。启动时若发现落后于当前版本，会执行一次目录升级：重定向已退役的模型 id、同步过期的端点与上下文窗口、把密钥带到新档位。没有这个字段，配置就永远是首次写入那天的快照，厂商换代后菜单里会一直挂着已退役的模型。"
+      "description": "本配置所依据的内置模型清单版本（当前为 6），写入时由程序自动盖章，无需手改。启动时若发现落后于当前版本，会执行一次目录升级：重定向已退役的模型 id、同步端点/窗口/视觉支持与定价字段、把密钥带到新档位。"
+    },
+    "permissionMode": {
+      "type": "string",
+      "enum": ["Approval", "Plan", "Auto"],
+      "description": "新建会话的默认审批档位（FullAccess 仅允许本次会话显式启用，永不写入全局默认配置）。"
+    },
+    "shell": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "可选默认 Shell 解释器偏好配置。",
+      "properties": {
+        "kind": { "type": "string" }
+      }
     }
   },
   "definitions": {
@@ -116,12 +129,37 @@
               }
             }
           ],
-          "default": "1M",
-          "description": "上下文窗口 Token 数。支持正整数或十进制 K/M 简写（如 256K、1M、1.05M）；未配置时按 1M 估算。"
+          "default": "256K",
+          "description": "上下文窗口 Token 数。支持正整数或十进制 K/M 简写（如 256K、1M、1.05M）；未配置时统一按 256K 估算。"
         },
         "supportsThinking": {
           "type": "boolean",
           "description": "是否解析 reasoning_content 为规范 thinking 块。"
+        },
+        "supportsVision": {
+          "type": "boolean",
+          "description": "模型是否支持光栅图片多模态输入；false 或未配置时自动将图片块降级为纯文本占位符。"
+        },
+        "pricing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["currency", "inputPerMillion", "outputPerMillion"],
+          "description": "可选模型计价单价（按每百万 Token 计价）；未配置时不虚构默认价格。",
+          "properties": {
+            "currency": { "type": "string", "enum": ["CNY", "USD"] },
+            "inputPerMillion": { "type": "number", "minimum": 0 },
+            "outputPerMillion": { "type": "number", "minimum": 0 },
+            "cacheReadPerMillion": { "type": "number", "minimum": 0 },
+            "cacheWritePerMillion": { "type": "number", "minimum": 0 }
+          }
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "是否在模型选择菜单中停用该条目。"
+        },
+        "vendorName": {
+          "type": "string",
+          "description": "自定义厂商展示名称。"
         },
         "maxOutputTokens": {
           "type": "integer",

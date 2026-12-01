@@ -1,7 +1,9 @@
+import type { ViewLogEvent, ViewLogStats } from '@kiturone/kapibala-host/view-model';
 import { useEffect, useMemo, useState } from 'react';
 import type { Output } from '../../../shared/contracts.js';
 import type { Inspection, RuntimeSnapshot } from '../../../shared/observations.js';
 import { Badge, Button, SettingRow, SettingSection, StatusDot } from '../../ui/index.js';
+import { SystemLogsSection } from './SystemLogsSection.js';
 import { copyTextSafe } from './settings-helpers.js';
 
 const ACTIVE_SUBAGENT_STATUSES = new Set([
@@ -13,9 +15,9 @@ const ACTIVE_SUBAGENT_STATUSES = new Set([
 ]);
 
 /**
- * `DiagnosticsPage` 入参契约（017 §6.7）：
+ * `DiagnosticsPage` 入参契约（017 §6.7 & 019 §8.3）：
  * 汇总宿主连接健康度、实例与本地 wire `PROTOCOL_VERSION = 2` 协议纪元、
- * 活跃句柄 / 监视器 / 子代理 / 保活终端实时计数，以及重连、重载、复制诊断与安全退出控制。
+ * 活跃句柄 / 监视器 / 子代理 / 保活终端实时计数、全栈系统运行与安全审计日志监控台，以及重连、重载、复制诊断与安全退出控制。
  */
 export interface DiagnosticsPageProps {
   readonly active?: boolean;
@@ -24,6 +26,8 @@ export interface DiagnosticsPageProps {
   readonly inspection?: Inspection;
   readonly activeTerminalsCount?: number;
   readonly hostDown?: boolean;
+  readonly initialLogs?: readonly ViewLogEvent[];
+  readonly initialLogStats?: ViewLogStats;
   readonly report?: (message: string) => void;
 }
 
@@ -37,6 +41,8 @@ export function DiagnosticsPage({
   inspection,
   activeTerminalsCount = 0,
   hostDown = false,
+  initialLogs,
+  initialLogStats,
   report,
 }: DiagnosticsPageProps) {
   const [info, setInfo] = useState<Output<'app.getInfo'> | undefined>(propInfo);
@@ -237,6 +243,13 @@ export function DiagnosticsPage({
           control={<Badge className="kpbl-tabular">活跃终端 {activeTerminalsCount}</Badge>}
         />
       </SettingSection>
+
+      <SystemLogsSection
+        active={active}
+        initialLogs={initialLogs}
+        initialLogStats={initialLogStats}
+        report={report}
+      />
 
       <SettingSection
         title="诊断导出与进程退出"

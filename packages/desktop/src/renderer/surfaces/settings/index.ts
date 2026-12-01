@@ -17,6 +17,10 @@ export {
   type DiagnosticsPageProps,
 } from './DiagnosticsPage.js';
 export {
+  SystemLogsSection,
+  type SystemLogsSectionProps,
+} from './SystemLogsSection.js';
+export {
   ExternalBuiltinSection,
   type ExternalBuiltinSectionProps,
 } from './ExternalBuiltinSection.js';
@@ -73,6 +77,10 @@ export {
   SkillsSection,
   type SkillsSectionProps,
 } from './McpServerSection.js';
+export {
+  PermissionRulesSection,
+  type PermissionRulesSectionProps,
+} from './PermissionRulesSection.js';
 export {
   PermissionsPage,
   type PermissionsPageProps,

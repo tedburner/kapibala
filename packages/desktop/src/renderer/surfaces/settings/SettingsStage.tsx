@@ -302,6 +302,7 @@ export function SettingsStage({
               <PermissionsPage
                 catalog={catalog}
                 spaces={spaces}
+                workspaceId={workspaceId}
                 activeSessionScope={activeSessionScope}
                 currentSessionMode={currentSessionMode}
                 hostDown={hostDown}

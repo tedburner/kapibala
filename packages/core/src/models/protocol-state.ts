@@ -1,4 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  MAX_IMAGES_PER_MESSAGE,
+  formatImageTextPlaceholder,
+  isValidImageBlock,
+} from '../capabilities/media/image.js';
 import { ModelError } from '../errors/index.js';
 import type {
   CanonicalMessage,
@@ -130,6 +135,18 @@ export function validateProtocolContent(content: readonly ContentBlock[]): void 
         invalidState();
       }
     }
+    if (block.type === 'image' && !isValidImageBlock(block)) {
+      invalidState();
+    }
+    if (block.type === 'tool_result' && 'attachments' in block && block.attachments !== undefined) {
+      if (
+        !Array.isArray(block.attachments) ||
+        block.attachments.length > MAX_IMAGES_PER_MESSAGE ||
+        block.attachments.some((item) => !isValidImageBlock(item))
+      ) {
+        invalidState();
+      }
+    }
     if (block.type === 'tool_result' && 'execution' in block && block.execution !== undefined) {
       const ex = block.execution;
       if (
@@ -242,13 +259,21 @@ export function projectProtocolHistory(
   });
 }
 
-/** 摘要仅消费可见文本和工具语义，剔除签名、密文与协议 Item 来源。 */
+/** 摘要仅消费可见文本和工具语义，剔除签名、密文、图片二进制与协议 Item 来源。 */
 export function summarySafeMessage(message: CanonicalMessage): CanonicalMessage {
   const copy = structuredClone(message);
   copy.content = copy.content.flatMap((block): ContentBlock[] => {
     if (block.type === 'provider_state' || block.type === 'redacted_thinking') return [];
     if (block.type === 'thinking')
       return block.thinking ? [{ type: 'text', text: block.thinking }] : [];
+    if (block.type === 'image') {
+      return [{ type: 'text', text: formatImageTextPlaceholder(block) }];
+    }
+    if (block.type === 'tool_result' && block.attachments?.length) {
+      const stubs = block.attachments.map((att) => formatImageTextPlaceholder(att)).join('\n');
+      const { attachments: _omitted, ...rest } = block;
+      return [{ ...rest, content: rest.content ? `${rest.content}\n${stubs}` : stubs }];
+    }
     if (block.type === 'text' || block.type === 'tool_use') block.protocolMeta = undefined;
     return [block];
   });

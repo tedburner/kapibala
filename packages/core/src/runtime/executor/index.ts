@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   type ApprovalChannel,
+  type ApprovalChoice,
   SessionApprovalCache,
 } from '../../capabilities/security/approval.js';
 import {
@@ -14,6 +16,11 @@ import {
   type SessionMode,
   type ShellScope,
 } from '../../capabilities/security/permissions.js';
+import {
+  type PermissionRuleEntry,
+  computeApprovalBatchKey,
+  mergeApprovalBatchRequests,
+} from '../../capabilities/security/rules.js';
 import type { PathSandbox } from '../../capabilities/security/sandbox.js';
 import type { ParentPolicySnapshot } from '../../capabilities/security/subagent-policy.js';
 import type { Tool, ToolContext, ToolExecutionIdentity } from '../../capabilities/tools/index.js';
@@ -21,8 +28,21 @@ import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tool
 import { KapibalaError } from '../../errors/index.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
 import { type EventLogger, createLogId } from '../../extensibility/logging/index.js';
-import type { ToolResultBlock, ToolResultExecution, ToolUseBlock } from '../../types/index.js';
-import { resolveToolApproval } from './approval.js';
+import type {
+  ImageBlobStager,
+  ImageBlock,
+  QuestionHandler,
+  SessionEvent,
+  ToolResultBlock,
+  ToolResultExecution,
+  ToolUseBlock,
+} from '../../types/index.js';
+import type { ChildProcessRegistry } from '../process/index.js';
+import {
+  type PreApprovedToolChoice,
+  prepareToolApproval,
+  resolveToolApproval,
+} from './approval.js';
 import { closeToolResult } from './result.js';
 import { withToolTimeout } from './timeout.js';
 import { DEFAULT_TOOL_TIMEOUT_MS, type ExecutorOptions, type ToolHardDenial } from './types.js';
@@ -60,8 +80,14 @@ export class ToolExecutor {
   private readonly rollbackActions: Array<() => void | Promise<void>> = [];
   private readonly mode: SessionMode | (() => SessionMode);
   private readonly permissionRules: readonly PermissionRule[];
+  private readonly resolvePermissionRuleEntries?: ExecutorOptions['resolvePermissionRuleEntries'];
+  private readonly onPersistApprovalRule?: ExecutorOptions['onPersistApprovalRule'];
   private readonly approvalChannel?: ApprovalChannel;
+  private readonly questionHandler?: QuestionHandler;
+  private readonly supportsVision?: boolean;
+  private readonly stageImageBlob?: ImageBlobStager;
   private readonly approvalCache: SessionApprovalCache;
+  private readonly processRegistry?: ChildProcessRegistry;
   private readonly policy = new PermissionPolicy();
   private readonly neverFailures = new Set<string>();
   private readonly cancellation = new AbortController();
@@ -91,8 +117,14 @@ export class ToolExecutor {
     this.agentId = options.agentId;
     this.mode = options.mode ?? 'Approval';
     this.permissionRules = options.permissionRules ?? [];
+    this.resolvePermissionRuleEntries = options.resolvePermissionRuleEntries;
+    this.onPersistApprovalRule = options.onPersistApprovalRule;
     this.approvalChannel = options.approvalChannel;
+    this.questionHandler = options.questionHandler;
+    this.supportsVision = options.supportsVision;
+    this.stageImageBlob = options.stageImageBlob;
     this.approvalCache = options.approvalCache ?? new SessionApprovalCache();
+    this.processRegistry = options.processRegistry;
   }
 
   /**
@@ -131,6 +163,8 @@ export class ToolExecutor {
 
   /**
    * 串行执行全部调用并返回与入参顺序一致的结果；某个结果要求用户介入后，其余调用直接拒绝。
+   * 当同一模型步内存在多个同工具、同风险类别、同规则前缀且均需人工询问（`ask`）的调用时，
+   * 自动执行 `P2.1` 同批同类审批折叠，一次点击同步裁决整组而不破坏顺序执行与短路不变量。
    * onResult 在每个最终结果（含拒绝/失败）产生后提供独立快照，供在途预算估算，不代表历史已提交；回调不得抛错。
    */
   async runAll(
@@ -142,16 +176,136 @@ export class ToolExecutor {
       outputBytes: number;
     }) => void,
     onResult?: (result: ToolResultBlock) => void,
+    onQuestionEvent?: (
+      event: Extract<SessionEvent, { type: 'question_requested' | 'question_resolved' }>,
+    ) => void,
   ): Promise<ToolResultBlock[]> {
     const results: ToolResultBlock[] = [];
+    const preApprovedMap = new Map<string, PreApprovedToolChoice>();
     let requiresUserAction = false;
-    for (const call of calls) {
-      const result = await this.executeOne(call, onProgress, requiresUserAction);
+    for (let index = 0; index < calls.length; index++) {
+      const call = calls[index]!;
+      if (
+        !requiresUserAction &&
+        !this.signal?.aborted &&
+        this.approvalChannel &&
+        !preApprovedMap.has(call.id) &&
+        index + 1 < calls.length
+      ) {
+        await this.tryBatchPreApprove(calls, index, preApprovedMap);
+      }
+      const result = await this.executeOne(
+        call,
+        onProgress,
+        requiresUserAction,
+        onQuestionEvent,
+        preApprovedMap.get(call.id),
+      );
       results.push(result);
       onResult?.(structuredClone(result));
       if (result.retryPolicy === 'after_user_action') requiresUserAction = true;
     }
     return results;
+  }
+
+  /**
+   * 尝试将从 `startIndex` 起同批次中共享 `(action, riskClass, suggestedRule.resource)` 的多条 `ask` 调用
+   * 合并为单张批次审批卡（`P2.1`）。不同动作、不同风险类或不同前缀的调用永不合并。
+   */
+  private async tryBatchPreApprove(
+    calls: readonly ToolUseBlock[],
+    startIndex: number,
+    preApprovedMap: Map<string, PreApprovedToolChoice>,
+  ): Promise<void> {
+    if (!this.approvalChannel) return;
+    const activeMode: SessionMode = typeof this.mode === 'function' ? this.mode() : this.mode;
+    const hostScopedRules = this.resolvePermissionRuleEntries?.() ?? [];
+
+    const inspectCandidate = (call: ToolUseBlock) => {
+      try {
+        const tool = this.tools.resolve(call.name);
+        const validation = tool.validateInput?.(call.input);
+        if (validation && !validation.valid) return undefined;
+        const shell = tool.approvalScope?.(call.input, this.rootDir, this.executionCwd);
+        const executionIdentity = tool.executionIdentity?.(call.input, this.rootDir);
+        const prepared = prepareToolApproval({
+          call,
+          finalInput: call.input,
+          tool,
+          shell,
+          executionIdentity,
+          rootDir: this.rootDir,
+          sandbox: this.sandbox,
+          mode: activeMode,
+          permissionRules: this.permissionRules,
+          scopedPermissionRules: hostScopedRules,
+          approvalCache: this.approvalCache,
+          hardDenial: this.hardDenial,
+          policy: this.policy,
+        });
+        if (prepared.decision.decision !== 'ask') return undefined;
+        const batchKey = computeApprovalBatchKey(prepared.request);
+        if (!batchKey) return undefined;
+        return { call, prepared, batchKey };
+      } catch {
+        return undefined;
+      }
+    };
+
+    const lead = inspectCandidate(calls[startIndex]!);
+    if (!lead) return;
+
+    const group = [lead];
+    for (let i = startIndex + 1; i < calls.length && group.length < 32; i++) {
+      const candidateCall = calls[i]!;
+      if (preApprovedMap.has(candidateCall.id)) continue;
+      const candidate = inspectCandidate(candidateCall);
+      if (candidate && candidate.batchKey === lead.batchKey) {
+        group.push(candidate);
+      }
+    }
+    if (group.length < 2) return;
+
+    const mergedRequest = mergeApprovalBatchRequests(group.map((item) => item.prepared.request));
+    let choice: ApprovalChoice = 'deny_once';
+    try {
+      choice = await this.approvalChannel.requestApproval(mergedRequest, this.signal);
+    } catch {
+      choice = 'cancel';
+    }
+
+    let persisted = false;
+    if (
+      (choice === 'allow_project' || choice === 'allow_global') &&
+      mergedRequest.suggestedRule &&
+      this.onPersistApprovalRule
+    ) {
+      const persistScope = choice === 'allow_project' ? 'project' : 'global';
+      if (persistScope === 'global' || mergedRequest.projectRuleAllowed) {
+        const entry: PermissionRuleEntry = {
+          id: `${persistScope}_${randomUUID().slice(0, 8)}`,
+          action: mergedRequest.suggestedRule.action,
+          resource: mergedRequest.suggestedRule.resource,
+          effect: 'allow',
+          maxClass: mergedRequest.suggestedRule.maxClass,
+          createdAt: Date.now(),
+        };
+        try {
+          await this.onPersistApprovalRule(persistScope, entry, mergedRequest);
+          persisted = true;
+        } catch {
+          // 持久化失败由单条逻辑兜底，不静默放宽持久化授权
+        }
+      }
+    }
+
+    for (const item of group) {
+      preApprovedMap.set(item.call.id, {
+        inputFingerprint: item.prepared.inputFingerprint,
+        choice,
+        persisted,
+      });
+    }
   }
 
   /**
@@ -167,6 +321,10 @@ export class ToolExecutor {
       outputBytes: number;
     }) => void,
     forcedDeny = false,
+    onQuestionEvent?: (
+      event: Extract<SessionEvent, { type: 'question_requested' | 'question_resolved' }>,
+    ) => void,
+    preApproved?: PreApprovedToolChoice,
   ): Promise<ToolResultBlock> {
     call.executionRoot = path.resolve(this.workspaceRoot);
     const startedAt = Date.now();
@@ -193,6 +351,7 @@ export class ToolExecutor {
       if (!this.eventLogger || !this.sessionId) return;
       await this.eventLogger.recordAudit({
         level: 'info',
+        domain: 'core.tool',
         event,
         sessionId: this.sessionId,
         runId: this.runId,
@@ -245,6 +404,11 @@ export class ToolExecutor {
       for (const hook of this.hooks.get('tool:before')) {
         const decision = await hook(hookCtx, { id: call.id, name: call.name, input: currentInput });
         if (decision.action === 'modify') currentInput = decision.input;
+        if (decision.action === 'block') {
+          await audit('tool.decided', { decision: 'deny', decisionSource: 'hook' });
+          await audit('tool.finished', { status: 'skipped', errorCode: 'HOOK_BLOCKED' });
+          return failure(decision.reason.trim() || 'Blocked by PreToolUse hook', 'HOOK_BLOCKED');
+        }
         if (decision.action === 'skip') {
           await audit('tool.decided', { decision: 'deny', decisionSource: 'hook' });
           await audit('tool.finished', { status: 'skipped' });
@@ -356,6 +520,8 @@ export class ToolExecutor {
         failure,
         hookCtx,
         onProgress,
+        onQuestionEvent,
+        preApproved,
       );
     } catch {
       try {
@@ -394,6 +560,10 @@ export class ToolExecutor {
       elapsedMs: number;
       outputBytes: number;
     }) => void,
+    onQuestionEvent?: (
+      event: Extract<SessionEvent, { type: 'question_requested' | 'question_resolved' }>,
+    ) => void,
+    preApproved?: PreApprovedToolChoice,
   ): Promise<ToolResultBlock> {
     let shell: ReturnType<NonNullable<typeof tool.approvalScope>> | undefined;
     try {
@@ -433,6 +603,9 @@ export class ToolExecutor {
       sandbox: this.sandbox,
       mode: this.mode,
       permissionRules: this.permissionRules,
+      resolvePermissionRuleEntries: this.resolvePermissionRuleEntries,
+      onPersistApprovalRule: this.onPersistApprovalRule,
+      preApproved,
       approvalChannel: this.approvalChannel,
       approvalCache: this.approvalCache,
       hardDenial: this.hardDenial,
@@ -465,6 +638,7 @@ export class ToolExecutor {
     let errorCode: string | undefined;
     let retryPolicy: ToolResultBlock['retryPolicy'];
     let execution: ToolResultExecution | undefined;
+    let attachments: readonly ImageBlock[] | undefined;
     try {
       const executionController = new AbortController();
       const abortFromSession = () => executionController.abort();
@@ -481,8 +655,46 @@ export class ToolExecutor {
         rootDir: this.rootDir,
         signal: executionController.signal,
         logger: this.logger,
+        eventLogger: this.eventLogger,
+        permissionRules: this.permissionRules,
+        scopedPermissionRules: [
+          ...this.approvalCache.listScopedRules(),
+          ...(this.resolvePermissionRuleEntries?.() ?? []),
+        ],
+        ...(this.supportsVision !== undefined ? { supportsVision: this.supportsVision } : {}),
+        ...(this.stageImageBlob ? { stageImageBlob: this.stageImageBlob } : {}),
+        ...(this.questionHandler
+          ? {
+              askQuestion: async (request, signal) => {
+                let emittedResolved = false;
+                onQuestionEvent?.({
+                  type: 'question_requested',
+                  request: structuredClone(request),
+                });
+                try {
+                  const resolution = await this.questionHandler!(request, signal);
+                  emittedResolved = true;
+                  onQuestionEvent?.({
+                    type: 'question_resolved',
+                    requestId: request.requestId,
+                    resolution: structuredClone(resolution),
+                  });
+                  return resolution;
+                } finally {
+                  if (!emittedResolved) {
+                    onQuestionEvent?.({
+                      type: 'question_resolved',
+                      requestId: request.requestId,
+                      resolution: { status: 'skipped', answers: {} },
+                    });
+                  }
+                }
+              },
+            }
+          : {}),
         sessionId: this.sessionId,
         ...(this.managedResultsDir ? { managedResultsDir: this.managedResultsDir } : {}),
+        ...(this.processRegistry ? { processRegistry: this.processRegistry } : {}),
         runId: this.runId,
         branchId: this.branchId,
         toolCallId: call.id,
@@ -526,6 +738,7 @@ export class ToolExecutor {
             isError = converted.isError ?? false;
             errorCode = converted.errorCode;
             retryPolicy = converted.retryPolicy;
+            attachments = converted.attachments;
             execution = converted.execution ?? {
               version: 1,
               dispatchOutcome: isError ? 'failed' : 'succeeded',
@@ -552,6 +765,7 @@ export class ToolExecutor {
             call.name === 'run_command' &&
             typeof rawResult === 'object' &&
             rawResult !== null &&
+            !('status' in rawResult && rawResult.status === 'running') &&
             'exitCode' in rawResult &&
             rawResult.exitCode !== 0
           ) {
@@ -600,7 +814,14 @@ export class ToolExecutor {
       audit,
       onToolResult: this.onToolResult,
       startedAt,
-      output: { content: outputStr, isError, errorCode, retryPolicy, execution },
+      output: {
+        content: outputStr,
+        isError,
+        errorCode,
+        retryPolicy,
+        execution,
+        ...(attachments?.length ? { attachments } : {}),
+      },
     });
   }
 

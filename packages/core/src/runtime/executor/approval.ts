@@ -1,17 +1,26 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   type ApprovalChannel,
+  type ApprovalChoice,
   type ApprovalRequest,
   type SessionApprovalCache,
   stableJsonStringify,
 } from '../../capabilities/security/approval.js';
-import { inspectFileWriteTarget } from '../../capabilities/security/escape-paths.js';
+import { inspectFileWriteTargets } from '../../capabilities/security/escape-paths.js';
 import type {
+  PermissionDecision,
   PermissionPolicy,
   PermissionRule,
   SessionMode,
   ShellScope,
 } from '../../capabilities/security/permissions.js';
+import {
+  type PermissionRuleEntry,
+  type ScopedPermissionRuleEntry,
+  classifyToolCallRiskClass,
+  deriveSuggestedRule,
+  isProjectAllowMaxClassAllowed,
+} from '../../capabilities/security/rules.js';
 import type { PathSandbox } from '../../capabilities/security/sandbox.js';
 import {
   classifyShellCommandClass,
@@ -23,6 +32,160 @@ import type { Tool, ToolExecutionIdentity } from '../../capabilities/tools/index
 import { commandAuditSummary } from '../../extensibility/logging/index.js';
 import type { ToolResultBlock, ToolResultExecution, ToolUseBlock } from '../../types/index.js';
 import type { ToolHardDenial } from './types.js';
+
+/** 审批前静态预检产物，供 `resolveToolApproval` 与 `ToolExecutor.runAll` 的 `P2.1` 同批同类合并共用。 */
+export interface PreparedToolApproval {
+  readonly request: ApprovalRequest;
+  readonly decision: PermissionDecision;
+  readonly hardDenied?: ToolHardDenial;
+  readonly inputFingerprint: string;
+}
+
+/** `ToolExecutor.runAll` 批次预审批的结果条目；仅当最终入参指纹与预检一致时复用。 */
+export interface PreApprovedToolChoice {
+  readonly inputFingerprint: string;
+  readonly choice: ApprovalChoice;
+  /** 批次级别已完成持久化时置 true，避免同批后续条目重复写入相同规则。 */
+  readonly persisted?: boolean;
+}
+
+/** 计算单次调用在最终参数下的静态安全预检、风险等级、建议规则与策略初裁结果。 */
+export function prepareToolApproval(input: {
+  readonly call: ToolUseBlock;
+  readonly finalInput: Record<string, unknown>;
+  readonly tool: Tool;
+  readonly shell: ShellScope | undefined;
+  readonly executionIdentity: ToolExecutionIdentity | undefined;
+  readonly rootDir: string;
+  readonly sandbox?: PathSandbox;
+  readonly mode: SessionMode;
+  readonly permissionRules: readonly PermissionRule[];
+  readonly scopedPermissionRules: readonly ScopedPermissionRuleEntry[];
+  readonly approvalCache: SessionApprovalCache;
+  readonly hardDenial?: (tool: Tool, input: Record<string, unknown>) => ToolHardDenial | undefined;
+  readonly policy: PermissionPolicy;
+}): PreparedToolApproval {
+  const {
+    call,
+    finalInput,
+    tool,
+    shell,
+    executionIdentity,
+    rootDir,
+    sandbox,
+    mode,
+    permissionRules,
+    scopedPermissionRules,
+    approvalCache,
+    hardDenial,
+    policy,
+  } = input;
+  const capabilities = tool.metadata?.permissions ?? [];
+  const fileWriteCheck =
+    !shell && capabilities.includes('fs:write')
+      ? inspectFileWriteTargets(call.name, finalInput, rootDir, sandbox)
+      : undefined;
+  const commandClass = shell ? classifyShellCommandClass(shell, rootDir) : undefined;
+  const riskClass = classifyToolCallRiskClass({
+    toolName: call.name,
+    capabilities,
+    dangerous: Boolean(tool.metadata?.dangerous || fileWriteCheck?.requiresAsk),
+    commandClass,
+    fileWriteRequiresAsk: fileWriteCheck?.requiresAsk,
+  });
+  const resourceUrl =
+    call.name === 'web_fetch' && typeof finalInput.url === 'string'
+      ? finalInput.url.trim()
+      : undefined;
+  const impactedPaths = fileWriteCheck?.impactedPaths ?? [];
+  const suggestedRule =
+    !executionIdentity && !shell?.scriptDigest
+      ? deriveSuggestedRule({
+          toolName: call.name,
+          input: finalInput,
+          rootDir,
+          shell,
+          riskClass,
+          impactedPaths,
+        })
+      : undefined;
+  const projectRuleAllowed = Boolean(
+    suggestedRule && isProjectAllowMaxClassAllowed(suggestedRule.maxClass),
+  );
+  const impact = {
+    writes: impactedPaths,
+    network:
+      call.name === 'web_fetch' ||
+      capabilities.includes('net:outbound') ||
+      commandClass === 'network',
+  };
+
+  const request: ApprovalRequest = {
+    toolName: call.name,
+    capabilities,
+    input: finalInput,
+    rootDir,
+    ...(shell ? { shell } : {}),
+    ...(executionIdentity ? { executionIdentity } : {}),
+    ...(impactedPaths.length > 0 ? { impactedPaths } : {}),
+    riskClass,
+    ...(suggestedRule ? { suggestedRule } : {}),
+    projectRuleAllowed,
+    impact,
+    // 会话级批准的准入：非 shell 工具一律允许；shell 命令原本仅限无歧义绑定
+    // 内容摘要的工作区直引脚本，Auto 模式下放宽到普通命令——缓存键含完整
+    // 执行指纹，且执行前有 TOCTOU 指纹复核（TARGET_CHANGED fail-closed），
+    // 同一精确执行上下文复用人工批准是安全的；其他模式下 shell 仍仅单次批准。
+    sessionAllowed:
+      !shell ||
+      shell.scriptDigest !== undefined ||
+      (mode === 'Auto' &&
+        computeScriptTargetDigest(shell.command, shell.cwd, rootDir, shell.interpreter) !==
+          'unhashed') ||
+      /^(?:pwd|get-location)$/i.test(shell.command.trim()),
+  };
+
+  const hardDenied = hardDenial?.(tool, finalInput);
+  const cached = approvalCache.get(request);
+  const mergedScopedRules: ScopedPermissionRuleEntry[] = [
+    ...approvalCache.listScopedRules(),
+    ...scopedPermissionRules,
+  ];
+  const decision = policy.decide({
+    hardDenied: hardDenied !== undefined,
+    mode,
+    toolName: call.name,
+    capabilities: request.capabilities,
+    dangerous: Boolean(tool.metadata?.dangerous || fileWriteCheck?.requiresAsk),
+    cachedApproval: cached === 'allow',
+    cachedDenial: cached === 'deny',
+    rules: permissionRules,
+    scopedRules: mergedScopedRules,
+    riskClass,
+    ...(impactedPaths.length > 0 ? { impactedPaths } : {}),
+    ...(resourceUrl ? { resourceUrl } : {}),
+    ...(fileWriteCheck?.protectedTarget ? { protectedTarget: fileWriteCheck.protectedTarget } : {}),
+    ...(shell
+      ? {
+          shell,
+          shellSafety: classifyShellCommandSafety(shell, rootDir),
+          commandClass,
+          protectedTarget: findProtectedShellTargets(shell, rootDir)[0],
+        }
+      : {}),
+  });
+
+  const inputFingerprint = createHash('sha256')
+    .update(stableJsonStringify([call.name, finalInput, shell ?? null, executionIdentity ?? null]))
+    .digest('hex');
+
+  return {
+    request,
+    decision,
+    ...(hardDenied ? { hardDenied } : {}),
+    inputFingerprint,
+  };
+}
 
 /** 工具审批裁决的依赖集合；裁决所需全部状态由执行器显式注入，函数不读全局状态。 */
 export interface ToolApprovalDeps {
@@ -37,6 +200,16 @@ export interface ToolApprovalDeps {
   sandbox?: PathSandbox;
   mode: SessionMode | (() => SessionMode);
   permissionRules: readonly PermissionRule[];
+  /** 动态解析宿主级结构化权限规则（支持热重载）。 */
+  resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
+  /** 用户选择 `allow_project` / `allow_global` 时的宿主持久化回调。 */
+  onPersistApprovalRule?: (
+    scope: 'project' | 'global',
+    rule: PermissionRuleEntry,
+    request: ApprovalRequest,
+  ) => Promise<void> | void;
+  /** `P2.1` 同批同类预审批结论；仅当指纹匹配时跳过重复弹窗。 */
+  preApproved?: PreApprovedToolChoice;
   approvalChannel?: ApprovalChannel;
   approvalCache: SessionApprovalCache;
   hardDenial?: (tool: Tool, input: Record<string, unknown>) => ToolHardDenial | undefined;
@@ -81,6 +254,9 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
     sandbox,
     mode,
     permissionRules,
+    resolvePermissionRuleEntries,
+    onPersistApprovalRule,
+    preApproved,
     approvalChannel,
     approvalCache,
     hardDenial,
@@ -95,25 +271,6 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
   let auditFields: Record<string, unknown> = {};
   for (let attempt = 0; attempt < 2; attempt++) {
     const activeMode: SessionMode = typeof mode === 'function' ? mode() : mode;
-    const request: ApprovalRequest = {
-      toolName: call.name,
-      capabilities: tool.metadata?.permissions ?? [],
-      input: finalInput,
-      rootDir,
-      ...(shell ? { shell } : {}),
-      ...(executionIdentity ? { executionIdentity } : {}),
-      // 会话级批准的准入：非 shell 工具一律允许；shell 命令原本仅限无歧义绑定
-      // 内容摘要的工作区直引脚本，Auto 模式下放宽到普通命令——缓存键含完整
-      // 执行指纹，且执行前有 TOCTOU 指纹复核（TARGET_CHANGED fail-closed），
-      // 同一精确执行上下文复用人工批准是安全的；其他模式下 shell 仍仅单次批准。
-      sessionAllowed:
-        !shell ||
-        shell.scriptDigest !== undefined ||
-        (activeMode === 'Auto' &&
-          computeScriptTargetDigest(shell.command, shell.cwd, rootDir, shell.interpreter) !==
-            'unhashed') ||
-        /^(?:pwd|get-location)$/i.test(shell.command.trim()),
-    };
     const repeatKey = createHash('sha256')
       .update(stableJsonStringify([call.name, finalInput]))
       .digest('hex');
@@ -142,48 +299,85 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
         ),
       };
     }
-    const hardDenied = hardDenial?.(tool, finalInput);
-    const cached = approvalCache.get(request);
-    const fileWriteCheck =
-      !shell && request.capabilities.includes('fs:write') && typeof finalInput.path === 'string'
-        ? inspectFileWriteTarget(finalInput.path, rootDir, sandbox)
-        : undefined;
-    const decision = policy.decide({
-      hardDenied: hardDenied !== undefined,
+
+    const hostScopedRules = resolvePermissionRuleEntries?.() ?? [];
+    const prepared = prepareToolApproval({
+      call,
+      finalInput,
+      tool,
+      shell,
+      executionIdentity,
+      rootDir,
+      sandbox,
       mode: activeMode,
-      toolName: call.name,
-      capabilities: request.capabilities,
-      dangerous: Boolean(tool.metadata?.dangerous || fileWriteCheck?.requiresAsk),
-      cachedApproval: cached === 'allow',
-      cachedDenial: cached === 'deny',
-      rules: permissionRules,
-      ...(fileWriteCheck?.protectedTarget
-        ? { protectedTarget: fileWriteCheck.protectedTarget }
-        : {}),
-      ...(shell
-        ? {
-            shell,
-            shellSafety: classifyShellCommandSafety(shell, rootDir),
-            commandClass: classifyShellCommandClass(shell, rootDir),
-            protectedTarget: findProtectedShellTargets(shell, rootDir)[0],
-          }
-        : {}),
+      permissionRules,
+      scopedPermissionRules: hostScopedRules,
+      approvalCache,
+      hardDenial,
+      policy,
     });
+    const { request, decision, hardDenied: hardDeniedOutcome } = prepared;
     let permitted = decision.decision === 'allow';
     let source: string = decision.source;
-    let approvalChoice: Awaited<ReturnType<ApprovalChannel['requestApproval']>> | undefined;
+    let approvalChoice: ApprovalChoice | undefined;
     if (decision.decision === 'ask') {
-      let choice: Awaited<ReturnType<ApprovalChannel['requestApproval']>> = 'deny_once';
-      try {
-        choice = (await approvalChannel?.requestApproval(request, signal)) ?? 'deny_once';
-      } catch {
-        choice = 'cancel';
+      let choice: ApprovalChoice = 'deny_once';
+      const usePreApproved =
+        attempt === 0 && preApproved && preApproved.inputFingerprint === prepared.inputFingerprint;
+      if (usePreApproved) {
+        choice = preApproved.choice;
+      } else {
+        try {
+          choice = (await approvalChannel?.requestApproval(request, signal)) ?? 'deny_once';
+        } catch {
+          choice = 'cancel';
+        }
       }
       approvalChoice = choice;
-      if (choice === 'allow_session' && request.sessionAllowed) approvalCache.set(request, 'allow');
-      if (choice === 'deny_session') approvalCache.set(request, 'deny');
-      permitted = choice === 'allow_once' || (choice === 'allow_session' && request.sessionAllowed);
-      source = approvalChannel ? 'human' : 'non_interactive';
+      if (choice === 'allow_session' && request.sessionAllowed) {
+        if (request.suggestedRule && !request.executionIdentity && !request.shell?.scriptDigest) {
+          approvalCache.upsertRule({
+            action: request.suggestedRule.action,
+            resource: request.suggestedRule.resource,
+            effect: 'allow',
+            maxClass: request.suggestedRule.maxClass,
+          });
+        } else {
+          approvalCache.set(request, 'allow');
+        }
+      }
+      if (choice === 'deny_session') {
+        approvalCache.set(request, 'deny');
+      }
+      if (
+        (choice === 'allow_project' || choice === 'allow_global') &&
+        request.suggestedRule &&
+        (!usePreApproved || !preApproved.persisted) &&
+        onPersistApprovalRule
+      ) {
+        const persistScope = choice === 'allow_project' ? 'project' : 'global';
+        if (persistScope === 'global' || request.projectRuleAllowed) {
+          const entry: PermissionRuleEntry = {
+            id: `${persistScope}_${randomUUID().slice(0, 8)}`,
+            action: request.suggestedRule.action,
+            resource: request.suggestedRule.resource,
+            effect: 'allow',
+            maxClass: request.suggestedRule.maxClass,
+            createdAt: Date.now(),
+          };
+          try {
+            await onPersistApprovalRule(persistScope, entry, request);
+          } catch {
+            // 持久化受项目信任或摘要门禁拦截时，仅本次放行不静默扩大持久化授权
+          }
+        }
+      }
+      permitted =
+        choice === 'allow_once' ||
+        (choice === 'allow_session' && request.sessionAllowed) ||
+        (choice === 'allow_project' && Boolean(request.projectRuleAllowed)) ||
+        choice === 'allow_global';
+      source = approvalChannel || usePreApproved ? 'human' : 'non_interactive';
     }
     auditFields = shell
       ? {
@@ -205,8 +399,11 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
       await audit('tool.decided', {
         decision: permitted ? 'allow' : 'deny',
         decisionSource: source,
+        ...(decision.ruleId ? { ruleId: decision.ruleId } : {}),
+        ...(decision.ruleScope ? { ruleScope: decision.ruleScope } : {}),
+        ...(request.riskClass ? { maxClass: request.riskClass } : {}),
         ...(approvalChoice ? { approvalChoice } : {}),
-        ...(hardDenied?.fields ?? {}),
+        ...(hardDeniedOutcome?.fields ?? {}),
         ...auditFields,
       });
     } catch {
@@ -224,7 +421,7 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
       };
     }
     if (!permitted || signal?.aborted) {
-      const code = signal?.aborted ? 'ABORTED' : (hardDenied?.code ?? 'PERMISSION_DENIED');
+      const code = signal?.aborted ? 'ABORTED' : (hardDeniedOutcome?.code ?? 'PERMISSION_DENIED');
       try {
         await audit('tool.finished', { status: 'denied', errorCode: code });
       } catch {
@@ -240,9 +437,11 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
         result: failure(
           signal?.aborted
             ? 'Operation cancelled'
-            : (hardDenied?.message ?? 'Tool permission denied'),
+            : (hardDeniedOutcome?.message ?? 'Tool permission denied'),
           code,
-          signal?.aborted ? 'after_user_action' : (hardDenied?.retryPolicy ?? 'after_user_action'),
+          signal?.aborted
+            ? 'after_user_action'
+            : (hardDeniedOutcome?.retryPolicy ?? 'after_user_action'),
         ),
       };
     }

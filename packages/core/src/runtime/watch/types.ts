@@ -4,11 +4,12 @@
  */
 
 /**
- * 监视的触发源类型；当前仅支持本机文件与 localhost 端口。
- * `process_exit` 因宿主未维护子进程 PID 注册表而不接线，
- * 历史落盘中的遗留记录由读取侧按残缺数据跳过，不再布置触发源。
+ * 监视的触发源类型：
+ * - `file_change`：工作区相对路径文件内容变化；
+ * - `port_ready`：本地回环 `127.0.0.1:<port>` TCP 端口就绪；
+ * - `process_exit`：当前会话 `ChildProcessRegistry` 已登记的不透明后台进程句柄（`proc_<8hex>`）退出。
  */
-export type WatchKind = 'file_change' | 'port_ready';
+export type WatchKind = 'file_change' | 'port_ready' | 'process_exit';
 
 /** 监视生命周期；`armed` 之外均为终态，终态不再产生新通知。 */
 export type WatchStatus = 'armed' | 'fired' | 'timeout' | 'cancelled' | 'orphaned';
@@ -21,7 +22,8 @@ export interface WatchSpec {
   readonly kind: WatchKind;
   /**
    * 目标：`file_change` 为工作区相对路径，
-   * `port_ready` 为 1–65535 的端口号（只连 127.0.0.1）。
+   * `port_ready` 为 1–65535 的端口号（只连 127.0.0.1），
+   * `process_exit` 为本会话生成的 `proc_<8hex>` 不透明句柄（禁止裸 OS PID）。
    */
   readonly target: string;
   /** 轮询间隔，仅 `file_change` / `port_ready` 使用；下限 2000ms，默认 5000ms。 */

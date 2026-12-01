@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import { useShellStore } from '../../stores/index.js';
 import { AnchoredPopover, Badge, Button, Icon, IconButton } from '../../ui/index.js';
+import { formatThroughputCompact } from '../workbench/context/context-format.js';
 
 /** 活动监视条目摘要：供状态条弹层展示取消入口与本地开发端口预览快捷跳转（018 §6.1）。 */
 export interface ActiveWatchSummaryItem {
@@ -23,6 +24,16 @@ export interface ContextUsageSummary {
   readonly usedTokens?: number;
   readonly limitTokens: number;
   readonly percent?: number;
+}
+
+/** 会话级运行吞吐、缓存命中与成本紧凑指标摘要（由 Host `StatusFacts` 直出）。 */
+export interface StatusStripMetricsSummary {
+  readonly turnCount?: number;
+  readonly stepCount?: number;
+  readonly throughputTokPerSec?: number;
+  readonly cacheHitRatio?: number;
+  readonly sessionTokens?: number;
+  readonly costSummary?: string;
 }
 
 const TODO_STATUS_LABELS: Readonly<Record<ViewTodoStatus, string>> = {
@@ -85,11 +96,13 @@ export interface LiveStatusStripProps {
   readonly readyLocalPortUrl?: string;
   readonly retryStatus?: ViewRetryStatus;
   readonly contextUsage?: ContextUsageSummary;
+  readonly statusFacts?: StatusStripMetricsSummary;
   readonly gitBranch?: string;
   readonly worktreeBranch?: string;
   readonly nowMs?: number;
   readonly onCancelWatch?: (watchId: string) => void;
   readonly onOpenPortPreview?: (url: string) => void;
+  readonly onOpenContextTab?: () => void;
   readonly onStopRetry?: () => void;
 }
 
@@ -104,11 +117,13 @@ export function LiveStatusStrip({
   readyLocalPortUrl,
   retryStatus,
   contextUsage,
+  statusFacts,
   gitBranch,
   worktreeBranch,
   nowMs,
   onCancelWatch,
   onOpenPortPreview,
+  onOpenContextTab,
   onStopRetry,
 }: LiveStatusStripProps) {
   const { t } = useI18n();
@@ -142,6 +157,8 @@ export function LiveStatusStrip({
         : undefined;
 
   const branchLabel = worktreeBranch?.trim() || gitBranch?.trim() || undefined;
+  const hasTurnMetrics = Boolean(statusFacts?.turnCount && statusFacts.turnCount > 0);
+  const hasTokenMetrics = Boolean(statusFacts?.sessionTokens && statusFacts.sessionTokens > 0);
 
   if (
     !hasTodos &&
@@ -149,10 +166,18 @@ export function LiveStatusStrip({
     !detectedPortUrl &&
     !retryStatus &&
     contextPercent === undefined &&
-    !branchLabel
+    !branchLabel &&
+    !hasTurnMetrics &&
+    !hasTokenMetrics
   ) {
     return null;
   }
+
+  const handleOpenContext = () => {
+    if (onOpenContextTab) return void onOpenContextTab();
+    if (!sessionKey) return;
+    useShellStore.getState().openWorkbenchTab(sessionKey, { kind: 'context' });
+  };
 
   const effectiveNow = nowMs ?? liveNow;
   const retryRemainingSec = retryStatus
@@ -332,9 +357,45 @@ export function LiveStatusStrip({
         ) : null}
       </div>
 
-      <div className="inline-flex items-center gap-2 kpbl-tabular">
+      <div className="inline-flex flex-wrap items-center gap-2 kpbl-tabular">
+        {hasTurnMetrics && statusFacts?.turnCount ? (
+          <Badge tone="neutral">
+            <span>
+              {statusFacts.throughputTokPerSec && statusFacts.throughputTokPerSec > 0
+                ? t('status.turnStepSpeedPill', {
+                    turns: statusFacts.turnCount,
+                    steps: statusFacts.stepCount ?? statusFacts.turnCount,
+                    speed: formatThroughputCompact(statusFacts.throughputTokPerSec),
+                  })
+                : t('status.turnStepPill', {
+                    turns: statusFacts.turnCount,
+                    steps: statusFacts.stepCount ?? statusFacts.turnCount,
+                  })}
+            </span>
+          </Badge>
+        ) : null}
+
+        {hasTokenMetrics && statusFacts?.sessionTokens ? (
+          <Badge tone="neutral">
+            <span>
+              {statusFacts.cacheHitRatio !== undefined && statusFacts.cacheHitRatio > 0
+                ? t('status.tokenCachePill', {
+                    tokens: formatCompactTokens(statusFacts.sessionTokens),
+                    cache: Math.round(statusFacts.cacheHitRatio * 100),
+                  })
+                : t('status.tokenOnlyPill', {
+                    tokens: formatCompactTokens(statusFacts.sessionTokens),
+                  })}
+            </span>
+          </Badge>
+        ) : null}
+
         {contextPercent !== undefined ? (
-          <span
+          <Button
+            size="xs"
+            variant="ghost"
+            leadingIcon="pulse"
+            aria-label={t('status.openContextAria')}
             title={
               contextUsage?.usedTokens !== undefined
                 ? t('status.contextUsedTitle', {
@@ -343,11 +404,15 @@ export function LiveStatusStrip({
                   })
                 : t('status.contextPercentTitle', { percent: Math.round(contextPercent) })
             }
+            onClick={handleOpenContext}
           >
-            {contextUsage?.usedTokens !== undefined
-              ? `${formatCompactTokens(contextUsage.usedTokens)} (${Math.round(contextPercent)}%)`
-              : `${Math.round(contextPercent)}%`}
-          </span>
+            <span>
+              {contextUsage?.usedTokens !== undefined
+                ? `${formatCompactTokens(contextUsage.usedTokens)} (${Math.round(contextPercent)}%)`
+                : `${Math.round(contextPercent)}%`}
+              {statusFacts?.costSummary ? ` · ${statusFacts.costSummary}` : ''}
+            </span>
+          </Button>
         ) : null}
 
         {branchLabel ? (

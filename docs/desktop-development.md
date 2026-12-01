@@ -1,6 +1,6 @@
 # 桌面开发指南
 
-> 状态：桌面端四进程安全隔离沿用 [004 设计](design/004-v0.1.0-desktop-harness.md) 基线；渲染层与右侧五标签工作台自 `v0.1.6` 起已全量重构为 UI 2.0「墨工坊 Ink Atelier」（彻底卸载 `@cloudflare/kumo`），视觉、原语、双语常规偏好与状态分层以 [017 UI 2.0 规范](design/017-ui-v2-workbench.md) 与 [018 v0.1.6 版本设计](design/018-v0.1.6-version-design.md) 为准。本文记录开发/打包入口、目录与依赖边界及核心契约。
+> 状态：桌面端四进程安全隔离沿用 [004 设计](design/004-v0.1.0-desktop-harness.md) 基线；渲染层与右侧工作台自 `v0.1.6` 起全量重构为 UI 2.0「墨工坊 Ink Atelier」（彻底卸载 `@cloudflare/kumo`），并于 `v0.1.7` 扩展为六标签工作台（新增「上下文」标签）、内联提问卡、多模态图片闭环及设置页规则/钩子/诊断日志监控台；视觉、原语、双语常规偏好与状态分层以 [017 UI 2.0 规范](design/017-ui-v2-workbench.md)、[018 v0.1.6 版本设计](design/018-v0.1.6-version-design.md) 与 [019 v0.1.7 版本设计](design/019-v0.1.7-version-design.md) 为准。本文记录开发/打包入口、目录与依赖边界及核心契约。
 
 从共享宿主抽取开始，再接入 Electron。每一步都保持现有 CLI、Core SDK、MCP 和本地协议可独立使用；不要先复制 CLI 装配，再长期维护两套执行逻辑。
 
@@ -31,7 +31,7 @@ pnpm verify
 
 首次安装执行 `pnpm install --frozen-lockfile`。锁定的 Electron 45 使用显式运行时安装入口：`pnpm --filter @kiturone/kapibala-desktop exec install-electron`，随后运行 `pnpm dev:desktop`。不关闭下载校验，也不把桌面 Node 要求传到 CLI 的 engines。
 
-根 `pnpm build` 保持三包构建，不调用 Electron/Vite；`pnpm verify` 纳入桌面类型、纯逻辑测试及源码边界，真实 GUI 回归单独走 `verify:desktop`。CI 新增 macOS/Windows 桌面任务，与 Node 20 的 CLI/SDK 门禁分开。
+根 `pnpm build` 保持四包构建（`core` / `mcp` / `host` / `cli`），不调用 Electron/Vite；`pnpm verify` 纳入桌面类型、纯逻辑测试及源码边界，真实 GUI 回归单独走 `verify:desktop`。CI 新增 macOS/Windows 桌面任务，与 Node 20 的 CLI/SDK 门禁分开。
 
 `dev:desktop` 使用 `packages/desktop/scripts/dev.mjs`：先构建共享产物，启动仅绑定 loopback 的 Vite Renderer，再通过私有父子 IPC 请求 Main 正常退出，等待工具清理、Host 正常退出及 guard 清除后才重建并启动。源码内容指纹过滤构建器产生的元数据事件；Renderer 更新走 Vite，不以强杀 Host 换取热更新。清理失败停止重启，保留 guard。该开发 IPC 仅在非打包、Node 父子 IPC 和随机开发令牌同时存在时启用，不暴露给 Renderer。macOS 开发入口会在 `.workbuddy/desktop-dev-runtime/` 缓存独立的 Electron 应用包副本，将菜单栏与 Dock 名称设为 Kapibala 并重新签名；不修改依赖中的 Electron 包。
 
@@ -123,14 +123,14 @@ try {
 packages/desktop/
   src/main/                窗口、原生入口、菜单/托盘、发送者验证、Host 监督与 guard
   src/preload/             命名 API、订阅封装与内部传输，单文件 CJS
-  src/agent-host/          会话、配置、审批、脱敏、保活终端（惰性 `node-pty`）、工作树与检查点宿主
+  src/agent-host/          会话、配置、审批、脱敏、系统日志与诊断包、上下文探针、多模态 Blob、规则与钩子、保活终端（惰性 `node-pty`）、工作树与检查点宿主
   src/shared/              DTO、运行时 schema、双语词典 `i18n/`、固定预算，无 Node/Electron 导入
   src/renderer/            UI 2.0 渲染层（单文件严格 `≤ 450` 行）
   src/renderer/ui/         零外部组件库原生原语（`<dialog>`、`popover="auto"`、`icon.tsx`、`AgentActivityGlyph`）
   src/renderer/surfaces/   七大业务面：`shell` / `launchpad` / `thread` / `composer` / `workbench` / `settings` / `dialogs`
   src/renderer/stores/     Zustand 四域切片：`shell` / `workspace` / `session` / `settings`
   src/renderer/adapters/   `unified-thread.ts` 归一投影（本地 Core 与外部代理共用唯一会话模型）
-  src/renderer/styles/     级联样式：`index.css` / `tokens.css` / `base.css` / `prose.css` / `shiki.css` / `shell.css` / `thread-composer.css` / `workbench.css` / `workbench-tabs.css` / `settings.css`
+  src/renderer/styles/     级联样式：`index.css` / `tokens.css` / `base.css` / `prose.css` / `shiki.css` / `shell.css` / `thread-composer.css` / `workbench.css` / `workbench-tabs.css` / `context-tab.css` / `diagnostics.css` / `settings.css`
   tests/                   契约、状态、原语、配置与生命周期单测
   e2e/                     确定性 Provider、真实 Electron 窗口、工作台与故障夹具
 ```
@@ -220,8 +220,8 @@ shared 先定义业务请求/响应、业务错误和通知的运行时 schema�
 
 布局、设计令牌、原生原语与 E2E 可访问名契约统一以 [017 UI 2.0 工作台架构规范](design/017-ui-v2-workbench.md) 与 [018 v0.1.6 版本设计](design/018-v0.1.6-version-design.md) 为准，不再沿用旧版 `006` 的单抽屉、全屏审批模态框或 `@cloudflare/kumo` 样式桥接：
 
-- **双态舞台与工作台**：对话居中 `760px` 阅读轴；打开变更、预览、文件、终端或详情时并排推开可拖拽五标签 `WorkbenchStage`（窄屏自动转为覆盖层）。工作台标签栈与终端回放缓冲按 `sessionKey` 隔离记忆，会话关闭、归档或删除时同步清理。
-- **内联审批与壳内设置**：工具审批、子代理冒泡审批与重试退避统一收敛进底部 `ComposerDock` 内联处理（`region[name="待处理审批"]`，焦点外支持 `Y / S / N`）；设置与外部代理中心以壳内一级视图 `SettingsStage`（8 分组，首栏「常规」集中管理配色模式、中英双语、字体/字号、快捷键与确认开关）呈现，原生 `<ModalDialog>` 仅用于破坏性确认、目录信任、`⌘K` 命令面板与单层新建/编辑子表单。
+- **双态舞台与六标签工作台**：对话居中 `760px` 阅读轴；打开变更、预览、文件、终端、详情与证据或上下文（`Ctrl+6` / `⌘6`）时并排推开可拖拽六标签 `WorkbenchStage`（窄屏自动转为覆盖层）。工作台标签栈与终端回放缓冲按 `sessionKey` 隔离记忆，会话关闭、归档或删除时同步清理。
+- **内联审批、提问卡与壳内设置**：工具审批（含三级规则记忆与低危批量合并）、子代理冒泡审批、结构化澄清提问卡 `QuestionDeck`（`ask_question`）与重试退避统一收敛进底部 `ComposerDock` 内联处理（`ApprovalDeck` 在焦点外支持 `Y / S / N`，`OmniComposer` 支持图片粘贴/拖拽/选图与非视觉模型提示条）；设置与外部代理中心以壳内一级视图 `SettingsStage`（8 分组，内置 `PermissionRulesSection`、`HooksSection` 与 `SystemLogsSection` 实时日志监控台）呈现，原生 `<ModalDialog>` 仅用于破坏性确认、目录信任、`⌘K` 命令面板与单层新建/编辑子表单。
 - **添加项目与目录信任**：「创建项目」表单中名称仅作显示别名，目录物理根经 `fs.realpathSync.native` 规范化作为唯一身份；未信任目录先经「信任此文件夹吗？」二次确认后才登记，已被 CLI 撤销的信任不得凭旧 UI 状态恢复。
 - **会话行与句柄上限**：行菜单提供重命名、置顶/取消置顶、归档、关闭与删除（归档追加 `archive_state`，删除需不可撤销确认）。运行中会话禁止归档/删除；达到 8 个打开句柄上限时由用户显式关闭空闲会话，不自动驱逐。
 - **按钮对比度与无障碍**：主按钮与开关开启态统一采用 `--kpbl-control-solid` 碳素墨色（零蓝色控件），水豚琥珀 `--kpbl-pulse` 严格限于运行焦点、待审批与品牌标识（`≤ 5%`）；焦点环采用 `2px` `--kpbl-line-strong`；`prefers-reduced-motion: reduce` 下所有过渡归零、`AgentActivityGlyph` 停止时钟并渲染静态帧。
@@ -265,7 +265,7 @@ About 读取实际应用/运行时版本、平台与通知/托盘支持状态，
 | 批次 | 交付与验证重点 | 对应门禁 |
 |---|---|---|
 | A：共享宿主 | 导入无副作用、失败装配释放顺序、父子会话显式用户路径、CLI 配置写路径、两进程更新、历史超限、exact 根与旧 Git 分桶回归 | pnpm verify、公共 API、兼容验证、隔离安装；真实用户目录无访问断言 |
-| B：最小闭环 | 默认空间与项目空间的真实信任/设置/新建/恢复/发送/审批/取消；白底两栏对话；四入口可构建；Tailwind v4 与 Kumo 的扫描、导入顺序和首帧主题；guard 与全部基础传输预算同时交付 | G-DESKTOP-FLOW、IPC、STATE、CONFIG、LIFECYCLE 的基础用例；UI 依赖检查 |
+| B：最小闭环 | 默认空间与项目空间的真实信任/设置/新建/恢复/发送/审批/取消；白底两栏对话；四入口可构建；首帧主题与样式导入顺序（v0.1.0 历史阶段曾使用 Kumo，v0.1.6 已全面迁移至 UI 2.0 原生原语）；guard 与全部基础传输预算同时交付 | G-DESKTOP-FLOW、IPC、STATE、CONFIG、LIFECYCLE 的基础用例；UI 依赖检查 |
 | C：完整体验 | 后台摘要与句柄回收、空间并行、两种详情策略、草稿、任务观察、长列表、输入法、三态主题与通知；状态对比度、减少动效、持续恢复及拥塞下取消 | D01 至 D13；RENDER 与 SOAK 夹具；主题与依赖唯一性门禁 |
 | D：平台交付 | 安装包依赖闭包、原生入口启动、签名、公证、卸载保留数据、最终候选附件审核（v0.1.0 按未签名自用口径，签名与跨平台安装不阻塞发布） | PACKAGE、桌面 SOAK、原六类发布证据 |
 
@@ -286,7 +286,7 @@ About 读取实际应用/运行时版本、平台与通知/托盘支持状态，
 
 E2E 在 app ready 前设置隔离 Electron userData，在任何 Host、Session 或日志器创建前注入隔离 homeDirectory 及其全部派生用户路径，各测试使用独立临时项目。清除或替换真实 Provider 环境凭证，隔离全局指令、Skill/MCP 配置、日志和审计恢复；本地夹具不访问付费 API。真实用户目录的无访问断言覆盖父会话、子代理和异常清理，不靠替换进程 HOME 或只隔离 SessionManager 通过。测试结束关闭窗口、Host、工具后代和订阅，失败时也执行清理并保留证据。
 
-根 `pnpm verify` 仍按 typecheck → test → lint 执行，补入桌面静态检查和单测；Vitest 排除 Playwright 用例。E2E 与安装后 smoke 单列，避免将无界面 CI 的通过当成桌面交付完成。Windows、macOS、Linux 在各自平台运行，Linux 使用图形测试环境，不能添加 `--no-sandbox` 消除启动错误。
+根 `pnpm verify` 按 `typecheck → test → lint` 执行，已纳入桌面静态检查（`check-desktop`）、可观测性 AST 门禁（`check-observability`，覆盖 `terminal-service.ts` 等）和桌面单测；Vitest 排除 Playwright 用例。E2E 与安装后 smoke 单列，避免将无界面 CI 的通过当成桌面交付完成。Windows、macOS、Linux 在各自平台运行，Linux 使用图形测试环境，不能添加 `--no-sandbox` 消除启动错误。
 
 ## 7. 提交前与正式交付
 

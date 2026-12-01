@@ -685,14 +685,26 @@ function lastNonOptionWord(words: readonly string[]): string | undefined {
   return undefined;
 }
 
-type Segment = { text: string; hadSubstitution: boolean; hadDollar: boolean; hadSubshell: boolean };
+/** 引号与转义感知分段后的单个命令片段元数据。 */
+export type ShellCommandSegment = {
+  text: string;
+  hadSubstitution: boolean;
+  hadDollar: boolean;
+  hadSubshell: boolean;
+};
+
+type Segment = ShellCommandSegment;
 
 /**
  * 引号与转义感知分段：按引号外的 `&&` `||` `;` `|` `&` 拆分，并检测命令替换、子 shell 与变量展开。
  * POSIX 处理 `\` 转义（`'` 内不转义），PowerShell 处理反引号 `` ` `` 与双写引号转义，防止 `\"'` 类失步绕过。
+ * 遇到未闭合引号、悬挂转义或命令/进程替换时返回 `undefined`（fail-closed）。
  */
-function splitSegments(command: string, powershell = false): Segment[] | undefined {
-  const segments: Segment[] = [];
+export function splitSegments(
+  command: string,
+  powershell = false,
+): ShellCommandSegment[] | undefined {
+  const segments: ShellCommandSegment[] = [];
   let current = '';
   let hadDollar = false;
   let hadSubshell = false;

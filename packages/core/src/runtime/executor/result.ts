@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto';
 import { stableJsonStringify } from '../../capabilities/security/approval.js';
 import type { Tool } from '../../capabilities/tools/index.js';
+import { clampHookAdditionalContext } from '../../extensibility/hooks/index.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
-import type { ToolResultBlock, ToolResultExecution, ToolUseBlock } from '../../types/index.js';
+import type {
+  ImageBlock,
+  ToolResultBlock,
+  ToolResultExecution,
+  ToolUseBlock,
+} from '../../types/index.js';
 
 /** 结果闭合的依赖集合；执行产物与审计/钩子依赖由执行器显式注入。 */
 export interface ToolResultCloseDeps {
@@ -27,6 +33,7 @@ export interface ToolResultCloseDeps {
     errorCode?: string;
     retryPolicy?: ToolResultBlock['retryPolicy'];
     execution?: ToolResultExecution;
+    attachments?: readonly ImageBlock[];
   };
 }
 
@@ -52,6 +59,7 @@ export async function closeToolResult(deps: ToolResultCloseDeps): Promise<ToolRe
       ? { errorCode: deps.output.errorCode, retryPolicy: deps.output.retryPolicy }
       : {}),
     execution: deps.output.execution,
+    ...(deps.output.attachments?.length ? { attachments: deps.output.attachments } : {}),
   };
   if (resultBlock.isError && resultBlock.errorCode) {
     resultBlock.content = JSON.stringify({
@@ -61,14 +69,29 @@ export async function closeToolResult(deps: ToolResultCloseDeps): Promise<ToolRe
     });
   }
 
-  // 触发 tool:after hooks
+  // 触发 tool:after hooks（收集可选反馈与附加上下文并拼接回工具结果，供模型下一步修复）
   try {
+    const feedbackParts: string[] = [];
     for (const hook of hooks.get('tool:after')) {
-      await hook(
+      const feedback = await hook(
         hookCtx,
         { id: call.id, name: call.name, input: finalInput },
         { output: deps.output.content, isError: deps.output.isError },
       );
+      if (feedback && typeof feedback === 'object') {
+        if (feedback.block && feedback.reason?.trim()) {
+          feedbackParts.push(`[PostToolUse hook feedback]\n${feedback.reason.trim()}`);
+        }
+        if (feedback.additionalContext?.trim()) {
+          feedbackParts.push(feedback.additionalContext.trim());
+        }
+      }
+    }
+    if (feedbackParts.length > 0) {
+      const appended = clampHookAdditionalContext(feedbackParts.join('\n\n'));
+      resultBlock.content = resultBlock.content
+        ? `${resultBlock.content}\n\n${appended}`
+        : appended;
     }
   } catch {
     resultBlock.content = JSON.stringify({

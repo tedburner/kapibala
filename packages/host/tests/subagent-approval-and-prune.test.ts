@@ -10,7 +10,9 @@ import {
 } from '@kiturone/kapibala';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pruneDelegationSessions } from '../src/host/delegations.js';
+import { BlobStore } from '../src/host/media/index.js';
 import { CliModelBindings } from '../src/host/model-bindings.js';
+import { PermissionsConfigService } from '../src/host/resource/permissions-config.js';
 import type { UserSettings } from '../src/host/settings.js';
 import {
   SessionApprovalHub,
@@ -195,6 +197,7 @@ describe('子代理审批冒泡、同树缓存重判、规则继承与 LIFO 淘�
       apiKey: 'fixture-key',
       apiKeyEnv: 'NONE',
       contextWindow: 32_000,
+      supportsVision: true,
     };
     const settings: UserSettings = { defaultModel: profile.id, profiles: [profile] };
     const manager = new SessionManager({
@@ -281,6 +284,7 @@ describe('子代理审批冒泡、同树缓存重判、规则继承与 LIFO 淘�
       apiKey: 'fixture-key',
       apiKeyEnv: 'NONE',
       contextWindow: 32_000,
+      supportsVision: true,
     };
     const settings: UserSettings = { defaultModel: profile.id, profiles: [profile] };
     const manager = new SessionManager({
@@ -507,6 +511,230 @@ describe('子代理审批冒泡、同树缓存重判、规则继承与 LIFO 淘�
       });
 
       expect(deleted).toEqual([staleOld.conversationId, recentOlder.conversationId]);
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('I1: createCliSubagentRunner threads resolvePermissionRuleEntries so subagents enforce global permissions.json deny rules even in Auto mode', async () => {
+    const home = makeTempDir('kpbl-i1-home-');
+    const root = makeTempDir('kpbl-i1-ws-');
+    fs.mkdirSync(path.join(root, 'secrets'), { recursive: true });
+
+    const permissionsConfig = new PermissionsConfigService({ homeDir: home, projectRoot: root });
+    await permissionsConfig.upsertRule('global', {
+      action: 'write_file',
+      resource: 'secrets/**',
+      effect: 'deny',
+      maxClass: 'workspace-write',
+    });
+
+    const profile = {
+      id: 'fixture',
+      name: 'fixture',
+      provider: 'openai-compatible' as const,
+      modelName: 'fixture',
+      baseURL: 'http://127.0.0.1:1/v1',
+      apiKey: 'fixture-key',
+      apiKeyEnv: 'NONE',
+      contextWindow: 32_000,
+      supportsVision: true,
+    };
+    const settings: UserSettings = { defaultModel: profile.id, profiles: [profile] };
+    const manager = new SessionManager({
+      workspaceRoot: root,
+      homeDirectory: home,
+      projectRootMode: 'exact',
+    });
+    const leases = new WorkspaceLeaseCoordinator();
+
+    const models = new CliModelBindings(settings, profile);
+    let step = 0;
+    const toolOutcomes: Array<{ isError: boolean; result: string }> = [];
+    vi.spyOn(models.defaultBinding.provider, 'create').mockImplementation(async function* () {
+      if (step === 0) {
+        step++;
+        yield {
+          type: 'tool_call_finish',
+          id: 'call-deny-secret',
+          name: 'write_file',
+          input: { path: 'secrets/api.txt', content: 'should-be-blocked' },
+        };
+        yield { type: 'message_stop', finishReason: 'tool_calls' };
+      } else {
+        yield { type: 'text_delta', text: 'denied as expected' };
+        yield { type: 'message_stop', finishReason: 'stop' };
+      }
+    });
+
+    const origRun = AgentSession.prototype.run;
+    vi.spyOn(AgentSession.prototype, 'run').mockImplementation(async function* (
+      this: AgentSession,
+      prompt: string,
+      opts,
+    ) {
+      for await (const ev of origRun.call(this, prompt, opts)) {
+        if (ev.type === 'tool_finish') {
+          toolOutcomes.push({ isError: ev.isError, result: ev.result });
+        }
+        yield ev;
+      }
+    });
+
+    const runner = createCliSubagentRunner({
+      manager,
+      models,
+      settings,
+      homeDirectory: home,
+      leaseCoordinator: leases,
+      resolvePermissionRuleEntries: () => permissionsConfig.getEffectiveScopedRules(),
+    });
+
+    const task: AgentTaskRecord = {
+      agentId: 'child-i1-deny',
+      origin: {
+        rootTaskId: 'tree-i1',
+        parentSessionId: 'parent-i1',
+        originBranchId: 'main',
+        originRunId: 'run-i1',
+        spawnToolCallId: 'spawn-i1',
+        generation: 1,
+        depth: 1,
+      },
+      role: 'implement',
+      description: '验证子代理遵循全局 deny 规则',
+      prompt: 'write secret',
+      status: 'running',
+      createdAt: Date.now(),
+      childAgentIds: new Set(),
+      workspaceRoot: root,
+      executionCwd: root,
+      mode: 'ephemeral',
+      limits: { maxSteps: 3, timeoutMs: 5_000 },
+      effectivePolicy: {
+        mode: 'Auto',
+        allowedTools: ['read_file', 'write_file'],
+        rules: [],
+      },
+    };
+
+    try {
+      await runner(task, new AbortController().signal, {
+        leaseCoordinator: leases,
+        pauseTimeout: () => () => {},
+      });
+      expect(toolOutcomes).toHaveLength(1);
+      expect(toolOutcomes[0]?.isError).toBe(true);
+      expect(fs.existsSync(path.join(root, 'secrets/api.txt'))).toBe(false);
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('I2: createCliSubagentRunner threads stageImageBlob/resolveImageBlob so subagent read_file stages images into BlobStore without writing inline Base64 to JSONL', async () => {
+    const home = makeTempDir('kpbl-i2-home-');
+    const root = makeTempDir('kpbl-i2-ws-');
+    // Minimal valid 1x1 PNG
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    fs.writeFileSync(path.join(root, 'pixel.png'), Buffer.from(tinyPngBase64, 'base64'));
+
+    const blobStore = new BlobStore({ homeDir: home });
+    const stageSpy = vi.fn(blobStore.createBlobStager('parent-i2'));
+    const resolveSpy = vi.fn(blobStore.createBlobResolver());
+
+    const profile = {
+      id: 'fixture',
+      name: 'fixture',
+      provider: 'openai-compatible' as const,
+      modelName: 'fixture',
+      baseURL: 'http://127.0.0.1:1/v1',
+      apiKey: 'fixture-key',
+      apiKeyEnv: 'NONE',
+      contextWindow: 32_000,
+      supportsVision: true,
+    };
+    const settings: UserSettings = { defaultModel: profile.id, profiles: [profile] };
+    const manager = new SessionManager({
+      workspaceRoot: root,
+      homeDirectory: home,
+      projectRootMode: 'exact',
+    });
+    const leases = new WorkspaceLeaseCoordinator();
+    const models = new CliModelBindings(settings, profile);
+
+    let step = 0;
+    vi.spyOn(models.defaultBinding.provider, 'create').mockImplementation(async function* () {
+      if (step === 0) {
+        step++;
+        yield {
+          type: 'tool_call_finish',
+          id: 'call-read-png',
+          name: 'read_file',
+          input: { path: 'pixel.png' },
+        };
+        yield { type: 'message_stop', finishReason: 'tool_calls' };
+      } else {
+        yield { type: 'text_delta', text: 'image read ok' };
+        yield { type: 'message_stop', finishReason: 'stop' };
+      }
+    });
+
+    const runner = createCliSubagentRunner({
+      manager,
+      models,
+      settings,
+      homeDirectory: home,
+      leaseCoordinator: leases,
+      stageImageBlob: stageSpy,
+      resolveImageBlob: resolveSpy,
+    });
+
+    const task: AgentTaskRecord = {
+      agentId: 'child-i2-img',
+      origin: {
+        rootTaskId: 'tree-i2',
+        parentSessionId: 'parent-i2',
+        originBranchId: 'main',
+        originRunId: 'run-i2',
+        spawnToolCallId: 'spawn-i2',
+        generation: 1,
+        depth: 1,
+      },
+      role: 'explore',
+      description: '验证子代理读图走 BlobStore',
+      prompt: 'read pixel.png',
+      status: 'running',
+      createdAt: Date.now(),
+      childAgentIds: new Set(),
+      workspaceRoot: root,
+      executionCwd: root,
+      mode: 'detached',
+      limits: { maxSteps: 3, timeoutMs: 5_000 },
+      effectivePolicy: {
+        mode: 'Auto',
+        allowedTools: ['read_file'],
+        rules: [],
+      },
+    };
+
+    try {
+      const outcome = await runner(task, new AbortController().signal, {
+        leaseCoordinator: leases,
+        pauseTimeout: () => () => {},
+      });
+      expect(stageSpy).toHaveBeenCalledTimes(1);
+      expect(outcome.sessionId).toBeTruthy();
+
+      const opened = await manager.open(outcome.sessionId!);
+      try {
+        const history = await opened.store.load();
+        const serialized = JSON.stringify(history);
+        expect(serialized).toContain('blobSha256');
+        expect(serialized).not.toContain(tinyPngBase64);
+      } finally {
+        await opened.release();
+      }
     } finally {
       await manager.close();
     }

@@ -2,10 +2,11 @@ import type { PermissionRule, SessionMode } from '../../capabilities/security/pe
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
-import type { ModelProvider } from '../../models/index.js';
-import type { PrimaryModelRole } from '../../models/router.js';
+import type { ModelProfile, ModelProvider } from '../../models/index.js';
+import type { ModelPricing, PrimaryModelRole } from '../../models/router.js';
 import type {
   CanonicalMessage,
+  ImageBlobResolver,
   ModelRequest,
   ModelRetryOptions,
   RequestPreparation,
@@ -22,6 +23,12 @@ export interface AgentLoopOptions {
   /** 仅用于诊断、用量归因与脱敏说明，不参与请求构造。 */
   modelId?: string;
   modelRole?: PrimaryModelRole;
+  /** 当前绑定模型配置；用于按模型族动态过滤暴露的编辑工具集合，以及向 Provider 传递视觉能力开关。 */
+  modelProfile?: Pick<ModelProfile, 'provider' | 'modelName' | 'supportsVision'>;
+  /** 可选按需 Blob 解析器；由宿主注入，发包前将轻量 `blobSha256` 还原为 Base64。 */
+  resolveImageBlob?: ImageBlobResolver;
+  /** 当前绑定模型的单价元数据；用于单步账本与结构化日志记录 `costMicros` / `currency`。 */
+  pricing?: ModelPricing;
   /** 请求视图投影：只允许变换克隆出的请求消息，不得改动真实历史。 */
   projectHistory?: (history: readonly CanonicalMessage[]) => CanonicalMessage[];
   /** 请求准备契约；可在请求前产出事件，并在上下文溢出时参与一次预算重试。 */
@@ -30,6 +37,8 @@ export interface AgentLoopOptions {
   onUsage?: (request: ModelRequest, usage: Usage, attemptId: string) => Promise<void>;
   /** 在途批次预算视图；含当前 assistant 和已完成结果，不能作为落盘或授权依据，闭合后清空；回调不得抛错。 */
   onToolBatchUpdate?: (messages: readonly CanonicalMessage[]) => void;
+  /** `turn:stop`（`Stop`）钩子阻断结束并向历史注入系统反馈消息后的持久化回调；缺省仅写内存历史。 */
+  onFeedbackMessage?: (message: CanonicalMessage) => Promise<void> | void;
   provider: ModelProvider;
   executor: ToolExecutor;
   tools: ToolRegistry | ToolRegistrySnapshot;

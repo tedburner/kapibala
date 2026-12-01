@@ -54,6 +54,18 @@ export interface StatusFacts {
   readonly gitBranch?: string;
   readonly contextUsage?: StatusContextUsage;
   readonly runUsage?: StatusRunUsage;
+  /** 当前会话累计用户轮次数。 */
+  readonly turnCount?: number;
+  /** 当前会话累计模型请求步数。 */
+  readonly stepCount?: number;
+  /** 最近输出吞吐速率（Token/秒）。 */
+  readonly throughputTokPerSec?: number;
+  /** 会话级 Prompt Cache 读取命中率（0..1）。 */
+  readonly cacheHitRatio?: number;
+  /** 会话累计总 Token 数。 */
+  readonly sessionTokens?: number;
+  /** 会话分币种累计成本格式化摘要（如 `'¥0.042 + $0.08'`）。 */
+  readonly costSummary?: string;
   readonly tasks?: readonly TaskSummary[];
 }
 

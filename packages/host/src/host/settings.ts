@@ -72,7 +72,7 @@ export interface LoadedSettings {
  * 内置模型清单版本。**改动 BUILTIN_PROFILES 就必须 +1**，否则老用户不会触发目录升级
  * （migrateBuiltinCatalog 只在版本落后时执行），菜单里会一直挂着已退役的模型。
  */
-export const BUILTIN_CATALOG_VERSION = 5;
+export const BUILTIN_CATALOG_VERSION = 6;
 
 /**
  * 内置模型清单。
@@ -95,6 +95,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'deepseek-flash',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: false,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 1,
+      cacheReadPerMillion: 0.1,
+      outputPerMillion: 2,
+    },
   },
   {
     id: 'deepseek-v4-pro',
@@ -105,6 +112,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'deepseek-v4-pro',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: false,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 2,
+      cacheReadPerMillion: 0.2,
+      outputPerMillion: 8,
+    },
   },
   // ── OpenAI ──────────────────────────────────────────────────────────────
   {
@@ -117,6 +131,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'gpt-6-astra',
     contextWindow: 1050000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 5,
+      cacheReadPerMillion: 0.5,
+      outputPerMillion: 20,
+    },
   },
   {
     id: 'gpt-5.6-sol',
@@ -128,6 +149,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'gpt-5.6-sol',
     contextWindow: 1050000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 2.5,
+      cacheReadPerMillion: 0.25,
+      outputPerMillion: 10,
+    },
   },
   {
     id: 'gpt-5.6-terra',
@@ -139,6 +167,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'gpt-5.6-terra',
     contextWindow: 1050000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 1.25,
+      cacheReadPerMillion: 0.125,
+      outputPerMillion: 5,
+    },
   },
   {
     id: 'gpt-5.6-luna',
@@ -150,6 +185,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'gpt-5.6-luna',
     contextWindow: 1050000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 0.25,
+      cacheReadPerMillion: 0.025,
+      outputPerMillion: 2,
+    },
   },
   // ── Anthropic ───────────────────────────────────────────────────────────
   {
@@ -162,6 +204,14 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'claude-fable-5-1',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 10,
+      cacheReadPerMillion: 1,
+      cacheWritePerMillion: 12.5,
+      outputPerMillion: 50,
+    },
   },
   {
     id: 'claude-opus-5',
@@ -173,6 +223,14 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'claude-opus-5',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 5,
+      cacheReadPerMillion: 0.5,
+      cacheWritePerMillion: 6.25,
+      outputPerMillion: 25,
+    },
   },
   {
     id: 'claude-sonnet-5',
@@ -184,6 +242,14 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'claude-sonnet-5',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 3,
+      cacheReadPerMillion: 0.3,
+      cacheWritePerMillion: 3.75,
+      outputPerMillion: 15,
+    },
   },
   {
     id: 'claude-haiku-4-5',
@@ -195,6 +261,14 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'claude-haiku-4-5',
     contextWindow: 200000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 1,
+      cacheReadPerMillion: 0.1,
+      cacheWritePerMillion: 1.25,
+      outputPerMillion: 5,
+    },
   },
   // ── Google Gemini ───────────────────────────────────────────────────────
   {
@@ -206,6 +280,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'gemini-3.1-pro-preview',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 2,
+      cacheReadPerMillion: 0.2,
+      outputPerMillion: 12,
+    },
   },
   {
     id: 'gemini-3-flash-preview',
@@ -216,6 +297,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'gemini-3-flash-preview',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 0.5,
+      cacheReadPerMillion: 0.05,
+      outputPerMillion: 3,
+    },
   },
   // ── 通义千问 ────────────────────────────────────────────────────────────
   {
@@ -227,6 +315,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'qwen3.8-max',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 2.4,
+      cacheReadPerMillion: 0.48,
+      outputPerMillion: 9.6,
+    },
   },
   {
     id: 'qwen3.8-flash',
@@ -237,6 +332,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'qwen3.8-flash',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: false,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 0.3,
+      cacheReadPerMillion: 0.06,
+      outputPerMillion: 1.2,
+    },
   },
   {
     id: 'qwen3.7-plus',
@@ -247,6 +349,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'qwen3.7-plus',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 0.8,
+      cacheReadPerMillion: 0.16,
+      outputPerMillion: 2,
+    },
   },
   // ── Kimi（月之暗面）─────────────────────────────────────────────────────
   {
@@ -258,6 +367,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'kimi-k3',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 4,
+      cacheReadPerMillion: 1,
+      outputPerMillion: 16,
+    },
   },
   {
     id: 'kimi-k2.7-code',
@@ -268,6 +384,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'kimi-k2.7-code',
     contextWindow: 256000,
     supportsThinking: true,
+    supportsVision: false,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 2,
+      cacheReadPerMillion: 0.5,
+      outputPerMillion: 8,
+    },
   },
   // ── 智谱 GLM ────────────────────────────────────────────────────────────
   {
@@ -279,6 +402,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'glm-5.3',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: true,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 4,
+      cacheReadPerMillion: 0.8,
+      outputPerMillion: 16,
+    },
   },
   {
     id: 'glm-5.3-flash',
@@ -289,6 +419,13 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     modelName: 'glm-5.3-flash',
     contextWindow: 1000000,
     supportsThinking: true,
+    supportsVision: false,
+    pricing: {
+      currency: 'CNY',
+      inputPerMillion: 0.1,
+      cacheReadPerMillion: 0.02,
+      outputPerMillion: 0.4,
+    },
   },
   // ── 本地 Ollama ─────────────────────────────────────────────────────────
   // 本机是否装了 Ollama 无法在配置层判定，默认停用：不占选择列表，用户装了再打开。
@@ -301,6 +438,12 @@ export const BUILTIN_PROFILES: ModelProfile[] = [
     apiKey: 'ollama',
     modelName: 'gpt-oss:20b',
     contextWindow: 131072,
+    supportsVision: false,
+    pricing: {
+      currency: 'USD',
+      inputPerMillion: 0,
+      outputPerMillion: 0,
+    },
     disabled: true,
   },
 ];
@@ -342,6 +485,8 @@ const CATALOG_OWNED_FIELDS = [
   'modelName',
   'contextWindow',
   'supportsThinking',
+  'supportsVision',
+  'pricing',
 ] as const satisfies readonly (keyof ModelProfile)[];
 
 /** 无需密钥的本地端点(如 Ollama)的 apiKeyEnv 约定值 */
@@ -537,7 +682,7 @@ export function migrateBuiltinCatalog(raw: UserSettings): CatalogMigrationResult
     const builtin = builtinById.get(profile.id);
     if (!builtin) return profile;
     const drifted = CATALOG_OWNED_FIELDS.filter(
-      (field) => profile[field] !== builtin[field],
+      (field) => JSON.stringify(profile[field]) !== JSON.stringify(builtin[field]),
     ) as string[];
     if (drifted.length > 0) {
       changes.push(`'${profile.id}' 已更新 ${drifted.join('/')}`);
@@ -553,6 +698,8 @@ export function migrateBuiltinCatalog(raw: UserSettings): CatalogMigrationResult
       modelName: builtin.modelName,
       contextWindow: builtin.contextWindow,
       supportsThinking: builtin.supportsThinking,
+      supportsVision: builtin.supportsVision,
+      pricing: builtin.pricing ? { ...builtin.pricing } : undefined,
       maxOutputTokens: profile.maxOutputTokens ?? builtin.maxOutputTokens,
     };
   });
@@ -1110,6 +1257,9 @@ function mergeSettings(
             ...p,
             maxOutputTokens:
               p.maxOutputTokens === undefined ? inherited.maxOutputTokens : p.maxOutputTokens,
+            supportsVision:
+              p.supportsVision === undefined ? inherited.supportsVision : p.supportsVision,
+            pricing: p.pricing === undefined ? inherited.pricing : p.pricing,
           }
         : p;
       // 既有窗口错误仍只剔除条目；新预算/协议/能力错误必须失败，禁止静默继承高预算。
@@ -1214,6 +1364,31 @@ function validateProfileExtensions(profile: ModelProfile): void {
     invalid('vendorName');
   // 停用态是用户可覆盖的可用性开关：只允许布尔，避免 "false" 这类字符串被当成真值。
   if (profile.disabled !== undefined && typeof profile.disabled !== 'boolean') invalid('disabled');
+  if (profile.supportsVision !== undefined && typeof profile.supportsVision !== 'boolean')
+    invalid('supportsVision');
+  if (profile.pricing !== undefined) {
+    const pricing = profile.pricing;
+    if (!pricing || typeof pricing !== 'object' || Array.isArray(pricing)) invalid('pricing');
+    const allowedPricingKeys = [
+      'currency',
+      'inputPerMillion',
+      'outputPerMillion',
+      'cacheReadPerMillion',
+      'cacheWritePerMillion',
+    ];
+    if (Object.keys(pricing).some((key) => !allowedPricingKeys.includes(key))) invalid('pricing');
+    if (pricing.currency !== 'CNY' && pricing.currency !== 'USD') invalid('pricing.currency');
+    for (const rateField of ['inputPerMillion', 'outputPerMillion'] as const) {
+      const rate = pricing[rateField];
+      if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0)
+        invalid(`pricing.${rateField}`);
+    }
+    for (const optRate of ['cacheReadPerMillion', 'cacheWritePerMillion'] as const) {
+      const rate = pricing[optRate];
+      if (rate !== undefined && (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0))
+        invalid(`pricing.${optRate}`);
+    }
+  }
   if (profile.chatCapabilities !== undefined) {
     const capabilities = profile.chatCapabilities;
     if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities))

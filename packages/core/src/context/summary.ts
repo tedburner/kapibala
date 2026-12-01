@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { extractPatchTargetPaths, parseV4APatch } from '../capabilities/tools/builtin/patch.js';
 import { AbortError } from '../errors/index.js';
 import { summarySafeMessage } from '../models/protocol-state.js';
 import type { ModelRouter } from '../models/router.js';
@@ -134,43 +135,63 @@ export function extractFileDetails(
       .filter((b) => b.type === 'tool_result');
     for (const call of assistant.content.filter((b) => b.type === 'tool_use')) {
       if (
-        !['read_file', 'write_file', 'edit_file'].includes(call.name) ||
-        (call.source !== undefined && call.source !== 'builtin') ||
-        typeof call.input.path !== 'string'
+        !['read_file', 'write_file', 'edit_file', 'multi_edit', 'apply_patch'].includes(
+          call.name,
+        ) ||
+        (call.source !== undefined && call.source !== 'builtin')
       )
         continue;
+      let targetPaths: string[] = [];
+      if (call.name === 'apply_patch') {
+        if (typeof call.input.patch === 'string') {
+          try {
+            targetPaths = parseV4APatch(call.input.patch).map((action) =>
+              action.kind === 'update' && action.moveToPath ? action.moveToPath : action.path,
+            );
+          } catch {
+            targetPaths = extractPatchTargetPaths(call.input.patch);
+          }
+        }
+      } else if (typeof call.input.path === 'string') {
+        targetPaths = [call.input.path];
+      }
+      if (targetPaths.length === 0) continue;
+
       const result = results.find((r) => r.toolUseId === call.id);
       const executionRoot =
         typeof call.executionRoot === 'string' && path.isAbsolute(call.executionRoot)
           ? call.executionRoot
           : undefined;
-      const observation = {
-        path: (path.isAbsolute(call.input.path)
-          ? path.resolve(call.input.path)
-          : executionRoot
-            ? path.resolve(executionRoot, call.input.path)
-            : call.input.path
-        ).replaceAll('\\', '/'),
-        sourceMessageId: assistant.id!,
-        toolCallId: call.id,
-        operation: call.name,
-      };
-      const list =
-        !result || result.errorCode === 'OUTCOME_UNKNOWN'
-          ? details.unknownFileOperations
-          : result.isError
-            ? details.failedFileOperations
-            : call.name === 'read_file'
-              ? details.readFiles
-              : details.modifiedFiles;
-      if (
-        !list.some(
-          (item) =>
-            item.sourceMessageId === observation.sourceMessageId &&
-            item.toolCallId === observation.toolCallId,
+      for (const rawTargetPath of targetPaths) {
+        const observation = {
+          path: (path.isAbsolute(rawTargetPath)
+            ? path.resolve(rawTargetPath)
+            : executionRoot
+              ? path.resolve(executionRoot, rawTargetPath)
+              : rawTargetPath
+          ).replaceAll('\\', '/'),
+          sourceMessageId: assistant.id!,
+          toolCallId: call.id,
+          operation: call.name,
+        };
+        const list =
+          !result || result.errorCode === 'OUTCOME_UNKNOWN'
+            ? details.unknownFileOperations
+            : result.isError
+              ? details.failedFileOperations
+              : call.name === 'read_file'
+                ? details.readFiles
+                : details.modifiedFiles;
+        if (
+          !list.some(
+            (item) =>
+              item.sourceMessageId === observation.sourceMessageId &&
+              item.toolCallId === observation.toolCallId &&
+              item.path === observation.path,
+          )
         )
-      )
-        list.push(observation);
+          list.push(observation);
+      }
     }
   }
   for (const list of [

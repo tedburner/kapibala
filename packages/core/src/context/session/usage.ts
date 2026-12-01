@@ -1,12 +1,39 @@
-import type { ModelProfile } from '../../models/index.js';
-import { resolveContextWindow } from '../../models/router.js';
+import {
+  type ModelProfile,
+  type UsageCostResult,
+  calculateUsageCost,
+  formatCurrencyLedger,
+  resolveContextWindow,
+} from '../../models/router.js';
 import type { ContextUsage, Usage } from '../../types/index.js';
+
+export { type UsageCostResult, calculateUsageCost, formatCurrencyLedger };
 
 /** 记账结果：recorded 表示已累加；duplicate 表示重复 attempt 幂等跳过；unknown 表示消耗不可信。 */
 export type UsageAccountOutcome = 'recorded' | 'duplicate' | 'unknown';
 
+function accumulateOptionalUsageCounters(target: Usage, source: Usage): void {
+  if (
+    Number.isSafeInteger(source.cachedPromptTokens) &&
+    (source.cachedPromptTokens as number) >= 0
+  ) {
+    target.cachedPromptTokens =
+      (target.cachedPromptTokens ?? 0) + (source.cachedPromptTokens as number);
+  }
+  if (
+    Number.isSafeInteger(source.cacheCreationTokens) &&
+    (source.cacheCreationTokens as number) >= 0
+  ) {
+    target.cacheCreationTokens =
+      (target.cacheCreationTokens ?? 0) + (source.cacheCreationTokens as number);
+  }
+  if (Number.isSafeInteger(source.reasoningTokens) && (source.reasoningTokens as number) >= 0) {
+    target.reasoningTokens = (target.reasoningTokens ?? 0) + (source.reasoningTokens as number);
+  }
+}
+
 /**
- * 以模型 attempt 身份幂等累加真实主任务消耗。
+ * 以模型 attempt 身份幂等累加真实主任务消耗（含缓存读取、缓存新建与推理细分）。
  *
  * 保证：同一 attemptId 只累加一次；usage 缺失或含非法数值时返回 unknown 且
  * 不进入已记账集合（后续同 attempt 重放仍会再次尝试），由调用方把会话标记为
@@ -30,6 +57,7 @@ export function recordUsage(
   usageStats.promptTokens += usage.promptTokens;
   usageStats.completionTokens += usage.completionTokens;
   usageStats.totalTokens += usage.totalTokens;
+  accumulateOptionalUsageCounters(usageStats, usage);
   return 'recorded';
 }
 
@@ -57,6 +85,7 @@ export function recordSummaryUsage(
   summaryUsage.promptTokens += usage.promptTokens;
   summaryUsage.completionTokens += usage.completionTokens;
   summaryUsage.totalTokens += usage.totalTokens;
+  accumulateOptionalUsageCounters(summaryUsage, usage);
   return 'recorded';
 }
 

@@ -17,8 +17,11 @@ import path from 'node:path';
 import {
   type AgentTaskStatus,
   type AllocatedSubagentWorktree,
+  type EventLogger,
+  type LogLevel,
   type SessionWorktreeBinding,
   type SubagentWorktreeProvider,
+  digestLogPath,
   isPathInside,
   isSamePath,
   toNativePhysicalPath,
@@ -62,6 +65,7 @@ export class WorktreeService {
   readonly registry: WorktreeRegistry;
   private readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   private readonly now: () => number;
+  private readonly eventLogger?: EventLogger;
   private readonly subagentBranchHints = new Map<string, string[]>();
 
   constructor(options: WorktreeServiceOptions = {}) {
@@ -69,6 +73,26 @@ export class WorktreeService {
     this.registry = new WorktreeRegistry({ homeDir: options.homeDir });
     this.hostEnv = options.hostEnv;
     this.now = options.now ?? Date.now;
+    this.eventLogger = options.eventLogger;
+  }
+
+  private async logWorktree(
+    level: LogLevel,
+    event: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.eventLogger) return;
+    try {
+      await this.eventLogger.record({
+        level,
+        domain: 'host.worktree',
+        event,
+        sessionId: 'worktree',
+        fields,
+      });
+    } catch {
+      /* 运行日志异常不中断工作树状态机。 */
+    }
   }
 
   /** 返回受管工作树根目录 `~/.kapibala/worktrees`。 */
@@ -209,6 +233,13 @@ export class WorktreeService {
         updatedAt: createdAt,
       };
       await this.registry.upsert(record);
+      await this.logWorktree('info', 'worktree.created', {
+        worktreeId: record.id,
+        branch: record.branch,
+        pathDigest: digestLogPath(record.worktreePath),
+        cwdDigest: digestLogPath(canonicalProjectRoot),
+        count: copiedIncludeFiles.length,
+      });
 
       return {
         binding,
@@ -217,6 +248,10 @@ export class WorktreeService {
         copiedIncludeFiles,
       };
     } catch (err) {
+      await this.logWorktree('warn', 'worktree.create_failed', {
+        cwdDigest: digestLogPath(canonicalProjectRoot),
+        errorCode: err instanceof WorktreeError ? err.code : 'WORKTREE_GIT_FAILED',
+      });
       // 任何创建中间步骤失败均执行完整回滚，绝不残留半截锁死工作树、空桶或孤儿分支。
       await this.rollbackFailedCreation({
         projectRoot: canonicalProjectRoot,
@@ -532,6 +567,12 @@ export class WorktreeService {
       if (mergeRes.exitCode !== 0) {
         const conflictedFiles = await this.readConflictedFiles(record.worktreePath);
         if (conflictedFiles.length > 0) {
+          await this.logWorktree('warn', 'worktree.merge_conflict', {
+            worktreeId: record.id,
+            branch: record.branch,
+            count: conflictedFiles.length,
+            status: 'conflict',
+          });
           return { status: 'conflict', conflictedFiles };
         }
         throw new WorktreeError(
@@ -551,6 +592,11 @@ export class WorktreeService {
       }
 
       await this.registry.upsert({ ...record, updatedAt: this.now() });
+      await this.logWorktree('info', 'worktree.merged', {
+        worktreeId: record.id,
+        branch: record.branch,
+        status: 'merged',
+      });
       return {
         status: 'merged',
         mergedCommit: newWorktreeHead,
@@ -664,6 +710,11 @@ export class WorktreeService {
       }
 
       await this.registry.delete(record.id);
+      await this.logWorktree('info', 'worktree.removed', {
+        worktreeId: record.id,
+        branch: record.branch,
+        pathDigest: digestLogPath(record.worktreePath),
+      });
       return { removed: true, id: record.id };
     } finally {
       fence.release();
@@ -706,6 +757,11 @@ export class WorktreeService {
       });
     }
 
+    if (prunedIds.length > 0) {
+      await this.logWorktree('info', 'worktree.pruned', {
+        count: prunedIds.length,
+      });
+    }
     return { prunedIds };
   }
 

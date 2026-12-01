@@ -82,6 +82,7 @@ export function buildSettingsNavItems(
       label: tr('settings.nav.diagnostics'),
       icon: 'pulse',
       description: tr('settings.nav.diagnosticsDesc'),
+      wide: true,
     },
   ];
 }

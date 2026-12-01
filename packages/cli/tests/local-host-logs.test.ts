@@ -1,0 +1,113 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { LocalClient } from '@kiturone/kapibala-host/client';
+import { PROTOCOL_VERSION, SERVER_CAPABILITIES } from '@kiturone/kapibala-host/protocol';
+import { createStdioTransport } from '@kiturone/kapibala-host/transport';
+import { afterEach, describe, expect, it } from 'vitest';
+import { LocalHostServer } from '../src/local-host/server.js';
+
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void>> = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return fs.realpathSync.native(dir);
+}
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0)) {
+    await fn().catch(() => {});
+  }
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+async function createPair(options: { homeDir: string; capabilities: string[] }) {
+  const c2s = new PassThrough();
+  const s2c = new PassThrough();
+  const clientTransport = createStdioTransport(s2c, c2s);
+  const serverTransport = createStdioTransport(c2s, s2c);
+
+  const server = new LocalHostServer({
+    homeDir: options.homeDir,
+    create: async () => {
+      throw new Error('local session not used in logs protocol test');
+    },
+  });
+  const serverAccept = server.accept(serverTransport);
+  const client = await LocalClient.connect(clientTransport, {
+    protocolVersion: PROTOCOL_VERSION,
+    clientName: 'logs-test-client',
+    capabilities: options.capabilities,
+  });
+
+  cleanups.push(async () => {
+    await client.close();
+    await server.shutdown();
+    await serverAccept.catch(() => {});
+  });
+
+  return { client, server };
+}
+
+describe('Wire v2 logs capability & RPC endpoints', () => {
+  it('keeps PROTOCOL_VERSION = 2, exposes logs in SERVER_CAPABILITIES, and rejects logs/* when unnegotiated', async () => {
+    expect(PROTOCOL_VERSION).toBe(2);
+    expect(SERVER_CAPABILITIES).toContain('logs');
+
+    const homeDir = makeTempDir('kpbl-wire-logs-gate-');
+    const { client } = await createPair({
+      homeDir,
+      capabilities: ['sessions'],
+    });
+
+    await expect(client.queryLogs({})).rejects.toThrow(/PROTOCOL_MISMATCH/);
+    await expect(client.getLogStats()).rejects.toThrow(/PROTOCOL_MISMATCH/);
+  });
+
+  it('queries filtered logs and storage stats end-to-end via LocalClient helpers', async () => {
+    const homeDir = makeTempDir('kpbl-wire-logs-e2e-');
+    const { client, server } = await createPair({
+      homeDir,
+      capabilities: ['sessions', 'logs'],
+    });
+
+    await server.observability.logger.record({
+      level: 'warn',
+      domain: 'host.checkpoint',
+      event: 'checkpoint.slow_disk_tripped',
+      sessionId: 'sess-wire-1',
+      fields: { probeMs: 5200, status: 'timeout_circuit_open' },
+    });
+    await server.observability.logger.recordAudit({
+      level: 'info',
+      domain: 'host.external',
+      event: 'external.approval_decided',
+      sessionId: 'sess-wire-1',
+      fields: { harnessId: 'codex', decision: 'allow' },
+    });
+
+    const queried = await client.queryLogs({ minLevel: 'warn', domain: 'host.' });
+    expect(queried.items).toHaveLength(1);
+    expect(queried.items[0]).toMatchObject({
+      domain: 'host.checkpoint',
+      process: 'daemon',
+      event: 'checkpoint.slow_disk_tripped',
+      fields: { probeMs: 5200, status: 'timeout_circuit_open' },
+    });
+
+    const audits = await client.queryLogs({ channel: 'audit' });
+    expect(audits.items).toHaveLength(1);
+    expect(audits.items[0]?.event).toBe('external.approval_decided');
+
+    const stats = await client.getLogStats();
+    expect(stats.todayWarnCount).toBe(1);
+    expect(stats.auditEventCount).toBe(1);
+    expect(stats.logsBytes).toBeGreaterThan(0);
+    expect(stats.auditBytes).toBeGreaterThan(0);
+  });
+});

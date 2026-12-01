@@ -17,13 +17,18 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import {
+  type BackgroundProcessHandle,
+  type ChildProcessRegistry,
+  type EventLogger,
   KapibalaError,
+  type LogLevel,
   type WatchKind,
   type WatchNotification,
   type WatchSpec,
   type WatchState,
   type WatchStatus,
   type WatchTerminalStatus,
+  isValidBackgroundProcessHandleId,
 } from '@kiturone/kapibala';
 
 /** 自动续跑注入的用户消息正文；宿主与文档共用这一份，避免两端措辞漂移。 */
@@ -105,6 +110,12 @@ export interface WatchServiceOptions {
   fileSystem?: WatchFileSystem;
   probePort?(port: number): Promise<boolean>;
   resumeInput?: string;
+  /** 可选宿主日志记录器；注入后在 `'host.watch'` 域记录布置、触发、取消与 60s 冷却抑制。 */
+  eventLogger?: EventLogger;
+  /** 关联的会话 ID；缺省回退为 `'watch'`。 */
+  sessionId?: string;
+  /** 当前会话持有的后台子进程登记表；供 `process_exit` 零轮询事件驱动监视与重启失联判定。 */
+  processRegistry?: ChildProcessRegistry;
 }
 
 /** 进程内正在运行的监视服务集合；用于计算全局并发上限。 */
@@ -116,6 +127,7 @@ interface ArmedEntry {
   detail?: string;
   timer?: NodeJS.Timeout;
   debounce?: NodeJS.Timeout;
+  unsubscribeExit?: () => void;
   signature?: string;
   hash?: string;
 }
@@ -197,6 +209,25 @@ export class WatchService {
     this.resumeInput = options.resumeInput ?? WATCH_RESUME_INPUT;
   }
 
+  private async logWatch(
+    level: LogLevel,
+    event: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.options.eventLogger) return;
+    try {
+      await this.options.eventLogger.record({
+        level,
+        domain: 'host.watch',
+        event,
+        sessionId: this.options.sessionId ?? 'watch',
+        fields,
+      });
+    } catch {
+      /* 运行日志异常不中断监视器状态机。 */
+    }
+  }
+
   /**
    * 恢复持久化监视。
    *
@@ -219,6 +250,21 @@ export class WatchService {
     for (const state of states) {
       if (state.state === 'armed') {
         const entry: ArmedEntry = { state };
+        if (state.spec.kind === 'process_exit') {
+          const proc = this.options.processRegistry?.get(state.spec.target);
+          this.entries.set(state.watchId, entry);
+          if (!proc) {
+            // 宿主重启后后台进程句柄不可跨进程继承，自动迁移为 orphaned 并持久化。
+            await this.close(entry, 'orphaned', '宿主重启后后台进程句柄已失联');
+            continue;
+          }
+          if (proc.status !== 'running') {
+            await this.close(entry, 'fired', this.formatProcessExitDetail(proc));
+            continue;
+          }
+          this.armProcessExit(entry);
+          continue;
+        }
         if (state.spec.kind === 'file_change') {
           try {
             const initial = this.initialFileSignature(this.resolveFileTarget(state.spec.target));
@@ -316,14 +362,22 @@ export class WatchService {
           safeMessage: '端口必须是 1–65535 的整数',
         });
     }
-    // v0.1.4 摘除 process_exit（本版未接线，宿主没有子进程 PID 注册表）：
-    // wire 与模型输入仍可能带来该遗留值，按字符串比较显式拒绝并说明支持范围。
-    if ((spec.kind as string) === 'process_exit')
-      throw new KapibalaError('process_exit watches are not supported in this version', {
-        code: 'WATCH_KIND_UNSUPPORTED',
-        safeMessage: '本版本仅支持 file_change 与 port_ready 监视',
-      });
-    if (!['file_change', 'port_ready'].includes(spec.kind))
+    if (spec.kind === 'process_exit') {
+      if (!isValidBackgroundProcessHandleId(target)) {
+        throw new KapibalaError('Invalid process_exit handle target', {
+          code: 'WATCH_TARGET_INVALID',
+          safeMessage:
+            'process_exit 只接受本会话生成的 proc_<8hex> 后台进程句柄，禁止传入裸数字 PID',
+        });
+      }
+      if (!this.options.processRegistry?.get(target)) {
+        throw new KapibalaError('Background process handle not found in this session', {
+          code: 'WATCH_TARGET_NOT_FOUND',
+          safeMessage: `当前会话未找到后台进程句柄 ${target}`,
+        });
+      }
+    }
+    if (!['file_change', 'port_ready', 'process_exit'].includes(spec.kind))
       throw new KapibalaError('Unknown watch kind', {
         code: 'WATCH_KIND_INVALID',
         safeMessage: '不支持的监视类型',
@@ -366,7 +420,26 @@ export class WatchService {
       this.entries.delete(state.watchId);
       throw error;
     }
-    this.arm(entry);
+    if (spec.kind === 'process_exit') {
+      const proc = this.options.processRegistry!.get(target)!;
+      if (proc.status !== 'running') {
+        await this.logWatch('info', 'watch.armed', {
+          watchId: state.watchId,
+          watchKind: state.spec.kind,
+          status: 'armed',
+        });
+        await this.close(entry, 'fired', this.formatProcessExitDetail(proc));
+        return this.viewOf(entry);
+      }
+      this.armProcessExit(entry);
+    } else {
+      this.arm(entry);
+    }
+    await this.logWatch('info', 'watch.armed', {
+      watchId: state.watchId,
+      watchKind: state.spec.kind,
+      status: 'armed',
+    });
     this.options.onChange?.();
     return this.viewOf(entry);
   }
@@ -647,6 +720,11 @@ export class WatchService {
     } catch {
       /* 落盘失败不阻断投递：水位仍落后，重启后会补投。 */
     }
+    await this.logWatch(state === 'orphaned' ? 'warn' : 'info', `watch.${state}`, {
+      watchId: terminal.watchId,
+      watchKind: terminal.spec.kind,
+      status: state,
+    });
     const notification: WatchNotification = {
       eventId: terminal.watchId,
       watchId: terminal.watchId,
@@ -785,6 +863,10 @@ export class WatchService {
     const elapsed = now - this.lastResumeAt;
     if (elapsed < MIN_RESUME_INTERVAL_MS) {
       this.pendingCooldownResume = true;
+      await this.logWatch('info', 'watch.cooldown_suppressed', {
+        cooldownMs: MIN_RESUME_INTERVAL_MS - elapsed,
+        status: 'suppressed',
+      });
       this.scheduleCooldownResume(MIN_RESUME_INTERVAL_MS - elapsed);
       return;
     }
@@ -829,11 +911,57 @@ export class WatchService {
     this.cooldownTimer.unref?.();
   }
 
+  /**
+   * 零轮询事件驱动布置 `process_exit`：直接订阅 `ChildProcessRegistry.onExit`，
+   * 并仅在 `deadlineAt` 放置单次截止定时器以处理超时终态。
+   */
+  private armProcessExit(entry: ArmedEntry): void {
+    if (this.disposed || !this.options.processRegistry) return;
+    this.clearTimers(entry);
+    const target = entry.state.spec.target;
+    entry.unsubscribeExit = this.options.processRegistry.onExit(target, (ended) => {
+      if (this.disposed || entry.state.state !== 'armed') return;
+      void this.close(entry, 'fired', this.formatProcessExitDetail(ended)).catch(() => {});
+    });
+    const untilDeadline = Math.max(0, entry.state.spec.deadlineAt - this.now());
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (this.disposed || entry.state.state !== 'armed') return;
+      void this.close(entry, 'timeout', '已到截止时间').catch(() => {});
+    }, untilDeadline);
+    entry.timer.unref?.();
+  }
+
+  /** 生成 `process_exit` 命中时的单行事实摘要（退出码/信号 + 受控日志尾部）。 */
+  private formatProcessExitDetail(handle: BackgroundProcessHandle): string {
+    const codeText =
+      handle.exitCode !== undefined && handle.exitCode !== null
+        ? `exitCode=${handle.exitCode}`
+        : handle.signal
+          ? `signal=${handle.signal}`
+          : `status=${handle.status}`;
+    let tail = '';
+    try {
+      const out = this.options.processRegistry?.readOutput(handle.handleId, {
+        tailLines: 6,
+        maxBytes: 1024,
+      });
+      if (out?.output.trim()) {
+        tail = ` · ${brief(out.output, 160)}`;
+      }
+    } catch {
+      /* 日志不可读时仍保留退出码事实。 */
+    }
+    return `进程已结束（${codeText}）${tail}`;
+  }
+
   private clearTimers(entry: ArmedEntry): void {
     if (entry.timer) clearTimeout(entry.timer);
     if (entry.debounce) clearTimeout(entry.debounce);
+    entry.unsubscribeExit?.();
     entry.timer = undefined;
     entry.debounce = undefined;
+    entry.unsubscribeExit = undefined;
   }
 }
 

@@ -10,8 +10,9 @@
  * 6. 至多发送一次断言：覆盖 401 / 404 / 500 场景，断言业务 tools/call 绝无隐式重发。
  */
 
+import dns from 'node:dns';
 import http from 'node:http';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type HttpServerConfig,
   McpClientSession,
@@ -534,6 +535,41 @@ describe('MCP Streamable HTTP Transport Integration', () => {
     } finally {
       await managedTransport.close();
       mcpServer.close();
+    }
+  });
+
+  it('Pre-existing #2: rejects multi-address DNS lookup array when ANY resolved entry is restricted', async () => {
+    const preflightSpy = vi
+      .spyOn(dns.promises, 'lookup')
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as any);
+    const lookupSpy = vi.spyOn(dns, 'lookup').mockImplementation(((
+      _hostname: string,
+      optionsOrCb: unknown,
+      maybeCb?: unknown,
+    ) => {
+      const cb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as (
+        err: NodeJS.ErrnoException | null,
+        address: unknown,
+        family?: number,
+      ) => void;
+      cb(
+        null,
+        [
+          { address: '93.184.216.34', family: 4 },
+          { address: '169.254.169.254', family: 4 },
+        ],
+        4,
+      );
+    }) as typeof dns.lookup);
+
+    try {
+      const secureFetch = createSecureMcpFetch();
+      await expect(secureFetch('https://dual-dns.example.com/mcp')).rejects.toThrow(
+        /DNS Rebinding violation.*169\.254\.169\.254/i,
+      );
+    } finally {
+      lookupSpy.mockRestore();
+      preflightSpy.mockRestore();
     }
   });
 });

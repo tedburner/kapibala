@@ -16,7 +16,9 @@ export {
   type ReferenceChip,
   type SessionStoreBridge,
   type SessionStoreState,
+  type StagedImageAttachment,
   type StagedNextTurnSelection,
+  selectImageAttachments,
   selectReferenceChips,
   useSessionStore,
 } from './session-store.js';

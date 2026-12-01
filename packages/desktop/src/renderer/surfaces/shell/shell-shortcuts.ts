@@ -83,7 +83,7 @@ export function dispatchAppShellShortcut(
       ctx.onNewConversation();
       return true;
     }
-    if (event.key >= '1' && event.key <= '5') {
+    if (event.key >= '1' && event.key <= '6') {
       if (ctx.activeSurface === 'workspace' && ctx.activeSessionKey) {
         event.preventDefault?.();
         ctx.onActivateWorkbenchTab(ctx.activeSessionKey, Number(event.key) - 1);

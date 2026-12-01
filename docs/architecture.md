@@ -7,9 +7,9 @@ Kapibala 是 pnpm monorepo：`packages/core`（`@kiturone/kapibala`，运行时 
 ```text
 types/ + errors/        协议契约与错误类型
 models/                Provider / Router（原生 fetch + SSE）
-capabilities/          Prompt / Instructions / Security / Tools / Shell
+capabilities/          Prompt / Instructions / Security / Tools / Shell / Skills / Net / Media
 extensibility/         Hooks / Plugin / Logging
-runtime/               AgentLoop / ToolExecutor；通过共享契约准备请求
+runtime/               AgentLoop / ToolExecutor / AgentRuntime / ChildProcessRegistry / Watch
 context/               AgentSession / SessionManager / Store / History / Compaction
 
 Session 协调各子系统；runtime 不导入具体 ContextManager 或 Store。
@@ -43,6 +43,6 @@ User Input ──► session.run()
 
 - **Core 保持 Headless**：不依赖 CLI、不直接读写终端、不包含 ANSI/UI 渲染；`pnpm check-architecture` 已并入 lint 门禁，新增宿主能力不得绕过。
 - **共享宿主层**：协议、纯展示模型、传输、客户端与受管会话装配的唯一真源在 `packages/host`（CLI 的同名子路径仅作 npm 兼容转发 barrel）；桌面端 `agent-host` 经 `@kiturone/kapibala-host/{host,view-model,internal}` 复用同一实现，`renderer` 仅允许导入 `@kiturone/kapibala-host/view-model`；原始历史仍是唯一耐久事实。
-- **受控边界**：桌面渲染层只接收白名单校验后的展示 DTO，进程域、导入边界与 UI 依赖由 `check-host` / `check-desktop` 门禁静态拦截。
+- **受控边界与可观测门禁**：桌面渲染层只接收白名单校验后的展示 DTO，进程域、导入边界、协议/公共 API 快照、密钥扫描与全栈可观测性覆盖由 `check-cli-boundary`、`check-local-boundary`、`check-view-model`、`check-host`、`check-public-api`、`check-protocol-contract`、`check-secrets`、`check-desktop`、`check-observability` 门禁在 `pnpm lint` / `pnpm verify` 中静态拦截。
 
 公开 API 的兼容承诺与差异登记见 [SDK 兼容性说明](sdk-compatibility.md)。

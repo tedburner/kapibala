@@ -33,13 +33,131 @@ export interface SessionControl {
   controlEpoch: string;
 }
 
-/** 五选一与 Core 保持语义一致；客户端不能通过批准回复改写执行参数。 */
+/** 七选一与 Core 保持语义一致；客户端不能通过批准回复改写执行参数。 */
 export type ApprovalChoice =
   | 'allow_once'
   | 'allow_session'
+  | 'allow_project'
+  | 'allow_global'
   | 'deny_once'
   | 'deny_session'
   | 'cancel';
+
+/** 本地协议传输的权限规则作用域。 */
+export type WirePermissionRuleScope = 'session' | 'project' | 'global';
+
+/** 本地协议传输的权限规则动作。 */
+export type WirePermissionRuleEffect = 'allow' | 'deny';
+
+/** 本地协议传输的七值风险类别。 */
+export type WirePermissionRiskClass =
+  | 'read'
+  | 'workspace-write'
+  | 'vcs-write'
+  | 'network'
+  | 'destructive'
+  | 'escape'
+  | 'unknown';
+
+/** 审批卡自动推导的建议规则预览（wire 形状）。 */
+export interface WireSuggestedPermissionRule {
+  action: string;
+  resource: string;
+  maxClass: WirePermissionRiskClass;
+}
+
+/** 审批请求或批次子项的影响面摘要（wire 形状）。 */
+export interface WireApprovalImpact {
+  writes: string[];
+  network: boolean;
+}
+
+/** `P2.1` 同批同类合并审批的子调用明细（wire 形状）。 */
+export interface WireApprovalBatchItem {
+  id: string;
+  toolName: string;
+  summary: string;
+  impact: WireApprovalImpact;
+}
+
+/** 单条持久化或会话内存权限规则的 wire 形状。 */
+export interface WirePermissionRule {
+  id: string;
+  scope: WirePermissionRuleScope;
+  action: string;
+  resource: string;
+  effect: WirePermissionRuleEffect;
+  maxClass: WirePermissionRiskClass;
+  createdAt?: number;
+  note?: string;
+}
+
+/** `permissions/upsert` 传入的规则草稿（`id` 可省，由宿主自动生成）。 */
+export interface WirePermissionRuleInput {
+  id?: string;
+  action: string;
+  resource: string;
+  effect: WirePermissionRuleEffect;
+  maxClass: WirePermissionRiskClass;
+  note?: string;
+}
+
+/** 当前项目 `.kapibala/permissions.json` 的信任与 SHA-256 摘要确认状态（wire 形状）。 */
+export interface WirePermissionProjectStatus {
+  exists: boolean;
+  trusted: boolean;
+  approved: boolean;
+  currentSha256?: string;
+  approvedSha256?: string;
+  strippedHighRiskCount: number;
+  rules: WirePermissionRule[];
+}
+
+/** `permissions/list` 等方法返回的三级权限规则聚合快照（wire 形状）。 */
+export interface WirePermissionRulesSnapshot {
+  globalRules: WirePermissionRule[];
+  projectRules: WirePermissionRule[];
+  sessionRules: WirePermissionRule[];
+  projectStatus: WirePermissionProjectStatus;
+}
+
+/** 本地协议传输的声明式钩子事件名。 */
+export type WireHookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'Stop';
+
+/** 本地协议传输的声明式钩子作用域。 */
+export type WireHookScope = 'global' | 'project';
+
+/** 单条声明式生命周期钩子条目的 wire 形状。 */
+export interface WireHookEntry {
+  id: string;
+  scope: WireHookScope;
+  event: WireHookEvent;
+  command: string;
+  matcher?: string;
+  timeoutMs: number;
+  enabled: boolean;
+  active: boolean;
+  description?: string;
+}
+
+/** 当前工作区 `.kapibala/hooks.json` 的信任与 SHA-256 摘要确认状态（wire 形状）。 */
+export interface WireHooksProjectStatus {
+  exists: boolean;
+  trusted: boolean;
+  approved: boolean;
+  pendingApproval: boolean;
+  currentSha256?: string;
+  approvedSha256?: string;
+  invalidCount: number;
+  hooks: WireHookEntry[];
+}
+
+/** `hooks/list` 等方法返回的声明式生命周期钩子聚合快照（wire 形状）。 */
+export interface WireHooksSnapshot {
+  globalHooks: WireHookEntry[];
+  projectHooks: WireHookEntry[];
+  projectStatus: WireHooksProjectStatus;
+}
 
 /** 子代理向父会话冒泡人工审批时的最内层身份溯源快照。 */
 export interface WireSubagentOrigin {
@@ -57,6 +175,11 @@ export interface ApprovalPrompt extends SessionControl {
   toolName: string;
   target: string;
   sessionAllowed: boolean;
+  projectRuleAllowed?: boolean;
+  riskClass?: WirePermissionRiskClass;
+  suggestedRule?: WireSuggestedPermissionRule;
+  impact?: WireApprovalImpact;
+  batchItems?: WireApprovalBatchItem[];
   expiresAt: number;
   subagentOrigin?: WireSubagentOrigin;
 }
@@ -66,6 +189,28 @@ export interface WireSessionDelegation {
   parentSessionId: string;
   parentTitle?: string;
   taskName: string;
+}
+
+/** 本地协议允许的多模态栅格图片 MIME 联合。 */
+export type WireImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+/** `media/stageBlob` 返回及 `run/start` 附带的轻量图片元数据（不含 Base64）。 */
+export interface WireImageAttachment {
+  blobSha256: string;
+  mediaType: WireImageMediaType;
+  byteLength: number;
+  width?: number;
+  height?: number;
+  name?: string;
+  sourcePath?: string;
+}
+
+/** 分片上传 `media/stageBlob` 中间分片确认响应；未集齐全部块前不触发魔数校验与落盘。 */
+export interface WireStageBlobProgress {
+  staged: false;
+  uploadId: string;
+  receivedChunks: number;
+  totalChunks: number;
 }
 
 /** `run/start` 传入的单条跨会话引用身份选择（客户端只传身份，正文由宿主冻结读取）。 */
@@ -116,8 +261,8 @@ export type PendingApproval = {
 /** 监视列表项：只暴露展示所需字段，不携带轮询句柄或文件内容。 */
 export interface WatchWireItem {
   watchId: string;
-  /** 触发源类型；`process_exit` 自 v0.1.4 起摘除，不再出现在 wire 上。 */
-  kind: 'file_change' | 'port_ready';
+  /** 触发源类型；含工作区文件变化、回环端口就绪与本会话后台进程退出。 */
+  kind: 'file_change' | 'port_ready' | 'process_exit';
   target: string;
   state: 'armed' | 'fired' | 'timeout' | 'cancelled' | 'orphaned';
   armedAt: number;
@@ -413,6 +558,42 @@ export type WireFileDiff = {
   truncated: boolean;
 };
 
+/** 结构化澄清候选项的本地 wire 形状。 */
+export interface WireQuestionOption {
+  label: string;
+  description?: string;
+}
+
+/** 单道结构化澄清题的本地 wire 形状。 */
+export interface WireQuestionItem {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  options: WireQuestionOption[];
+}
+
+/** `question_requested` 事件有效载荷形状。 */
+export interface WireQuestionRequest {
+  requestId: string;
+  questions: WireQuestionItem[];
+  sessionId?: string;
+  runId?: string;
+  toolCallId?: string;
+}
+
+/** 单道澄清题答案的本地 wire 形状。 */
+export interface WireQuestionAnswer {
+  selectedLabels: string[];
+  customText?: string;
+}
+
+/** `run/answerQuestion` 与 `question_resolved` 共用的闭合答案形状。 */
+export interface WireQuestionResolution {
+  status: 'answered' | 'skipped' | 'unavailable';
+  answers: Record<string, WireQuestionAnswer>;
+}
+
 /** 请求参数目录；连接角色、会话权限和实际执行参数仍须由服务端复核。 */
 export interface RequestParams {
   initialize: ProtocolOffer;
@@ -432,8 +613,27 @@ export interface RequestParams {
     clientOperationId: string;
     input: string;
     references?: WireReferenceSelection[];
+    attachments?: WireImageAttachment[];
+  };
+  'media/stageBlob': {
+    base64: string;
+    name?: string;
+    sourcePath?: string;
+    uploadId?: string;
+    chunkIndex?: number;
+    totalChunks?: number;
+  };
+  'media/readBlob': {
+    blobSha256: string;
+    mediaType: WireImageMediaType;
+    offset?: number;
+    limit?: number;
   };
   'run/cancel': SessionControl & { runId: string };
+  'run/answerQuestion': SessionControl & {
+    requestId: string;
+    resolution: WireQuestionResolution;
+  };
   'approval/request': ApprovalPrompt;
   'reference/candidates': { workspaceRoot: string; limit?: number };
   'reference/search': { workspaceRoot: string; query: string; limit?: number };
@@ -477,6 +677,8 @@ export interface RequestParams {
   'watch/cancel': SessionControl & { watchId: string };
   /** 会话看板只读聚合；与 watch/list 同门禁，必须先 attach 才能读取该会话证据。 */
   'evidence/read': { sessionId: string };
+  /** 按需上下文探针（需握手声明 `'context-inspect'`）；支持本地已 attach 会话与外部代理会话优雅降级。 */
+  'context/inspect': { sessionId: string; external?: boolean };
   'external/harnesses': Record<string, never>;
   'external/harnessSave': {
     id: string;
@@ -512,7 +714,229 @@ export interface RequestParams {
   'external/cancel': { sessionId: string };
   'external/close': { sessionId: string };
   'external/delete': { sessionId: string };
+  'logs/query': WireLogQueryFilter;
+  'logs/stats': Record<string, never>;
+  'permissions/list': { sessionId?: string; workspaceRoot?: string };
+  'permissions/upsert': {
+    scope: WirePermissionRuleScope;
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    rule: WirePermissionRuleInput;
+  };
+  'permissions/remove': {
+    scope: WirePermissionRuleScope;
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    ruleId: string;
+  };
+  'permissions/approveProject': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    projectRoot?: string;
+    sha256: string;
+  };
+  'hooks/list': { sessionId?: string; workspaceRoot?: string };
+  'hooks/toggle': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    hookId: string;
+    enabled: boolean;
+    scope?: WireHookScope;
+  };
+  'hooks/approveProject': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    projectRoot?: string;
+    sha256: string;
+  };
   'host/shutdown': Record<string, never>;
+}
+
+/** 本地协议传输的日志严重度。 */
+export type WireLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
+
+/** 本地协议传输的日志通道。 */
+export type WireLogChannel = 'operation' | 'audit';
+
+/** 本地协议传输的宿主进程标识。 */
+export type WireLogProcess = 'cli' | 'daemon' | 'sdk' | 'main' | 'agent-host' | 'renderer';
+
+/** 本地协议传输的日志安全标量字段值。 */
+export type WireLogFieldValue = string | number | boolean | null;
+
+/** `logs/query` 请求参数。 */
+export interface WireLogQueryFilter {
+  channel?: 'all' | WireLogChannel;
+  minLevel?: WireLogLevel;
+  domain?: string;
+  sessionId?: string;
+  keyword?: string;
+  limit?: number;
+}
+
+/** `logs/query` 返回的单条脱敏日志记录。 */
+export interface WireLogEvent {
+  schemaVersion: 1;
+  timestamp: string;
+  level: WireLogLevel;
+  channel: WireLogChannel;
+  event: string;
+  sessionId: string;
+  domain?: string;
+  process?: WireLogProcess;
+  conversationId?: string;
+  runId?: string;
+  operationId?: string;
+  toolUseId?: string;
+  fields: Record<string, WireLogFieldValue>;
+}
+
+/** `logs/stats` 返回的磁盘分片与今日异常计数摘要。 */
+export interface WireLogStats {
+  logsBytes: number;
+  auditBytes: number;
+  logsFileCount: number;
+  auditFileCount: number;
+  todayWarnCount: number;
+  todayErrorCount: number;
+  auditEventCount: number;
+}
+
+/** 8 维上下文构成分类键。 */
+export type WireContextCategoryKey =
+  | 'system'
+  | 'tools'
+  | 'injections'
+  | 'skills'
+  | 'user'
+  | 'thinking'
+  | 'assistant'
+  | 'toolResults';
+
+/** `context/inspect` 返回的完整上下文探针只读 wire 形状。 */
+export interface WireContextInspection {
+  sessionId: string;
+  isExternal: boolean;
+  externalNote?: string;
+  modelId: string;
+  modelLabel: string;
+  providerFamily: string;
+  supportsVision: boolean;
+  contextWindowTokens: number;
+  compactionThresholdTokens: number;
+  usedTokens: number;
+  usageRatio: number;
+  turnCount: number;
+  stepCount: number;
+  skillLoadCount: number;
+  modelReplyCount: number;
+  eventsSummary: {
+    injections: number;
+    compactions: number;
+    prunes: number;
+    modelSwitches: number;
+  };
+  ioSummary: {
+    userPrompts: number;
+    fileReads: number;
+    fileWrites: number;
+    shellCommands: number;
+    toolCalls: number;
+  };
+  fleet: {
+    currentAgent: {
+      tokens: number;
+      promptTokens: number;
+      completionTokens: number;
+      cachedTokens: number;
+      cacheCreationTokens: number;
+      cachedRatio: number;
+      costFormatted: string;
+      costsByCurrency?: { CNY?: number; USD?: number };
+      costAvailable: boolean;
+    };
+    subagents: {
+      agentId: string;
+      sessionId?: string;
+      label: string;
+      role: string;
+      kind: 'ephemeral' | 'detached';
+      status: string;
+      tokens: number;
+      costFormatted: string;
+      costsByCurrency?: { CNY?: number; USD?: number };
+    }[];
+    totalTokens: number;
+    totalCostFormatted: string;
+    totalCostsByCurrency?: { CNY?: number; USD?: number };
+    costAvailable: boolean;
+  };
+  categories: {
+    key: WireContextCategoryKey;
+    tokens: number;
+    ratio: number;
+    itemCount: number;
+  }[];
+  toolSchemas: {
+    name: string;
+    source: string;
+    tokens: number;
+    descriptionPreview: string;
+  }[];
+  timing: {
+    waitDurationMs: number;
+    thinkingDurationMs: number;
+    generationDurationMs: number;
+    toolDurationMs: number;
+    totalDurationMs: number;
+    throughputTokPerSec: number | null;
+  };
+  stepTrends: {
+    index: number;
+    kind: 'step' | 'turn';
+    label: string;
+    totalTokens: number;
+    deltaTokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens: number;
+    flags: ('injection' | 'compaction' | 'prune' | 'modelSwitch')[];
+  }[];
+  turnTrends: {
+    index: number;
+    kind: 'step' | 'turn';
+    label: string;
+    totalTokens: number;
+    deltaTokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens: number;
+    flags: ('injection' | 'compaction' | 'prune' | 'modelSwitch')[];
+  }[];
+  browserItems: {
+    id: string;
+    sequence: number;
+    category: WireContextCategoryKey;
+    title: string;
+    subtitle?: string;
+    sourceTag?: string;
+    tokens: number;
+    shareRatio: number;
+    pruned?: boolean;
+    isNewInLatestTurn?: boolean;
+    preview: string;
+    attachment?: WireImageAttachment;
+  }[];
 }
 
 /** wire 方法名为稳定白名单，不能把任意 Slash 命令转换成 RPC。 */
@@ -565,6 +989,8 @@ export interface EventPayloads {
     message: string;
   };
   approval_closed: { approvalId: string };
+  question_requested: WireQuestionRequest;
+  question_resolved: { requestId: string; resolution: WireQuestionResolution };
   diagnostic: { code: string; message: string };
 }
 

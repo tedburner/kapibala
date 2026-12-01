@@ -3,6 +3,7 @@ import {
   type ModelErrorInfo,
   type SessionEvent,
   describeModelError,
+  formatCurrencyLedger,
   sanitizeModelErrorMessage,
 } from '@kiturone/kapibala';
 import { sanitizeUntrustedOutput } from '@kiturone/kapibala-host/internal';
@@ -440,6 +441,24 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
           text: `本轮 Token: ↑${formatTokenCount(metrics.promptTokens)} ↓${formatTokenCount(metrics.completionTokens)}`,
           dropPriority: 2,
         });
+        if (metrics.cachedPromptTokens !== undefined && metrics.promptTokens > 0) {
+          segments.push({
+            text: `缓存命中: ${Math.round((metrics.cachedPromptTokens / metrics.promptTokens) * 100)}%`,
+            dropPriority: 3,
+          });
+        }
+        if (metrics.costsByCurrency && Object.keys(metrics.costsByCurrency).length > 0) {
+          segments.push({
+            text: `费用: ${formatCurrencyLedger(metrics.costsByCurrency, true)}`,
+            dropPriority: 3,
+          });
+        }
+        if (metrics.outputTokensPerSecond !== undefined) {
+          segments.push({
+            text: `${Math.round(metrics.outputTokensPerSecond)} tok/s`,
+            dropPriority: 4,
+          });
+        }
         segments.push({
           text: `工具: ${metrics.toolCalls}次/${formatDuration(metrics.toolDurationMs)}`,
           dropPriority: 3,

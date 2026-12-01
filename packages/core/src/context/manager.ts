@@ -326,8 +326,10 @@ export class ContextManager {
         const message = view.find((m) => m.id === target.messageId);
         if (!message) continue;
         for (const block of message.content)
-          if (block.type === 'tool_result' && block.toolUseId === target.toolCallId)
+          if (block.type === 'tool_result' && block.toolUseId === target.toolCallId) {
             block.content = target.description;
+            block.attachments = undefined;
+          }
       }
     }
     if (this.checkpoint) view.unshift(this.summaryMessage(this.checkpoint, history));
@@ -662,6 +664,22 @@ export class ContextManager {
   getSnapshot(): ContextSnapshot | undefined {
     return this.snapshot ? structuredClone(this.snapshot) : undefined;
   }
+
+  /** 返回当前生效的摘要检查点只读副本；无检查点时返回 undefined。 */
+  getCheckpoint(): Checkpoint | undefined {
+    return this.checkpoint ? structuredClone(this.checkpoint) : undefined;
+  }
+
+  /** 返回当前生效的一级工具结果剪裁目标集合（`toolCallId -> 占位描述`），供上下文探针标注 `[pruned]`。 */
+  getPrunedToolCalls(): ReadonlyMap<string, string> {
+    const map = new Map<string, string>();
+    for (const state of this.pruning) {
+      for (const target of state.targets) {
+        map.set(target.toolCallId, target.description);
+      }
+    }
+    return map;
+  }
   /**
    * 从当前静态投影估算，不执行 Hook/Provider 或更新状态；恢复后即可查看检查点。
    * 输出预留与准备请求使用同一 Profile/请求覆盖规则；非法覆盖也在只读检查时失败。
@@ -888,7 +906,9 @@ export class ContextManager {
         )
           continue;
         const description = `[Previous successful ${call.name} output omitted; message=${message.id}; call=${call.id}; intent=${Array.from(stableSerialize(call.input)).slice(0, 160).join('')}; full output retained in raw session history.]`;
-        if (Array.from(description).length >= Array.from(block.content).length) continue;
+        const hasAttachments = Boolean(block.attachments?.length);
+        if (!hasAttachments && Array.from(description).length >= Array.from(block.content).length)
+          continue;
         // 合并后的 tool 视图可能继承首条结果的 ID，按调用 ID 定位而不改变事务顺序。
         if (
           !request.messages.some((m) =>
@@ -923,9 +943,11 @@ export class ContextManager {
             b.type === 'tool_result'
               ? targets.find((t) => t.toolCallId === b.toolUseId)
               : undefined;
-          return target && b.type === 'tool_result'
-            ? { ...b, content: target.description }
-            : structuredClone(b);
+          if (target && b.type === 'tool_result') {
+            const { attachments: _omitted, ...rest } = structuredClone(b);
+            return { ...rest, content: target.description };
+          }
+          return structuredClone(b);
         }),
       })),
     };

@@ -129,9 +129,12 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
     await page.getByRole('button', { name: '发送', exact: true }).click();
 
     const reply = page.getByRole('article', { name: 'Kapibala 回复' });
-    await expect(reply.getByRole('heading', { name: '架构概览', level: 1 })).toBeVisible({
+    // 等待回合落盘（`turn.state !== 'streaming'`）并切换为 `<Streamdown mode="static">` 后再断言交互控件，
+    // 防止流式到静态模式重挂载冲掉代码块折行状态或分离 Mermaid 节点。
+    await expect(reply.getByRole('button', { name: '复制正文', exact: true })).toBeVisible({
       timeout: 15_000,
     });
+    await expect(reply.getByRole('heading', { name: '架构概览', level: 1 })).toBeVisible();
     await expect(reply.getByRole('heading', { name: '核心要点', level: 2 })).toBeVisible();
 
     // 验证 Tailwind preflight 下列表的圆点/十进制编号与标题字阶均已恢复。

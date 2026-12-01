@@ -1,8 +1,8 @@
 /**
  * 本地分支与发布编排。远端推送永远由用户手动执行。
  *
- *   pnpm flow feat|fix|chore|docs [topic]   联网时从最新 origin/main、离线时从本地 main 切出并切换
- *   pnpm flow branch <name>                 按给定名称创建并切换
+ *   pnpm flow branch [vX.Y.Z|name]          先快进同步本地 main，再创建并切换分支（省略参数时自动推演下一版本 vX.Y.Z）
+ *   pnpm flow feat|fix|chore|docs [topic]   先快进同步本地 main，再按前缀切出主题分支并切换
  *   pnpm flow release [version] [--dry-run] [--yes] [--scaffold]
  *                                           版本推进 → pnpm verify → 发布提交 → 打 tag
  *
@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { resolvePnpmCommand, toolchainEnv } from './process-env.mjs';
 import {
   STABLE_VERSION_PATTERN,
   nextVersion,
@@ -99,6 +100,91 @@ export function parseTargetVersion(arg: string | undefined, current: string): st
 }
 
 /**
+ * 解析 `pnpm flow branch [arg]` 的目标分支名，兼顾默认版本分支工作流与显式自定义分支。
+ *
+ * 前置约束与失败边界：
+ * - 省略参数时按当前工作区版本自动推演下一版本分支 `v<nextVersion>`（满 20 自动进位，如 `0.1.20 → v0.2.0`）；
+ * - 传入裸版本号（如 `0.1.7`）或 `v` 前缀版本号（如 `v0.1.7`）时统一规范为 `v<version>`，
+ *   并强制要求版本号严格大于当前工作区已发布版本（拦截在已发版本上重复建同名分支）；
+ * - 形如 `v<数字...>` 但含前导零或段数非法的畸形版本号直接抛错，不退化为普通分支名；
+ * - 其余非版本形态（如 `hotfix/urgent`）走通用分支名清洗校验。
+ */
+export function resolveTargetBranchName(arg: string | undefined, currentVersion: string): string {
+  const trimmed = arg?.trim();
+  if (!trimmed) {
+    return `v${nextVersion(currentVersion)}`;
+  }
+  if (STABLE_VERSION_PATTERN.test(trimmed)) {
+    return `v${parseTargetVersion(trimmed, currentVersion)}`;
+  }
+  if (/^v\d/.test(trimmed)) {
+    return `v${parseTargetVersion(trimmed, currentVersion)}`;
+  }
+  return sanitizeBranchName(trimmed);
+}
+
+/** 本地 `main` 与远端 `origin/main` 的同步观测快照。 */
+export interface MainSyncState {
+  readonly fetched: boolean;
+  readonly hasLocalMain: boolean;
+  readonly hasOriginMain: boolean;
+  readonly currentBranch: string;
+  readonly ahead: number;
+  readonly behind: number;
+}
+
+/** 切分支前对本地 `main` 的同步动作与最终切出基线决策。 */
+export interface MainSyncPlan {
+  readonly action: 'ff_merge' | 'ff_ref' | 'create_local_main' | 'none';
+  readonly base: 'main' | 'origin/main';
+  readonly warning?: 'offline' | 'ahead';
+}
+
+/**
+ * 计算切新分支前如何同步本地 `main`，杜绝本地 `main` 长期滞后或误从落后的 `origin/main` 切分支。
+ *
+ * 设计取舍与失败边界：
+ * - 联网且本地 `main` 落后于 `origin/main`（`behind > 0 && ahead === 0`）时自动快进本地 `main`：
+ *   当前就在 `main` 时走 `git merge --ff-only`，在其它分支时走无检出引用快进（`ff_ref`）；
+ * - 本地 `main` 领先 `origin/main`（如刚完成本地 release 尚未推送）时必须保留并以本地 `main` 为基线；
+ * - 双向分叉（`ahead > 0 && behind > 0`）时立即抛错中止，拒绝静默丢弃任一侧提交；
+ * - 离线时优先信任本地 `main`，不使用可能陈旧的 `origin/main`。
+ */
+export function planMainSync(state: MainSyncState): MainSyncPlan {
+  if (!state.hasLocalMain && !state.hasOriginMain) {
+    throw new Error('Cannot locate local branch main or remote tracking ref origin/main');
+  }
+  if (!state.fetched) {
+    return {
+      action: 'none',
+      base: state.hasLocalMain ? 'main' : 'origin/main',
+      warning: 'offline',
+    };
+  }
+  if (!state.hasOriginMain) {
+    return { action: 'none', base: 'main' };
+  }
+  if (!state.hasLocalMain) {
+    return { action: 'create_local_main', base: 'main' };
+  }
+  if (state.ahead > 0 && state.behind > 0) {
+    throw new Error(
+      `本地 main 与 origin/main 已分叉（领先 ${state.ahead}，落后 ${state.behind}），请先手动对齐后再创建分支`,
+    );
+  }
+  if (state.behind > 0) {
+    return {
+      action: state.currentBranch === 'main' ? 'ff_merge' : 'ff_ref',
+      base: 'main',
+    };
+  }
+  if (state.ahead > 0) {
+    return { action: 'none', base: 'main', warning: 'ahead' };
+  }
+  return { action: 'none', base: 'main' };
+}
+
+/**
  * 现役 package.json 的版本字段推进。
  * 只对版本字段做定点文本替换，其余字节原样保留：整份 JSON.stringify 重序列化会把
  * biome 期望保持单行的短数组（如 "files": ["dist"]）展开成多行，让 lint 门禁在发布路径上失败。
@@ -163,62 +249,53 @@ export function restoreVersionBump(root: string, changes: VersionChange[]): stri
 }
 
 /**
- * 生成双层结构的发布说明骨架（上半部分用户视角亮点速览 + 接下来预告，下半部分按产品界面分组的详细变更）。
- * 占位符受 `validateReleaseNotes` 门禁拦截，必须在打 tag 前替换为真实内容（CI 与 GitHub Release 正文均直接取自该文件）。
+ * 生成中英双语（English 在前、简体中文在后）的 `Added / Changed / Fixed` 三分类发布说明骨架。
+ *
+ * 前置约束与设计取舍：
+ * - 抬头采用 `assets/icon.png` 相对路径以兼顾本地预览与仓库阅读，发布时由 `createReleaseNotes` 自动钉死到对应标签的 `raw.githubusercontent.com` 地址；
+ * - 所有占位符均受 `validateReleaseNotes` 门禁拦截，必须在打 tag 前替换为真实内容并删掉无变更的空小节。
  */
 export function releaseNotesSkeleton(tag: string, previousTag = '<上一版本标签>'): string {
   const version = tag.slice(1);
-  return `# Kapibala ${tag}：<发布主题，发布前替换>
+  return `<div align="center">
+  <img src="../../assets/icon.png" alt="Kapibala Logo" width="96" height="96" />
+  <h1>Kapibala ${tag}</h1>
+  <p><em>心如止水，稳定如初 —— AI Agent Harness</em></p>
+  <p><a href="#english">English</a> · <a href="#简体中文">简体中文</a></p>
+</div>
 
-感谢使用 Kapibala 并反馈体验建议。本版于 <发布日期> 发布，带来 <发布前补全：一段话概述>。
-
-## <一句话串联本版 2-4 个最核心的用户体验变化> ✨
-
-- <!-- 交付要点：能力、边界、已知限制，逐条列出 -->
-- 🚀 **<亮点结论句，直说用户能做什么或感受到了什么变化>。** <1-2 句补充具体使用效果，不堆内部类名>。
-
-## 接下来
-
-- <下一版本已在 RELEASES.md 确认推进的 2-4 项重点预告>
+<!-- 发布前请补全双语条目并删除本注释及无变更的空小节；模块前缀参考：desktop / workbench / composer / cli / core / host / external / mcp / worktree / checkpoint / sandbox；仅写用户与 SDK 调用者可感知的变化，不堆内部类名 -->
 
 ---
 
-## 详细变更
+## English
 
-<!-- 基于 git log ${previousTag}..HEAD 梳理全部用户可感知的功能、修复与性能改进，按产品模块分组，删除本版本无变更的空分组 -->
+### ✨ Added
+- **<scope>** <User-facing addition in one sentence>
 
-### 🖥️ 桌面客户端与对话体验
+### 🔄 Changed
+- **<scope>** <User-facing change in one sentence>
 
-*<一句话概括本分组对用户体验的改进。>*
-
-* <具体功能、交互优化或缺陷修复条目>
-
-### 🤝 外部代理、MCP 与技能生态
-
-*<一句话概括本分组对代理连接、MCP 或技能管理的改进。>*
-
-* <具体功能或修复条目>
-
-### ⌨️ CLI 与本地宿主协议
-
-*<一句话概括本分组对终端命令、守护进程或 Wire 协议的改进。>*
-
-* <具体功能或修复条目>
-
-### 🛡️ 执行底座、沙箱与跨平台兼容
-
-*<一句话概括本分组对运行时、权限沙箱或跨平台稳定性的改进。>*
-
-* <具体功能或修复条目>
+### 🐛 Fixed
+- **<scope>** <User-facing fix in one sentence>
 
 ---
 
-## 升级与安装说明
+## 简体中文
 
-<!-- 说明是否包含破坏性变更；若有迁移说明请保留下方链接，若无则删除 -->
-升级细节与边界说明见 [${tag} 迁移说明](../migration/${tag}.md) 与 [SDK 兼容性盘点](../sdk-compatibility.md)。
+### ✨ 新增
+- **<模块>** <一句话说明面向用户的新增能力>
 
-- **命令行与 SDK（需 Node.js 20+）**：
+### 🔄 变更
+- **<模块>** <一句话说明面向用户的行为变更>
+
+### 🐛 修复
+- **<模块>** <一句话说明面向用户的缺陷修复>
+
+---
+
+<details>
+<summary>📦 Install & Verification / 安装与校验</summary>
 
 \`\`\`bash
 npx @kiturone/kapibala-cli@${version}
@@ -226,9 +303,12 @@ npm install -g @kiturone/kapibala-cli@${version}
 npm install @kiturone/kapibala@${version}
 \`\`\`
 
-- **桌面客户端**：在下方 Release Assets 下载对应平台安装包并核对 \`SHA256SUMS.txt\`（未签名测试包首次打开方式见 [桌面发布说明](../desktop-release.md)）。
+- Desktop installers are attached under **Assets** with \`SHA256SUMS-<platform>.txt\` ([Desktop Release Guide](../desktop-release.md)).
+- 桌面安装包请从下方 **Assets** 下载并核对 \`SHA256SUMS-<platform>.txt\`（未签名包首次打开方式见 [桌面发布说明](../desktop-release.md)）。
 
-**完整变更对比**：https://github.com/tedburner/kapibala/compare/${previousTag}...${tag}
+</details>
+
+**Full Changelog**: https://github.com/tedburner/kapibala/compare/${previousTag}...${tag}
 `;
 }
 
@@ -272,17 +352,24 @@ function gitRun(args: string[]): void {
   }
 }
 
-function runPnpm(args: string[]): number {
-  const result = spawnSync('pnpm', args, {
+function runPnpm(args: string[], root: string): number {
+  const env = toolchainEnv(process.env, root);
+  const resolved = resolvePnpmCommand(args, env);
+  const result = spawnSync(resolved.command, resolved.args, {
+    cwd: root,
     encoding: 'utf8',
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    env,
   });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
 
 function repoRoot(): string {
+  const topLevel = git(['rev-parse', '--show-toplevel'], true);
+  if (topLevel.status === 0 && topLevel.stdout.trim()) {
+    return fs.realpathSync.native(topLevel.stdout.trim());
+  }
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 }
 
@@ -309,30 +396,96 @@ export function chooseBranchBase(fetched: boolean, hasOriginMain: boolean): 'ori
 
 // ---------- 流程 ----------
 
-function createAndSwitch(name: string): void {
+/**
+ * 同步本地 `main` 到最新远端状态并返回切分支基线。
+ * 先快进同步再读取工作区版本号，确保 `pnpm flow branch` 无参推演始终基于最新已发布版本。
+ */
+function syncMainForBranching(): 'main' | 'origin/main' {
+  const fetched = fetchOrigin();
+  const hasLocalMain = gitOk(['show-ref', '--verify', '--quiet', 'refs/heads/main']);
+  const hasOriginMain = gitOk(['rev-parse', '--verify', '--quiet', 'origin/main']);
+  const active = currentBranch();
+  let ahead = 0;
+  let behind = 0;
+  if (fetched && hasLocalMain && hasOriginMain) {
+    behind = Number(gitOut(['rev-list', '--count', 'main..origin/main']));
+    ahead = Number(gitOut(['rev-list', '--count', 'origin/main..main']));
+  }
+  const plan = planMainSync({
+    fetched,
+    hasLocalMain,
+    hasOriginMain,
+    currentBranch: active,
+    ahead,
+    behind,
+  });
+  if (plan.warning === 'offline') {
+    console.log(`⚠️ 无法连接远端，基于本地 ${plan.base} 创建分支。`);
+  } else if (plan.warning === 'ahead') {
+    console.log(`ℹ️ 本地 main 领先 origin/main ${ahead} 个未推送提交，基于最新本地 main 创建分支。`);
+  }
+  if (plan.action === 'create_local_main') {
+    gitRun(['branch', '--track', 'main', 'origin/main']);
+    console.log('✅ 已从 origin/main 初始化本地 main 分支');
+  } else if (plan.action === 'ff_merge') {
+    gitRun(['merge', '--ff-only', 'origin/main']);
+    console.log(`✅ 已将本地 main 快进同步至 origin/main（+${behind} 个提交）`);
+  } else if (plan.action === 'ff_ref') {
+    gitRun(['fetch', '.', 'refs/remotes/origin/main:refs/heads/main']);
+    console.log(`✅ 已在后台将本地 main 快进同步至 origin/main（+${behind} 个提交）`);
+  }
+  return plan.base;
+}
+
+function assertBranchAvailable(name: string): void {
   if (gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${name}`])) {
     throw new Error(`Branch ${name} already exists`);
   }
-  const fetched = fetchOrigin();
   if (gitOk(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${name}`])) {
     throw new Error(`Remote branch origin/${name} already exists`);
   }
-  const base = chooseBranchBase(
-    fetched,
-    gitOk(['rev-parse', '--verify', '--quiet', 'origin/main']),
-  );
-  if (!fetched) console.log('⚠️ 无法连接远端，基于本地 main 创建分支。');
+  if (
+    name.startsWith('v') &&
+    STABLE_VERSION_PATTERN.test(name.slice(1)) &&
+    gitOk(['rev-parse', '-q', '--verify', `refs/tags/${name}`])
+  ) {
+    throw new Error(`Tag ${name} already exists; refuse to create colliding version branch`);
+  }
+}
+
+/**
+ * 从指定 Git 引用（如已快进同步的 `main` / `origin/main`）读取根 `package.json` 版本号；
+ * 确保在旧开发分支执行 `pnpm flow branch` 时不会误用当前工作区过期版本号推演下一版本。
+ */
+function readVersionFromGitRef(ref: string): string {
+  const result = git(['show', `${ref}:package.json`], true);
+  if (result.status === 0) {
+    const parsed = JSON.parse(result.stdout) as { version?: unknown };
+    if (typeof parsed.version === 'string' && STABLE_VERSION_PATTERN.test(parsed.version)) {
+      return parsed.version;
+    }
+  }
+  return readWorkspaceVersion(repoRoot());
+}
+
+function createAndSwitchFromSyncedMain(
+  resolveName: (base: 'main' | 'origin/main') => string,
+): void {
+  const base = syncMainForBranching();
+  const name = resolveName(base);
+  assertBranchAvailable(name);
   const dirty = dirtyFiles();
   if (dirty.length) {
     console.log(`⚠️ 工作区有未提交改动，将随切换带入新分支：\n  ${dirty.join('\n  ')}`);
   }
-  gitRun(['switch', '-c', name, base]);
-  console.log(`✅ 已创建并切换到 ${name}（基于 ${base}）`);
+  gitRun(['switch', '--no-track', '-c', name, base]);
+  console.log(`✅ 已创建并切换到 ${name}（基于最新 ${base}，无上游误绑）`);
   console.log(`开发完成后合并回主干：git switch main && git merge --no-ff ${name}`);
 }
 
 function startBranch(prefix: BranchPrefix, topic: string | undefined): void {
-  createAndSwitch(developmentBranchName(prefix, topic));
+  const name = developmentBranchName(prefix, topic);
+  createAndSwitchFromSyncedMain(() => name);
 }
 
 interface ReleaseOptions {
@@ -414,7 +567,7 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
   try {
     for (const { file, updated } of changes) fs.writeFileSync(path.join(root, file), updated);
     console.log('运行 pnpm verify（typecheck → test → lint）...');
-    if (runPnpm(['verify']) !== 0) throw new Error('pnpm verify 未通过');
+    if (runPnpm(['verify'], root) !== 0) throw new Error('pnpm verify 未通过');
 
     if (!options.yes) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -459,15 +612,17 @@ function printUsage(): void {
   console.log(`Kapibala 分支与发布流程
 
 用法：
-  pnpm flow feat|fix|chore|docs [topic]   联网时从最新 origin/main、离线时从本地 main 切出并切换
+  pnpm flow branch [vX.Y.Z|name]          先快进同步本地 main，再创建并切换分支
+                                          省略参数时自动推演下一版本分支（如 v0.1.7；满 20 进一：0.1.20 → v0.2.0）
+  pnpm flow feat|fix|chore|docs [topic]   先快进同步本地 main，再按前缀创建并切换主题分支
                                           topic 省略时自动生成「日期-时分」分支名
-  pnpm flow branch <name>                 按给定名称创建并切换
   pnpm flow release [version] [--dry-run] [--yes] [--scaffold]
                                           在 main 上推进版本 → pnpm verify → 发布提交 → 打 tag
   pnpm release [version]                  等价于 pnpm flow release
 
 说明：
-  - 默认只递增补丁段：0.0.9 → 0.0.10；次版本/主版本通过显式参数选择
+  - 新版本立项（含梳理规划、编写 docs/design/ 技术方案与编码）一律先运行 pnpm flow branch 切出版本分支，不在 main 直接落盘
+  - 默认按「满 20 升一级」递增：0.1.9 → 0.1.10 … → 0.1.19 → 0.1.20 → 0.2.0；亦可显式传参提前跨越次/主版本
   - 发布前必须先写好 docs/releases/vX.Y.Z.md（--scaffold 可生成骨架）
   - 本工具从不推送远端：git push origin main && git push origin refs/tags/vX.Y.Z 由你手动执行
   - tag 推送后 Actions 自动完成 verify、npm 发布与 GitHub Release`);
@@ -504,10 +659,12 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'branch') {
-    if (!argv[1]) throw new Error('用法：pnpm flow branch <name>');
     const extras = argv.slice(2).filter((arg) => !arg.startsWith('--'));
     if (extras.length) throw new Error(`Unexpected arguments: ${extras.join(' ')}`);
-    createAndSwitch(sanitizeBranchName(argv[1]));
+    const rawTarget = argv[1] && !argv[1].startsWith('--') ? argv[1] : undefined;
+    createAndSwitchFromSyncedMain((base) =>
+      resolveTargetBranchName(rawTarget, readVersionFromGitRef(base)),
+    );
     return;
   }
   throw new Error(`Unknown command: ${command}`);

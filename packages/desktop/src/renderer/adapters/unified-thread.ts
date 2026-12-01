@@ -88,6 +88,9 @@ function buildUnifiedTurns(
 
   return buckets.map((bucket, idx) => {
     const userText = bucket.userMsg ? readPlainUserText(bucket.userMsg) : '';
+    const userImages = bucket.userMsg
+      ? bucket.userMsg.blocks.flatMap((b) => (b.kind === 'image' && b.image ? [b.image] : []))
+      : [];
     const userMessage: UnifiedTurn['userMessage'] = bucket.userMsg
       ? {
           id: bucket.userMsg.id,
@@ -95,6 +98,7 @@ function buildUnifiedTurns(
           skillNames: bucket.userMsg.blocks.flatMap((b) =>
             b.kind === 'text' && b.skillName ? [b.skillName] : [],
           ),
+          ...(userImages.length > 0 ? { images: userImages } : {}),
           state: bucket.userMsg.state,
           persisted: bucket.userMsg.persisted,
           isSystemEvent: isSystemText(userText),
@@ -240,6 +244,7 @@ export function projectNativeThread(input: ProjectNativeThreadInput): UnifiedThr
     },
     turns,
     approvals,
+    ...(input.pendingQuestion ? { pendingQuestion: input.pendingQuestion } : {}),
     retryStatus: input.presentation.retryStatus,
     worktree: input.worktree,
     todos: input.presentation.todos,

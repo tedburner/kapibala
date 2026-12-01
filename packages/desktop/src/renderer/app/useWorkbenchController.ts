@@ -13,6 +13,7 @@ import {
 } from '../stores/index.js';
 import type { DiffScopeMode, WorkbenchStageProps } from '../surfaces/workbench/index.js';
 import { failureMessage } from './desktop-helpers.js';
+import { useContextInspection } from './useContextInspection.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
 import { useSessionPreviewFiles } from './useSessionPreviewFiles.js';
 
@@ -92,6 +93,13 @@ export function useWorkbenchController(
   const activeKind = activeTab?.kind ?? 'inspector';
   const hasTerminalTab =
     wbState.open && (activeKind === 'terminal' || wbState.tabs.some((t) => t.kind === 'terminal'));
+  const contextProps = useContextInspection(
+    api,
+    rt,
+    wbState.open && activeKind === 'context',
+    workspaceId,
+    onOpenDelegationConversation,
+  );
 
   // 切换会话时重置 Diff 局部范围游标。
   const [scopeOwner, setScopeOwner] = useState(sessionKey);
@@ -429,5 +437,6 @@ export function useWorkbenchController(
         });
       },
     },
+    contextProps,
   };
 }

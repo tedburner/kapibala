@@ -22,11 +22,15 @@ import {
   AgentSession,
   type AgentTaskRecord,
   type ApprovalChannel,
+  type EventLogger,
+  type ImageBlobResolver,
+  type ImageBlobStager,
   KapibalaError,
   type ManagedSession,
   PathSandbox,
   type PermissionRule,
   type PrimaryModelRole,
+  type ScopedPermissionRuleEntry,
   type SessionManager,
   type SessionMode,
   type SubagentRunnerContext,
@@ -91,6 +95,14 @@ export interface CliSubagentRunnerOptions {
   leaseCoordinator: WorkspaceLeaseCoordinator;
   /** 可选跨子系统物理执行根协调器；传入后在子代理生命周期内校验移除门闩并登记活动运行。 */
   executionCoordinator?: ExecutionRootCoordinator;
+  /** 可选父宿主共享的结构化日志与审计记录器。 */
+  eventLogger?: EventLogger;
+  /** 动态解析宿主级结构化权限规则（含全局、已批准项目与父会话规则）；缩权血统子代理仍强制保留全部 `deny` 规则。 */
+  resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
+  /** 可选按需图片 Blob 读取器；使子代理历史中的 `blobSha256` 可按需回源发往视觉模型。 */
+  resolveImageBlob?: ImageBlobResolver;
+  /** 可选图片 Blob 暂存器；使子代理 `read_file` 读图时写入 `~/.kapibala/blobs/`，杜绝裸 Base64 写入子会话 JSONL。 */
+  stageImageBlob?: ImageBlobStager;
 }
 
 /** 委派子会话续聊执行器配置选项；与首次派发共享同一安全与协调边界。 */
@@ -123,6 +135,9 @@ interface DelegationTurnRequest {
 async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
   summary: string;
   modelId?: string;
+  usage?: import('@kiturone/kapibala').Usage;
+  costsByCurrency?: Partial<Record<'CNY' | 'USD', number>>;
+  costAvailable?: boolean;
 }> {
   const { handle, task, prompt, signal, options } = request;
   // 与 AgentSession 内部同源的项目哈希与结果桶：子代理的大输出也落全局受管目录，
@@ -258,6 +273,15 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     pauseTimeout: () => request.context?.pauseTimeout?.() ?? (() => {}),
   });
 
+  const resolveSubagentScopedRules = options.resolvePermissionRuleEntries
+    ? () => {
+        const entries = options.resolvePermissionRuleEntries!();
+        return hasLineageToolRestriction
+          ? entries.filter((entry) => entry.rule.effect === 'deny')
+          : entries;
+      }
+    : undefined;
+
   const subSession = new AgentSession({
     userInstructionsPath: options.homeDirectory
       ? path.join(options.homeDirectory, '.kapibala/AGENTS.md')
@@ -268,6 +292,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     auditRecoveryDirectory: options.homeDirectory
       ? path.join(options.homeDirectory, '.kapibala/audit')
       : undefined,
+    ...(options.eventLogger ? { eventLogger: options.eventLogger } : {}),
     approvalChannel: subagentApprovalChannel,
     leaseCoordinator: options.leaseCoordinator,
     workspaceRoot: task.workspaceRoot,
@@ -285,6 +310,11 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     maxSteps: task.limits.maxSteps,
     mode: effectiveMode,
     ...(derivedRules ? { permissionRules: [...derivedRules] } : {}),
+    ...(resolveSubagentScopedRules
+      ? { resolvePermissionRuleEntries: resolveSubagentScopedRules }
+      : {}),
+    ...(options.resolveImageBlob ? { resolveImageBlob: options.resolveImageBlob } : {}),
+    ...(options.stageImageBlob ? { stageImageBlob: options.stageImageBlob } : {}),
   });
 
   try {
@@ -318,7 +348,14 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
       }
     }
 
-    return { summary, modelId: selectedProfile.id };
+    const subStats = subSession.getStats();
+    return {
+      summary,
+      modelId: selectedProfile.id,
+      usage: subStats.totalTokens,
+      ...(subStats.costsByCurrency ? { costsByCurrency: subStats.costsByCurrency } : {}),
+      ...(subStats.costAvailable !== undefined ? { costAvailable: subStats.costAvailable } : {}),
+    };
   } finally {
     await subSession.destroy();
   }
@@ -336,11 +373,7 @@ export function createCliSubagentRunner(options: CliSubagentRunnerOptions): Suba
       code: 'CONFIG_INVALID',
       safeMessage: '缺少宿主写租约协调器',
     });
-  return async (
-    task: AgentTaskRecord,
-    signal: AbortSignal,
-    context: SubagentRunnerContext,
-  ): Promise<{ summary: string; modelId?: string; sessionId?: string; title?: string }> => {
+  return async (task: AgentTaskRecord, signal: AbortSignal, context: SubagentRunnerContext) => {
     if (context?.leaseCoordinator !== options.leaseCoordinator)
       throw new KapibalaError('Parent and host coordinators differ', {
         code: 'CONFIG_INVALID',
@@ -400,7 +433,15 @@ export function createCliSubagentRunner(options: CliSubagentRunnerOptions): Suba
       if (detached) context.onSessionCreated?.(handle.conversationId);
 
       let result:
-        | { summary: string; modelId?: string; sessionId?: string; title?: string }
+        | {
+            summary: string;
+            modelId?: string;
+            sessionId?: string;
+            title?: string;
+            usage?: import('@kiturone/kapibala').Usage;
+            costsByCurrency?: Partial<Record<'CNY' | 'USD', number>>;
+            costAvailable?: boolean;
+          }
         | undefined;
       let failure: unknown;
       let succeeded = false;
@@ -416,6 +457,9 @@ export function createCliSubagentRunner(options: CliSubagentRunnerOptions): Suba
         result = {
           summary: turn.summary,
           modelId: turn.modelId,
+          ...(turn.usage ? { usage: turn.usage } : {}),
+          ...(turn.costsByCurrency ? { costsByCurrency: turn.costsByCurrency } : {}),
+          ...(turn.costAvailable !== undefined ? { costAvailable: turn.costAvailable } : {}),
           ...(detached
             ? {
                 sessionId: handle.conversationId,
@@ -479,7 +523,7 @@ export function createCliSubagentResumer(
     prompt: string,
     signal: AbortSignal,
     context: SubagentRunnerContext,
-  ): Promise<{ summary: string; modelId?: string }> => {
+  ) => {
     if (context?.leaseCoordinator !== options.leaseCoordinator)
       throw new KapibalaError('Parent and host coordinators differ', {
         code: 'CONFIG_INVALID',
@@ -500,7 +544,7 @@ export function createCliSubagentResumer(
     });
     try {
       const handle = await options.manager.open(task.sessionId);
-      let result: { summary: string; modelId?: string } | undefined;
+      let result: Awaited<ReturnType<typeof runDelegationTurn>> | undefined;
       let failure: unknown;
       let succeeded = false;
       try {

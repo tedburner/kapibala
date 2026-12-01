@@ -7,6 +7,12 @@ export {
   sanitizeApprovalDisplayText,
 } from './ApprovalDeck.js';
 export { ComposerDock, type ComposerDockProps } from './ComposerDock.js';
+export {
+  AttachImageButton,
+  ComposerAttachmentsTray,
+  type ComposerMediaBridge,
+  useComposerImageStaging,
+} from './ComposerAttachments.js';
 export { ConfirmDeck } from './ConfirmDeck.js';
 export {
   type ActiveWatchSummaryItem,
@@ -14,6 +20,7 @@ export {
   extractLocalhostPreviewUrl,
   LiveStatusStrip,
   type LiveStatusStripProps,
+  type StatusStripMetricsSummary,
 } from './LiveStatusStrip.js';
 export {
   ModelHarnessPicker,
@@ -31,6 +38,7 @@ export {
   OmniComposer,
   type OmniComposerProps,
 } from './OmniComposer.js';
+export { QuestionDeck, type QuestionDeckProps } from './QuestionDeck.js';
 export {
   type AtReferenceTab,
   buildCompletionEntries,

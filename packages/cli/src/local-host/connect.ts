@@ -41,6 +41,11 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
   let eof = false;
   let failed = false;
   const outcomes = new Map<string, string>();
+  const activeQuestions = new Map<string, AbortController>();
+  const abortAllQuestions = () => {
+    for (const ctrl of activeQuestions.values()) ctrl.abort();
+    activeQuestions.clear();
+  };
   let settle: (() => void) | undefined;
   const showIdlePrompt = () => {
     if (!eof && runId === undefined && !startingRun && !input.isBusy()) {
@@ -48,12 +53,19 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
     }
   };
   const cancel = () => {
+    abortAllQuestions();
     if (runId === undefined && !startingRun) return;
     wantCancel = true;
     if (runId && control) void client.call('run/cancel', { ...control, runId }).catch(() => {});
   };
   const client = await connectDaemon(
-    { ...options, capabilities: options.capabilities ?? ['retry'] },
+    {
+      ...options,
+      capabilities: options.capabilities ?? [
+        'retry',
+        ...(input.interactive ? (['question'] as const) : []),
+      ],
+    },
     {
       approval: async (request, signal) => {
         if (!input.interactive) return 'cancel';
@@ -66,6 +78,13 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
               rootDir: root,
               sessionAllowed: request.sessionAllowed,
               formattedTarget: request.target,
+              ...(request.projectRuleAllowed !== undefined
+                ? { projectRuleAllowed: request.projectRuleAllowed }
+                : {}),
+              ...(request.riskClass ? { riskClass: request.riskClass } : {}),
+              ...(request.suggestedRule ? { suggestedRule: request.suggestedRule } : {}),
+              ...(request.impact ? { impact: request.impact } : {}),
+              ...(request.batchItems ? { batchItems: request.batchItems } : {}),
               ...(request.subagentOrigin ? { subagentOrigin: request.subagentOrigin } : {}),
             },
             signal,
@@ -132,8 +151,52 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
       } else {
         process.stderr.write(`${notice}\n`);
       }
+    } else if (event.type === 'question_requested' && input.interactive) {
+      flushBufferedStepText();
+      printedPartialText = false;
+      const requestId = event.payload.requestId;
+      activeQuestions.get(requestId)?.abort();
+      const questionController = new AbortController();
+      activeQuestions.set(requestId, questionController);
+      void (async () => {
+        try {
+          const resolution = await input.askStructuredQuestion(
+            event.payload,
+            questionController.signal,
+          );
+          if (!questionController.signal.aborted && control) {
+            await client.answerQuestion({
+              ...control,
+              requestId,
+              resolution,
+            });
+          }
+        } catch {
+          if (!questionController.signal.aborted && control) {
+            void client
+              .answerQuestion({
+                ...control,
+                requestId,
+                resolution: { status: 'skipped', answers: {} },
+              })
+              .catch(() => {});
+          }
+        } finally {
+          if (activeQuestions.get(requestId) === questionController) {
+            activeQuestions.delete(requestId);
+          }
+          showIdlePrompt();
+        }
+      })();
+    } else if (event.type === 'question_resolved') {
+      const existing = activeQuestions.get(event.payload.requestId);
+      if (existing) {
+        activeQuestions.delete(event.payload.requestId);
+        existing.abort();
+      }
     }
     if (event.type === 'run_settled' && event.runId) {
+      abortAllQuestions();
       flushBufferedStepText();
       printedPartialText = false;
       outcomes.set(event.runId, event.payload.outcome);
@@ -254,6 +317,7 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
     failed = true;
     throw error;
   } finally {
+    abortAllQuestions();
     interrupt();
     unsubscribe();
     input.close();

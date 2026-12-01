@@ -22,6 +22,7 @@ export const CONTROL_METHODS = new Set<Method>([
   'run.cancel',
   'run.status',
   'session.close',
+  'session.answerQuestion',
   'approval.reply',
   'presentation.installed',
   'presentation.unsubscribe',

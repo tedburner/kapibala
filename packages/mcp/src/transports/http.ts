@@ -200,17 +200,29 @@ function executeSecureHttpRequest(
             callback(err, address, family);
             return;
           }
-          const addrStr = Array.isArray(address) ? address[0]?.address : address;
-          const check = checkIpRestricted(addrStr);
-          if (check.restricted && !(check.isLoopback && isLoopbackAllowed)) {
+          const addresses = Array.isArray(address)
+            ? address.map((entry) => entry?.address)
+            : [address];
+          if (addresses.length === 0) {
             callback(
-              new Error(
-                `DNS Rebinding violation: Resolved IP '${addrStr}' is restricted (${check.reason})`,
-              ),
+              new Error(`DNS Rebinding violation: Empty DNS lookup result for '${hostname}'`),
               address as any,
               family,
             );
             return;
+          }
+          for (const addrStr of addresses) {
+            const check = checkIpRestricted(addrStr);
+            if (check.restricted && !(check.isLoopback && isLoopbackAllowed)) {
+              callback(
+                new Error(
+                  `DNS Rebinding violation: Resolved IP '${addrStr}' is restricted (${check.reason})`,
+                ),
+                address as any,
+                family,
+              );
+              return;
+            }
           }
           callback(null, address as any, family);
         });

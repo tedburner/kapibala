@@ -120,6 +120,10 @@ export interface McpManagerOptions {
   startupCache?: import('./auth.js').ServerStartupApprovalCache;
   /** 预配置的启动协调器。 */
   startupCoordinator?: import('./auth.js').ServerStartupCoordinator;
+  /** 可选结构化事件日志记录器；注入后在 `'host.mcp'` 域记录服务上下线与传输异常（不含环境变量或请求头明文）。 */
+  eventLogger?: import('@kiturone/kapibala').EventLogger;
+  /** 关联的宿主会话 ID；缺省回退为 `'mcp'`。 */
+  sessionId?: string;
 }
 
 /**

@@ -9,6 +9,7 @@ import { useI18n } from '../../i18n.js';
 import { MessageMarkdown } from '../../message-markdown.js';
 import { useSettingsStore } from '../../stores/index.js';
 import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
+import { ImageAttachmentGallery } from './ImageAttachmentGallery.js';
 import { ProcessGroup } from './ProcessGroup.js';
 
 /** 用户消息气泡解析出的结构化溯源元数据（防原始 XML 包络直接泄漏到屏幕）。 */
@@ -265,6 +266,7 @@ export function TurnItem({
                   ))}
                 </div>
               ) : null}
+              <ImageAttachmentGallery images={turn.userMessage.images} />
               {userParsed.cleanText ? <div>{userParsed.cleanText}</div> : null}
             </div>
 

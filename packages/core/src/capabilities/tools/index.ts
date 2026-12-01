@@ -1,6 +1,16 @@
-import type { ToolDefinition, ToolResultExecution } from '../../types/index.js';
+import type { EventLogger } from '../../extensibility/logging/index.js';
+import type { ChildProcessRegistry } from '../../runtime/process/index.js';
+import type {
+  ImageBlobStager,
+  ImageBlock,
+  QuestionRequest,
+  QuestionResolution,
+  ToolDefinition,
+  ToolResultExecution,
+} from '../../types/index.js';
 import type { WorkspaceLeaseCoordinator } from '../security/lease.js';
-import type { ShellScope } from '../security/permissions.js';
+import type { PermissionRule, ShellScope } from '../security/permissions.js';
+import type { ScopedPermissionRuleEntry } from '../security/rules.js';
 import type { PathSandbox } from '../security/sandbox.js';
 import type { ParentPolicySnapshot } from '../security/subagent-policy.js';
 export type { ToolDefinition, ToolResultExecution, ParentPolicySnapshot };
@@ -36,6 +46,8 @@ export interface ToolExecutionResult {
   errorCode?: string;
   retryPolicy?: 'never' | 'after_user_action';
   execution?: ToolResultExecution;
+  /** 可选由只读工具（如 `read_file` 读图）附带的轻量图片块列表。 */
+  attachments?: readonly ImageBlock[];
 }
 
 export interface ToolMetadata {
@@ -65,8 +77,22 @@ export interface ToolContext {
   rootDir: string;
   signal?: AbortSignal;
   logger?: (message: string) => void;
+  /** 结构化运行与安全审计日志入口；供 `web_fetch` SSRF 拦截等工具内部直接写入强制审计。 */
+  eventLogger?: EventLogger;
+  /** 当前会话生效的权限规则表快照；供多跳重定向等二次校验复核 `deny` 规则。 */
+  permissionRules?: readonly PermissionRule[];
+  /** 当前会话生效的三级结构化权限规则快照（会话/项目/全局）；供重定向等二次校验复核 `deny` 规则。 */
+  scopedPermissionRules?: readonly ScopedPermissionRuleEntry[];
+  /** 结构化交互提问入口；缺省时 `ask_question` 立即返回 `unavailable` 回退而不挂起等待。 */
+  askQuestion?: (request: QuestionRequest, signal?: AbortSignal) => Promise<QuestionResolution>;
+  /** 当前绑定模型是否支持视觉输入；`read_file` 读图据此决定是否附加图像块。 */
+  supportsVision?: boolean;
+  /** 宿主提供的图片 Blob 暂存回调；缺省时纯 SDK 路径允许 `<= 5 MiB` 内联 Base64。 */
+  stageImageBlob?: ImageBlobStager;
   /** 命令工具在真实进程创建后调用；审计失败时须先回收进程再报告结果未知。 */
   onProcessSpawned?: () => Promise<void>;
+  /** 会话级后台子进程登记表；供 `run_command(run_in_background)`、`process_output` 与 `process_kill` 共用。 */
+  processRegistry?: ChildProcessRegistry;
   onProgress?: (progress: { elapsedMs: number; outputBytes: number }) => void;
   /** 子代理调度与后台执行上下文字段。 */
   sessionId?: string;

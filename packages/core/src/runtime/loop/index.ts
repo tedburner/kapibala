@@ -4,6 +4,7 @@ import {
   visibleTools,
 } from '../../capabilities/security/permissions.js';
 import { toToolDefinition } from '../../capabilities/tools/index.js';
+import { filterToolsForModel } from '../../capabilities/tools/model-visibility.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import {
   AbortError,
@@ -12,15 +13,24 @@ import {
   ModelError,
   describeModelError,
 } from '../../errors/index.js';
+import {
+  MAX_STOP_HOOK_CONTINUATIONS,
+  clampHookAdditionalContext,
+} from '../../extensibility/hooks/index.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
-import type { ModelProvider } from '../../models/index.js';
+import type { ModelProfile, ModelProvider } from '../../models/index.js';
 import { validateProtocolContent } from '../../models/protocol-state.js';
-import type { PrimaryModelRole } from '../../models/router.js';
+import {
+  type ModelPricing,
+  type PrimaryModelRole,
+  calculateUsageCost,
+} from '../../models/router.js';
 import { createMessageId } from '../../types/identity.js';
 import type {
   CanonicalMessage,
   ContentBlock,
+  ImageBlobResolver,
   ModelRequest,
   ModelRetryOptions,
   RequestPreparation,
@@ -83,10 +93,14 @@ export class AgentLoop {
   private readonly interactionId?: string;
   private readonly modelId?: string;
   private readonly modelRole?: PrimaryModelRole;
+  private readonly modelProfile?: Pick<ModelProfile, 'provider' | 'modelName' | 'supportsVision'>;
+  private readonly resolveImageBlob?: ImageBlobResolver;
+  private readonly pricing?: ModelPricing;
   private readonly projectHistory?: AgentLoopOptions['projectHistory'];
   private readonly prepareRequest?: RequestPreparation;
   private readonly onUsage?: AgentLoopOptions['onUsage'];
   private readonly onToolBatchUpdate?: AgentLoopOptions['onToolBatchUpdate'];
+  private readonly onFeedbackMessage?: AgentLoopOptions['onFeedbackMessage'];
   private readonly provider: ModelProvider;
   private readonly executor: ToolExecutor;
   private readonly tools: ToolRegistry | ToolRegistrySnapshot;
@@ -106,10 +120,14 @@ export class AgentLoop {
     this.interactionId = options.interactionId;
     this.modelId = options.modelId;
     this.modelRole = options.modelRole;
+    this.modelProfile = options.modelProfile;
+    this.resolveImageBlob = options.resolveImageBlob;
+    this.pricing = options.pricing;
     this.projectHistory = options.projectHistory;
     this.prepareRequest = options.prepareRequest;
     this.onUsage = options.onUsage;
     this.onToolBatchUpdate = options.onToolBatchUpdate;
+    this.onFeedbackMessage = options.onFeedbackMessage;
     this.provider = options.provider;
     this.executor = options.executor;
     this.tools = options.tools;
@@ -137,6 +155,7 @@ export class AgentLoop {
   async *run(history: CanonicalMessage[]): AsyncIterable<SessionEvent> {
     let step = 0;
     let consecutiveErrors = 0;
+    let stopHookContinuations = 0;
     // 标记循环是否已"有结论"地结束(正常回答/熔断/模型错误)。
     // while 条件自然退出 = 每一轮都以工具调用收尾直到步数耗尽，需要显式告知消费方。
     let completed = false;
@@ -157,11 +176,14 @@ export class AgentLoop {
       let request: ModelRequest = {
         systemPrompt: this.systemPrompt,
         messages: structuredClone(this.projectHistory?.(history) ?? history),
-        tools: visibleTools(toolSnapshot.list(), this.getMode(), this.permissionRules).map(
-          toToolDefinition,
-        ),
+        tools: filterToolsForModel(
+          visibleTools(toolSnapshot.list(), this.getMode(), this.permissionRules),
+          this.modelProfile,
+        ).map(toToolDefinition),
         signal: this.signal,
         context: this.runId ? { runId: this.runId, modelId: this.modelId } : undefined,
+        ...(this.modelProfile ? { supportsVision: this.modelProfile.supportsVision === true } : {}),
+        ...(this.resolveImageBlob ? { resolveImageBlob: this.resolveImageBlob } : {}),
       };
 
       // 触发 model:before hooks
@@ -197,10 +219,15 @@ export class AgentLoop {
       let turnUsage: Usage | undefined;
       let finishReason: string | undefined;
       let turnTtftMs: number | undefined;
+      let thinkingStartAt: number | undefined;
+      let thinkingEndAt: number | undefined;
+      let generationStartAt: number | undefined;
+      let streamFinishedAt: number | undefined;
       const modelStartTime = Date.now();
       if (this.eventLogger && this.sessionId) {
         await this.eventLogger.record({
           level: 'info',
+          domain: 'core.model',
           event: 'model.requested',
           sessionId: this.sessionId,
           runId: this.runId,
@@ -211,6 +238,38 @@ export class AgentLoop {
       let providerOutputSeen = false;
       let visibleOutputEmitted = false;
 
+      const computePhaseTiming = (modelDurationMs: number) => {
+        const endRef = streamFinishedAt ?? Date.now();
+        const thinkingDurationMs =
+          thinkingStartAt !== undefined
+            ? Math.max(0, (thinkingEndAt ?? generationStartAt ?? endRef) - thinkingStartAt)
+            : 0;
+        const rawGen =
+          generationStartAt !== undefined
+            ? Math.max(0, endRef - generationStartAt)
+            : Math.max(0, modelDurationMs - (turnTtftMs ?? 0) - thinkingDurationMs);
+        const generationDurationMs = rawGen;
+        const completion = turnUsage?.completionTokens ?? 0;
+        const activeOutputMs = thinkingDurationMs + generationDurationMs;
+        const fallbackOutputMs = Math.max(0, modelDurationMs - (turnTtftMs ?? 0));
+        const effectiveOutputMs =
+          activeOutputMs > 0
+            ? activeOutputMs
+            : fallbackOutputMs > 0
+              ? fallbackOutputMs
+              : completion > 0 && modelDurationMs > 0
+                ? modelDurationMs
+                : 0;
+        const outputTokensPerSecond =
+          completion > 0 && effectiveOutputMs > 0
+            ? Number(((completion / effectiveOutputMs) * 1000).toFixed(2))
+            : undefined;
+        const stepCost = turnUsage
+          ? calculateUsageCost(turnUsage, this.pricing)
+          : ({ available: false } as const);
+        return { thinkingDurationMs, generationDurationMs, outputTokensPerSecond, stepCost };
+      };
+
       // 统一的 TurnMetrics 构造：保证错误/熔断/正常三条路径的指标结构一致
       const buildMetrics = (
         modelDurationMs: number,
@@ -218,6 +277,7 @@ export class AgentLoop {
         toolCallsCount: number,
       ): TurnMetrics => {
         const endTime = Date.now();
+        const phase = computePhaseTiming(modelDurationMs);
         return {
           turn: step,
           startTime: turnStartTime,
@@ -225,10 +285,27 @@ export class AgentLoop {
           totalDurationMs: endTime - turnStartTime,
           ttftMs: turnTtftMs,
           modelDurationMs,
+          thinkingDurationMs: phase.thinkingDurationMs,
+          generationDurationMs: phase.generationDurationMs,
           toolDurationMs,
           promptTokens: turnUsage?.promptTokens ?? 0,
           completionTokens: turnUsage?.completionTokens ?? 0,
           totalTokens: turnUsage?.totalTokens ?? 0,
+          ...(turnUsage?.cachedPromptTokens !== undefined
+            ? { cachedPromptTokens: turnUsage.cachedPromptTokens }
+            : {}),
+          ...(turnUsage?.cacheCreationTokens !== undefined
+            ? { cacheCreationTokens: turnUsage.cacheCreationTokens }
+            : {}),
+          ...(turnUsage?.reasoningTokens !== undefined
+            ? { reasoningTokens: turnUsage.reasoningTokens }
+            : {}),
+          ...(phase.outputTokensPerSecond !== undefined
+            ? { outputTokensPerSecond: phase.outputTokensPerSecond }
+            : {}),
+          ...(phase.stepCost.available
+            ? { costMicros: phase.stepCost.costMicros, currency: phase.stepCost.currency }
+            : {}),
           toolCallsCount,
         };
       };
@@ -295,17 +372,40 @@ export class AgentLoop {
               }
 
               if (event.type === 'text_delta') {
+                const now = Date.now();
+                if (thinkingStartAt !== undefined && thinkingEndAt === undefined) {
+                  thinkingEndAt = now;
+                }
+                generationStartAt ??= now;
                 accumulatedText += event.text;
                 yield { type: 'text_delta', text: event.text };
               } else if (event.type === 'thinking_delta') {
+                thinkingStartAt ??= Date.now();
                 accumulatedThinking += event.thinking;
                 yield event;
               } else if (
                 event.type === 'thinking_block_start' ||
                 event.type === 'thinking_block_stop'
               ) {
+                const now = Date.now();
+                if (event.type === 'thinking_block_start') {
+                  thinkingStartAt ??= now;
+                } else {
+                  thinkingEndAt = now;
+                }
                 yield event;
+              } else if (event.type === 'tool_call_start' || event.type === 'tool_call_delta') {
+                const now = Date.now();
+                if (thinkingStartAt !== undefined && thinkingEndAt === undefined) {
+                  thinkingEndAt = now;
+                }
+                generationStartAt ??= now;
               } else if (event.type === 'tool_call_finish') {
+                const now = Date.now();
+                if (thinkingStartAt !== undefined && thinkingEndAt === undefined) {
+                  thinkingEndAt = now;
+                }
+                generationStartAt ??= now;
                 invalidToolArguments ||= event.parseError === true;
                 const toolUse: ToolUseBlock = {
                   type: 'tool_use',
@@ -318,6 +418,7 @@ export class AgentLoop {
               } else if (event.type === 'message_stop') {
                 if (responseStopped) throw new ModelError('Duplicate response stop event');
                 responseStopped = true;
+                streamFinishedAt = Date.now();
                 finalContent = event.finalContent ? structuredClone(event.finalContent) : undefined;
                 refused = event.refusal === true;
                 finishReason = event.finishReason;
@@ -442,6 +543,10 @@ export class AgentLoop {
               turnUsage = undefined;
               finishReason = undefined;
               turnTtftMs = undefined;
+              thinkingStartAt = undefined;
+              thinkingEndAt = undefined;
+              generationStartAt = undefined;
+              streamFinishedAt = undefined;
               firstTokenReceived = false;
               providerOutputSeen = false;
               visibleOutputEmitted = false;
@@ -464,6 +569,7 @@ export class AgentLoop {
               if (this.eventLogger && this.sessionId) {
                 await this.eventLogger.record({
                   level: 'warn',
+                  domain: 'core.model',
                   event: 'model.retry_scheduled',
                   sessionId: this.sessionId,
                   runId: this.runId,
@@ -504,6 +610,7 @@ export class AgentLoop {
         if (this.eventLogger && this.sessionId) {
           await this.eventLogger.record({
             level: 'error',
+            domain: 'core.model',
             event: 'model.failed',
             sessionId: this.sessionId,
             runId: this.runId,
@@ -549,9 +656,11 @@ export class AgentLoop {
       }
 
       const modelDurationMs = Date.now() - modelStartTime;
+      const finishedPhase = computePhaseTiming(modelDurationMs);
       if (this.eventLogger && this.sessionId) {
         await this.eventLogger.record({
           level: 'info',
+          domain: 'core.model',
           event: 'model.finished',
           sessionId: this.sessionId,
           runId: this.runId,
@@ -560,6 +669,21 @@ export class AgentLoop {
             durationMs: modelDurationMs,
             promptTokens: turnUsage?.promptTokens ?? 0,
             completionTokens: turnUsage?.completionTokens ?? 0,
+            ...(turnUsage?.cachedPromptTokens !== undefined
+              ? { cachedPromptTokens: turnUsage.cachedPromptTokens }
+              : {}),
+            ...(turnUsage?.cacheCreationTokens !== undefined
+              ? { cacheCreationTokens: turnUsage.cacheCreationTokens }
+              : {}),
+            ...(finishedPhase.stepCost.available
+              ? {
+                  costMicros: finishedPhase.stepCost.costMicros,
+                  currency: finishedPhase.stepCost.currency,
+                }
+              : {}),
+            ...(finishedPhase.outputTokensPerSecond !== undefined
+              ? { throughputTokPerSec: finishedPhase.outputTokensPerSecond }
+              : {}),
           },
         });
       }
@@ -609,6 +733,25 @@ export class AgentLoop {
 
       // 判断是否需要调用工具
       if (toolCalls.length === 0) {
+        let stopBlockReason: string | undefined;
+        if (
+          assistantMessage.state === 'completed' &&
+          stopHookContinuations < MAX_STOP_HOOK_CONTINUATIONS
+        ) {
+          for (const stopHook of this.hooks.get('turn:stop')) {
+            if (this.signal?.aborted) throw new AbortError();
+            const decision = await stopHook(hookCtx, {
+              message: assistantMessage,
+              step,
+              continuationCount: stopHookContinuations,
+            });
+            if (decision && decision.action === 'block') {
+              stopBlockReason = decision.reason.trim() || 'Blocked by Stop hook';
+              break;
+            }
+          }
+        }
+
         history.push(assistantMessage);
         yield {
           type: 'message_stop',
@@ -628,6 +771,42 @@ export class AgentLoop {
               retryable: false,
             }),
           };
+
+        if (this.signal?.aborted) throw new AbortError();
+
+        if (stopBlockReason) {
+          stopHookContinuations++;
+          const feedbackMessage: CanonicalMessage = {
+            id: createMessageId(),
+            interactionId: this.interactionId,
+            state: 'completed',
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: clampHookAdditionalContext(
+                  `[Stop hook blocked completion (${stopHookContinuations}/${MAX_STOP_HOOK_CONTINUATIONS})]: ${stopBlockReason}\nPlease address this issue before finishing.`,
+                ),
+              },
+            ],
+            timestamp: Date.now(),
+          };
+          history.push(feedbackMessage);
+          await this.onFeedbackMessage?.(feedbackMessage);
+          yield {
+            type: 'step_log',
+            log: {
+              timestamp: metrics.endTime,
+              turn: step,
+              stage: 'turn_finish',
+              message: `Turn ${step} continuation requested by Stop hook (${stopHookContinuations}/${MAX_STOP_HOOK_CONTINUATIONS})`,
+              durationMs: metrics.totalDurationMs,
+              metadata: { metrics },
+            },
+          };
+          yield { type: 'turn_finish', turn: step, usage: turnUsage, metrics };
+          continue;
+        }
 
         yield {
           type: 'step_log',
@@ -680,6 +859,10 @@ export class AgentLoop {
               this.onToolBatchUpdate!([...budgetMessages]);
             }
           : undefined,
+        (questionEvent) => {
+          progressQueue.push(questionEvent);
+          progressWake?.();
+        },
       );
       void toolRun.then(
         () => {

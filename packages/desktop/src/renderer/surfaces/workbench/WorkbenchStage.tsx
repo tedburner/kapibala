@@ -21,13 +21,15 @@ import {
   useSettingsStore,
   useShellStore,
 } from '../../stores/index.js';
-import { Button, Icon, IconButton, type IconName, ModalDialog } from '../../ui/index.js';
+import { Icon, IconButton, type IconName } from '../../ui/index.js';
 import { DiffTab, type DiffTabProps } from './DiffTab.js';
 import { FilesTab, type FilesTabProps } from './FilesTab.js';
 import { InspectorTab, type InspectorTabProps } from './InspectorTab.js';
 import type { PreviewTabProps } from './PreviewTab.js';
 import { SessionPreviewTab } from './SessionPreviewTab.js';
+import { TerminalCloseConfirmDialog } from './TerminalCloseConfirmDialog.js';
 import { TerminalTab, type TerminalTabProps } from './TerminalTab.js';
+import { ContextTab, type ContextTabProps } from './context/ContextTab.js';
 
 const TAB_ICONS: Readonly<Record<WorkbenchTabKind, IconName>> = {
   diff: 'git-diff',
@@ -35,6 +37,7 @@ const TAB_ICONS: Readonly<Record<WorkbenchTabKind, IconName>> = {
   files: 'file-code',
   terminal: 'terminal',
   inspector: 'sliders',
+  context: 'pulse',
 };
 
 /**
@@ -54,6 +57,7 @@ export interface WorkbenchStageProps {
   readonly filesProps?: FilesTabProps;
   readonly terminalProps?: Omit<TerminalTabProps, 'sessionKey'>;
   readonly inspectorProps?: InspectorTabProps;
+  readonly contextProps?: ContextTabProps;
   readonly onActivateKind?: (kind: WorkbenchTabKind) => void;
   readonly onCloseTab?: (tabId: string) => void;
   readonly onCloseWorkbench?: () => void;
@@ -76,7 +80,7 @@ function readPayloadNumber(
 }
 
 /**
- * 右侧可调宽五标签工程工作台（取代旧版单槽位 `DetailsDrawer`）。
+ * 右侧可调宽六标签工程工作台（`变更` / `预览` / `文件` / `终端` / `详情与证据` / `上下文`）。
  */
 export function WorkbenchStage({
   sessionKey,
@@ -89,6 +93,7 @@ export function WorkbenchStage({
   filesProps,
   terminalProps,
   inspectorProps,
+  contextProps,
   onActivateKind,
   onCloseTab,
   onCloseWorkbench,
@@ -97,7 +102,6 @@ export function WorkbenchStage({
   const confirmCloseActiveTerminal = useSettingsStore((s) => s.confirmations.closeActiveTerminal);
   const baseId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const cancelCloseTermTabRef = useRef<HTMLButtonElement | null>(null);
   const [pendingCloseTermTabId, setPendingCloseTermTabId] = useState<string>();
   const tabLabels: Readonly<Record<WorkbenchTabKind, string>> = useMemo(
     () =>
@@ -108,6 +112,7 @@ export function WorkbenchStage({
             files: t('workbench.tab.files'),
             terminal: t('workbench.tab.terminal'),
             inspector: t('workbench.tab.inspector'),
+            context: t('workbench.tab.context'),
           }
         : WORKBENCH_TAB_LABELS,
     [locale, t],
@@ -384,6 +389,8 @@ export function WorkbenchStage({
                 }
                 initialQuery={filesProps?.initialQuery ?? readPayloadString(filesPayload, 'query')}
               />
+            ) : activeKind === 'context' ? (
+              <ContextTab {...contextProps} />
             ) : (
               <InspectorTab
                 {...inspectorProps}
@@ -417,32 +424,12 @@ export function WorkbenchStage({
         ) : null}
       </div>
 
-      <ModalDialog
+      <TerminalCloseConfirmDialog
         open={Boolean(pendingCloseTermTabId)}
-        onOpenChange={(open) => !open && setPendingCloseTermTabId(undefined)}
-        title={t('archives.terminalConfirmTitle')}
-        description={t('archives.terminalConfirmDesc')}
-        closeLabel={t('general.cancel')}
-        initialFocusRef={cancelCloseTermTabRef}
-        footer={
-          <>
-            <Button
-              ref={cancelCloseTermTabRef}
-              variant="outline"
-              onClick={() => setPendingCloseTermTabId(undefined)}
-            >
-              {t('general.cancel')}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() =>
-                pendingCloseTermTabId && executeCloseSingleTab(pendingCloseTermTabId, true)
-              }
-            >
-              {t('archives.terminalConfirmAction')}
-            </Button>
-          </>
-        }
+        onCancel={() => setPendingCloseTermTabId(undefined)}
+        onConfirm={() => {
+          if (pendingCloseTermTabId) executeCloseSingleTab(pendingCloseTermTabId, true);
+        }}
       />
     </aside>
   );

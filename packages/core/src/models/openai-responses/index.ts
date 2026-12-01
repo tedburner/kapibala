@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
+import {
+  formatImageTextPlaceholder,
+  resolveImageBlockBase64,
+} from '../../capabilities/media/image.js';
 import { normalizeHistory } from '../../context/history.js';
 import { AbortError, ContextOverflowError, ModelError } from '../../errors/index.js';
 import type {
   CanonicalMessage,
   ContentBlock,
+  ImageBlobResolver,
   ModelEvent,
   ModelRequest,
   ProtocolOrigin,
@@ -31,6 +36,8 @@ export interface OpenAIResponsesProviderOptions {
   apiKey: string;
   modelName: string;
   supportsThinking?: boolean;
+  /** 模型是否声明支持视觉输入；缺省允许按请求级 `supportsVision` 决定。 */
+  supportsVision?: boolean;
   connectTimeoutMs?: number;
   /** SSE 分块读取最大空闲等待毫秒数；缺省 90 秒。 */
   streamIdleTimeoutMs?: number;
@@ -228,7 +235,11 @@ function toCanonical(
 }
 
 /** 独立请求视图按 canonical 工具事务回传，普通 phase 跨 run 保留，私有状态仅用于有效工具续答。 */
-function toInput(messages: CanonicalMessage[]): WireItem[] {
+async function toInput(
+  messages: CanonicalMessage[],
+  visionEnabled: boolean,
+  resolveImageBlob?: ImageBlobResolver,
+): Promise<WireItem[]> {
   const input: WireItem[] = [];
   for (const message of messages) {
     let group: WireItem | undefined;
@@ -255,11 +266,79 @@ function toInput(messages: CanonicalMessage[]): WireItem[] {
         });
       } else if (block.type === 'tool_result') {
         group = undefined;
-        input.push({
-          type: 'function_call_output',
-          call_id: wireCallId(block.toolUseId),
-          output: block.content,
-        });
+        if (block.attachments?.length) {
+          if (!visionEnabled) {
+            const degraded = [
+              block.content,
+              ...block.attachments.map((att) =>
+                formatImageTextPlaceholder(att, { unsupportedVision: true }),
+              ),
+            ]
+              .filter(Boolean)
+              .join('\n');
+            input.push({
+              type: 'function_call_output',
+              call_id: wireCallId(block.toolUseId),
+              output: degraded,
+            });
+          } else {
+            const parts: WireItem[] = [
+              { type: 'input_text', text: block.content || '(see attached image)' },
+            ];
+            for (const att of block.attachments) {
+              const data = await resolveImageBlockBase64(att, resolveImageBlob);
+              if (data) {
+                parts.push({
+                  type: 'input_image',
+                  detail: 'auto',
+                  image_url: `data:${att.mediaType};base64,${data}`,
+                });
+              } else {
+                parts.push({
+                  type: 'input_text',
+                  text: formatImageTextPlaceholder(att, { reason: '图片缓存不可用' }),
+                });
+              }
+            }
+            input.push({
+              type: 'function_call_output',
+              call_id: wireCallId(block.toolUseId),
+              output: parts,
+            });
+          }
+        } else {
+          input.push({
+            type: 'function_call_output',
+            call_id: wireCallId(block.toolUseId),
+            output: block.content,
+          });
+        }
+      } else if (block.type === 'image') {
+        if (!group || groupKey !== 'ordinary') {
+          group = { role: message.role, content: [] };
+          groupKey = 'ordinary';
+          input.push(group);
+        }
+        if (!visionEnabled) {
+          group.content.push({
+            type: 'input_text',
+            text: formatImageTextPlaceholder(block, { unsupportedVision: true }),
+          });
+        } else {
+          const data = await resolveImageBlockBase64(block, resolveImageBlob);
+          if (data) {
+            group.content.push({
+              type: 'input_image',
+              detail: 'auto',
+              image_url: `data:${block.mediaType};base64,${data}`,
+            });
+          } else {
+            group.content.push({
+              type: 'input_text',
+              text: formatImageTextPlaceholder(block, { reason: '图片缓存不可用' }),
+            });
+          }
+        }
       } else if (block.type === 'text' || block.type === 'thinking') {
         const text = block.type === 'text' ? block.text : block.thinking;
         const meta = block.type === 'text' ? block.protocolMeta : undefined;
@@ -353,7 +432,12 @@ export class OpenAIResponsesProvider implements ModelProvider {
     let firstToken: number | undefined;
     const origin = createProtocolOrigin(this.binding, request.context);
     const projected = projectProtocolHistory(request.messages, this.binding, request.context);
-    const input = toInput(normalizeHistory(projected).messages);
+    const visionEnabled = request.supportsVision ?? this.options.supportsVision ?? true;
+    const input = await toInput(
+      normalizeHistory(projected).messages,
+      visionEnabled,
+      request.resolveImageBlob,
+    );
     const payload: Record<string, unknown> = {
       model: this.options.modelName,
       stream: true,
@@ -696,11 +780,21 @@ export class OpenAIResponsesProvider implements ModelProvider {
     const cached = value.input_tokens_details?.cached_tokens;
     if (cached !== undefined && (!index(cached) || cached > value.input_tokens))
       invalid('Invalid Responses cached usage');
+    const reasoning = value.output_tokens_details?.reasoning_tokens;
+    const validReasoning =
+      reasoning !== undefined && index(reasoning) && reasoning <= value.output_tokens
+        ? reasoning
+        : undefined;
+    const rawCost = value.cost ?? value.total_cost;
+    const reportedCostUsd =
+      typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : undefined;
     return {
       promptTokens: value.input_tokens,
       completionTokens: value.output_tokens,
       totalTokens: value.total_tokens,
       ...(cached !== undefined ? { cachedPromptTokens: cached } : {}),
+      ...(validReasoning !== undefined ? { reasoningTokens: validReasoning } : {}),
+      ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
     };
   }
 }

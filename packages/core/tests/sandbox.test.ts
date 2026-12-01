@@ -248,7 +248,13 @@ describe('PathSandbox (硬禁区)', () => {
     expect(isProtectedWorkspacePath('.git/worktrees/wt-1/commondir')).toBe(true);
     expect(isProtectedWorkspacePath('.git/info/attributes')).toBe(true);
     expect(isProtectedWorkspacePath('.git/objects/info/alternates')).toBe(true);
-    expect(isProtectedWorkspacePath('.git/COMMIT_EDITMSG')).toBe(false);
+    expect(isProtectedWorkspacePath('.git/HEAD')).toBe(true);
+    expect(isProtectedWorkspacePath('.git/index')).toBe(true);
+    expect(isProtectedWorkspacePath('.git/packed-refs')).toBe(true);
+    expect(isProtectedWorkspacePath('.git/refs/heads/main')).toBe(true);
+    expect(isProtectedWorkspacePath('.git/COMMIT_EDITMSG')).toBe(true);
+    expect(isProtectedWorkspacePath('nested/.git/HEAD')).toBe(true);
+    expect(isProtectedWorkspacePath('.gitignore')).toBe(false);
     expect(isProtectedWorkspacePath('src/index.ts')).toBe(false);
   });
 

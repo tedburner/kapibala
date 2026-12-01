@@ -2,6 +2,7 @@ import type { AgentRuntime, AgentSession } from '@kiturone/kapibala';
 import type { CheckpointService, ExecutionRootCoordinator } from '@kiturone/kapibala-host/internal';
 import type { ActiveSessionController } from './active-session.js';
 import { CliInputCoordinator } from './input-coordinator.js';
+import { extractCliImageAttachments } from './media-attachments.js';
 import type { CliApprovalChannel } from './ui/approval.js';
 import { type OutputDetail, createEventRenderer } from './ui/events.js';
 import { createCliTheme } from './ui/theme.js';
@@ -106,9 +107,23 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
         preTurnCommitOid = pre.commitOid;
       }
     }
+    const extracted = await extractCliImageAttachments({
+      input: prompt,
+      workspaceRoot: session.workspaceRoot,
+      supportsVision:
+        typeof session.getActiveProfile === 'function'
+          ? session.getActiveProfile().supportsVision === true
+          : undefined,
+    });
+    for (const indicator of extracted.indicators) console.log(indicator);
+    for (const warning of extracted.warnings) console.error(warning);
+    const runOpts = {
+      signal: abortController.signal,
+      ...(extracted.attachments.length ? { attachments: extracted.attachments } : {}),
+    };
     for await (const event of options.controller
-      ? options.controller.run(prompt, { signal: abortController.signal })
-      : session.run(prompt, { signal: abortController.signal })) {
+      ? options.controller.run(prompt, runOpts)
+      : session.run(prompt, runOpts)) {
       if (event.type === 'error') failed = true;
       renderer.render(event);
     }

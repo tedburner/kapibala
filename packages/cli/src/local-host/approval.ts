@@ -9,6 +9,11 @@ import {
   isJsonData,
   matchesSchema,
 } from '@kiturone/kapibala-host/protocol';
+import {
+  sanitizeApprovalBatchItems,
+  sanitizeApprovalImpact,
+  sanitizeSuggestedRule,
+} from './approval-description.js';
 import { sanitizeDisplayText } from './redaction.js';
 
 /** 宿主提供实际控制归属与安全展示；无法描述完整目标时必须返回 undefined。 */
@@ -16,8 +21,12 @@ export interface RpcApprovalOptions {
   identity(request?: ApprovalRequest): (SessionControl & { runId: string }) | undefined;
   request(prompt: ApprovalPrompt, signal: AbortSignal): Promise<unknown>;
   describe(request: ApprovalRequest): string | undefined;
+  /** 可选会话级凭据脱敏器；用于对 `suggestedRule`、`impact.writes` 与 `batchItems` 逐项脱敏校验。 */
+  redact?(text: string): string;
   /** 控制连接是否支持接收 v0.1.6 `subagentOrigin` 字段；缺省为 true，向旧版客户端下发时置 false。 */
   includeSubagentOrigin?(request: ApprovalRequest): boolean;
+  /** 控制连接是否协商了 `'permission-rules'` 能力（决定是否下发建议规则、风险等级与 `P2.1` 批次明细）。 */
+  includePermissionRules?(request: ApprovalRequest): boolean;
   closed?(approvalId: string): void;
 }
 
@@ -49,6 +58,22 @@ export class RpcApprovalChannel implements ApprovalChannel {
       return Promise.resolve('cancel');
     }
     if (!target || !identity) return Promise.resolve('cancel');
+    const sanitizedBatchItems =
+      request.batchItems && request.batchItems.length > 0
+        ? sanitizeApprovalBatchItems(request.batchItems, this.options.redact)
+        : undefined;
+    if (request.batchItems && request.batchItems.length > 0 && !sanitizedBatchItems) {
+      return Promise.resolve('cancel');
+    }
+    const sanitizedImpact = request.impact
+      ? sanitizeApprovalImpact(request.impact, this.options.redact)
+      : undefined;
+    if (request.impact && !sanitizedImpact) {
+      return Promise.resolve('cancel');
+    }
+    const sanitizedSuggestedRule = request.suggestedRule
+      ? sanitizeSuggestedRule(request.suggestedRule, this.options.redact)
+      : undefined;
     const snapshot = identity;
     const allowSubagentOrigin = this.options.includeSubagentOrigin?.(request) ?? true;
     const subagentOrigin =
@@ -90,14 +115,35 @@ export class RpcApprovalChannel implements ApprovalChannel {
         cancel();
         return;
       }
+      const allowPermissionRules = this.options.includePermissionRules?.(request) ?? false;
+      // 旧客户端不识别结构化 `batchItems` 时，把全部批次子项摘要并入 `target`，避免盲批隐藏子调用。
+      const finalTarget =
+        !allowPermissionRules && sanitizedBatchItems && sanitizedBatchItems.length > 1
+          ? `${target}\n批次合并 (${sanitizedBatchItems.length} 项):\n${sanitizedBatchItems
+              .map((item, idx) => `  ${idx + 1}. ${item.summary}`)
+              .join('\n')}`
+          : target;
       const prompt: ApprovalPrompt = {
         ...snapshot,
         approvalId,
         toolName: request.toolName,
-        target,
+        target: finalTarget,
         sessionAllowed: request.sessionAllowed,
         expiresAt: Date.now() + DEFAULT_LIMITS.approvalTimeoutMs,
         ...(subagentOrigin ? { subagentOrigin } : {}),
+        ...(allowPermissionRules
+          ? {
+              ...(request.projectRuleAllowed !== undefined
+                ? { projectRuleAllowed: request.projectRuleAllowed }
+                : {}),
+              ...(request.riskClass ? { riskClass: request.riskClass } : {}),
+              ...(sanitizedSuggestedRule ? { suggestedRule: sanitizedSuggestedRule } : {}),
+              ...(sanitizedImpact ? { impact: sanitizedImpact } : {}),
+              ...(sanitizedBatchItems && sanitizedBatchItems.length > 0
+                ? { batchItems: sanitizedBatchItems }
+                : {}),
+            }
+          : {}),
       };
       this.pending.set(approvalId, {
         cancel,
@@ -127,7 +173,15 @@ export class RpcApprovalChannel implements ApprovalChannel {
             return;
           }
           const choice = (reply as { choice: ApprovalChoice }).choice;
-          finish(choice === 'allow_session' && !request.sessionAllowed ? 'cancel' : choice);
+          if (choice === 'allow_session' && !request.sessionAllowed) {
+            finish('cancel');
+            return;
+          }
+          if (choice === 'allow_project' && !request.projectRuleAllowed) {
+            finish('cancel');
+            return;
+          }
+          finish(choice);
         })
         .catch(cancel);
     });

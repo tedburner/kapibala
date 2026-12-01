@@ -4,6 +4,7 @@ import { WorkspaceLeaseCoordinator } from '@kiturone/kapibala';
 import {
   CheckpointService,
   ExecutionRootCoordinator,
+  HostObservabilityHub,
   WorktreeService,
   createManagedSessionResources,
   detectProjectRoot,
@@ -11,24 +12,38 @@ import {
 import type { ResourceFactory, SessionResources } from './types.js';
 export { loadCredentialSecrets } from '@kiturone/kapibala-host/internal';
 
-/** 本地协议用户目录与共享检查点/工作树协调服务覆盖项；未传时在同实例内共享单例。 */
+/** 本地协议用户目录与共享检查点/工作树/日志中枢覆盖项；未传时在同实例内共享单例。 */
 export interface ResourceFactoryOptions {
   homeDir?: string;
   checkpoints?: CheckpointService;
   worktrees?: WorktreeService;
   executionCoordinator?: ExecutionRootCoordinator;
+  observability?: HostObservabilityHub;
 }
 
 /** 本地协议的薄适配器（自 v0.1.4 起为整数版本 2）；按既有规则确定 Git 根后复用精确身份装配与同一宿主写租约。 */
 export function createResourceFactory(options: ResourceFactoryOptions = {}): ResourceFactory {
   const leases = new WorkspaceLeaseCoordinator();
   const home = options.homeDir ?? os.homedir();
+  const observability =
+    options.observability ?? new HostObservabilityHub({ homeDir: home, process: 'daemon' });
   const coordinator =
     options.executionCoordinator ??
     options.worktrees?.coordinator ??
     new ExecutionRootCoordinator();
-  const checkpoints = options.checkpoints ?? new CheckpointService({ homeDir: home });
-  const worktrees = options.worktrees ?? new WorktreeService({ homeDir: home, coordinator });
+  const checkpoints =
+    options.checkpoints ??
+    new CheckpointService({
+      homeDir: home,
+      eventLogger: observability.forDomain('host.checkpoint'),
+    });
+  const worktrees =
+    options.worktrees ??
+    new WorktreeService({
+      homeDir: home,
+      coordinator,
+      eventLogger: observability.forDomain('host.worktree'),
+    });
   return {
     async create(workspaceRoot, conversationId, approval, hooks) {
       const projectRoot = detectProjectRoot(fs.realpathSync.native(workspaceRoot));
@@ -40,9 +55,12 @@ export function createResourceFactory(options: ResourceFactoryOptions = {}): Res
         checkpoints,
         worktrees,
         executionCoordinator: coordinator,
+        observability,
+        process: 'daemon',
         homeDirectory: home,
         conversationId,
         approvalChannel: approval,
+        ...(hooks?.questionHandler ? { questionHandler: hooks.questionHandler } : {}),
         leaseCoordinator: leases,
         ...(hooks?.isHostIdle ? { isHostIdle: hooks.isHostIdle } : {}),
         ...(hooks?.onAutoResume ? { onAutoResume: hooks.onAutoResume } : {}),

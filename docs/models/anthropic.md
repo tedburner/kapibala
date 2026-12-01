@@ -12,18 +12,20 @@ const provider = new AnthropicProvider({
   modelName: 'your-enabled-claude-model',
   // workspaceId: 'wrkspc_...',
   // connectTimeoutMs: 60_000,
+  // streamIdleTimeoutMs: 90_000,
+  // supportsVision: true,
 });
 ```
 
 `baseURL` 是包含版本前缀的服务基址，适配器仅追加一次 `/messages`。
-请求明确发送 `Authorization: Bearer ...`、`anthropic-version: 2023-06-01`，
+请求同时发送 `x-api-key` 与 `Authorization: Bearer ...` 及 `anthropic-version: 2023-06-01`，
 配置工作区时发送 `anthropic-workspace-id`。多工作区密钥需要指定工作区；
 无效密钥、权限、端点或工作区会形成脱敏模型错误，错误不包含原始响应正文。
 请求头约定见 [官方 API 概览](https://platform.claude.com/docs/en/api/overview)。
 
-系统指令放入独立 `system` 字段，工具定义使用 `input_schema`。
+系统指令以结构化块数组放入独立 `system` 字段，工具定义使用 `input_schema`，并自动在工具定义末尾、`system` 块末尾与最近已落盘消息末尾注入 `cache_control: { type: 'ephemeral' }` 断点（严守最多 4 个断点上限，且绝不挂在 `thinking`、`redacted_thinking` 或空文本块上）。
 `assembleToolResults()` 始终返回 canonical `tool` 消息，实际发送时才将连续工具结果
-转换为下一条 `user` 消息中的 `tool_result` 块，并排列在普通用户文本之前。
+转换为下一条 `user` 消息中的 `tool_result` 块，并排列在普通用户文本之前；用户消息与 `tool_result.attachments` 中的光栅图片按 `supportsVision` 转为 Base64 `image` 块（纯图用户消息自动补 `(see attached image)`，非视觉模型或缺少 Blob 缓存时自动降级为文本占位符）。
 调用和结果使用同一个稳定 ID 映射，跨协议 ID 不会修改持久历史。
 
 响应按内容块索引保留 `text`、`thinking`、`redacted_thinking` 与 `tool_use` 顺序。
@@ -54,7 +56,7 @@ const provider = new AnthropicProvider({
 旧式思考开关或预算。`temperature` 仅在调用者明确提供时发送。
 
 输入用量为 `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`，
-`cachedPromptTokens` 仅计缓存读取。`output_tokens` 使用服务端最新累计值，不重复累加。
+`cachedPromptTokens` 仅计缓存读取、`cacheCreationTokens` 单独记录缓存写入（流式 `usage` 中的 `null` 可空字段按缺失跳过，不视为非法响应）。`output_tokens` 使用服务端最新累计值，不重复累加。
 缺失完整用量时省略 `usage`，不把未知费用报告为零。
 
 思考与脱敏块记录非秘密来源：协议、模型、run、Profile 身份、端点/工作区范围。
