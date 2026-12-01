@@ -71,7 +71,8 @@ function hasNtfsStreamSuffix(rawPath: string): boolean {
  *   防止篡改 `HEAD`、`index`、`packed-refs`、`refs/**`、`hooks`、`config` 等仓库关键元数据，与 `rules.ts`、`escape-paths.ts` 口径一致；
  * - `.env` / `.env.*` 是密钥载体，但 `.env.example` / `.env.sample` / `.env.template` 不含密钥，明确豁免；
  * - `.envrc` 由 direnv 进入目录即自动执行，写入等于埋下任意命令执行点，与 `.git` 同威胁级；
- * - `.kapibala/**` 含规则与 MCP 配置，写入等于自我提权；
+ * - `.kapibala/**` 含规则、钩子与 MCP 配置，写入等于自我提权；
+ * - `.agents/**` 含跨工具通用技能与钩子定义，写入会导致跨会话/跨工具持久化注入；
  * - 比较时统一小写并按 `/` 归一，Windows 大小写变体同样命中。
  */
 export function isProtectedWorkspacePath(relativePath: string): boolean {
@@ -84,6 +85,7 @@ export function isProtectedWorkspacePath(relativePath: string): boolean {
     normalized.endsWith(`/${segment}`);
   if (matches('.git')) return true;
   if (matches('.kapibala')) return true;
+  if (matches('.agents')) return true;
   const base = normalized.slice(normalized.lastIndexOf('/') + 1);
   if (base === '.env') return true;
   if (base.startsWith('.env.') && !/^\.env\.(example|sample|template)$/.test(base)) return true;

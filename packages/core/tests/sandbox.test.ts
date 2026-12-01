@@ -182,6 +182,9 @@ describe('PathSandbox (硬禁区)', () => {
     '.git/modules/dep/config',
     '.kapibala/permissions.json',
     '.kapibala/mcp.json',
+    '.agents/skills/demo/SKILL.md',
+    '.agents/hooks.json',
+    'nested/.agents/hooks/inject.mjs',
     '.env',
     '.env.local',
     '.env.production',
@@ -219,6 +222,9 @@ describe('PathSandbox (硬禁区)', () => {
     expect(sandbox.resolveSafePath('.git/config', { mode: 'read' })).toBe(
       path.resolve(rootDir, '.git/config'),
     );
+    expect(sandbox.resolveSafePath('.agents/skills/demo/SKILL.md', { mode: 'read' })).toBe(
+      path.resolve(rootDir, '.agents/skills/demo/SKILL.md'),
+    );
   });
 
   it('extends the list with workspace-relative prefixes', () => {
@@ -254,6 +260,9 @@ describe('PathSandbox (硬禁区)', () => {
     expect(isProtectedWorkspacePath('.git/refs/heads/main')).toBe(true);
     expect(isProtectedWorkspacePath('.git/COMMIT_EDITMSG')).toBe(true);
     expect(isProtectedWorkspacePath('nested/.git/HEAD')).toBe(true);
+    expect(isProtectedWorkspacePath('.agents')).toBe(true);
+    expect(isProtectedWorkspacePath('.AGENTS/skills/x')).toBe(true);
+    expect(isProtectedWorkspacePath('nested/.agents/hooks.json')).toBe(true);
     expect(isProtectedWorkspacePath('.gitignore')).toBe(false);
     expect(isProtectedWorkspacePath('src/index.ts')).toBe(false);
   });

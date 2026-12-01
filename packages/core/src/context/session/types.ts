@@ -98,6 +98,8 @@ export interface SessionOptions {
   /** 兼容别名：执行目录。 */
   cwd?: string;
   userInstructionsPath?: string;
+  /** 用户全局指令回退候选列表（取首个存在文件）；优先于 `userInstructionsPath`，宿主传入显式 `homeDirectory` 时使用。 */
+  userInstructionsPaths?: readonly string[];
   /** 未提供时使用默认日志 sink 的审计目录；init 时恢复不完整审计。 */
   auditRecoveryDirectory?: string;
   /** 接收普通运行日志失败的脱敏诊断；诊断失败也不得中断问答或替代审计。 */

@@ -24,6 +24,7 @@ import {
   type SessionWorktreeBinding,
   WatchInbox,
   type WorkspaceLeaseCoordinator,
+  defaultUserInstructionFiles,
   formatCurrencyLedger,
   formatImageTextPlaceholder,
   isSessionMode,
@@ -621,7 +622,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       outboxPath: path.join(projectRoot, '.kapibala/outbox.jsonl'),
     });
     session = new AgentSession({
-      userInstructionsPath: path.join(homeDirectory, '.kapibala/AGENTS.md'),
+      userInstructionsPaths: defaultUserInstructionFiles(homeDirectory),
       loggingDirectory: path.join(homeDirectory, '.kapibala'),
       auditRecoveryDirectory: path.join(homeDirectory, '.kapibala/audit'),
       eventLogger: observability.logger,

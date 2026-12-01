@@ -83,6 +83,34 @@ describe('共享受管宿主', () => {
       await host.dispose();
     }
   });
+  it('显式 home 缺少 .kapibala/AGENTS.md 时自动回退加载 .agents/AGENTS.md', async () => {
+    const { home } = fixture();
+    const root = path.join(home, '.kapibala/workspaces/default');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(path.join(home, '.agents'), { recursive: true });
+    const stdAgents = path.join(home, '.agents/AGENTS.md');
+    fs.writeFileSync(stdAgents, 'GLOBAL_STD_AGENTS_RULE');
+    let sources: string[] = [];
+    const init = AgentSession.prototype.init;
+    const spy = vi.spyOn(AgentSession.prototype, 'init').mockImplementation(async function (
+      this: AgentSession,
+    ) {
+      await init.call(this);
+      sources = this.getInstructionSources();
+    });
+    const host = await createManagedSession({
+      workspaceRoot: root,
+      homeDirectory: home,
+      approvalChannel: approval,
+      leaseCoordinator: new WorkspaceLeaseCoordinator(),
+    });
+    try {
+      expect(sources).toContain(fs.realpathSync.native(stdAgents));
+    } finally {
+      spy.mockRestore();
+      await host.dispose();
+    }
+  });
   it('审批档位随会话落盘：重开同一会话沿用上次选择', async () => {
     const { home } = fixture();
     const root = directory();

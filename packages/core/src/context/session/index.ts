@@ -1,6 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   type InstructionSnapshot,
+  type InstructionSource,
+  discoverNestedInstructions,
+  extractNestedInstructionPaths,
+  formatNestedInstructionsBlock,
   loadInstructions,
+  normalizeInstructionPathKey,
 } from '../../capabilities/instructions/index.js';
 import {
   MAX_IMAGES_PER_MESSAGE,
@@ -13,6 +20,7 @@ import {
   type ApprovalRequest,
   SessionApprovalCache,
 } from '../../capabilities/security/approval.js';
+import { extractFileWriteTargetPaths } from '../../capabilities/security/escape-paths.js';
 import { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
 import {
   type PermissionRule,
@@ -53,6 +61,7 @@ import {
   type EventLogger,
   StructuredLogger,
   createLogId,
+  digestLogPath,
 } from '../../extensibility/logging/index.js';
 import type { AgentPlugin } from '../../extensibility/plugin/index.js';
 import type {
@@ -81,6 +90,7 @@ import {
   type QuestionHandler,
   type RunMetrics,
   type SessionEvent,
+  type ToolResultBlock,
   type TurnMetrics,
   type Usage,
   isTextBlock,
@@ -216,7 +226,9 @@ export class AgentSession {
   private readonly projectRoot: string;
   private readonly cwd: string;
   private readonly userInstructionsPath?: string;
+  private readonly userInstructionsPaths?: readonly string[];
   private instructionSnapshot?: InstructionSnapshot;
+  private readonly dynamicInstructionPaths = new Map<string, string>();
   private readonly auditRecoveryDirectory?: string;
   private readonly rootTaskId?: string;
   private readonly depth: number;
@@ -307,6 +319,7 @@ export class AgentSession {
       });
     this.leaseCoordinator = config.leaseCoordinator ?? new WorkspaceLeaseCoordinator();
     this.userInstructionsPath = config.userInstructionsPath;
+    this.userInstructionsPaths = config.userInstructionsPaths;
     // 事件日志先于技能运行时创建：SkillRuntime 的资源读取审计回调在构造期注入，
     // 依赖已包装的 eventLogger（自动附带 conversationId）。
     // 未显式注入 eventLogger 且未指定 loggingDirectory 时使用内存静默 Sink，防止 SDK/单元测试污染宿主机 ~/.kapibala。
@@ -377,11 +390,7 @@ export class AgentSession {
       ? recoverIncompleteAudit(this.auditRecoveryDirectory)
       : Promise.resolve(0);
     recovery.catch(() => {});
-    this.instructionSnapshot = loadInstructions({
-      projectRoot: this.instructionProjectRoot,
-      cwd: this.cwd,
-      userFile: this.userInstructionsPath,
-    });
+    this.instructionSnapshot = this.loadStartupInstructions();
     if (this.store) {
       this.history = identifyHistory(await this.store.load(), 'legacy-sdk');
       if (supportsSessionState(this.store)) {
@@ -593,9 +602,176 @@ export class AgentSession {
     return this.approvalCache.removeRule(ruleId);
   }
 
-  /** 返回最近一次成功装载的来源路径，不暴露指令正文。 */
+  /** 返回当前会话已生效的全部指令来源物理路径（含启动目录链与运行期按需注入的子目录指令），不暴露指令正文。 */
   getInstructionSources(): string[] {
-    return this.instructionSnapshot?.sources.map((source) => source.path) ?? [];
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    const pushUnique = (filePath: string) => {
+      const key = normalizeInstructionPathKey(filePath);
+      if (!seen.has(key)) {
+        seen.add(key);
+        ordered.push(filePath);
+      }
+    };
+    for (const source of this.instructionSnapshot?.sources ?? []) {
+      pushUnique(source.path);
+    }
+    this.syncDynamicInstructionsFromProjectedHistory();
+    for (const filePath of this.dynamicInstructionPaths.values()) {
+      pushUnique(filePath);
+    }
+    return ordered;
+  }
+
+  private loadStartupInstructions(): InstructionSnapshot {
+    return loadInstructions({
+      projectRoot: this.instructionProjectRoot,
+      cwd: this.cwd,
+      ...(this.userInstructionsPaths
+        ? { userFiles: this.userInstructionsPaths }
+        : this.userInstructionsPath !== undefined
+          ? { userFile: this.userInstructionsPath }
+          : {}),
+    });
+  }
+
+  /** 从当前有效投影历史重建已注入的子目录指令集合，兼顾重开会话去重与压缩淘汰后按需重注。 */
+  private syncDynamicInstructionsFromProjectedHistory(): Set<string> {
+    const coveredDirs = new Set<string>();
+    try {
+      const root = fs.realpathSync.native(this.instructionProjectRoot);
+      const cwd = fs.realpathSync.native(this.cwd);
+      coveredDirs.add(normalizeInstructionPathKey(root));
+      const relCwd = path.relative(root, cwd);
+      if (relCwd && !relCwd.startsWith('..') && !path.isAbsolute(relCwd)) {
+        let dir = root;
+        for (const seg of relCwd.split(path.sep).filter(Boolean)) {
+          dir = path.join(dir, seg);
+          try {
+            coveredDirs.add(normalizeInstructionPathKey(fs.realpathSync.native(dir)));
+          } catch {
+            coveredDirs.add(normalizeInstructionPathKey(dir));
+          }
+        }
+      }
+
+      const activeNestedMap = new Map<string, string>();
+      for (const msg of this.context.project(this.history)) {
+        if (msg.role !== 'tool') continue;
+        for (const block of msg.content) {
+          if (block.type !== 'tool_result') continue;
+          for (const relPath of extractNestedInstructionPaths(block.content)) {
+            const candidate = path.resolve(root, relPath);
+            let canonical = candidate;
+            try {
+              canonical = fs.realpathSync.native(candidate);
+            } catch {
+              /* 文件事后被删仍保留目录去重语义 */
+            }
+            const dirKey = normalizeInstructionPathKey(path.dirname(canonical));
+            coveredDirs.add(dirKey);
+            activeNestedMap.set(dirKey, canonical);
+          }
+        }
+      }
+      this.dynamicInstructionPaths.clear();
+      for (const [k, v] of activeNestedMap) {
+        this.dynamicInstructionPaths.set(k, v);
+      }
+    } catch {
+      /* 路径异常时降级为空集合，不阻断主流程 */
+    }
+    return coveredDirs;
+  }
+
+  private async appendNestedInstructionsForToolResult(
+    tool: Tool,
+    input: Record<string, unknown>,
+    result: ToolResultBlock,
+    runId: string,
+    inFlightDirs: Set<string>,
+    inFlightBytes: { value: number },
+  ): Promise<void> {
+    if (result.isError) return;
+    if (
+      tool.name !== 'read_file' &&
+      tool.name !== 'write_file' &&
+      tool.name !== 'edit_file' &&
+      tool.name !== 'multi_edit' &&
+      tool.name !== 'apply_patch'
+    ) {
+      return;
+    }
+    try {
+      const targetPaths =
+        tool.name === 'read_file'
+          ? typeof input.path === 'string' && input.path.trim()
+            ? [input.path]
+            : []
+          : extractFileWriteTargetPaths(tool.name, input);
+      if (targetPaths.length === 0) return;
+
+      const coveredDirs = this.syncDynamicInstructionsFromProjectedHistory();
+      for (const d of inFlightDirs) {
+        coveredDirs.add(d);
+      }
+
+      const baseBytes = (this.instructionSnapshot?.totalBytes ?? 0) + inFlightBytes.value;
+      const discovery = discoverNestedInstructions({
+        projectRoot: this.instructionProjectRoot,
+        workspaceRoot: this.workspaceRoot,
+        targetPaths,
+        ...(tool.name === 'read_file' ? { selfReadPaths: targetPaths } : {}),
+        coveredDirectories: coveredDirs,
+        currentTotalBytes: baseBytes,
+      });
+      for (const d of coveredDirs) {
+        inFlightDirs.add(d);
+      }
+      inFlightBytes.value = Math.max(
+        inFlightBytes.value,
+        discovery.nextTotalBytes - (this.instructionSnapshot?.totalBytes ?? 0),
+      );
+
+      if (discovery.loaded.length > 0) {
+        const blockText = formatNestedInstructionsBlock(discovery.loaded);
+        result.content = result.content ? `${result.content}\n\n${blockText}` : blockText;
+        for (const item of discovery.loaded) {
+          this.dynamicInstructionPaths.set(
+            normalizeInstructionPathKey(path.dirname(item.path)),
+            item.path,
+          );
+          await this.eventLogger.record({
+            level: 'info',
+            domain: 'core.context',
+            event: 'instructions.nested_loaded',
+            sessionId: this.sessionId,
+            runId,
+            fields: {
+              byteLength: Buffer.byteLength(item.content, 'utf8'),
+              pathDigest: digestLogPath(item.path),
+              count: discovery.loaded.length,
+            },
+          });
+        }
+      }
+
+      for (const skipped of discovery.skipped) {
+        await this.eventLogger.record({
+          level: 'warn',
+          domain: 'core.context',
+          event: 'instructions.nested_skipped',
+          sessionId: this.sessionId,
+          runId,
+          fields: {
+            reason: skipped.reason,
+            pathDigest: digestLogPath(skipped.path),
+          },
+        });
+      }
+    } catch {
+      /* 子目录指令按需补充为最佳努力增强，任何异常绝不污染已成功的工具调用结果 */
+    }
   }
 
   /** 稳定会话身份，独立于当前进程日志实例和每次用户交互。 */
@@ -1306,11 +1482,7 @@ export class AgentSession {
       });
 
       try {
-        this.instructionSnapshot = loadInstructions({
-          projectRoot: this.instructionProjectRoot,
-          cwd: this.cwd,
-          userFile: this.userInstructionsPath,
-        });
+        this.instructionSnapshot = this.loadStartupInstructions();
       } catch (error: unknown) {
         await this.eventLogger.record({
           level: 'warn',
@@ -1563,9 +1735,21 @@ export class AgentSession {
       let environmentAnchorId = userMessage.id;
 
       // 3. 构建执行器与 Loop
+      const inFlightNestedDirs = new Set<string>();
+      const inFlightNestedBytes = { value: 0 };
       const executor = new ToolExecutor({
         hardDenial: (tool) => this.skillRuntime?.denial(tool),
-        onToolResult: (tool, _input, result) => this.skillRuntime?.acceptResult(tool, result),
+        onToolResult: async (tool, input, result) => {
+          this.skillRuntime?.acceptResult(tool, result);
+          await this.appendNestedInstructionsForToolResult(
+            tool,
+            input,
+            result,
+            runId,
+            inFlightNestedDirs,
+            inFlightNestedBytes,
+          );
+        },
         tools: toolSnapshot,
         hooks: this.hooks,
         workspaceRoot: this.workspaceRoot,

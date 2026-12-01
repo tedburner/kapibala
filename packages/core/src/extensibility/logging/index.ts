@@ -157,6 +157,7 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'startLine',
     'endLine',
   ],
+  'core.context': ['byteLength', 'pathDigest', 'count'],
   'core.skill': [
     'skillName',
     'skillNames',

@@ -40,6 +40,7 @@ import {
   type WorkspaceLeaseCoordinator,
   computeProjectKey,
   createDelegationError,
+  defaultUserInstructionFiles,
   deriveChildPolicy,
   formatDelegationTitle,
   sessionToolResultsDirectory,
@@ -283,8 +284,8 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     : undefined;
 
   const subSession = new AgentSession({
-    userInstructionsPath: options.homeDirectory
-      ? path.join(options.homeDirectory, '.kapibala/AGENTS.md')
+    userInstructionsPaths: options.homeDirectory
+      ? defaultUserInstructionFiles(options.homeDirectory)
       : undefined,
     loggingDirectory: options.homeDirectory
       ? path.join(options.homeDirectory, '.kapibala')

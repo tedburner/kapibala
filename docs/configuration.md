@@ -74,3 +74,12 @@ Kapibala 采用统一规范的 `.kapibala` 目录与 `settings.json` 命名。�
 - **声明式生命周期钩子**：`~/.kapibala/hooks.json`、`<projectRoot>/.kapibala/hooks.json` 与用户侧启停覆写 `~/.kapibala/hooks-state.json`。
 - **项目配置摘要信任簿**：`~/.kapibala/trust-digests.json`（仅存用户全局目录，按 `fs.realpathSync.native` 规范化项目根保存已批准的 `permissions.json` / `hooks.json` SHA-256 摘要，文件变更自动重审）。
 - **多模态图片内容寻址库**：`~/.kapibala/blobs/<sha256>.<ext>`（魔数验真 `png / jpeg / gif / webp`，单图 `<= 10 MiB`，总配额 `512 MiB` LRU 回收）。
+
+## `AGENTS.md` 指令加载与 `.agents` 通用标准
+
+Kapibala 原生兼容开放 Agent 指令与 `.agents` 资源约定，同时将可执行 JSON 配置与纯 Markdown 指令隔离：
+
+- **用户全局指令回退链**：依次探测 `~/.kapibala/AGENTS.override.md`、`~/.kapibala/AGENTS.md`、`~/.agents/AGENTS.md`，取首个存在的常规文件。
+- **项目目录链与同目录回退**：启动时沿 `projectRoot → cwd`（最多 16 层，单文件 `<= 32 KiB`，总预算 `<= 128 KiB`，拒绝符号链接）逐目录按 **`AGENTS.override.md → AGENTS.md → AGENT.md → CLAUDE.md`** 探测，同一目录命中最高优先级文件后不再重复读取其余回退名。
+- **子目录指令按需动态注入**：在仓库根目录启动会话时，每当 `read_file`、`write_file`、`edit_file`、`multi_edit` 或 `apply_patch` 访问子目录文件，会自动扫描并一次性将沿途尚未加载的子目录指令追加在当次工具结果尾部（`<nested-instructions>`），不改写已发送的 `systemPrompt` 前缀以保留 Prompt Cache 命中。
+- **`.agents/**` 只读加载与写硬禁区**：技能发现链默认直读 `.agents/skills` 与 `~/.agents/skills`（详见 [技能说明](skills.md)）；工作区内的 `.agents/**` 与 `.kapibala/**`、`.git/**` 同属写硬禁区，工具调用不可静默篡改。
