@@ -82,10 +82,27 @@ const IMPURE_IO_PATTERN =
   /\b(?:node:child_process|child_process|writeFileSync|appendFileSync|writeFile|appendFile|rmSync|unlinkSync)\b/;
 
 const LOGGER_CALL_METHODS = new Set(['record', 'recordAudit', 'forDomain']);
+const LOGGER_RECEIVER_HINT_RE = /(?:log|logger|audit|observability|hub)/i;
+
+function isLikelyLoggerReceiver(expr: ts.Expression): boolean {
+  if (ts.isIdentifier(expr)) {
+    return LOGGER_RECEIVER_HINT_RE.test(expr.text);
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    return LOGGER_RECEIVER_HINT_RE.test(expr.name.text) || isLikelyLoggerReceiver(expr.expression);
+  }
+  if (ts.isCallExpression(expr)) {
+    return isLikelyLoggerReceiver(expr.expression);
+  }
+  if (ts.isNonNullExpression(expr) || ts.isParenthesizedExpression(expr)) {
+    return isLikelyLoggerReceiver(expr.expression);
+  }
+  return false;
+}
 
 /**
  * 基于 TypeScript AST 检查源码文件是否包含真实的日志调用（`.record(...)` / `.recordAudit(...)` / `.forDomain(...)`），
- * 排除注释、未使用接口字段与类型别名，防止「空心绿灯」绕过门禁。
+ * 要求接收者语义归属日志/审计/可观测对象，排除注释、未使用接口字段与无关对象（如 `metrics.record()`）绕过门禁。
  */
 function analyzeLoggerAst(files: readonly string[]): {
   readonly hasRealLoggerCall: boolean;
@@ -100,7 +117,11 @@ function analyzeLoggerAst(files: readonly string[]): {
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const expr = node.expression;
-        if (ts.isPropertyAccessExpression(expr) && LOGGER_CALL_METHODS.has(expr.name.text)) {
+        if (
+          ts.isPropertyAccessExpression(expr) &&
+          LOGGER_CALL_METHODS.has(expr.name.text) &&
+          isLikelyLoggerReceiver(expr.expression)
+        ) {
           hasRealLoggerCall = true;
         }
       } else if (ts.isStringLiteralLike(node)) {
@@ -224,25 +245,59 @@ export function checkObservability(options: CheckObservabilityOptions = {}): voi
     }
   }
 
-  // 4. 校验子系统声明的 auditEvents 均在真实源码中有非注释字符串落点（排除 manifest 定义文件本身）
+  // 4. 校验子系统与内置工具声明的 auditEvents 均在对应实现域的真实源码字符串字面量中落点
   if (usingDefaultRepo) {
     const observabilityManifestPath = path.resolve(
       repositoryRoot,
       'packages/host/src/host/observability.ts',
     );
-    const auditScanFiles = [
-      ...collectTsFiles(hostSrcDir),
-      ...collectTsFiles(path.join(repositoryRoot, 'packages/mcp/src')),
-      ...collectTsFiles(path.join(repositoryRoot, 'packages/desktop/src/agent-host')),
-    ].filter((file) => path.resolve(file) !== observabilityManifestPath);
-    const { stringLiterals } = analyzeLoggerAst(auditScanFiles);
+    const managedSessionPath = path.join(hostSrcDir, 'managed-session.ts');
+    const coreAuditLiterals = analyzeLoggerAst([
+      ...collectTsFiles(coreSrcDir),
+      ...collectTsFiles(hostSrcDir).filter(
+        (file) => path.resolve(file) !== observabilityManifestPath,
+      ),
+    ]).stringLiterals;
+
     for (const [key, entry] of Object.entries(manifest)) {
-      if (entry.kind !== 'subsystem' || !entry.auditEvents?.length) continue;
-      for (const auditEvent of entry.auditEvents) {
-        if (!stringLiterals.has(auditEvent)) {
-          violations.push(
-            `Subsystem "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but no implementation emits that event.`,
+      if (!entry.auditEvents?.length) continue;
+      if (entry.kind === 'subsystem') {
+        const subsystemDir = path.join(hostSrcDir, key);
+        const scopedFiles: string[] = [];
+        if (fs.existsSync(subsystemDir)) {
+          scopedFiles.push(...collectTsFiles(subsystemDir));
+        }
+        if (extraSubsystemPaths[key]) {
+          scopedFiles.push(
+            ...extraSubsystemPaths[key]!.flatMap((target) => collectTsFiles(target)),
           );
+        }
+        if (key === 'mcp') {
+          const mcpApprovalFile = path.join(hostSrcDir, 'resource/mcp-approval.ts');
+          if (fs.existsSync(mcpApprovalFile)) scopedFiles.push(mcpApprovalFile);
+        }
+        if (key === 'resource') {
+          if (fs.existsSync(managedSessionPath)) scopedFiles.push(managedSessionPath);
+          const subagentApprovalPath = path.join(hostSrcDir, 'subagent-approval.ts');
+          if (fs.existsSync(subagentApprovalPath)) scopedFiles.push(subagentApprovalPath);
+        }
+        const scopedLiterals = analyzeLoggerAst(
+          scopedFiles.filter((file) => path.resolve(file) !== observabilityManifestPath),
+        ).stringLiterals;
+        for (const auditEvent of entry.auditEvents) {
+          if (!scopedLiterals.has(auditEvent)) {
+            violations.push(
+              `Subsystem "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but its subsystem files do not emit that event.`,
+            );
+          }
+        }
+      } else if (entry.kind === 'tool') {
+        for (const auditEvent of entry.auditEvents) {
+          if (!coreAuditLiterals.has(auditEvent)) {
+            violations.push(
+              `Built-in tool "${key}" declares auditEvent "${auditEvent}" in HOST_SUBSYSTEM_LOG_MANIFEST but no core/host implementation emits that event.`,
+            );
+          }
         }
       }
     }

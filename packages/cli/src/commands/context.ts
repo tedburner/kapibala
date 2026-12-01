@@ -2,6 +2,7 @@ import {
   UnicodeTokenEstimator,
   createContextBudget,
   estimateImageTokens,
+  filterToolsForModel,
   formatCurrencyLedger,
   visibleTools,
 } from '@kiturone/kapibala';
@@ -107,11 +108,14 @@ export const contextCommand: CommandHandler = (_args, ctx) => {
     .join(' | ');
   out.log(`8维构成: ${catSummary}`);
 
-  const visible = visibleTools(
+  const activeProfile =
+    typeof ctx.session.getActiveProfile === 'function' ? ctx.session.getActiveProfile() : undefined;
+  const modeVisible = visibleTools(
     ctx.session.tools.list(),
     ctx.session.getMode(),
     ctx.session.getPermissionRules(),
-  )
+  );
+  const visible = (activeProfile ? filterToolsForModel(modeVisible, activeProfile) : modeVisible)
     .map((tool) => ({
       name: tool.name,
       source: tool.metadata?.source ?? 'builtin',
@@ -132,7 +136,7 @@ export const contextCommand: CommandHandler = (_args, ctx) => {
     out.log(`工具 Schema Top (${visible.length} 项): ${topTools}`);
   }
 
-  if (process.stdout.isTTY) {
+  if (!ctx.output && process.stdout.isTTY && !process.env.NO_COLOR) {
     if (budget.inputBudget > 0) {
       const segments = [
         e.system,

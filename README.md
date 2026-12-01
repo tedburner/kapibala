@@ -58,7 +58,7 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 
 ### 风险分级权限、声明式钩子与跨信任域隔离
 
-内置引擎提供 `Approval`、`Plan`、`Auto`、`FullAccess` 四档权限与 `session / project / global` 三级持久化规则（`maxClass` 防跨类越权、项目规则 SHA-256 摘要确认与低危同类并发合并），Shell 命令经词法分析划分为 7 类风险（干净工作区内的构建测试在 `Auto` 下直接放行，未跟踪或已改动的本地脚本绑定内容摘要重审），`.git/**`、`.env*`、`.envrc` 与 `.kapibala/**` 设为硬禁区直接拒绝写入；支持独立 `~/.kapibala/hooks.json` 与项目 `.kapibala/hooks.json` 四事件声明式生命周期钩子。外部代理发起敏感操作时，消息流底部会弹出带倒计时的内联审批卡，本地的 `Auto` 与 `FullAccess` 绝不跨信任域自动放行外部代理请求。
+内置引擎提供 `Approval`、`Plan`、`Auto`、`FullAccess` 四档权限与 `session / project / global` 三级持久化规则（`maxClass` 防跨类越权、项目规则 SHA-256 摘要确认与低危同类并发合并），Shell 命令经词法分析划分为 7 类风险（干净工作区内的构建测试在 `Auto` 下直接放行，未跟踪或已改动的本地脚本绑定内容摘要重审），`.git/**`、`.env*`、`.envrc`、`.kapibala/**` 与 `.agents/**` 设为硬禁区直接拒绝写入；支持独立 `~/.kapibala/hooks.json` 与项目 `.kapibala/hooks.json` 四事件声明式生命周期钩子。外部代理发起敏感操作时，消息流底部会弹出带倒计时的内联审批卡，本地的 `Auto` 与 `FullAccess` 绝不跨信任域自动放行外部代理请求。
 
 ### 受控 MCP 与跨工具技能导入
 

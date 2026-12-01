@@ -82,6 +82,7 @@ export function createSecureMcpFetch(
 ): (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response> {
   const allowLoopbackHttp = options.allowLoopbackHttp !== false;
   const maxRedirects = options.maxRedirects ?? 5;
+  const requestTimeoutMs = options.requestTimeoutMs;
 
   return async function secureFetch(
     input: Parameters<typeof fetch>[0],
@@ -90,7 +91,10 @@ export function createSecureMcpFetch(
     let currentUrlString =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     let redirectCount = 0;
-    const initialOrigin = new URL(currentUrlString).origin;
+    const initialParsed = new URL(currentUrlString);
+    const initialOrigin = initialParsed.origin;
+    // 回环豁免仅允许初始配置本身即为回环地址；公网远端服务绝不允许通过 3xx 重定向跳转至本机回环。
+    const initialIsLoopback = isLoopbackHost(initialParsed.hostname);
 
     // 复制请求头对象以支持重定向时剥离鉴权头
     const currentHeaders: Record<string, string> = {};
@@ -111,16 +115,20 @@ export function createSecureMcpFetch(
     }
 
     while (true) {
+      const hopAllowLoopback = initialIsLoopback && allowLoopbackHttp;
       // 1. URL 静态安全性校验
-      const validation = validateEndpointUrl(currentUrlString, { allowLoopbackHttp });
+      const validation = validateEndpointUrl(currentUrlString, {
+        allowLoopbackHttp: hopAllowLoopback,
+      });
       if (!validation.valid) {
         throw new Error(`MCP HTTP transport blocked request: ${validation.error}`);
       }
       const targetUrl = validation.url;
 
-      // 2. DNS 预检解析与私网 IP 校验
+      // 2. DNS 预检解析与私网 IP 校验（非初始回环配置严禁重定向落入回环）
       const isLoopback = isLoopbackHost(targetUrl.hostname);
-      await resolveAndValidateHostIps(targetUrl.hostname, isLoopback && allowLoopbackHttp);
+      const permitLoopback = isLoopback && hopAllowLoopback;
+      await resolveAndValidateHostIps(targetUrl.hostname, permitLoopback);
 
       // 3. 跨 Origin 重定向鉴权头剥离检测
       if (targetUrl.origin !== initialOrigin) {
@@ -134,7 +142,8 @@ export function createSecureMcpFetch(
         targetUrl,
         currentHeaders,
         init,
-        isLoopback && allowLoopbackHttp,
+        permitLoopback,
+        requestTimeoutMs,
       );
 
       // 5. 处理重定向（301, 302, 303, 307, 308）
@@ -146,6 +155,7 @@ export function createSecureMcpFetch(
         if (!location) {
           return response;
         }
+        await response.body?.cancel().catch(() => {});
 
         redirectCount++;
         if (redirectCount > maxRedirects) {
@@ -181,6 +191,7 @@ function executeSecureHttpRequest(
   headers: Record<string, string>,
   init: RequestInit | undefined,
   isLoopbackAllowed: boolean,
+  requestTimeoutMs?: number,
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const isHttps = targetUrl.protocol === 'https:';
@@ -194,6 +205,9 @@ function executeSecureHttpRequest(
       method: init?.method ?? 'GET',
       headers,
       signal: init?.signal ?? undefined,
+      ...(typeof requestTimeoutMs === 'number' && requestTimeoutMs > 0
+        ? { timeout: requestTimeoutMs }
+        : {}),
       lookup: (hostname, options, callback) => {
         dns.lookup(hostname, options, (err, address, family) => {
           if (err) {
@@ -324,6 +338,12 @@ function executeSecureHttpRequest(
       } else {
         verifySocketAddress();
       }
+    });
+
+    req.on('timeout', () => {
+      const timeoutErr = new Error(`MCP HTTP request timed out after ${requestTimeoutMs ?? 0}ms`);
+      req.destroy(timeoutErr);
+      reject(timeoutErr);
     });
 
     req.on('error', (err) => {

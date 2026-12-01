@@ -177,7 +177,14 @@ export class RpcApprovalChannel implements ApprovalChannel {
             finish('cancel');
             return;
           }
-          if (choice === 'allow_project' && !request.projectRuleAllowed) {
+          if (
+            choice === 'allow_project' &&
+            (!allowPermissionRules || !request.projectRuleAllowed || !sanitizedSuggestedRule)
+          ) {
+            finish('cancel');
+            return;
+          }
+          if (choice === 'allow_global' && (!allowPermissionRules || !sanitizedSuggestedRule)) {
             finish('cancel');
             return;
           }

@@ -323,10 +323,16 @@ export function discoverNestedInstructions(
     selfReadKeys.add(normalizeInstructionPathKey(canonicalizeCandidateFile(abs)));
   }
 
-  // Normalize any caller-seeded paths in coveredDirectories so raw paths and normalized keys both match
+  // 对调用方传入的 coveredDirectories 统一走 native realpath 归一，消除 Windows 8.3 短名或 macOS /var 符号链失配
   const normalizedCovered = new Set<string>();
   for (const entry of options.coveredDirectories) {
-    normalizedCovered.add(normalizeInstructionPathKey(entry));
+    let canonicalEntry = entry;
+    try {
+      canonicalEntry = fs.realpathSync.native(entry);
+    } catch {
+      canonicalEntry = path.resolve(entry);
+    }
+    normalizedCovered.add(normalizeInstructionPathKey(canonicalEntry));
   }
 
   const loaded: NestedInstructionItem[] = [];
@@ -347,8 +353,10 @@ export function discoverNestedInstructions(
     ) {
       continue;
     }
-    const segments = relative.split(path.sep).filter(Boolean);
-    if (segments.length + 1 > MAX_LEVELS) continue;
+    const allSegments = relative.split(path.sep).filter(Boolean);
+    // 超过 MAX_LEVELS 层时截断扫描前 MAX_LEVELS - 1 层浅层祖先目录，不丢弃浅层包规则
+    const segments =
+      allSegments.length + 1 > MAX_LEVELS ? allSegments.slice(0, MAX_LEVELS - 1) : allSegments;
 
     let currentDir = root;
     for (const segment of segments) {

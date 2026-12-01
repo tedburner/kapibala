@@ -20,8 +20,8 @@
     flex: 0 0 var(--kpbl-header-height);
     align-items: center;
     justify-content: space-between;
-    gap: var(--kpbl-space-2);
-    padding: 0 var(--kpbl-space-2) 0 var(--kpbl-space-3);
+    gap: var(--kpbl-space-1);
+    padding: 0 var(--kpbl-space-2);
     border-bottom: 1px solid var(--kpbl-line-subtle);
     background-color: var(--kpbl-bg-canvas);
   }
@@ -66,7 +66,7 @@
     min-width: 0;
     flex: 1 1 auto;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -114,8 +114,8 @@
     display: inline-flex;
     height: var(--kpbl-control-sm);
     align-items: center;
-    gap: 6px;
-    padding: 0 10px;
+    gap: 4px;
+    padding: 0 7px;
     border: 1px solid transparent;
     border-radius: var(--kpbl-r-sm);
     background-color: transparent;

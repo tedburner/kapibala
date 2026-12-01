@@ -13,6 +13,7 @@
 @import "./workbench-tabs.css";
 @import "./context-tab.css";
 @import "./settings.css";
+@import "./settings-rules.css";
 @import "./diagnostics.css";
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));

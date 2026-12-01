@@ -665,6 +665,7 @@ export const EN_MESSAGES = {
   'context.subagentEphemeral': 'Ephemeral',
   'context.openSubagentAria': 'Open subagent chat: {label}',
   'context.chartsTokenTitle': 'Token Breakdown',
+  'context.chartsTokenCaption': 'Center shows API usage; category rows are local estimates',
   'context.chartsTimingTitle': 'Timing Breakdown',
   'context.timingWaitFirstToken': 'TTFT Wait',
   'context.timingThinking': 'Thinking',

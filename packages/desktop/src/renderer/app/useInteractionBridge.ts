@@ -1,6 +1,7 @@
 import type { ViewQuestionResolution } from '@kiturone/kapibala-host/view-model';
 import { useCallback, useEffect } from 'react';
 import type { DesktopAPI } from '../../shared/contracts.js';
+import { buildExternalSessionKey } from '../adapters/index.js';
 import { useSessionStore } from '../stores/index.js';
 import { failureMessage } from './desktop-helpers.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
@@ -22,17 +23,23 @@ export function useInteractionBridge(api: DesktopAPI, rt: RuntimeBag): void {
     }) => {
       if (params.source === 'external') {
         const cur = rt.activeExternalRef.current;
-        if (!cur) return;
+        if (!cur || buildExternalSessionKey(cur.sessionId) !== params.sessionKey) return;
         const isCancel = params.actionId === '__cancel__';
-        await api.external.approve({
-          workspaceId: cur.workspaceId,
-          sessionId: cur.sessionId,
-          approvalId: params.approvalId,
-          ...(isCancel ? { cancel: true } : { optionId: params.actionId }),
-        });
+        try {
+          await api.external.approve({
+            workspaceId: cur.workspaceId,
+            sessionId: cur.sessionId,
+            approvalId: params.approvalId,
+            ...(isCancel ? { cancel: true } : { optionId: params.actionId }),
+          });
+        } catch (reason) {
+          rt.setError(failureMessage(reason));
+        }
         return;
       }
-      const approval = rt.facts.approvals.find((a) => a.approvalId === params.approvalId);
+      const approval = rt.client
+        .snapshot()
+        .approvals.find((a) => a.approvalId === params.approvalId);
       if (!approval) return;
       try {
         await api.approval.reply({
@@ -75,7 +82,7 @@ export function useInteractionBridge(api: DesktopAPI, rt: RuntimeBag): void {
       readonly requestId: string;
       readonly resolution: ViewQuestionResolution;
     }) => {
-      const pending = rt.facts.questions.find((q) => q.requestId === params.requestId);
+      const pending = rt.client.snapshot().questions.find((q) => q.requestId === params.requestId);
       if (!pending) return;
       try {
         await api.session.answerQuestion({

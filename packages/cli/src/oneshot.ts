@@ -115,7 +115,7 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
           ? session.getActiveProfile().supportsVision === true
           : undefined,
     });
-    for (const indicator of extracted.indicators) console.log(indicator);
+    for (const indicator of extracted.indicators) console.error(indicator);
     for (const warning of extracted.warnings) console.error(warning);
     const runOpts = {
       signal: abortController.signal,

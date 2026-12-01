@@ -134,6 +134,7 @@ export async function executeComposerSend(params: {
     rt,
     rawInput,
     finalInput,
+    attachments,
     snapshotChips: payload.references,
     references,
     activeExtStaged,

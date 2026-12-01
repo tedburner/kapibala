@@ -135,11 +135,15 @@ export function ContextDonutsCard({ inspection }: ContextChartsProps) {
                     />
                     <span className="truncate">{categoryLabel(cat.key)}</span>
                   </span>
-                  <span>{formatContextTokens(cat.tokens)}</span>
+                  <span className="kpbl-context-mini-val">{formatContextTokens(cat.tokens)}</span>
                 </li>
               ))}
           </ul>
         </div>
+
+        {tokenArcs.length > 0 ? (
+          <p className="kpbl-context-io-line">{t('context.chartsTokenCaption')}</p>
+        ) : null}
       </section>
 
       <section className="kpbl-context-card" aria-label={t('context.chartsTimingTitle')}>
@@ -186,7 +190,11 @@ export function ContextDonutsCard({ inspection }: ContextChartsProps) {
 
           <ul className="kpbl-context-mini-list">
             {timingItems.map((item) => (
-              <li key={item.key} className="kpbl-context-mini-row">
+              <li
+                key={item.key}
+                className="kpbl-context-mini-row"
+                data-empty={item.value <= 0 ? 'true' : undefined}
+              >
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <span
                     aria-hidden="true"
@@ -195,7 +203,7 @@ export function ContextDonutsCard({ inspection }: ContextChartsProps) {
                   />
                   <span className="truncate">{item.label}</span>
                 </span>
-                <span>{formatDurationCompact(item.value)}</span>
+                <span className="kpbl-context-mini-val">{formatDurationCompact(item.value)}</span>
               </li>
             ))}
           </ul>

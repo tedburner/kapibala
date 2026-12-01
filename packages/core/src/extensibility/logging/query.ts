@@ -195,7 +195,10 @@ function scanChannelBackward(
 export function queryLogEventsSync(kapibalaDir: string, filter?: LogQueryFilter): LogEvent[] {
   const limit = clampLogQueryLimit(filter?.limit);
   const channel = filter?.channel ?? 'all';
-  const minRank = filter?.minLevel ? LEVEL_RANK[filter.minLevel] : LEVEL_RANK.trace;
+  const minRank =
+    filter?.minLevel && Object.hasOwn(LEVEL_RANK, filter.minLevel)
+      ? LEVEL_RANK[filter.minLevel]
+      : LEVEL_RANK.trace;
   const domainPrefix = filter?.domain?.trim() ? filter.domain.trim() : undefined;
   const sessionNeedle = filter?.sessionId?.trim() ? filter.sessionId.trim() : undefined;
   const keywordLower = filter?.keyword?.trim() ? filter.keyword.trim().toLowerCase() : undefined;
@@ -277,15 +280,34 @@ export async function getLogStats(kapibalaDir: string): Promise<LogStorageStats>
     const fullPath = path.join(auditDir, name);
     try {
       auditBytes += fs.statSync(fullPath).size;
-      const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
-      for (const line of lines) {
-        const parsed = parseLogLine(line, 'audit');
-        if (!parsed) continue;
-        auditEventCount++;
-        if (parsed.timestamp.startsWith(todayPrefix)) {
-          if (parsed.level === 'warn') todayWarnCount++;
-          else if (parsed.level === 'error') todayErrorCount++;
+      const shardDate = name.slice('audit-'.length, 'audit-'.length + 10);
+      if (shardDate === todayPrefix) {
+        const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const parsed = parseLogLine(line, 'audit');
+          if (!parsed) continue;
+          auditEventCount++;
+          if (parsed.timestamp.startsWith(todayPrefix)) {
+            if (parsed.level === 'warn') todayWarnCount++;
+            else if (parsed.level === 'error') todayErrorCount++;
+          }
         }
+      } else {
+        // 历史永久审计分片只做轻量换行扫描计条，避免全量 JSON.parse 长期阻塞事件循环。
+        const raw = fs.readFileSync(fullPath);
+        let lineHasContent = false;
+        for (let i = 0; i < raw.length; i++) {
+          const byte = raw[i]!;
+          if (byte === 0x0a) {
+            if (lineHasContent) {
+              auditEventCount++;
+              lineHasContent = false;
+            }
+          } else if (byte !== 0x0d && byte !== 0x20 && byte !== 0x09) {
+            lineHasContent = true;
+          }
+        }
+        if (lineHasContent) auditEventCount++;
       }
     } catch {
       // 容忍单分片读取异常。

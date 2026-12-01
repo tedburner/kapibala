@@ -21,12 +21,7 @@ import {
   type WireWorktreeSummary,
 } from '@kiturone/kapibala-host/protocol';
 import { LocalHostError } from './errors.js';
-import {
-  type EventCapabilityFilter,
-  SessionEventFeed,
-  isQuestionWireEvent,
-  isRetryWireEvent,
-} from './events.js';
+import { type EventCapabilityFilter, SessionEventFeed } from './events.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 import { previewToolResult, summarizeToolTarget } from './tool-projection.js';
 import type { ResourceFactory, SessionResources } from './types.js';
@@ -61,8 +56,7 @@ export interface RegisteredSession {
   needsCleanup?: boolean;
   live?: {
     rawEvents: WireEvent[];
-    events: JsonValue[];
-    baseEvents: JsonValue[];
+    baseSeqByMask: [number, number, number, number];
     bytes: number;
     complete: boolean;
   };
@@ -366,8 +360,7 @@ export class SessionRegistry {
     entry.active = active;
     const live = {
       rawEvents: [] as WireEvent[],
-      events: [] as JsonValue[],
-      baseEvents: [] as JsonValue[],
+      baseSeqByMask: entry.feed.snapshotWaterMarks(),
       bytes: 0,
       complete: true,
     };
@@ -383,37 +376,6 @@ export class SessionRegistry {
       if (live.complete) {
         const parsedEvent = JSON.parse(encoded) as WireEvent;
         live.rawEvents.push(parsedEvent);
-        if (!isQuestionWireEvent(event)) {
-          const retryOnlySeq = entry.feed.highWaterMarkFor({
-            includeRetry: true,
-            includeQuestion: false,
-          });
-          live.events.push(
-            (retryOnlySeq === event.seq
-              ? parsedEvent
-              : { ...parsedEvent, seq: retryOnlySeq }) as unknown as JsonValue,
-          );
-        }
-        if (event.type === 'stream_reset') {
-          // 流中重置时从非 retry 观察者基线快照中裁掉本轮尾部未提交的文本/思考增量，防晚挂载观察者拼出重复正文。
-          while (live.baseEvents.length > 0) {
-            const tail = live.baseEvents.at(-1);
-            const tailType =
-              tail && typeof tail === 'object' && !Array.isArray(tail) ? tail.type : undefined;
-            if (tailType !== 'text_delta' && tailType !== 'thinking_delta') break;
-            live.baseEvents.pop();
-          }
-        } else if (!isRetryWireEvent(event) && !isQuestionWireEvent(event)) {
-          const baseSeq = entry.feed.highWaterMarkFor({
-            includeRetry: false,
-            includeQuestion: false,
-          });
-          live.baseEvents.push(
-            (baseSeq === event.seq
-              ? parsedEvent
-              : { ...parsedEvent, seq: baseSeq }) as unknown as JsonValue,
-          );
-        }
         live.bytes += bytes;
       }
     });

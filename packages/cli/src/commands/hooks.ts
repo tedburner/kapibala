@@ -135,6 +135,11 @@ export const hooksCommand: CommandHandler = async (args, ctx) => {
     if (!ps.exists || !ps.currentSha256) {
       throw new Error('当前项目不存在 .kapibala/hooks.json');
     }
+    if (!ps.trusted) {
+      throw new Error(
+        'PROJECT_UNTRUSTED: 当前项目目录尚未授信，请先授信项目后再批准项目生命周期钩子。',
+      );
+    }
     out.log(`项目钩子文件 SHA-256: ${ps.currentSha256}`);
     for (const h of ps.hooks) {
       const matcher = h.matcher ? ` (${h.matcher})` : '';

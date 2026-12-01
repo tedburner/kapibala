@@ -96,7 +96,10 @@ export class PermissionsConfigService {
       options.isProjectTrusted ??
       ((root) => {
         try {
-          return isProjectTrusted(loadSettings({ homeDir: this.homeDir }).settings, root);
+          return isProjectTrusted(
+            loadSettings({ cwd: root, homeDir: this.homeDir, includeProject: false }).settings,
+            root,
+          );
         } catch {
           return false;
         }

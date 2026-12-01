@@ -87,6 +87,15 @@ function summarizeToolInput(input: Record<string, unknown>): {
       summary[key] = value.length > 256 ? `${value.slice(0, 256)}…` : value;
       if ((key === 'path' || key === 'filePath' || key === 'cwd') && value.trim()) {
         paths.push(value.trim());
+      } else if (key === 'patch' && value.includes('*** ')) {
+        for (const line of value.split(/\r?\n/)) {
+          const m = /^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s*(.+)$/.exec(
+            line.trim(),
+          );
+          if (m?.[1]?.trim()) {
+            paths.push(m[1].trim());
+          }
+        }
       }
     } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
       summary[key] = value;
@@ -132,6 +141,9 @@ export async function executeHookCommand(
   },
 ): Promise<HookExecutionResult> {
   const startedAt = Date.now();
+  if (options.signal?.aborted) {
+    return { outcome: 'error', exitCode: null };
+  }
   const timeoutMs = Math.min(
     MAX_HOOK_TIMEOUT_MS,
     Math.max(100, hook.timeoutMs || DEFAULT_HOOK_TIMEOUT_MS),
@@ -207,26 +219,38 @@ export async function executeHookCommand(
 
   let timedOut = false;
   let aborted = false;
-  const terminate = async () => {
-    await terminateProcessTree(child, closePromise, nativeGroup);
+  let terminatePromise: Promise<void> | undefined;
+  const startTerminate = (): Promise<void> => {
+    if (!terminatePromise) {
+      terminatePromise = terminateProcessTree(child, closePromise, nativeGroup).then(() => {});
+    }
+    return terminatePromise;
   };
+
+  let resolveSignalTermination!: (value: { code: number | null; error?: Error }) => void;
+  const terminatedOutcome = new Promise<{ code: number | null; error?: Error }>((resolve) => {
+    resolveSignalTermination = resolve;
+  });
 
   const timer = setTimeout(() => {
     timedOut = true;
-    void terminate();
+    void startTerminate().finally(() => resolveSignalTermination({ code: null }));
   }, timeoutMs);
   timer.unref?.();
 
   const onAbort = () => {
     aborted = true;
-    void terminate();
+    void startTerminate().finally(() => resolveSignalTermination({ code: null }));
   };
   if (options.signal?.aborted) onAbort();
   else options.signal?.addEventListener('abort', onAbort, { once: true });
 
-  const outcome = await closePromise;
+  const outcome = await Promise.race([closePromise, terminatedOutcome]);
   clearTimeout(timer);
   options.signal?.removeEventListener('abort', onAbort);
+  if (terminatePromise) {
+    await terminatePromise;
+  }
 
   const durationMs = Math.max(0, Date.now() - startedAt);
   const baseFields = {

@@ -694,7 +694,7 @@ export class DesktopHost {
         }
         if (p.index >= upload.total || p.total !== upload.total) {
           this.pendingBlobUploads.delete(p.uploadId);
-          throw new Error('INVALID_PARAMS');
+          throw new Error('INVALID_REQUEST');
         }
         upload.chunks[p.index] = p.chunk;
         upload.updatedAt = now;

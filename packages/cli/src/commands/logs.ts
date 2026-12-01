@@ -45,7 +45,7 @@ export function parseLogsCommandArgs(
     }
     if (token === '--domain') {
       const next = args[++i]?.trim();
-      if (!next) {
+      if (!next || next.startsWith('--')) {
         return { error: '--domain 需要提供非空领域前缀（如 host.mcp 或 core.）' };
       }
       domain = next;
@@ -53,7 +53,7 @@ export function parseLogsCommandArgs(
     }
     if (token === '--session') {
       const next = args[++i]?.trim();
-      if (!next) {
+      if (!next || next.startsWith('--')) {
         return { error: '--session 需要提供会话 ID' };
       }
       sessionId = next;

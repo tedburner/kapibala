@@ -653,15 +653,25 @@ async function main(): Promise<void> {
     return;
   }
   if ((BRANCH_PREFIXES as readonly string[]).includes(command)) {
-    const extras = argv.slice(2).filter((arg) => !arg.startsWith('--'));
-    if (extras.length) throw new Error(`Unexpected arguments: ${extras.join(' ')}`);
-    startBranch(command as BranchPrefix, argv[1]);
+    const disallowed = [...flags].filter((flag) => flag !== '--help');
+    if (disallowed.length) {
+      throw new Error(`${command} 不支持选项: ${disallowed.join(' ')}`);
+    }
+    const positional = argv.slice(1).filter((arg) => !arg.startsWith('--'));
+    if (positional.length > 1)
+      throw new Error(`Unexpected arguments: ${positional.slice(1).join(' ')}`);
+    startBranch(command as BranchPrefix, positional[0]);
     return;
   }
   if (command === 'branch') {
-    const extras = argv.slice(2).filter((arg) => !arg.startsWith('--'));
-    if (extras.length) throw new Error(`Unexpected arguments: ${extras.join(' ')}`);
-    const rawTarget = argv[1] && !argv[1].startsWith('--') ? argv[1] : undefined;
+    const disallowed = [...flags].filter((flag) => flag !== '--help');
+    if (disallowed.length) {
+      throw new Error(`branch 不支持选项: ${disallowed.join(' ')}`);
+    }
+    const positional = argv.slice(1).filter((arg) => !arg.startsWith('--'));
+    if (positional.length > 1)
+      throw new Error(`Unexpected arguments: ${positional.slice(1).join(' ')}`);
+    const rawTarget = positional[0];
     createAndSwitchFromSyncedMain((base) =>
       resolveTargetBranchName(rawTarget, readVersionFromGitRef(base)),
     );

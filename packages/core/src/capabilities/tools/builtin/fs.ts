@@ -721,8 +721,9 @@ function simpleMatch(str: string, pattern: string): boolean {
 }
 
 /**
- * 内置工具聚合：五个文件工具（全部经 PathSandbox 校验，路径越界或符号链接穿透一律拒绝）
- * 加会话任务清单写入工具（无文件副作用，见 todo.ts）。宿主按此数组整体注册。
+ * 内置工具聚合：文件读写与原子编辑工具（`read_file`/`write_file`/`edit_file`/`multi_edit`/`apply_patch`/`glob`/`grep`，
+ * 全部经 `PathSandbox` 校验，越界或符号链接穿透一律拒绝）、受控只读网络抓取（`web_fetch`）、
+ * 结构化澄清提问卡（`ask_question`）及会话任务清单（`todo_write`）。宿主按此数组整体注册。
  */
 export const builtinTools: Tool[] = [
   readFileTool as unknown as Tool,

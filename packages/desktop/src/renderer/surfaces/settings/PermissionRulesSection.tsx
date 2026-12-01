@@ -5,7 +5,7 @@ import type {
   ViewPermissionRuleScope,
   ViewPermissionRulesSnapshot,
 } from '@kiturone/kapibala-host/view-model';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
   Badge,
@@ -85,11 +85,12 @@ export function PermissionRulesSection({
   const [formResource, setFormResource] = useState('');
   const [formMaxClass, setFormMaxClass] = useState<ViewPermissionRiskClass>('workspace-write');
   const [formError, setFormError] = useState('');
+  const loadSeqRef = useRef(0);
 
   const loadRules = useCallback(async () => {
     if (typeof window === 'undefined' || !window.kapibala?.permissions || hostDown) return;
-    // 消费 workspaceTrusted 以便外部目录信任授权/撤销后自动重拉项目规则待确认状态。
     void workspaceTrusted;
+    const seq = ++loadSeqRef.current;
     try {
       const next = await withSettingsWatchdog(
         window.kapibala.permissions.list({
@@ -98,11 +99,19 @@ export function PermissionRulesSection({
         }),
         t('permissions.rules.loadFailed'),
       );
-      setSnapshot(next);
+      if (seq === loadSeqRef.current) setSnapshot(next);
     } catch (error) {
-      report?.(error instanceof Error ? error.message : t('permissions.rules.loadFailed'));
+      if (seq === loadSeqRef.current) {
+        report?.(error instanceof Error ? error.message : t('permissions.rules.loadFailed'));
+      }
     }
   }, [hostDown, report, sessionId, t, workspaceId, workspaceTrusted]);
+
+  useEffect(() => {
+    if ((formScope === 'session' && !sessionId) || (formScope === 'project' && !workspaceId)) {
+      setFormScope('global');
+    }
+  }, [formScope, sessionId, workspaceId]);
 
   useEffect(() => {
     if (initialSnapshot) {
@@ -241,77 +250,87 @@ export function PermissionRulesSection({
   };
 
   return (
-    <SettingSection title={t('permissions.rules.title')} description={t('permissions.rules.desc')}>
-      {showPendingBanner && projectStatus ? (
-        <section
-          className="kpbl-settings-banner kpbl-settings-banner-stacked"
-          data-tone="warning"
-          aria-label={t('permissions.rules.pendingTitle')}
-        >
-          <div className="kpbl-settings-banner-head">
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">{t('permissions.rules.pendingTitle')}</span>
-              <span className="text-xs">
-                {projectStatus.trusted
-                  ? t('permissions.rules.pendingDesc', {
-                      digest: projectStatus.currentSha256?.slice(0, 12) ?? '',
-                      count: projectStatus.rules.length,
-                    })
-                  : t('permissions.rules.untrustedDesc')}
-              </span>
-              {projectStatus.strippedHighRiskCount > 0 ? (
-                <span className="text-xs">
-                  {t('permissions.rules.strippedWarn', {
-                    count: projectStatus.strippedHighRiskCount,
-                  })}
-                </span>
-              ) : null}
-            </div>
-            <Button
-              size="sm"
-              variant="solid"
-              disabled={!projectStatus.trusted || hostDown || approvingProject}
-              loading={approvingProject}
-              onClick={() => void handleApproveProject()}
+    <SettingSection
+      title={t('permissions.rules.title')}
+      description={t('permissions.rules.desc')}
+      beforeRows={
+        <>
+          {showPendingBanner && projectStatus ? (
+            <section
+              className="kpbl-settings-banner kpbl-settings-banner-stacked"
+              data-tone="warning"
+              aria-label={t('permissions.rules.pendingTitle')}
             >
-              {t('permissions.rules.approveProjectBtn')}
-            </Button>
-          </div>
-          {projectStatus.rules.length > 0 ? (
-            <div className="kpbl-settings-banner-pills">
-              {projectStatus.rules.slice(0, 8).map((r) => (
-                <Badge key={r.id} tone={r.effect === 'deny' ? 'danger' : 'info'}>
-                  {`${r.effect.toUpperCase()} ${r.action} ${r.resource}`}
-                </Badge>
-              ))}
-            </div>
+              <div className="kpbl-settings-banner-head">
+                <div className="flex flex-col gap-1">
+                  <span className="text-sm font-medium">{t('permissions.rules.pendingTitle')}</span>
+                  <span className="text-xs">
+                    {projectStatus.trusted
+                      ? t('permissions.rules.pendingDesc', {
+                          digest: projectStatus.currentSha256?.slice(0, 12) ?? '',
+                          count: projectStatus.rules.length,
+                        })
+                      : t('permissions.rules.untrustedDesc')}
+                  </span>
+                  {projectStatus.strippedHighRiskCount > 0 ? (
+                    <span className="text-xs">
+                      {t('permissions.rules.strippedWarn', {
+                        count: projectStatus.strippedHighRiskCount,
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+                <Button
+                  size="sm"
+                  variant="solid"
+                  disabled={!projectStatus.trusted || hostDown || approvingProject}
+                  loading={approvingProject}
+                  onClick={() => void handleApproveProject()}
+                >
+                  {t('permissions.rules.approveProjectBtn')}
+                </Button>
+              </div>
+              {projectStatus.rules.length > 0 ? (
+                <div className="kpbl-settings-banner-pills">
+                  {projectStatus.rules.slice(0, 8).map((r) => (
+                    <code
+                      key={r.id}
+                      className="kpbl-banner-code-pill"
+                      data-tone={r.effect === 'deny' ? 'danger' : undefined}
+                    >
+                      {`${r.effect.toUpperCase()} ${r.action} ${r.resource}`}
+                    </code>
+                  ))}
+                </div>
+              ) : null}
+            </section>
           ) : null}
-        </section>
-      ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
-        <Segmented<RuleFilterScope>
-          aria-label={t('permissions.rules.scope')}
-          value={filterScope}
-          onValueChange={setFilterScope}
-          options={[
-            { value: 'all', label: `${t('permissions.rules.filterAll')} (${allRules.length})` },
-            {
-              value: 'global',
-              label: `${t('permissions.rules.filterGlobal')} (${snapshot?.globalRules.length ?? 0})`,
-            },
-            {
-              value: 'project',
-              label: `${t('permissions.rules.filterProject')} (${snapshot?.projectRules.length ?? 0})`,
-            },
-            {
-              value: 'session',
-              label: `${t('permissions.rules.filterSession')} (${snapshot?.sessionRules.length ?? 0})`,
-            },
-          ]}
-        />
-      </div>
-
+          <div className="kpbl-rules-filter-bar">
+            <Segmented<RuleFilterScope>
+              aria-label={t('permissions.rules.scope')}
+              value={filterScope}
+              onValueChange={setFilterScope}
+              options={[
+                { value: 'all', label: `${t('permissions.rules.filterAll')} (${allRules.length})` },
+                {
+                  value: 'global',
+                  label: `${t('permissions.rules.filterGlobal')} (${snapshot?.globalRules.length ?? 0})`,
+                },
+                {
+                  value: 'project',
+                  label: `${t('permissions.rules.filterProject')} (${snapshot?.projectRules.length ?? 0})`,
+                },
+                {
+                  value: 'session',
+                  label: `${t('permissions.rules.filterSession')} (${snapshot?.sessionRules.length ?? 0})`,
+                },
+              ]}
+            />
+          </div>
+        </>
+      }
+    >
       {filteredRules.length === 0 ? (
         <EmptyState
           icon="shield-check"
@@ -356,61 +375,50 @@ export function PermissionRulesSection({
         ))
       )}
 
-      <div className="flex flex-col gap-2 pt-3">
+      <div className="kpbl-rules-add-panel">
         <div className="text-xs font-medium" style={{ color: 'var(--kpbl-ink-strong)' }}>
           {t('permissions.rules.addHeading')}
         </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="w-28">
-            <Select<ViewPermissionRuleScope>
-              aria-label={t('permissions.rules.scope')}
-              value={formScope}
-              onValueChange={setFormScope}
-              options={scopeOptions}
-            />
-          </div>
-          <div className="w-24">
-            <Select<ViewPermissionRuleEffect>
-              aria-label={t('permissions.rules.effect')}
-              value={formEffect}
-              onValueChange={setFormEffect}
-              options={[
-                { value: 'allow', label: t('permissions.rules.effect.allow') },
-                { value: 'deny', label: t('permissions.rules.effect.deny') },
-              ]}
-            />
-          </div>
-          <div className="w-36">
-            <Select<string>
-              aria-label={t('permissions.rules.action')}
-              value={formAction}
-              onValueChange={(nextAction) => {
-                setFormAction(nextAction);
-                if (nextAction === 'web_fetch' && !isProjectAllowCapped) {
-                  setFormMaxClass('network');
-                }
-              }}
-              options={ACTION_OPTIONS}
-            />
-          </div>
-          <div className="min-w-48 flex-1">
-            <TextField
-              aria-label={t('permissions.rules.resource')}
-              placeholder={t('permissions.rules.resourcePlaceholder')}
-              value={formResource}
-              onChange={(e) => setFormResource(e.target.value)}
-            />
-          </div>
-          <div className="w-36">
-            <Select<ViewPermissionRiskClass>
-              aria-label={t('permissions.rules.maxClass')}
-              value={formMaxClass}
-              onValueChange={setFormMaxClass}
-              options={riskOptions}
-            />
-          </div>
+        <div className="kpbl-rules-add-row">
+          <Select<ViewPermissionRuleScope>
+            aria-label={t('permissions.rules.scope')}
+            value={formScope}
+            onValueChange={setFormScope}
+            options={scopeOptions}
+          />
+          <Select<ViewPermissionRuleEffect>
+            aria-label={t('permissions.rules.effect')}
+            value={formEffect}
+            onValueChange={setFormEffect}
+            options={[
+              { value: 'allow', label: t('permissions.rules.effect.allow') },
+              { value: 'deny', label: t('permissions.rules.effect.deny') },
+            ]}
+          />
+          <Select<string>
+            aria-label={t('permissions.rules.action')}
+            value={formAction}
+            onValueChange={(nextAction) => {
+              setFormAction(nextAction);
+              if (nextAction === 'web_fetch' && !isProjectAllowCapped) setFormMaxClass('network');
+            }}
+            options={ACTION_OPTIONS}
+          />
+          <TextField
+            containerClassName="kpbl-rules-resource-field"
+            aria-label={t('permissions.rules.resource')}
+            placeholder={t('permissions.rules.resourcePlaceholder')}
+            value={formResource}
+            onChange={(e) => setFormResource(e.target.value)}
+          />
+          <Select<ViewPermissionRiskClass>
+            aria-label={t('permissions.rules.maxClass')}
+            value={formMaxClass}
+            onValueChange={setFormMaxClass}
+            options={riskOptions}
+          />
           <Button
-            size="sm"
+            size="md"
             variant="solid"
             disabled={busy || hostDown}
             loading={busy}

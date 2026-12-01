@@ -43,8 +43,8 @@ const TAB_ICONS: Readonly<Record<WorkbenchTabKind, IconName>> = {
 /**
  * `WorkbenchStage` 入参契约（017 §6.5, §7 & 018 §6）：
  * - 外层严格渲染 `<aside aria-label="工作台面板">`（对应 E2E `complementary[name="工作台面板"]`）；
- * - 顶栏暴露 `role="tablist"` 与精确无障碍名 `变更`、`预览`、`文件`、`终端`、`详情与证据`，右侧配 `IconButton[aria-label="关闭工作台"]`；
- * - **终端保活铁律（018 §6.2）**：只要当前会话已打开过 `terminal` 标签（或显式激活过终端），`TerminalTab` 始终挂载在 DOM 内并通过 `hidden={activeKind !== 'terminal'}` 切换显隐，杜绝切去 `变更 / 预览 / 文件 / 详情与证据` 时卸载重绘。
+ * - 顶栏暴露 `role="tablist"` 与精确无障碍名 `变更`、`预览`、`文件`、`终端`、`详情与证据`、`上下文`，右侧配 `IconButton[aria-label="关闭工作台"]`；
+ * - **终端保活铁律（018 §6.2）**：只要当前会话已打开过 `terminal` 标签（或显式激活过终端），`TerminalTab` 始终挂载在 DOM 内并通过 `hidden={activeKind !== 'terminal'}` 切换显隐，杜绝切去 `变更 / 预览 / 文件 / 详情与证据 / 上下文` 时卸载重绘。
  */
 export interface WorkbenchStageProps {
   readonly sessionKey: string;

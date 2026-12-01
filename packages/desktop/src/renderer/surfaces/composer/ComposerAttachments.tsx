@@ -1,5 +1,12 @@
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState } from 'react';
+import {
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useI18n } from '../../i18n.js';
 import type { StagedImageAttachment } from '../../stores/index.js';
 import { Button, Icon, IconButton } from '../../ui/index.js';
@@ -37,7 +44,14 @@ export function useComposerImageStaging(options: {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<StagedImageAttachment | null>(null);
   const countRef = useRef(staged.length);
+  const inFlightCountRef = useRef(0);
   countRef.current = staged.length;
+
+  useEffect(() => {
+    void workspaceId;
+    setErrorText(null);
+    setPreviewItem(null);
+  }, [workspaceId]);
 
   const resolveStageBlob = () =>
     bridge?.stageBlob ??
@@ -51,23 +65,24 @@ export function useComposerImageStaging(options: {
     const stageBlob = resolveStageBlob();
     if (!stageBlob) return;
     setErrorText(null);
-    let currentCount = countRef.current;
     for (const file of files) {
-      if (currentCount >= MAX_COMPOSER_IMAGES) {
+      if (countRef.current + inFlightCountRef.current >= MAX_COMPOSER_IMAGES) {
         setErrorText(t('composer.imageLimitWarning', { max: MAX_COMPOSER_IMAGES }));
         break;
       }
+      inFlightCountRef.current += 1;
       try {
         const prepared = await prepareImageForStaging(file);
         const attachment = await stageBlob({ base64: prepared.base64, name: prepared.name });
         onAdd({ attachment, previewUrl: prepared.previewUrl });
-        currentCount += 1;
       } catch (err) {
         setErrorText(
           t('composer.imageStageFailed', {
             reason: err instanceof Error ? err.message : String(err),
           }),
         );
+      } finally {
+        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
       }
     }
   };

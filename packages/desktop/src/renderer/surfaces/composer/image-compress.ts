@@ -112,21 +112,44 @@ async function downscaleViaCanvas(blob: Blob): Promise<DownscaledImageResult | u
   }
 }
 
+/** 前端允许读取的最大原始图片体积（25 MiB），避免损坏超大文件直接撑爆渲染进程内存与分片上限。 */
+const MAX_RAW_INPUT_BYTES = 25 * 1024 * 1024;
+/** 经压缩后仍不可超过后端硬上限（10 MiB）。 */
+const MAX_STAGED_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function inferImageMimeFromName(
+  name?: string,
+): 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' {
+  const lower = (name ?? '').toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/png';
+}
+
 /**
  * 预处理用户粘贴/拖入/选取的图片：
  * - 若像素宽高超出 `2000px` 或体积超出 `4.5 MiB`，使用原生 `OffscreenCanvas`（或 `<canvas>`）等比缩放压缩；
  * - 否则保留原始无损字节编码为 Base64，同时按实际编码后的 MIME 类型返回轻量预览 `dataUrl`，
- *   避免重编码为 JPEG 后仍被标记成 `image/png`。
+ *   避免重编码为 JPEG 后仍被标记成 `image/png`；对无法解码的超限大文件在分片上传前明确拦截。
  */
 export async function prepareImageForStaging(
   file: Blob & { readonly name?: string },
 ): Promise<{ readonly base64: string; readonly name: string; readonly previewUrl?: string }> {
+  if (file.size > MAX_RAW_INPUT_BYTES) {
+    throw new Error('图片原始体积超过 25 MiB 上限，请先裁剪压缩后再添加。');
+  }
   const resized = await downscaleViaCanvas(file);
   const bytes = resized ? resized.bytes : await readBlobBytes(file);
+  if (bytes.byteLength > MAX_STAGED_IMAGE_BYTES) {
+    throw new Error('图片压缩后仍超过 10 MiB 上限，请降低分辨率后重试。');
+  }
   const base64 = bytesToBase64(bytes);
   const effectiveMimeType =
     resized?.mimeType ??
-    (file.type && /^image\/(?:png|jpeg|gif|webp)$/i.test(file.type) ? file.type : 'image/png');
+    (file.type && /^image\/(?:png|jpeg|gif|webp)$/i.test(file.type)
+      ? file.type
+      : inferImageMimeFromName(file.name));
   const name =
     file.name?.trim() ||
     `pasted-image.${effectiveMimeType === 'image/jpeg' ? 'jpg' : (effectiveMimeType.split('/')[1] ?? 'png')}`;

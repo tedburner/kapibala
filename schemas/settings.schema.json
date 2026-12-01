@@ -71,12 +71,21 @@
       "enum": ["Approval", "Plan", "Auto"],
       "description": "新建会话的默认审批档位（FullAccess 仅允许本次会话显式启用，永不写入全局默认配置）。"
     },
+    "permissionRules": {
+      "type": "array",
+      "description": "可选兼容旧版扁平权限规则列表；推荐使用 ~/.kapibala/permissions.json 与项目 .kapibala/permissions.json 管理结构化三级规则。",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
     "shell": {
       "type": "object",
       "additionalProperties": false,
-      "description": "可选默认 Shell 解释器偏好配置。",
+      "description": "可选默认 Shell 解释器开关与偏好配置。",
       "properties": {
-        "kind": { "type": "string" }
+        "enabled": { "type": "boolean" },
+        "preference": { "type": "string" }
       }
     }
   },

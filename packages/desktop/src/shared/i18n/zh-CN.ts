@@ -630,6 +630,7 @@ export const ZH_CN_MESSAGES = {
   'context.subagentEphemeral': '内联执行',
   'context.openSubagentAria': '打开子 Agent 会话：{label}',
   'context.chartsTokenTitle': 'Token 构成统计',
+  'context.chartsTokenCaption': '环心为模型实测用量，分类明细为本地估算构成',
   'context.chartsTimingTitle': '执行耗时统计',
   'context.timingWaitFirstToken': '等待首字',
   'context.timingThinking': '思考推理',

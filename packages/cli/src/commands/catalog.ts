@@ -527,7 +527,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     name: 'logs',
     interactionLevel: 'none',
     usage:
-      '/logs [count] [--level debug|info|warn|error] [--domain <prefix>] [--session <id>] [--audit]',
+      '/logs [count] [--level trace|debug|info|warn|error] [--domain <prefix>] [--session <id>] [--audit]',
     description: '按级别、领域、会话或审计通道筛选查看最近 1–200 条运行和审计日志',
     group: 'diagnostic',
     mutates: () => false,

@@ -160,7 +160,14 @@ function patternTargetsProtectedZone(rawPattern: string): boolean {
   const segments = normalized.split('/');
   for (const segment of segments) {
     if (!segment) continue;
-    if (segment === '.git' || segment === '.kapibala' || segment === '.envrc') return true;
+    if (
+      segment === '.git' ||
+      segment === '.kapibala' ||
+      segment === '.agents' ||
+      segment === '.envrc'
+    ) {
+      return true;
+    }
     if (
       segment === '.env' ||
       segment === '.env*' ||
@@ -274,10 +281,13 @@ export function validatePermissionRule(entry: PermissionRuleEntry): PermissionRu
     if (segments.some((seg) => seg === '..' || seg === '')) {
       return { valid: false, reason: '文件写规则禁止包含 .. 路径穿越或空路径段' };
     }
+    if (segments.every((seg) => seg === '*' || seg === '**' || seg === '*.*')) {
+      return { valid: false, reason: '文件写规则禁止使用覆盖全工作区的裸通配符' };
+    }
     if (patternTargetsProtectedZone(cleaned)) {
       return {
         valid: false,
-        reason: '文件写规则禁止指向硬禁区（.git / .kapibala / .env* / .envrc）',
+        reason: '文件写规则禁止指向硬禁区（.git / .kapibala / .agents / .env* / .envrc）',
       };
     }
     return { valid: true };
@@ -381,27 +391,90 @@ function isSinglePlainShellCommand(trimmedCmd: string): boolean {
   );
 }
 
-/** 匹配单条 `run_command` 规则模式与实际命令行；`forAllow` 为 true 时拒绝复合命令、未闭合引号与子 shell 绕过。 */
+/**
+ * 归一化单段 shell 命令用于 `deny` 规则防御性匹配：
+ * 剥离前导 `KEY=VAL` 环境变量赋值与 `command`/`time`/`env` 包装词、去除首词包裹引号与目录前缀、折叠连续空白，
+ * 防止复合命令、双空格、绝对路径或引号包装绕过拒绝规则。
+ */
+function normalizeDenyShellSegment(rawSegment: string): string {
+  const tokens = rawSegment.trim().split(/\s+/).filter(Boolean);
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx += 1;
+      continue;
+    }
+    const unquoted = tok.replace(/^['"]+|['"]+$/g, '');
+    if (unquoted === 'command' || unquoted === 'time' || unquoted === 'env') {
+      idx += 1;
+      while (idx < tokens.length && tokens[idx]!.startsWith('-')) {
+        idx += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length) return '';
+  const rawExec = tokens[idx]!.replace(/^['"]+|['"]+$/g, '');
+  const baseExec = path.posix.basename(rawExec.replace(/\\/g, '/'));
+  const normalizedTokens = [baseExec, ...tokens.slice(idx + 1)];
+  return normalizedTokens.join(' ');
+}
+
+function matchSingleNormalizedShellPattern(normalizedPat: string, normalizedCmd: string): boolean {
+  if (!normalizedCmd || !normalizedPat) return false;
+  const cmdFirst = normalizedCmd.split(' ', 1)[0] ?? '';
+  const patFirst = normalizedPat.split(' ', 1)[0] ?? '';
+  if (!cmdFirst || cmdFirst !== patFirst) return false;
+
+  if (normalizedPat.endsWith(' *')) {
+    const prefix = normalizedPat.slice(0, -2).trim();
+    return normalizedCmd === prefix || normalizedCmd.startsWith(`${prefix} `);
+  }
+  if (normalizedPat.endsWith('*')) {
+    const prefix = normalizedPat.slice(0, -1);
+    return normalizedCmd.startsWith(prefix);
+  }
+  return normalizedCmd === normalizedPat;
+}
+
+/**
+ * 匹配单条 `run_command` 规则模式与实际命令行：
+ * - `forAllow === true`：严格拒绝复合命令、未闭合引号与子 shell，且要求字面单命令精准匹配；
+ * - `forAllow === false`（`deny`）：拆解复合命令各段并对每段做环境变量/包装词/路径/空白归一，任一段命中即拒绝。
+ */
 function matchShellCommandPattern(pattern: string, command: string, forAllow: boolean): boolean {
   const trimmedCmd = command.trim();
   const trimmedPat = pattern.trim();
   if (!trimmedCmd || !trimmedPat) return false;
-  if (forAllow && !isSinglePlainShellCommand(trimmedCmd)) {
-    return false;
-  }
-  const cmdFirst = trimmedCmd.split(/\s+/, 1)[0] ?? '';
-  const patFirst = trimmedPat.split(/\s+/, 1)[0] ?? '';
-  if (!cmdFirst || cmdFirst !== patFirst) return false;
+  if (forAllow) {
+    if (!isSinglePlainShellCommand(trimmedCmd)) return false;
+    const cmdFirst = trimmedCmd.split(/\s+/, 1)[0] ?? '';
+    const patFirst = trimmedPat.split(/\s+/, 1)[0] ?? '';
+    if (!cmdFirst || cmdFirst !== patFirst) return false;
 
-  if (trimmedPat.endsWith(' *')) {
-    const prefix = trimmedPat.slice(0, -2).trim();
-    return trimmedCmd === prefix || trimmedCmd.startsWith(`${prefix} `);
+    if (trimmedPat.endsWith(' *')) {
+      const prefix = trimmedPat.slice(0, -2).trim();
+      return trimmedCmd === prefix || trimmedCmd.startsWith(`${prefix} `);
+    }
+    if (trimmedPat.endsWith('*')) {
+      const prefix = trimmedPat.slice(0, -1);
+      return trimmedCmd.startsWith(prefix);
+    }
+    return trimmedCmd === trimmedPat;
   }
-  if (trimmedPat.endsWith('*')) {
-    const prefix = trimmedPat.slice(0, -1);
-    return trimmedCmd.startsWith(prefix);
+
+  const normalizedPat = trimmedPat.replace(/\s+/g, ' ');
+  const segments = splitSegments(trimmedCmd);
+  const rawSegments = segments && segments.length > 0 ? segments.map((s) => s.text) : [trimmedCmd];
+  for (const rawSeg of rawSegments) {
+    const normalizedSeg = normalizeDenyShellSegment(rawSeg);
+    if (matchSingleNormalizedShellPattern(normalizedPat, normalizedSeg)) {
+      return true;
+    }
   }
-  return trimmedCmd === trimmedPat;
+  return false;
 }
 
 /** 匹配单条 `web_fetch` 站点前缀规则与规范化目标 URL（强制同源校验防前缀域名劫持）。 */

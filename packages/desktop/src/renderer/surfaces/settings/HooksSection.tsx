@@ -3,7 +3,7 @@ import type {
   ViewHookEvent,
   ViewHooksSnapshot,
 } from '@kiturone/kapibala-host/view-model';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
   Badge,
@@ -49,17 +49,21 @@ export function HooksSection({
   const [snapshot, setSnapshot] = useState<ViewHooksSnapshot | undefined>(initialSnapshot);
   const [togglingId, setTogglingId] = useState<string>();
   const [approving, setApproving] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const loadHooks = useCallback(async () => {
     if (typeof window === 'undefined' || !window.kapibala?.hooks || hostDown) return;
+    const seq = ++loadSeqRef.current;
     try {
       const next = await withSettingsWatchdog(
         window.kapibala.hooks.list(workspaceId ? { workspaceId } : {}),
         t('hooks.loadFailed'),
       );
-      setSnapshot(next);
+      if (seq === loadSeqRef.current) setSnapshot(next);
     } catch (error) {
-      report?.(error instanceof Error ? error.message : t('hooks.loadFailed'));
+      if (seq === loadSeqRef.current) {
+        report?.(error instanceof Error ? error.message : t('hooks.loadFailed'));
+      }
     }
   }, [hostDown, report, t, workspaceId]);
 
@@ -133,47 +137,51 @@ export function HooksSection({
   const showPendingBanner = Boolean(projectStatus?.exists && projectStatus.pendingApproval);
 
   return (
-    <SettingSection title={t('hooks.sectionTitle')} description={t('hooks.sectionDesc')}>
-      {showPendingBanner && projectStatus ? (
-        <section
-          className="kpbl-settings-banner kpbl-settings-banner-stacked"
-          data-tone="warning"
-          aria-label={t('hooks.pendingRegionAria')}
-        >
-          <div className="kpbl-settings-banner-head">
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">{t('hooks.pendingTitle')}</span>
-              <span className="text-xs">
-                {projectStatus.trusted
-                  ? t('hooks.pendingDesc', {
-                      digest: projectStatus.currentSha256?.slice(0, 12) ?? '',
-                      count: projectStatus.hooks.length,
-                    })
-                  : t('hooks.pendingUntrustedDesc')}
-              </span>
+    <SettingSection
+      title={t('hooks.sectionTitle')}
+      description={t('hooks.sectionDesc')}
+      beforeRows={
+        showPendingBanner && projectStatus ? (
+          <section
+            className="kpbl-settings-banner kpbl-settings-banner-stacked"
+            data-tone="warning"
+            aria-label={t('hooks.pendingRegionAria')}
+          >
+            <div className="kpbl-settings-banner-head">
+              <div className="flex flex-col gap-1">
+                <span className="text-sm font-medium">{t('hooks.pendingTitle')}</span>
+                <span className="text-xs">
+                  {projectStatus.trusted
+                    ? t('hooks.pendingDesc', {
+                        digest: projectStatus.currentSha256?.slice(0, 12) ?? '',
+                        count: projectStatus.hooks.length,
+                      })
+                    : t('hooks.pendingUntrustedDesc')}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="solid"
+                disabled={!projectStatus.trusted || !workspaceId || hostDown || approving}
+                loading={approving}
+                onClick={() => void handleApproveProject()}
+              >
+                {approving ? t('hooks.approvingBtn') : t('hooks.approveBtn')}
+              </Button>
             </div>
-            <Button
-              size="sm"
-              variant="solid"
-              disabled={!projectStatus.trusted || !workspaceId || hostDown || approving}
-              loading={approving}
-              onClick={() => void handleApproveProject()}
-            >
-              {approving ? t('hooks.approvingBtn') : t('hooks.approveBtn')}
-            </Button>
-          </div>
-          {projectStatus.hooks.length > 0 ? (
-            <div className="kpbl-settings-banner-pills">
-              {projectStatus.hooks.slice(0, 8).map((hook) => (
-                <Badge key={hook.id} tone="info">
-                  {`${hook.event}: ${hook.command}`}
-                </Badge>
-              ))}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
-
+            {projectStatus.hooks.length > 0 ? (
+              <div className="kpbl-settings-banner-pills">
+                {projectStatus.hooks.slice(0, 8).map((hook) => (
+                  <code key={hook.id} className="kpbl-banner-code-pill">
+                    {`${hook.event}: ${hook.command}`}
+                  </code>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null
+      }
+    >
       {groupedHooks.length === 0 ? (
         <EmptyState icon="code" title={t('hooks.emptyTitle')} description={t('hooks.emptyDesc')} />
       ) : (
@@ -195,27 +203,38 @@ export function HooksSection({
                     <span className="kpbl-row-title-line">
                       <span>{entry.id}</span>
                       <Badge tone="info">{entry.event}</Badge>
-                      <Badge outline>
-                        {entry.scope === 'project'
-                          ? t('hooks.scopeProject')
-                          : t('hooks.scopeGlobal')}
-                      </Badge>
-                      {entry.matcher ? (
-                        <Badge outline>
-                          {t('hooks.matcherPrefix', { matcher: entry.matcher })}
-                        </Badge>
-                      ) : null}
                       <Badge tone={statusTone}>{statusLabel}</Badge>
                     </span>
                   }
                   description={
                     <span className="kpbl-row-subline">
+                      <span>
+                        {entry.scope === 'project'
+                          ? t('hooks.scopeProject')
+                          : t('hooks.scopeGlobal')}
+                      </span>
+                      <span aria-hidden="true" className="kpbl-meta-sep">
+                        ·
+                      </span>
                       <MiddleTruncate text={entry.command} className="font-mono text-xs" />
-                      <Badge outline>
+                      {entry.matcher ? (
+                        <>
+                          <span aria-hidden="true" className="kpbl-meta-sep">
+                            ·
+                          </span>
+                          <span className="font-mono text-xs">
+                            {t('hooks.matcherPrefix', { matcher: entry.matcher })}
+                          </span>
+                        </>
+                      ) : null}
+                      <span aria-hidden="true" className="kpbl-meta-sep">
+                        ·
+                      </span>
+                      <span className="kpbl-tabular text-xs">
                         {t('hooks.timeoutBadge', {
                           seconds: Math.max(1, Math.round(entry.timeoutMs / 1000)),
                         })}
-                      </Badge>
+                      </span>
                     </span>
                   }
                   control={

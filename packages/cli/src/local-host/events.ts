@@ -51,10 +51,15 @@ function acceptsEventForMask(event: Pick<WireEvent, 'type'>, mask: number): bool
 
 /**
  * 按连接能力过滤活动事件快照并重排连续序号，同时在屏蔽 `retry` 时正确剥离 `stream_reset` 前半截文本。
+ *
+ * `baseSeqByMask` 为本轮启动前 `SessionEventFeed` 在各能力掩码下的历史水位基线，
+ * 确保第 2 轮及之后的 `session/snapshot` 与 `feed.highWaterMarkFor(filter)` 严格连续对齐，
+ * 避免重连或快照重放时被客户端按 `event.seq <= wireSequence` 静默丢弃。
  */
 export function projectLiveEventsForClient(
   rawEvents: readonly WireEvent[],
   filter?: EventCapabilityFilter,
+  baseSeqByMask?: readonly [number, number, number, number],
 ): JsonValue[] {
   const mask = toFilterMask(filter);
   const includeRetry = (mask & 1) !== 0;
@@ -71,9 +76,7 @@ export function projectLiveEventsForClient(
     if (!acceptsEventForMask(event, mask)) continue;
     projected.push(event);
   }
-  // 注意：若发生过 stream_reset 裁剪，观察者快照仍须与 feed.highWaterMarkFor(mask) 对齐，
-  // 但非 retry 连接已由 launchRun 中的 allowMidStreamRetry=false 阻止流中重置，因此序号始终一一对应。
-  let seq = 0;
+  let seq = baseSeqByMask?.[mask] ?? 0;
   return projected.map((event) => {
     seq += 1;
     return (event.seq === seq ? event : { ...event, seq }) as unknown as JsonValue;
@@ -105,6 +108,11 @@ export class SessionEventFeed {
   /** 按连接是否启用 `'retry'` / `'question'` 能力读取对应连续序号水位。 */
   highWaterMarkFor(filter?: boolean | EventCapabilityFilter): number {
     return this.seqByMask[toFilterMask(filter)]!;
+  }
+
+  /** 复制当前全部四种能力掩码下的水位基线快照，供单轮实时事件快照续排序号。 */
+  snapshotWaterMarks(): [number, number, number, number] {
+    return [this.seqByMask[0], this.seqByMask[1], this.seqByMask[2], this.seqByMask[3]];
   }
 
   /** JSON 克隆隔离调用者后续修改；每个订阅者获得与其能力组合匹配的独立连续序号帧。 */

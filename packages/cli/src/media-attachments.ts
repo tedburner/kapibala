@@ -7,8 +7,12 @@ import {
 } from '@kiturone/kapibala';
 import { BlobStore } from '@kiturone/kapibala-host/internal';
 
-/** 匹配行内 `@<路径>.(png|jpg|jpeg|gif|webp)` 图片引用；排除邮箱前缀（要求位于行首或空白后）。 */
-const AT_IMAGE_TOKEN = /(?:^|(?<=\s))@([^\s"'`<>|]+\.(?:png|jpe?g|gif|webp))(?=$|\s|[),.;:!?])/gi;
+/**
+ * 匹配行内 `@<路径>.(png|jpg|jpeg|gif|webp)` 与带引号 `@"<含空格路径>.png"` 图片引用；
+ * 排除邮箱前缀（要求位于行首或空白后），并兼容中英文尾随标点。
+ */
+const AT_IMAGE_TOKEN =
+  /(?:^|(?<=\s))@(?:(?:"([^"\r\n]+\.(?:png|jpe?g|gif|webp))")|([^\s"'`<>|，。？！）、：；）】》」』\]}]+?\.(?:png|jpe?g|gif|webp)))(?=$|\s|[),.;:!?，。？！）、：；）】》」』\]}])/gi;
 
 /** CLI `@<image>` 解析与入库结果。 */
 export interface ExtractedCliImageAttachments {
@@ -44,7 +48,7 @@ export async function extractCliImageAttachments(options: {
   const warnings: string[] = [];
 
   for (const match of matches) {
-    const rawRel = match[1]?.trim();
+    const rawRel = (match[1] ?? match[2])?.trim();
     if (!rawRel || !isImageFilePath(rawRel)) continue;
     let safePath: string;
     try {
@@ -52,9 +56,10 @@ export async function extractCliImageAttachments(options: {
     } catch {
       continue;
     }
-    if (seenPaths.has(safePath)) continue;
+    const dedupKey = process.platform === 'win32' ? safePath.toLowerCase() : safePath;
+    if (seenPaths.has(dedupKey)) continue;
     if (!fs.existsSync(safePath)) continue;
-    seenPaths.add(safePath);
+    seenPaths.add(dedupKey);
 
     if (attachments.length >= MAX_IMAGES_PER_MESSAGE) {
       warnings.push(`单条消息最多附加 ${MAX_IMAGES_PER_MESSAGE} 张图片，已忽略 @${rawRel}。`);

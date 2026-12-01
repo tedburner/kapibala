@@ -233,7 +233,9 @@ export function QuestionDeck({ request, answeringIds, onSubmit }: QuestionDeckPr
                     <Icon name={isSelected ? 'check-circle' : 'circle'} size={14} />
                   </span>
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-xs font-medium">{cleanOptLabel}</span>
+                    <span className={isSelected ? 'text-xs font-semibold' : 'text-xs font-medium'}>
+                      {cleanOptLabel}
+                    </span>
                     {cleanOptDesc ? (
                       <span className="text-xs" style={{ color: 'var(--kpbl-ink-subtle)' }}>
                         {cleanOptDesc}
@@ -248,6 +250,7 @@ export function QuestionDeck({ request, answeringIds, onSubmit }: QuestionDeckPr
         </div>
 
         <TextField
+          containerClassName="kpbl-question-custom-field"
           aria-label={t('question.otherLabel')}
           placeholder={t('question.otherPlaceholder')}
           value={currentCustom}
@@ -259,6 +262,7 @@ export function QuestionDeck({ request, answeringIds, onSubmit }: QuestionDeckPr
             }))
           }
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               handlePrimaryAction();
@@ -266,7 +270,7 @@ export function QuestionDeck({ request, answeringIds, onSubmit }: QuestionDeckPr
           }}
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <div className="kpbl-question-footer">
           <Button
             size="xs"
             variant="ghost"

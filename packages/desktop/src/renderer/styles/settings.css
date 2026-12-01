@@ -267,33 +267,34 @@
     font-size: var(--kpbl-text-md);
   }
   .kpbl-settings-banner[data-tone="danger"] {
-    border-color: var(--kpbl-status-danger);
+    border-color: color-mix(in oklab, var(--kpbl-status-danger) 36%, transparent);
     background-color: var(--kpbl-status-danger-soft);
     color: var(--kpbl-status-danger);
   }
   .kpbl-settings-banner[data-tone="success"] {
-    border-color: var(--kpbl-status-success-soft);
+    border-color: color-mix(in oklab, var(--kpbl-status-success) 32%, transparent);
     background-color: var(--kpbl-status-success-soft);
     color: var(--kpbl-status-success);
   }
   .kpbl-settings-banner[data-tone="warning"] {
-    border-color: var(--kpbl-status-warning);
+    border-color: color-mix(in oklab, var(--kpbl-status-warning) 36%, transparent);
     background-color: var(--kpbl-status-warning-soft);
     color: var(--kpbl-ink-strong);
+    padding: var(--kpbl-space-3) var(--kpbl-space-4);
   }
   .kpbl-settings-banner-stacked {
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    gap: var(--kpbl-space-2);
+    gap: 10px;
   }
   .kpbl-settings-banner-head {
     display: flex;
     width: 100%;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: var(--kpbl-space-2);
+    gap: var(--kpbl-space-3);
   }
   .kpbl-settings-banner-pills {
     display: flex;
@@ -301,7 +302,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-start;
-    gap: var(--kpbl-space-1);
+    gap: 6px;
   }
   .kpbl-providers-search {
     min-width: 220px;

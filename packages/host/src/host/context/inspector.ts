@@ -538,10 +538,11 @@ export class ContextInspector {
       itemCount: categoryCounts[key],
     }));
 
-    const browserItems: ViewContextBrowserItem[] = rawItems.map((item) => ({
+    const allBrowserItems: ViewContextBrowserItem[] = rawItems.map((item) => ({
       ...item,
       shareRatio: estimatedTotal > 0 ? item.tokens / denominator : 0,
     }));
+    const browserItems = capBrowserItemsForWire(allBrowserItems);
 
     // IO & Event counters from rawHistory + records
     let fileReads = 0;
@@ -863,11 +864,66 @@ export class ContextInspector {
         totalDurationMs,
         throughputTokPerSec,
       },
-      stepTrends,
-      turnTrends,
+      stepTrends:
+        stepTrends.length > MAX_WIRE_TREND_POINTS
+          ? stepTrends.slice(-MAX_WIRE_TREND_POINTS)
+          : stepTrends,
+      turnTrends:
+        turnTrends.length > MAX_WIRE_TREND_POINTS
+          ? turnTrends.slice(-MAX_WIRE_TREND_POINTS)
+          : turnTrends,
       browserItems,
     };
   }
+}
+
+const MAX_WIRE_BROWSER_ITEMS = 400;
+const MAX_WIRE_BROWSER_BYTES = 480_000;
+const MAX_WIRE_TREND_POINTS = 200;
+
+/**
+ * 约束 `context/inspect` 返回的 `browserItems` 序列化体积，确保整个响应帧安全低于 1 MiB Wire 上限。
+ * 保留全部固定头部项（系统提示词、工具定义、动态注入、技能），剩余预算优先保留最新消息块；
+ * 聚合统计（`categories`、`fleet`、`eventsSummary`、`ioSummary`）始终基于完整上下文计算不受截断影响。
+ */
+function capBrowserItemsForWire(
+  items: readonly ViewContextBrowserItem[],
+): ViewContextBrowserItem[] {
+  if (items.length === 0) return [];
+  const headerItems: ViewContextBrowserItem[] = [];
+  const tailItems: ViewContextBrowserItem[] = [];
+  for (const item of items) {
+    if (
+      item.category === 'system' ||
+      item.category === 'tools' ||
+      item.category === 'injections' ||
+      item.category === 'skills'
+    ) {
+      headerItems.push(item);
+    } else {
+      tailItems.push(item);
+    }
+  }
+  const keptHeaders: ViewContextBrowserItem[] = [];
+  let bytes = 0;
+  for (const item of headerItems) {
+    if (keptHeaders.length >= MAX_WIRE_BROWSER_ITEMS) break;
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 2;
+    if (bytes + itemBytes > MAX_WIRE_BROWSER_BYTES && keptHeaders.length > 0) break;
+    keptHeaders.push(item);
+    bytes += itemBytes;
+  }
+  const keptTailReversed: ViewContextBrowserItem[] = [];
+  const remainingSlots = MAX_WIRE_BROWSER_ITEMS - keptHeaders.length;
+  for (let i = tailItems.length - 1; i >= 0 && keptTailReversed.length < remainingSlots; i--) {
+    const item = tailItems[i]!;
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 2;
+    if (bytes + itemBytes > MAX_WIRE_BROWSER_BYTES && keptTailReversed.length > 0) break;
+    keptTailReversed.push(item);
+    bytes += itemBytes;
+  }
+  keptTailReversed.reverse();
+  return [...keptHeaders, ...keptTailReversed];
 }
 
 /**

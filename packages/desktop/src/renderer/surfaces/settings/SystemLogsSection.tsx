@@ -80,6 +80,7 @@ export function SystemLogsSection({
   const [stats, setStats] = useState<ViewLogStats | undefined>(initialLogStats);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState('');
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   /** 单调递增请求序号，防止筛选条件快速切换时旧查询异步乱序覆写最新结果。 */
   const requestSeqRef = useRef(0);
@@ -198,10 +199,11 @@ export function SystemLogsSection({
   async function handleExportBundle(): Promise<void> {
     if (exporting || typeof window === 'undefined' || !window.kapibala?.diagnostics) return;
     setExporting(true);
+    setExportNotice('');
     try {
       const res = await window.kapibala.diagnostics.exportBundle();
       if (res.saved) {
-        report?.(t('diagnostics.exportSavedToast'));
+        setExportNotice(t('diagnostics.exportSavedToast'));
       }
     } catch (err) {
       report?.(err instanceof Error ? err.message : t('diagnostics.exportFailedToast'));
@@ -214,6 +216,16 @@ export function SystemLogsSection({
     <SettingSection
       title={t('diagnostics.logsSection')}
       description={t('diagnostics.logsSectionDesc')}
+      beforeRows={
+        exportNotice ? (
+          <output className="kpbl-settings-banner" data-tone="success">
+            <span className="inline-flex items-center gap-2">
+              <Icon name="check-circle" size={15} />
+              <span>{exportNotice}</span>
+            </span>
+          </output>
+        ) : null
+      }
     >
       <div className="kpbl-logs-panel">
         <div className="kpbl-logs-toolbar">
@@ -252,7 +264,7 @@ export function SystemLogsSection({
             containerClassName="kpbl-logs-search"
           />
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
             leadingIcon="arrows-clockwise"
             loading={loading}
@@ -281,6 +293,7 @@ export function SystemLogsSection({
                 ['operationId', item.operationId],
                 ['toolUseId', item.toolUseId],
               ].filter((pair): pair is [string, string] => Boolean(pair[1]));
+              const sourceMeta = [item.domain, item.process].filter(Boolean).join(' · ');
 
               return (
                 <div key={rowKey} className="kpbl-log-item">
@@ -292,15 +305,16 @@ export function SystemLogsSection({
                   >
                     <span className="kpbl-log-row-main">
                       <Icon name={expanded ? 'caret-down' : 'caret-right'} size={13} />
-                      <Badge tone={levelBadgeTone(item.level)}>{item.level.toUpperCase()}</Badge>
+                      <Badge tone={levelBadgeTone(item.level)} className="kpbl-log-level-badge">
+                        {item.level.toUpperCase()}
+                      </Badge>
                       {item.channel === 'audit' ? (
                         <Badge tone="pulse" icon="shield-check">
                           AUDIT
                         </Badge>
                       ) : null}
-                      {item.domain ? <Badge outline>{item.domain}</Badge> : null}
-                      {item.process ? <Badge>{item.process}</Badge> : null}
                       <span className="kpbl-log-event-name">{item.event}</span>
+                      {sourceMeta ? <span className="kpbl-log-meta-text">{sourceMeta}</span> : null}
                     </span>
                     <span className="kpbl-log-time kpbl-tabular">
                       {formatLogTime(item.timestamp)}
@@ -316,7 +330,7 @@ export function SystemLogsSection({
                           </span>
                           <div className="kpbl-log-kv-grid">
                             {correlations.map(([k, v]) => (
-                              <span key={k}>
+                              <span key={k} className="kpbl-log-kv-chip">
                                 <span className="kpbl-log-kv-key">{k}=</span>
                                 {v}
                               </span>
@@ -335,7 +349,7 @@ export function SystemLogsSection({
                         ) : (
                           <div className="kpbl-log-kv-grid">
                             {fieldEntries.map(([k, v]) => (
-                              <span key={k}>
+                              <span key={k} className="kpbl-log-kv-chip">
                                 <span className="kpbl-log-kv-key">{k}=</span>
                                 {String(v)}
                               </span>

@@ -3,8 +3,8 @@ import path from 'node:path';
 import {
   type InstructionSnapshot,
   type InstructionSource,
+  PROJECT_INSTRUCTION_FILENAMES,
   discoverNestedInstructions,
-  extractNestedInstructionPaths,
   formatNestedInstructionsBlock,
   loadInstructions,
   normalizeInstructionPathKey,
@@ -636,8 +636,12 @@ export class AgentSession {
   }
 
   /** 从当前有效投影历史重建已注入的子目录指令集合，兼顾重开会话去重与压缩淘汰后按需重注。 */
-  private syncDynamicInstructionsFromProjectedHistory(): Set<string> {
+  private syncDynamicInstructionsFromProjectedHistory(): {
+    coveredDirs: Set<string>;
+    activeBytes: number;
+  } {
     const coveredDirs = new Set<string>();
+    let activeBytes = 0;
     try {
       const root = fs.realpathSync.native(this.instructionProjectRoot);
       const cwd = fs.realpathSync.native(this.cwd);
@@ -655,22 +659,41 @@ export class AgentSession {
         }
       }
 
+      const validFilenames = new Set<string>(PROJECT_INSTRUCTION_FILENAMES);
+      const nestedBlockRe =
+        /<nested-instructions\s+path="([^"\r\n]+)">\n([\s\S]*?)\n<\/nested-instructions>/g;
       const activeNestedMap = new Map<string, string>();
+      const countedPaths = new Set<string>();
       for (const msg of this.context.project(this.history)) {
         if (msg.role !== 'tool') continue;
         for (const block of msg.content) {
-          if (block.type !== 'tool_result') continue;
-          for (const relPath of extractNestedInstructionPaths(block.content)) {
+          if (block.type !== 'tool_result' || block.isError) continue;
+          if (!block.content || !block.content.includes('<nested-instructions')) continue;
+          nestedBlockRe.lastIndex = 0;
+          let match: RegExpExecArray | null = nestedBlockRe.exec(block.content);
+          while (match !== null) {
+            const relPath = match[1]?.trim();
+            const bodyText = match[2] ?? '';
+            match = nestedBlockRe.exec(block.content);
+            if (!relPath || path.isAbsolute(relPath)) continue;
             const candidate = path.resolve(root, relPath);
+            if (!isPathInside(root, candidate)) continue;
             let canonical = candidate;
             try {
               canonical = fs.realpathSync.native(candidate);
             } catch {
-              /* 文件事后被删仍保留目录去重语义 */
+              /* 文件事后被删仍按工作区相对路径保留目录去重语义 */
             }
+            if (!isPathInside(root, canonical)) continue;
+            if (!validFilenames.has(path.basename(canonical))) continue;
             const dirKey = normalizeInstructionPathKey(path.dirname(canonical));
+            const fileKey = normalizeInstructionPathKey(canonical);
             coveredDirs.add(dirKey);
             activeNestedMap.set(dirKey, canonical);
+            if (!countedPaths.has(fileKey)) {
+              countedPaths.add(fileKey);
+              activeBytes += Buffer.byteLength(bodyText, 'utf8');
+            }
           }
         }
       }
@@ -681,7 +704,7 @@ export class AgentSession {
     } catch {
       /* 路径异常时降级为空集合，不阻断主流程 */
     }
-    return coveredDirs;
+    return { coveredDirs, activeBytes };
   }
 
   private async appendNestedInstructionsForToolResult(
@@ -711,27 +734,30 @@ export class AgentSession {
           : extractFileWriteTargetPaths(tool.name, input);
       if (targetPaths.length === 0) return;
 
-      const coveredDirs = this.syncDynamicInstructionsFromProjectedHistory();
+      const { coveredDirs, activeBytes } = this.syncDynamicInstructionsFromProjectedHistory();
       for (const d of inFlightDirs) {
         coveredDirs.add(d);
       }
+      const beforeDirs = new Set(coveredDirs);
 
-      const baseBytes = (this.instructionSnapshot?.totalBytes ?? 0) + inFlightBytes.value;
+      const baseBytes =
+        (this.instructionSnapshot?.totalBytes ?? 0) + activeBytes + inFlightBytes.value;
+      const isFullRead =
+        tool.name === 'read_file' && input.startLine === undefined && input.endLine === undefined;
       const discovery = discoverNestedInstructions({
         projectRoot: this.instructionProjectRoot,
         workspaceRoot: this.workspaceRoot,
         targetPaths,
-        ...(tool.name === 'read_file' ? { selfReadPaths: targetPaths } : {}),
+        ...(isFullRead ? { selfReadPaths: targetPaths } : {}),
         coveredDirectories: coveredDirs,
         currentTotalBytes: baseBytes,
       });
+      // 仅记录本批尚未落盘的新发现目录，绝不把历史 coveredDirs 灌回 inFlightDirs，
+      // 避免轮内触发 L1 剪枝或 L2 压缩后永久抑制已淘汰子目录指令的重新补注。
       for (const d of coveredDirs) {
-        inFlightDirs.add(d);
+        if (!beforeDirs.has(d)) inFlightDirs.add(d);
       }
-      inFlightBytes.value = Math.max(
-        inFlightBytes.value,
-        discovery.nextTotalBytes - (this.instructionSnapshot?.totalBytes ?? 0),
-      );
+      inFlightBytes.value += Math.max(0, discovery.nextTotalBytes - baseBytes);
 
       if (discovery.loaded.length > 0) {
         const blockText = formatNestedInstructionsBlock(discovery.loaded);
@@ -1813,6 +1839,9 @@ export class AgentSession {
         pricing: profile.pricing,
         projectHistory: (history) => this.context.project(history),
         prepareRequest: (request, history, reason) => {
+          // 上一步工具批次均已落盘进入 history，清空本批在途嵌套指令暂存集合。
+          inFlightNestedDirs.clear();
+          inFlightNestedBytes.value = 0;
           // 首次请求固定 user 投影身份；失败历史可能合并连续 user 并保留旧 ID，
           // 此时以最后一条 user 为锚点。续答复用该身份，不随新增工具消息移到链尾。
           const dynamicId = `environment-${runId}`;

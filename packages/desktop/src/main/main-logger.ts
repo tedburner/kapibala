@@ -299,6 +299,16 @@ export function appendMainFallbackLog(homeDir: string, entry: MainFallbackLogInp
   }
 }
 
+function sanitizeMetadataText(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\r\n]+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  if (SENSITIVE_VALUE_RE.test(cleaned) || RAW_ABSOLUTE_PATH_RE.test(cleaned)) {
+    return '[REDACTED]';
+  }
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 function parseSafeDiskLine(line: string): MainDiskLogEvent | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
@@ -316,6 +326,8 @@ function parseSafeDiskLine(line: string): MainDiskLogEvent | undefined {
     }
     if (raw.channel !== 'operation' && raw.channel !== 'audit') return undefined;
     if (typeof raw.timestamp !== 'string' || typeof raw.event !== 'string') return undefined;
+    const safeEvent = sanitizeMetadataText(raw.event, 200);
+    if (!safeEvent) return undefined;
     const cleanFields: Record<string, MainLogScalar> = {};
     if (raw.fields && typeof raw.fields === 'object' && !Array.isArray(raw.fields)) {
       for (const [key, val] of Object.entries(raw.fields as Record<string, unknown>)) {
@@ -334,24 +346,25 @@ function parseSafeDiskLine(line: string): MainDiskLogEvent | undefined {
       proc === 'renderer'
         ? proc
         : undefined;
-    const safeEvent = raw.event.replace(/[\r\n]+/g, ' ').trim();
-    const safeSessionId =
-      typeof raw.sessionId === 'string' && raw.sessionId
-        ? raw.sessionId.replace(/[\r\n]+/g, ' ').trim() || 'host'
-        : 'host';
+    const safeDomain = sanitizeMetadataText(raw.domain, 64);
+    const safeSessionId = sanitizeMetadataText(raw.sessionId, 256) ?? 'host';
+    const safeConversationId = sanitizeMetadataText(raw.conversationId, 256);
+    const safeRunId = sanitizeMetadataText(raw.runId, 256);
+    const safeOperationId = sanitizeMetadataText(raw.operationId, 256);
+    const safeToolUseId = sanitizeMetadataText(raw.toolUseId, 256);
     return {
       schemaVersion: 1,
       timestamp: raw.timestamp,
       level: raw.level,
       channel: raw.channel,
-      ...(typeof raw.domain === 'string' ? { domain: raw.domain } : {}),
+      ...(safeDomain ? { domain: safeDomain } : {}),
       ...(validProcess ? { process: validProcess } : {}),
       event: safeEvent,
       sessionId: safeSessionId,
-      ...(typeof raw.conversationId === 'string' ? { conversationId: raw.conversationId } : {}),
-      ...(typeof raw.runId === 'string' ? { runId: raw.runId } : {}),
-      ...(typeof raw.operationId === 'string' ? { operationId: raw.operationId } : {}),
-      ...(typeof raw.toolUseId === 'string' ? { toolUseId: raw.toolUseId } : {}),
+      ...(safeConversationId ? { conversationId: safeConversationId } : {}),
+      ...(safeRunId ? { runId: safeRunId } : {}),
+      ...(safeOperationId ? { operationId: safeOperationId } : {}),
+      ...(safeToolUseId ? { toolUseId: safeToolUseId } : {}),
       fields: cleanFields,
     };
   } catch {

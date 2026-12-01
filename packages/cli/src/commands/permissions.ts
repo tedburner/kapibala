@@ -343,13 +343,19 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
       out.log(`已移除会话权限规则 [${cmd.ruleId}]。`);
       return;
     }
-    if (await service.removeRule('project', cmd.ruleId)) {
-      out.log(`已移除项目权限规则 [${cmd.ruleId}]。`);
-      return;
-    }
     if (await service.removeRule('global', cmd.ruleId)) {
       out.log(`已移除全局权限规则 [${cmd.ruleId}]。`);
       return;
+    }
+    const snap = service.getSnapshot(ctx.session.getSessionPermissionRules());
+    if (
+      snap.projectStatus.exists &&
+      snap.projectStatus.rules.some((rule) => rule.id === cmd.ruleId)
+    ) {
+      if (await service.removeRule('project', cmd.ruleId)) {
+        out.log(`已移除项目权限规则 [${cmd.ruleId}]。`);
+        return;
+      }
     }
     throw new Error(`未找到规则 ID: ${cmd.ruleId}`);
   }
@@ -359,6 +365,11 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
     const ps = snap.projectStatus;
     if (!ps.exists || !ps.currentSha256) {
       throw new Error('当前项目不存在 .kapibala/permissions.json');
+    }
+    if (!ps.trusted) {
+      throw new Error(
+        'PROJECT_UNTRUSTED: 当前项目目录尚未授信，请先授信项目后再批准项目权限规则。',
+      );
     }
     out.log(`项目规则文件 SHA-256: ${ps.currentSha256}`);
     if (ps.strippedHighRiskCount > 0) {

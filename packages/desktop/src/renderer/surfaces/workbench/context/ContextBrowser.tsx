@@ -49,7 +49,11 @@ function BrowserEntryRow({
             className="kpbl-context-legend-swatch"
             style={{ backgroundColor: CATEGORY_CHART_VARS[item.category] }}
           />
-          {showCategoryBadge ? <Badge tone="neutral">{categoryText}</Badge> : null}
+          {showCategoryBadge ? (
+            <Badge tone="neutral" className="kpbl-context-dna-cat">
+              {categoryText}
+            </Badge>
+          ) : null}
           <span className="truncate font-medium">{item.title}</span>
           {item.sourceTag ? <Badge tone="info">{item.sourceTag}</Badge> : null}
           {item.pruned ? <Badge tone="warning">{prunedText}</Badge> : null}
@@ -60,7 +64,11 @@ function BrowserEntryRow({
       </button>
       {expanded && (item.preview || item.attachment) ? (
         <div>
-          {item.attachment ? <ImageAttachmentGallery images={[item.attachment]} compact /> : null}
+          {item.attachment ? (
+            <div className="kpbl-context-entry-media">
+              <ImageAttachmentGallery images={[item.attachment]} compact />
+            </div>
+          ) : null}
           {item.preview ? <pre className="kpbl-context-entry-preview">{item.preview}</pre> : null}
         </div>
       ) : null}

@@ -51,8 +51,9 @@ import {
   countRetainedDelegations,
   pruneDelegationSessions,
 } from './delegations.js';
+import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
 import { type CliModelBindings, createModelBinding } from './model-bindings.js';
-import type { UserSettings } from './settings.js';
+import { BUILTIN_PROFILES, type UserSettings } from './settings.js';
 import { type SessionApprovalHub, createSubagentApprovalChannel } from './subagent-approval.js';
 import { registerBuiltinTools } from './tool-registration.js';
 import type { ExecutionRootCoordinator } from './worktree/index.js';
@@ -316,6 +317,9 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
       : {}),
     ...(options.resolveImageBlob ? { resolveImageBlob: options.resolveImageBlob } : {}),
     ...(options.stageImageBlob ? { stageImageBlob: options.stageImageBlob } : {}),
+    resolveModelPricing: (modelId) =>
+      options.settings.profiles.find((p) => p.id === modelId)?.pricing ??
+      BUILTIN_PROFILES.find((p) => p.id === modelId)?.pricing,
   });
 
   try {
@@ -326,6 +330,22 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
           subSession.tools.register(tool);
         }
       }
+      // 子代理同步挂载宿主声明式生命周期钩子，防止经 spawn_agent 绕过已批准的 PreToolUse/PostToolUse 策略。
+      const subHooksConfig = new HooksConfigService({
+        ...(options.homeDirectory ? { homeDir: options.homeDirectory } : {}),
+        projectRoot: subagentProjectRoot,
+        ...(options.isTrusted !== undefined
+          ? { isProjectTrusted: () => Boolean(options.isTrusted) }
+          : {}),
+        ...(options.eventLogger ? { eventLogger: options.eventLogger } : {}),
+        sessionId: handle.conversationId,
+      });
+      attachHooksToSession(subSession, subHooksConfig, {
+        projectRoot: subagentProjectRoot,
+        executionRoot: task.executionCwd,
+        shellPreference: options.preference ?? 'auto',
+        ...(options.eventLogger ? { eventLogger: options.eventLogger } : {}),
+      });
     }
 
     const preferredRole: PrimaryModelRole =
@@ -352,7 +372,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     const subStats = subSession.getStats();
     return {
       summary,
-      modelId: selectedProfile.id,
+      modelId: subSession.getActiveProfile().id,
       usage: subStats.totalTokens,
       ...(subStats.costsByCurrency ? { costsByCurrency: subStats.costsByCurrency } : {}),
       ...(subStats.costAvailable !== undefined ? { costAvailable: subStats.costAvailable } : {}),

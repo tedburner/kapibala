@@ -467,8 +467,30 @@ export function createWebFetchTool(options: CreateWebFetchToolOptions = {}) {
 
           let safeIps: string[];
           try {
-            safeIps = await resolveAndValidateHostIps(currentUrl.hostname, false, options.lookup);
+            safeIps = await new Promise<string[]>((resolve, reject) => {
+              if (controller.signal.aborted) {
+                reject(controller.signal.reason ?? new Error('Request aborted'));
+                return;
+              }
+              const onAbort = () => {
+                reject(controller.signal.reason ?? new Error('Request aborted'));
+              };
+              controller.signal.addEventListener('abort', onAbort, { once: true });
+              resolveAndValidateHostIps(currentUrl.hostname, false, options.lookup).then(
+                (ips) => {
+                  controller.signal.removeEventListener('abort', onAbort);
+                  resolve(ips);
+                },
+                (lookupErr) => {
+                  controller.signal.removeEventListener('abort', onAbort);
+                  reject(lookupErr);
+                },
+              );
+            });
           } catch (err: unknown) {
+            if (controller.signal.aborted) {
+              throw err;
+            }
             const msg = err instanceof Error ? err.message : 'Host validation failed';
             if (/blocked|restricted|loopback|SSRF/i.test(msg)) {
               await recordSsrfAudit(currentUrl.hostname, redirectCount);

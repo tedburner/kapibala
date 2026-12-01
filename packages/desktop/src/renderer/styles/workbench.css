@@ -138,6 +138,16 @@
     transition-timing-function: var(--kpbl-ease-standard);
   }
 
+  .kpbl-input-shell[data-size="sm"] {
+    height: var(--kpbl-control-sm);
+    padding: 0 8px;
+  }
+
+  .kpbl-input-shell[data-size="md"] {
+    height: var(--kpbl-control-md);
+    padding: 0 10px;
+  }
+
   .kpbl-input-shell:focus-within {
     border-color: var(--kpbl-line-strong);
     outline: 2px solid var(--kpbl-line-strong);
@@ -710,6 +720,12 @@
     border-radius: var(--kpbl-r-md);
     color: var(--kpbl-ink-subtle);
     text-align: center;
+  }
+
+  /* 置于单层 SettingSection 外框内时消除内层虚线套外层实线的双边框噪音。 */
+  .kpbl-setting-box > .kpbl-empty-state {
+    border: 0;
+    border-radius: 0;
   }
 
   /* ---------- ToastViewport ---------- */

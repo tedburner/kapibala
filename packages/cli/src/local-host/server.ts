@@ -66,6 +66,16 @@ function requireAbsolute(value: string): void {
   if (!path.isAbsolute(value)) throw new Error('INVALID_PARAMS');
 }
 
+/** 将客户端传入的任意子目录或工作区路径统一解析为物理 Git 主仓根路径（Windows 8.3 短名经 native realpath 归一）。 */
+function resolveCanonicalProjectRoot(rawRoot: string | undefined): string | undefined {
+  if (!rawRoot) return undefined;
+  try {
+    return detectProjectRoot(fs.realpathSync.native(rawRoot));
+  } catch {
+    return detectProjectRoot(rawRoot);
+  }
+}
+
 /** 单连接并发分片上传 `media/stageBlob` 的最大在途条目数（防内存耗尽）。 */
 const MAX_PENDING_MEDIA_UPLOADS_PER_CLIENT = 8;
 /** 单次分片上传会话最大保留时间（60s），超期自动清理。 */
@@ -463,10 +473,14 @@ export class LocalHostServer {
           const page = pager.capture(entry.sessionId, {
             history: entry.resources.history(),
             live: entry.active
-              ? projectLiveEventsForClient(entry.live?.rawEvents ?? [], {
-                  includeRetry,
-                  includeQuestion,
-                })
+              ? projectLiveEventsForClient(
+                  entry.live?.rawEvents ?? [],
+                  {
+                    includeRetry,
+                    includeQuestion,
+                  },
+                  entry.live?.baseSeqByMask,
+                )
               : [],
           });
           const newlyGranted = request.params.mode === 'control' && !entry.controller;
@@ -505,10 +519,14 @@ export class LocalHostServer {
           const page = pager.capture(entry.sessionId, {
             history: entry.resources.history(),
             live: entry.active
-              ? projectLiveEventsForClient(entry.live?.rawEvents ?? [], {
-                  includeRetry,
-                  includeQuestion,
-                })
+              ? projectLiveEventsForClient(
+                  entry.live?.rawEvents ?? [],
+                  {
+                    includeRetry,
+                    includeQuestion,
+                  },
+                  entry.live?.baseSeqByMask,
+                )
               : [],
           });
           return {
@@ -1412,8 +1430,9 @@ export class LocalHostServer {
           if (entry?.resources.permissions) {
             return entry.resources.permissions.list() as unknown as JsonValue;
           }
-          const targetRoot =
-            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
           const service = new PermissionsConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),
@@ -1448,8 +1467,9 @@ export class LocalHostServer {
           if (request.params.scope === 'session') {
             throw new LocalHostError('SESSION_NOT_FOUND', '写入会话级规则必须提供 sessionId');
           }
-          const targetRoot =
-            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
           const service = new PermissionsConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),
@@ -1485,8 +1505,9 @@ export class LocalHostServer {
           if (request.params.scope === 'session') {
             throw new LocalHostError('SESSION_NOT_FOUND', '移除会话级规则必须提供 sessionId');
           }
-          const targetRoot =
-            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
           const service = new PermissionsConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),
@@ -1521,11 +1542,12 @@ export class LocalHostServer {
               request.params.sha256,
             )) as unknown as JsonValue;
           }
-          const targetRoot =
+          const targetRoot = resolveCanonicalProjectRoot(
             request.params.projectRoot ??
-            request.params.workspaceRoot ??
-            entry?.projectRoot ??
-            entry?.workspaceRoot;
+              request.params.workspaceRoot ??
+              entry?.projectRoot ??
+              entry?.workspaceRoot,
+          );
           const service = new PermissionsConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),
@@ -1547,8 +1569,9 @@ export class LocalHostServer {
           const entry = request.params.sessionId
             ? requireSubscribedSession(request.params.sessionId)
             : undefined;
-          const targetRoot =
-            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
           const service = new HooksConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),
@@ -1574,8 +1597,9 @@ export class LocalHostServer {
                 controlEpoch: request.params.controlEpoch,
               })
             : undefined;
-          const targetRoot =
-            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
           const service = new HooksConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),
@@ -1608,11 +1632,12 @@ export class LocalHostServer {
                 controlEpoch: request.params.controlEpoch,
               })
             : undefined;
-          const targetRoot =
+          const targetRoot = resolveCanonicalProjectRoot(
             request.params.projectRoot ??
-            request.params.workspaceRoot ??
-            entry?.projectRoot ??
-            entry?.workspaceRoot;
+              request.params.workspaceRoot ??
+              entry?.projectRoot ??
+              entry?.workspaceRoot,
+          );
           const service = new HooksConfigService({
             homeDir: this.options.homeDir,
             ...(targetRoot ? { projectRoot: targetRoot } : {}),

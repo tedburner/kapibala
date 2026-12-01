@@ -133,11 +133,26 @@ export function withFileLockSync<T>(
     }
   }
 
+  let wroteOwner = false;
   try {
     fs.writeFileSync(descriptor, JSON.stringify({ owner, pid: process.pid }));
+    wroteOwner = true;
     return action();
   } finally {
-    releaseOwnerLock(lockPath, descriptor, owner);
+    if (wroteOwner) {
+      releaseOwnerLock(lockPath, descriptor, owner);
+    } else {
+      try {
+        fs.closeSync(descriptor);
+      } catch {
+        /* ignore */
+      }
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
@@ -190,11 +205,26 @@ export async function withFileLock<T>(
       }
     }
 
+    let wroteOwner = false;
     try {
       fs.writeFileSync(descriptor, JSON.stringify({ owner, pid: process.pid }));
+      wroteOwner = true;
       return await action();
     } finally {
-      releaseOwnerLock(lockPath, descriptor, owner);
+      if (wroteOwner) {
+        releaseOwnerLock(lockPath, descriptor, owner);
+      } else {
+        try {
+          fs.closeSync(descriptor);
+        } catch {
+          /* ignore */
+        }
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          /* ignore */
+        }
+      }
     }
   } finally {
     releaseQueue();

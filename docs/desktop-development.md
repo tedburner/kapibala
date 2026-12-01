@@ -77,7 +77,7 @@ macOS 打包后只读挂载 DMG，复制应用到临时安装目录，保留 fra
 
 抽取后的 `/host` 导入本身不读终端、不注册全局监听、不创建 Session、不启动 MCP。显式传入已确定的绝对工作区根、homeDirectory、审批通道和同一个宿主级协调器；会话所有者负责资源释放，调用方不能拿到原始 Session 或 Provider 再绕开受管入口。
 
-homeDirectory 统一派生父子会话的 `userInstructionsPath=<homeDirectory>/.kapibala/AGENTS.md`、`loggingDirectory=<homeDirectory>/.kapibala` 和 `auditRecoveryDirectory=<homeDirectory>/.kapibala/audit`，并与设置、历史、全局 Skill/MCP 的用户目录保持一致。现有 AgentSession 不会因 SessionManager 收到 homeDirectory 就自动获得这些路径，子代理执行器也必须新增传递；自定义 eventLogger 时仍显式指定审计恢复目录。不可用时失败，不回退到真实 home，不通过修改 HOME/cwd 补救。
+homeDirectory 统一派生父子会话的 `userInstructionsPaths=defaultUserInstructionFiles(<homeDirectory>)`（按 `<homeDirectory>/.kapibala/AGENTS.override.md → <homeDirectory>/.kapibala/AGENTS.md → <homeDirectory>/.agents/AGENTS.md` 顺序取首个存在文件）、`loggingDirectory=<homeDirectory>/.kapibala` 和 `auditRecoveryDirectory=<homeDirectory>/.kapibala/audit`，并与设置、历史、全局 Skill/MCP 的用户目录保持一致。现有 AgentSession 不会因 SessionManager 收到 homeDirectory 就自动获得这些路径，子代理执行器也必须新增传递；自定义 eventLogger 时仍显式指定审计恢复目录。不可用时失败，不回退到真实 home，不通过修改 HOME/cwd 补救。
 
 原 `SessionManager` 即使收到 workspaceRoot 也会向上探测 Git 根；阶段 A 已按 004 第 3.2 节新增 `projectRootMode` 与解析函数的策略参数，共享装配使用 `exact`，本地协议适配器先保留原项目根检测。默认空间不走 Git 提升；列表、新建、打开与子会话沿用同一身份。该公开参数与 `/host` 一起纳入声明和兼容验证，不复制 projectKey 算法或迁移旧桶。
 

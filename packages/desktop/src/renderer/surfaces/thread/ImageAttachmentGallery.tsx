@@ -183,7 +183,7 @@ function ThreadImageTile({
           <span>{label}</span>
         </span>
       )}
-      <span className="max-w-40 truncate">
+      <span className="kpbl-thread-image-caption">
         {label}
         {dims ? ` · ${dims}` : ''}
       </span>

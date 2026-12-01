@@ -196,6 +196,7 @@ export class WatchService {
   private flushTimer?: NodeJS.Timeout;
   private cooldownTimer?: NodeJS.Timeout;
   private pendingCooldownResume = false;
+  private pendingBatchResume = false;
   private lastResumeAt = 0;
   private resuming?: Promise<void>;
   /** 在途续跑的中止控制器；`dispose()` 必须 abort，否则关闭后仍可能拉起一轮运行。 */
@@ -248,6 +249,7 @@ export class WatchService {
     // 异步回读期间若宿主已销毁服务，不得再布置任何定时器。
     if (this.disposed) return;
     for (const state of states) {
+      if (this.disposed) return;
       if (state.state === 'armed') {
         const entry: ArmedEntry = { state };
         if (state.spec.kind === 'process_exit') {
@@ -256,10 +258,12 @@ export class WatchService {
           if (!proc) {
             // 宿主重启后后台进程句柄不可跨进程继承，自动迁移为 orphaned 并持久化。
             await this.close(entry, 'orphaned', '宿主重启后后台进程句柄已失联');
+            if (this.disposed) return;
             continue;
           }
           if (proc.status !== 'running') {
             await this.close(entry, 'fired', this.formatProcessExitDetail(proc));
+            if (this.disposed) return;
             continue;
           }
           this.armProcessExit(entry);
@@ -277,6 +281,7 @@ export class WatchService {
             if (error instanceof KapibalaError) {
               this.entries.set(state.watchId, entry);
               await this.close(entry, 'orphaned', '恢复时监视目标已不可用或越出工作区');
+              if (this.disposed) return;
               continue;
             }
             throw error;
@@ -420,8 +425,16 @@ export class WatchService {
       this.entries.delete(state.watchId);
       throw error;
     }
+    if (this.disposed) {
+      this.entries.delete(state.watchId);
+      throw new KapibalaError('Watch service is closed', { code: 'WATCH_CLOSED' });
+    }
     if (spec.kind === 'process_exit') {
-      const proc = this.options.processRegistry!.get(target)!;
+      const proc = this.options.processRegistry?.get(target);
+      if (!proc) {
+        await this.close(entry, 'orphaned', '登记完成时后台进程句柄已释放');
+        return this.viewOf(entry);
+      }
       if (proc.status !== 'running') {
         await this.logWatch('info', 'watch.armed', {
           watchId: state.watchId,
@@ -595,7 +608,7 @@ export class WatchService {
     entry.timer = undefined;
     const interval = Math.max(MIN_INTERVAL_MS, entry.state.spec.intervalMs ?? DEFAULT_INTERVAL_MS);
     const untilDeadline = entry.state.spec.deadlineAt - this.now();
-    const delay = Math.max(0, Math.min(interval, untilDeadline));
+    const delay = Math.max(0, Math.min(interval, untilDeadline, 2_147_483_647));
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       // tick 自身已处理已知错误并重新布置轮询；能到达这里的只剩关闭路径的意外崩溃，记诊断即可。
@@ -807,7 +820,11 @@ export class WatchService {
         this.queue.push(item);
       }
     }
-    if (resumable > 0 && this.queue.length === 0) await this.resumeOnce();
+    if (resumable > 0) this.pendingBatchResume = true;
+    if (this.pendingBatchResume && this.queue.length === 0) {
+      this.pendingBatchResume = false;
+      await this.resumeOnce();
+    }
     if (this.queue.length) this.scheduleFlush(IDLE_RETRY_MS);
   }
 
@@ -923,13 +940,22 @@ export class WatchService {
       if (this.disposed || entry.state.state !== 'armed') return;
       void this.close(entry, 'fired', this.formatProcessExitDetail(ended)).catch(() => {});
     });
-    const untilDeadline = Math.max(0, entry.state.spec.deadlineAt - this.now());
-    entry.timer = setTimeout(() => {
-      entry.timer = undefined;
+    const scheduleDeadline = () => {
       if (this.disposed || entry.state.state !== 'armed') return;
-      void this.close(entry, 'timeout', '已到截止时间').catch(() => {});
-    }, untilDeadline);
-    entry.timer.unref?.();
+      const remaining = Math.max(0, entry.state.spec.deadlineAt - this.now());
+      const delay = Math.min(remaining, 2_147_483_647);
+      entry.timer = setTimeout(() => {
+        entry.timer = undefined;
+        if (this.disposed || entry.state.state !== 'armed') return;
+        if (this.now() < entry.state.spec.deadlineAt) {
+          scheduleDeadline();
+          return;
+        }
+        void this.close(entry, 'timeout', '已到截止时间').catch(() => {});
+      }, delay);
+      entry.timer.unref?.();
+    };
+    scheduleDeadline();
   }
 
   /** 生成 `process_exit` 命中时的单行事实摘要（退出码/信号 + 受控日志尾部）。 */

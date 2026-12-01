@@ -395,6 +395,7 @@ export function LiveStatusStrip({
             size="xs"
             variant="ghost"
             leadingIcon="pulse"
+            className="kpbl-live-context-btn"
             aria-label={t('status.openContextAria')}
             title={
               contextUsage?.usedTokens !== undefined

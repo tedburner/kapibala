@@ -63,7 +63,7 @@ export async function runConnectedClient(options: ConnectOptions): Promise<void>
       ...options,
       capabilities: options.capabilities ?? [
         'retry',
-        ...(input.interactive ? (['question'] as const) : []),
+        ...(input.interactive ? (['question', 'permission-rules'] as const) : []),
       ],
     },
     {

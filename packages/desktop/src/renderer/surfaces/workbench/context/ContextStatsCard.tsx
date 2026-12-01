@@ -225,7 +225,11 @@ export function ContextWindowCard({ inspection }: Pick<ContextStatsCardProps, 'i
 
       <div className="kpbl-context-legend-grid kpbl-tabular">
         {inspection.categories.map((cat) => (
-          <div key={cat.key} className="kpbl-context-legend-item">
+          <div
+            key={cat.key}
+            className="kpbl-context-legend-item"
+            data-empty={cat.tokens <= 0 ? 'true' : undefined}
+          >
             <span
               aria-hidden="true"
               className="kpbl-context-legend-swatch"

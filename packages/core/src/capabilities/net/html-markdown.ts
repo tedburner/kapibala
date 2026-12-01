@@ -122,7 +122,8 @@ const RAW_TEXT_IGNORED_TAGS = new Set(['script', 'style']);
 export function htmlToMarkdown(html: string): string {
   if (!html) return '';
 
-  let out = '';
+  const outChunks: string[] = [];
+  let outLen = 0;
   let i = 0;
   const len = html.length;
 
@@ -141,6 +142,52 @@ export function htmlToMarkdown(html: string): string {
   let currentRow: { cells: string[]; hasHeader: boolean } | null = null;
   let inCell = false;
   let cellBuffer = '';
+
+  const pushOut = (chunk: string) => {
+    if (!chunk) return;
+    outChunks.push(chunk);
+    outLen += chunk.length;
+  };
+
+  const outEndsWith = (suffix: string): boolean => {
+    if (outLen < suffix.length) return false;
+    let remaining = suffix.length;
+    let chunkIdx = outChunks.length - 1;
+    while (remaining > 0 && chunkIdx >= 0) {
+      const chunk = outChunks[chunkIdx]!;
+      const take = Math.min(remaining, chunk.length);
+      const chunkStart = chunk.length - take;
+      const suffixStart = remaining - take;
+      for (let k = 0; k < take; k++) {
+        if (chunk.charCodeAt(chunkStart + k) !== suffix.charCodeAt(suffixStart + k)) {
+          return false;
+        }
+      }
+      remaining -= take;
+      chunkIdx -= 1;
+    }
+    return remaining === 0;
+  };
+
+  const trimTrailingOutSpaces = () => {
+    while (outChunks.length > 0) {
+      const last = outChunks[outChunks.length - 1]!;
+      let end = last.length;
+      while (end > 0) {
+        const ch = last.charCodeAt(end - 1);
+        if (ch !== 0x20 && ch !== 0x09) break;
+        end -= 1;
+      }
+      if (end === last.length) break;
+      outLen -= last.length - end;
+      if (end === 0) {
+        outChunks.pop();
+      } else {
+        outChunks[outChunks.length - 1] = last.slice(0, end);
+        break;
+      }
+    }
+  };
 
   const flushCell = () => {
     if (!inCell) return;
@@ -164,7 +211,7 @@ export function htmlToMarkdown(html: string): string {
     if (inCell) {
       cellBuffer += chunk;
     } else {
-      out += chunk;
+      pushOut(chunk);
     }
   };
 
@@ -173,16 +220,15 @@ export function htmlToMarkdown(html: string): string {
       if (cellBuffer && !cellBuffer.endsWith(' ')) cellBuffer += ' ';
       return;
     }
-    if (!out) return;
-    const trimmed = out.replace(/[ \t]+$/g, '');
-    out = trimmed;
-    if (!out) return;
+    if (outLen === 0) return;
+    trimTrailingOutSpaces();
+    if (outLen === 0) return;
     if (count === 2) {
-      if (out.endsWith('\n\n')) return;
-      if (out.endsWith('\n')) out += '\n';
-      else out += '\n\n';
-    } else if (!out.endsWith('\n')) {
-      out += '\n';
+      if (outEndsWith('\n\n')) return;
+      if (outEndsWith('\n')) pushOut('\n');
+      else pushOut('\n\n');
+    } else if (!outEndsWith('\n')) {
+      pushOut('\n');
     }
   };
 
@@ -205,7 +251,7 @@ export function htmlToMarkdown(html: string): string {
     });
     tableRows = [];
     ensureNewline(2);
-    out += `${lines.join('\n')}\n\n`;
+    pushOut(`${lines.join('\n')}\n\n`);
   };
 
   while (i < len) {
@@ -281,7 +327,7 @@ export function htmlToMarkdown(html: string): string {
         writeRaw(rawText);
       } else {
         const collapsed = collapseInlineSpaces(rawText);
-        if (collapsed.trim() || (out && !out.endsWith('\n') && !out.endsWith(' '))) {
+        if (collapsed.trim() || (outLen > 0 && !outEndsWith('\n') && !outEndsWith(' '))) {
           writeRaw(collapsed);
         }
       }
@@ -356,7 +402,7 @@ export function htmlToMarkdown(html: string): string {
       case 'br':
         if (!isClosing) {
           if (inCell) cellBuffer += ' ';
-          else out += '\n';
+          else pushOut('\n');
         }
         break;
       case 'hr':
@@ -383,7 +429,7 @@ export function htmlToMarkdown(html: string): string {
           preDepth = Math.max(0, preDepth - 1);
           if (preDepth === 0 && preCodeOpened) {
             preCodeOpened = false;
-            if (!out.endsWith('\n')) out += '\n';
+            if (!outEndsWith('\n')) pushOut('\n');
             writeRaw('```\n\n');
           }
         }
@@ -447,8 +493,7 @@ export function htmlToMarkdown(html: string): string {
       case 'a':
         if (!isClosing) {
           const href = extractAttribute(attrPart, 'href') ?? '';
-          const targetBuf = inCell ? cellBuffer : out;
-          linkStack.push({ href, startLen: targetBuf.length });
+          linkStack.push({ href, startLen: inCell ? cellBuffer.length : outLen });
           writeRaw('[');
         } else {
           const openLink = linkStack.pop();
@@ -511,7 +556,8 @@ export function htmlToMarkdown(html: string): string {
     flushTable();
   }
 
-  return out
+  return outChunks
+    .join('')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

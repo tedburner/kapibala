@@ -1052,6 +1052,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       let effectiveInput = input;
       let effectiveSkillName = skillName;
       let effectivePrepare = prepare;
+      let effectiveAttachments = runOptions?.attachments;
       let replaceHistory = false;
       let nextBranchId: string | undefined;
       let turnOrdinal = 0;
@@ -1213,13 +1214,21 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
                     item.available &&
                     !item.disabled,
                 );
-            const extraBlocks = blocks.filter((_, index) => {
+            const nonImageExtraBlocks = blocks.filter((block, index) => {
               if (index === primaryIndex) return false;
               if (index === skillBlockIndex && skillAvailable) return false;
+              if (block.type === 'image') return false;
               return true;
             });
-            if (extraBlocks.length > 0) {
-              const frozenBlocks = structuredClone(extraBlocks);
+            const rewoundImages = blocks.filter(
+              (block): block is Extract<(typeof blocks)[number], { type: 'image' }> =>
+                block.type === 'image',
+            );
+            if (rewoundImages.length > 0 && !runOptions?.attachments?.length) {
+              effectiveAttachments = structuredClone(rewoundImages);
+            }
+            if (nonImageExtraBlocks.length > 0) {
+              const frozenBlocks = structuredClone(nonImageExtraBlocks);
               effectivePrepare = async () => ({
                 content: frozenBlocks,
                 ...(skillAvailable && candidateSkill ? { skillName: candidateSkill } : {}),
@@ -1288,7 +1297,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           const textRedactor = new StreamingRedactor(credentials);
           const thinkingRedactor = new StreamingRedactor(credentials);
           // 引用经 runPreparedTask 在运行锁内读取与校验，准备失败时 Core 零 append。
-          const attachments = runOptions?.attachments;
+          const attachments = effectiveAttachments;
           const source: AsyncIterable<SessionEvent> = effectivePrepare
             ? current.runPreparedTask(effectiveInput, effectivePrepare, {
                 signal: combinedSignal,
@@ -1663,9 +1672,17 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           ...(task.costsByCurrency ? { costsByCurrency: task.costsByCurrency } : {}),
           ...(task.costAvailable !== undefined ? { costAvailable: task.costAvailable } : {}),
         }));
+        const relFromProject = path.relative(projectRoot, root);
+        const effectiveInstructionRoot =
+          relFromProject &&
+          (relFromProject === '..' ||
+            relFromProject.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relFromProject))
+            ? root
+            : projectRoot;
         return inspector.inspectManagedSession({
           session: current,
-          projectRoot,
+          projectRoot: effectiveInstructionRoot,
           redact,
           subagentTasks,
           delegations,
@@ -1780,6 +1797,19 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       listPermissions: () => permissionsConfig.getSnapshot(current.getSessionPermissionRules()),
       upsertPermission: async (scope, rule) => {
         if (scope === 'session') {
+          await permissionLogger.recordAudit({
+            level: 'info',
+            domain: 'host.permission',
+            event: 'permission.rule_upserted',
+            sessionId: resolveSessionId(),
+            fields: {
+              ruleId: rule.id,
+              ruleScope: 'session',
+              toolName: rule.action,
+              maxClass: rule.maxClass,
+              decision: rule.effect,
+            },
+          });
           current.upsertSessionPermissionRule(rule);
         } else {
           await permissionsConfig.upsertRule(scope, rule);
@@ -1788,6 +1818,16 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       },
       removePermission: async (scope, ruleId) => {
         if (scope === 'session') {
+          await permissionLogger.recordAudit({
+            level: 'info',
+            domain: 'host.permission',
+            event: 'permission.rule_removed',
+            sessionId: resolveSessionId(),
+            fields: {
+              ruleId,
+              ruleScope: 'session',
+            },
+          });
           current.removeSessionPermissionRule(ruleId);
         } else {
           await permissionsConfig.removeRule(scope, ruleId);
