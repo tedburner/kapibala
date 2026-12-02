@@ -3,7 +3,7 @@ export function sanitizeNodeOptions(
   value: string | undefined,
   repository: string,
 ): string | undefined;
-/** 构造 Node 工具链环境：继承 HOME / CI 变量，仅剥离外部预加载钩子与 ELECTRON_RUN_AS_NODE。 */
+/** 构造 Node 工具链环境，保留有意义的空字符串，仅剥离外部预加载钩子与 ELECTRON_RUN_AS_NODE。 */
 export function toolchainEnv(
   base?: NodeJS.ProcessEnv,
   repository?: string,

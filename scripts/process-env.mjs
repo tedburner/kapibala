@@ -82,16 +82,14 @@ export function sanitizeNodeOptions(value, repository) {
  * @param extra 额外变量（如 `GITHUB_OUTPUT`）。
  */
 export function toolchainEnv(base = process.env, repository = process.cwd(), extra = {}) {
-  // 显式置空再过滤，而不是 delete：返回的是纯字符串映射，调用方不必依赖 spawn 跳过 undefined 的行为。
+  // 只移除非字符串值，保留 Git 等工具用来区分未设置与空配置的空字符串。
   const env = {
     ...base,
     ...extra,
     NODE_OPTIONS: sanitizeNodeOptions(base.NODE_OPTIONS, repository),
     ELECTRON_RUN_AS_NODE: undefined,
   };
-  return Object.fromEntries(
-    Object.entries(env).filter(([, value]) => typeof value === 'string' && value !== ''),
-  );
+  return Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === 'string'));
 }
 
 /**

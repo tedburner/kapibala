@@ -166,6 +166,22 @@ export async function terminateNativeBashGroup(group: NativeBashGroup): Promise<
   return false;
 }
 
+/** 先让 taskkill 枚举并终止原生 Windows 后代，再向 MSYS 组补发信号；是否退出仍由调用方核验。 */
+function signalWindowsProcessTree(
+  pid: number,
+  nativeGroup: NativeBashGroup | undefined,
+  signal: 'TERM' | 'KILL',
+): boolean {
+  // 先结束 MSYS 父进程会让 Win32 子进程断链，taskkill 再按父 PID 枚举时会漏掉它们。
+  const result = spawnSync(getTaskkillPath(), ['/PID', String(pid), '/T', '/F'], {
+    windowsHide: true,
+    timeout: 3000,
+  });
+  const groupSignalled = nativeGroup !== undefined && signalNativeBashGroup(nativeGroup, signal);
+  // taskkill 可能已经清空 MSYS 组，补发信号会失败；允许进入后续存活核验。
+  return result.status === 0 || groupSignalled;
+}
+
 /**
  * 温和终止子进程及其整棵进程树（POSIX 向负进程组发 SIGTERM；Windows 调 `taskkill /T /F` 并在 MSYS 下补发组信号）。
  * 返回 `true` 仅代表信号投递或目标已消失，调用方仍须等待 `close` 并经 `confirmProcessTreeStopped` 核验。
@@ -173,14 +189,7 @@ export async function terminateNativeBashGroup(group: NativeBashGroup): Promise<
 export function stopProcessTree(child: ChildProcess, nativeGroup?: NativeBashGroup): boolean {
   if (!child.pid) return false;
   if (process.platform === 'win32') {
-    // 必须先执行 taskkill /T /F 再发 MSYS 组信号：若先杀 MSYS bash 父进程，其下的原生 Win32 子进程（如 node.exe）
-    // 会立即断链成孤儿导致后续 taskkill 无法按父 PID 枚举并遗留活进程锁住工作目录。
-    const result = spawnSync(getTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
-      windowsHide: true,
-      timeout: 3000,
-    });
-    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'TERM');
-    return groupStopped && (result.status === 0 || Boolean(nativeGroup));
+    return signalWindowsProcessTree(child.pid, nativeGroup, 'TERM');
   }
   try {
     process.kill(-child.pid, 'SIGTERM');
@@ -201,12 +210,7 @@ export function stopProcessTree(child: ChildProcess, nativeGroup?: NativeBashGro
 export function forceProcessTree(child: ChildProcess, nativeGroup?: NativeBashGroup): boolean {
   if (!child.pid) return false;
   if (process.platform === 'win32') {
-    const result = spawnSync(getTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
-      windowsHide: true,
-      timeout: 3000,
-    });
-    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'KILL');
-    return groupStopped && (result.status === 0 || Boolean(nativeGroup));
+    return signalWindowsProcessTree(child.pid, nativeGroup, 'KILL');
   }
   try {
     process.kill(-child.pid, 'SIGKILL');

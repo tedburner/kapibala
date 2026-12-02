@@ -313,6 +313,8 @@ describe('main sync planning and version branch workflow', () => {
 
     // Clone local workspace, then advance origin/main in upstream so local main becomes behind by 1 commit.
     runGit(sandbox, ['clone', remoteDir, localDir]);
+    runGit(localDir, ['config', 'user.email', 'test@example.com']);
+    runGit(localDir, ['config', 'user.name', 'Test']);
     fs.writeFileSync(path.join(upstreamDir, 'README.md'), '# Updated on origin/main\n');
     runGit(upstreamDir, ['add', 'README.md']);
     runGit(upstreamDir, ['commit', '-m', 'docs update on main']);
@@ -337,7 +339,7 @@ describe('main sync planning and version branch workflow', () => {
 
     // Zero-arg `flow branch` fast-forwards local main AND cuts v0.1.7 with no upstream tracking.
     const ok = execFlow(['branch']);
-    expect(ok.status).toBe(0);
+    expect(ok.status, ok.stderr || ok.stdout).toBe(0);
     expect(runGit(localDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('v0.1.7');
     expect(runGit(localDir, ['rev-parse', 'main'])).toBe(latestOriginSha);
     expect(runGit(localDir, ['rev-parse', 'v0.1.7'])).toBe(latestOriginSha);
@@ -362,7 +364,7 @@ describe('main sync planning and version branch workflow', () => {
     runGit(localDir, ['commit', '-m', 'stale version in old branch']);
 
     const fromStaleBranch = execFlow(['branch']);
-    expect(fromStaleBranch.status).toBe(0);
+    expect(fromStaleBranch.status, fromStaleBranch.stderr || fromStaleBranch.stdout).toBe(0);
     expect(runGit(localDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('v0.1.8');
   });
 });
