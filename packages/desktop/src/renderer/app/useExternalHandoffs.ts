@@ -118,7 +118,11 @@ export async function executeExternalOrHandoffSend(params: {
           sent = true;
           await rt.refreshHistory(space);
         } catch (err) {
-          restoreDraftAndChips(newKey ?? extKey, rawInput, snapshotChips);
+          const fallbackScope = newKey ?? extKey;
+          restoreDraftAndChips(fallbackScope, rawInput, snapshotChips);
+          for (const attachment of attachments ?? []) {
+            sessStore.addImageAttachment(fallbackScope, { attachment });
+          }
           throw err;
         }
       });

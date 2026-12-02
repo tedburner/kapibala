@@ -118,6 +118,8 @@
     border: 1px solid var(--kpbl-line-subtle);
     border-radius: var(--kpbl-r-xs);
     background-color: var(--kpbl-bg-surface);
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .kpbl-log-kv-key {
     color: var(--kpbl-ink-subtle);

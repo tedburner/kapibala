@@ -103,7 +103,9 @@ export function isPathInside(base: string, target: string): boolean {
       ? path.win32.relative(nativeBase, nativeTarget)
       : path.posix.relative(nativeBase, nativeTarget);
   if (rel === '') return true;
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  if (rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || path.isAbsolute(rel)) {
+    return false;
+  }
   return true;
 }
 

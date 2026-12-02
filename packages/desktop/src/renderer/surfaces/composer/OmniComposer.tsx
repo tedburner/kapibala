@@ -141,6 +141,7 @@ export function OmniComposer(props: OmniComposerProps) {
   const img = useComposerImageStaging({
     staged: stagedImages,
     disabled: busy || isRunning || untrustedBlocked || isExternalHarness,
+    sessionKey: scopeKey,
     workspaceId: activeSpace?.id ?? workspaceId,
     worktreeId: props.worktreeId,
     bridge: props.mediaBridge,

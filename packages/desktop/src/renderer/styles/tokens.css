@@ -13,11 +13,11 @@
     --kpbl-bg-subtle: color-mix(in oklab, #181816 4.8%, transparent);
     --kpbl-bg-active: color-mix(in oklab, #181816 8.5%, transparent);
 
-    /* 墨色字阶（对比度 > 14:1 / > 11:1 / >= 4.8:1） */
+    /* 墨色字阶（对比度 > 14:1 / > 11:1 / >= 4.7:1） */
     --kpbl-ink-strong: #141413;
     --kpbl-ink-default: #262523;
     --kpbl-ink-subtle: #66645e;
-    --kpbl-ink-faint: #949189;
+    --kpbl-ink-faint: #73706a;
 
     /* 碳素主控与反转前景色（零蓝色控件噪音） */
     --kpbl-control-solid: #181816;
@@ -150,7 +150,7 @@
     --kpbl-ink-strong: #f4f3ee;
     --kpbl-ink-default: #e2e0da;
     --kpbl-ink-subtle: #9d9b94;
-    --kpbl-ink-faint: #807e76;
+    --kpbl-ink-faint: #8c8a82;
 
     /* 碳素主控与反转前景色 */
     --kpbl-control-solid: #eceae4;

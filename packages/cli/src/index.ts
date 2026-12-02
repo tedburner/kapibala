@@ -290,8 +290,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     );
     const preference = args.shell ?? settings.shell?.preference ?? 'auto';
     if (!isValidShellPreference(preference)) throw new Error(`Unknown shell: ${preference}`);
-    const isTrusted =
-      trustResult.status === 'trusted' || isProjectTrusted(settings, manager.project.projectRoot);
+    const isTrusted = isProjectTrusted(settings, manager.project.projectRoot);
     const leaseCoordinator = new WorkspaceLeaseCoordinator();
     const homeDirectory = os.homedir();
     const observability = new HostObservabilityHub({
@@ -567,6 +566,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         current: { session: initial, handle: initialHandle },
         onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
         onSwitched: (event) => {
+          approvalHub.cache.clear();
           if (controller) activateSessionWatches(controller.session);
           console.log(`活动会话: ${event.conversationId}`);
         },
@@ -605,6 +605,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         controller: active,
         dispatcher,
         eventLogger: observability.logger,
+        clearApprovalCache: () => {
+          approvalHub.cache.clear();
+          active.session.clearApprovalCache();
+        },
         runtime: agentRuntime,
         external: externalService,
         checkpoints: checkpointService,

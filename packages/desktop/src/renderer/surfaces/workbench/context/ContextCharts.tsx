@@ -278,7 +278,8 @@ export function ContextTrendsCard({ inspection }: ContextChartsProps) {
         <div className="kpbl-context-trends-bars kpbl-tabular">
           {visiblePoints.map((pt) => {
             const rawVal = metric === 'total' ? pt.totalTokens : pt.deltaTokens;
-            const heightPct = Math.max(8, (Math.abs(rawVal) / maxTrendMagnitude) * 100);
+            const heightPct =
+              rawVal === 0 ? 0 : Math.max(8, (Math.abs(rawVal) / maxTrendMagnitude) * 100);
             const isNegative = metric === 'delta' && rawVal < 0;
             const barColor = isNegative ? 'var(--kpbl-status-success)' : 'var(--kpbl-chart-4)';
             return (
@@ -289,18 +290,26 @@ export function ContextTrendsCard({ inspection }: ContextChartsProps) {
                     : formatSignedDeltaTokens(rawVal)}
                 </span>
                 <div className="kpbl-context-trend-bar-area">
-                  <span
-                    className="kpbl-context-trend-bar-fill"
-                    style={{ height: `${heightPct.toFixed(1)}%`, backgroundColor: barColor }}
-                    title={`${pt.label}: ${formatContextTokens(pt.totalTokens)} tok`}
-                  />
+                  {heightPct > 0 ? (
+                    <span
+                      className="kpbl-context-trend-bar-fill"
+                      style={{ height: `${heightPct.toFixed(1)}%`, backgroundColor: barColor }}
+                      title={`${pt.label}: ${formatContextTokens(pt.totalTokens)} tok`}
+                    />
+                  ) : null}
                 </div>
                 <span className="kpbl-context-trend-label">{pt.label}</span>
-                {pt.flags.length > 0 ? (
-                  <span className="kpbl-context-trend-flag">
-                    {t(`context.eventBadge.${pt.flags[0]!}` as const)}
-                  </span>
-                ) : null}
+                <span className="kpbl-context-trend-flag-slot">
+                  {pt.flags.length > 0 ? (
+                    <span
+                      className="kpbl-context-trend-flag"
+                      title={pt.flags.map((f) => t(`context.eventBadge.${f}` as const)).join(' / ')}
+                    >
+                      {t(`context.eventBadge.${pt.flags[0]!}` as const)}
+                      {pt.flags.length > 1 ? `+${pt.flags.length - 1}` : ''}
+                    </span>
+                  ) : null}
+                </span>
               </div>
             );
           })}

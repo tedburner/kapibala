@@ -134,7 +134,7 @@ export function WorkbenchStage({
   );
 
   const activeKind: WorkbenchTabKind =
-    controlledActiveKind ?? activeTabFromStore?.kind ?? 'inspector';
+    controlledActiveKind ?? activeTabFromStore?.kind ?? tabOrder[0] ?? 'inspector';
 
   const tabByKind = useMemo(() => {
     const map = new Map<WorkbenchTabKind, WorkbenchTab>();
@@ -394,7 +394,7 @@ export function WorkbenchStage({
                 initialQuery={filesProps?.initialQuery ?? readPayloadString(filesPayload, 'query')}
               />
             ) : activeKind === 'context' ? (
-              <ContextTab {...contextProps} />
+              <ContextTab key={sessionKey} {...contextProps} />
             ) : (
               <InspectorTab
                 {...inspectorProps}

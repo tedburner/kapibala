@@ -550,7 +550,7 @@ const approvalBatchItemSchema = z
   .object({
     id,
     toolName: id,
-    summary: z.string().max(512),
+    summary: z.string().max(1_024),
     impact: approvalImpactSchema,
   })
   .strict();

@@ -49,8 +49,9 @@ const SECRET_OUTPUT_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(?:sk|rk|pk|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs])-[A-Za-z0-9_-]{10,}/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
-  /\b((?:api[_-]?key|access[_-]?token|client[_-]?secret|password|secret)\s*[:=]\s*["']?)[^\s"'&<>]{8,}/gi,
+  /\b((?:api[_-]?key|access[_-]?token|client[_-]?secret|password|secret)["']?\s*[:=]\s*["']?)[^\s"'&<>]{8,}/gi,
 ];
 
 /**
@@ -517,8 +518,11 @@ export function createWebFetchTool(options: CreateWebFetchToolOptions = {}) {
               );
             });
           } catch (err: unknown) {
+            if (ctx.signal?.aborted) {
+              throw new AbortError();
+            }
             if (controller.signal.aborted) {
-              throw err;
+              throw new ToolError(`web_fetch timed out after ${timeoutMs / 1000}s`, 'TOOL_TIMEOUT');
             }
             const msg = err instanceof Error ? err.message : 'Host validation failed';
             if (/blocked|restricted|loopback|SSRF/i.test(msg)) {

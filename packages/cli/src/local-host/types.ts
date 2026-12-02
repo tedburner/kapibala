@@ -94,6 +94,7 @@ export interface SessionResources {
       ruleId: string,
     ): Promise<ViewPermissionRulesSnapshot>;
     approveProject(expectedSha256?: string): Promise<ViewPermissionRulesSnapshot>;
+    clearApprovalCache?(): void;
   };
 }
 

@@ -1004,9 +1004,10 @@ export function inspectExternalSessionContext(input: {
       });
     }
     for (const block of msg.blocks) {
-      const tok = block.text
+      const contentText = block.kind === 'tool' ? (block.tool?.result ?? block.text) : block.text;
+      const tok = contentText
         ? estimator.estimate({
-            messages: [{ role: 'user', content: [{ type: 'text', text: block.text }] }],
+            messages: [{ role: 'user', content: [{ type: 'text', text: contentText }] }],
           }).history
         : 0;
       let cat: ViewContextCategoryKey = 'assistant';

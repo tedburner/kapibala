@@ -132,7 +132,7 @@ function signalNativeBashGroup(group: NativeBashGroup, signal: 'TERM' | 'KILL'):
 }
 
 /** Windows taskkill 无法覆盖已重挂父进程的 MSYS 后代，须同时核对 MSYS 进程组。 */
-function nativeBashGroupStopped(group: NativeBashGroup): boolean {
+export function nativeBashGroupStopped(group: NativeBashGroup): boolean {
   if (!group.pid) return false;
   const result = spawnSync(group.environment.executable, ['--noprofile', '--norc', '-c', 'ps -l'], {
     windowsHide: true,
@@ -147,6 +147,25 @@ function nativeBashGroupStopped(group: NativeBashGroup): boolean {
   });
 }
 
+/** 仅向已知仍可能存活的 Windows MSYS 进程组发送 TERM→KILL 信号并确认其清空，避免对已退出主进程的复用 PID 误调用 taskkill。 */
+export async function terminateNativeBashGroup(group: NativeBashGroup): Promise<boolean> {
+  if (!group.pid) return true;
+  if (nativeBashGroupStopped(group)) return true;
+  signalNativeBashGroup(group, 'TERM');
+  const termDeadline = Date.now() + 500;
+  while (Date.now() < termDeadline) {
+    if (nativeBashGroupStopped(group)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  signalNativeBashGroup(group, 'KILL');
+  const killDeadline = Date.now() + 1000;
+  while (Date.now() < killDeadline) {
+    if (nativeBashGroupStopped(group)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
 /**
  * 温和终止子进程及其整棵进程树（POSIX 向负进程组发 SIGTERM；Windows 调 `taskkill /T /F` 并在 MSYS 下补发组信号）。
  * 返回 `true` 仅代表信号投递或目标已消失，调用方仍须等待 `close` 并经 `confirmProcessTreeStopped` 核验。
@@ -154,13 +173,13 @@ function nativeBashGroupStopped(group: NativeBashGroup): boolean {
 export function stopProcessTree(child: ChildProcess, nativeGroup?: NativeBashGroup): boolean {
   if (!child.pid) return false;
   if (process.platform === 'win32') {
-    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'TERM');
+    // 必须先执行 taskkill /T /F 再发 MSYS 组信号：若先杀 MSYS bash 父进程，其下的原生 Win32 子进程（如 node.exe）
+    // 会立即断链成孤儿导致后续 taskkill 无法按父 PID 枚举并遗留活进程锁住工作目录。
     const result = spawnSync(getTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true,
       timeout: 3000,
     });
-    // MSYS 组信号可能先让 Windows launcher 退出，taskkill 此时找不到 PID；
-    // 调用方仍须等待 close 并核对进程组消失，不能只凭此返回值宣称已回收。
+    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'TERM');
     return groupStopped && (result.status === 0 || Boolean(nativeGroup));
   }
   try {
@@ -182,11 +201,11 @@ export function stopProcessTree(child: ChildProcess, nativeGroup?: NativeBashGro
 export function forceProcessTree(child: ChildProcess, nativeGroup?: NativeBashGroup): boolean {
   if (!child.pid) return false;
   if (process.platform === 'win32') {
-    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'KILL');
     const result = spawnSync(getTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true,
       timeout: 3000,
     });
+    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'KILL');
     return groupStopped && (result.status === 0 || Boolean(nativeGroup));
   }
   try {

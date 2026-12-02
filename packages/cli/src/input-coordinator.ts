@@ -500,7 +500,9 @@ export class CliInputCoordinator {
               }
             }
             if (selectedLabels.length === 0 && !customText) {
-              this.output.write('  请至少选择一个选项或填写非空补充说明（或直接输入 s 跳过）。\n');
+              this.output.write(
+                '  请至少选择一个选项或填写非空补充说明（或输入 0 / 直接回车跳过）。\n',
+              );
               continue;
             }
 

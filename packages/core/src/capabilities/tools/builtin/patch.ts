@@ -384,8 +384,9 @@ export function applyUpdateHunksToContent(
 
   for (const hunk of hunks) {
     let effectiveStart = searchCursor;
+    let ctxIdx = -1;
     if (hunk.changeContext) {
-      const ctxIdx = seekSequence(fileLines, [hunk.changeContext], searchCursor, false);
+      ctxIdx = seekSequence(fileLines, [hunk.changeContext], searchCursor, false);
       if (ctxIdx >= 0) {
         // 若首条非新增行本身就是 changeContext，则从 ctxIdx 起算，否则从下一行起算
         const firstPattern = hunk.lines.find((l) => l.kind !== 'add')?.text;
@@ -400,6 +401,11 @@ export function applyUpdateHunksToContent(
     const pattern = hunk.lines.filter((l) => l.kind !== 'add').map((l) => l.text);
     let matchIndex: number;
     if (pattern.length === 0) {
+      if (hunk.changeContext !== undefined && ctxIdx < 0) {
+        throw new ToolError(
+          `Failed to find change context anchor in ${filePath}: ${hunk.changeContext}`,
+        );
+      }
       // 纯新增 hunk：若有 changeContext 则紧跟其后，否则追加至文件末尾（或当前游标）
       matchIndex = hunk.isEndOfFile ? fileLines.length : Math.min(effectiveStart, fileLines.length);
     } else {

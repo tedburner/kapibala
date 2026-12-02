@@ -126,7 +126,7 @@ export function LiveStatusStrip({
   onOpenContextTab,
   onStopRetry,
 }: LiveStatusStripProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [todoOpen, setTodoOpen] = useState(false);
   const [watchOpen, setWatchOpen] = useState(false);
   const [liveNow, setLiveNow] = useState(() => nowMs ?? Date.now());
@@ -240,7 +240,7 @@ export function LiveStatusStrip({
                 {todos.items.map((item: ViewTodoItem) => (
                   <li
                     key={item.id}
-                    aria-label={`${todoStatusLabel(item.status)}：${item.title}`}
+                    aria-label={`${todoStatusLabel(item.status)}${locale === 'en' ? ': ' : '：'}${item.title}`}
                     className="flex items-center gap-2 rounded px-2 py-1 text-xs"
                   >
                     <TodoStatusGlyph status={item.status} />

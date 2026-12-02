@@ -270,16 +270,19 @@ export function TurnItem({
               {userParsed.cleanText ? <div>{userParsed.cleanText}</div> : null}
             </div>
 
-            {userParsed.cleanText ? (
+            {userParsed.cleanText ||
+            (turn.canRegenerate && !hasAssistantContent && onRegenerate) ? (
               <div className="kpbl-turn-actions">
-                <IconButton
-                  size="xs"
-                  variant="ghost"
-                  icon={copiedUser ? 'check' : 'copy'}
-                  aria-label={t('thread.copySourceAria')}
-                  onClick={() => copyTextToClipboard(userParsed.cleanText, setCopiedUser)}
-                />
-                {onEditUserMessage ? (
+                {userParsed.cleanText ? (
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    icon={copiedUser ? 'check' : 'copy'}
+                    aria-label={t('thread.copySourceAria')}
+                    onClick={() => copyTextToClipboard(userParsed.cleanText, setCopiedUser)}
+                  />
+                ) : null}
+                {userParsed.cleanText && onEditUserMessage ? (
                   <IconButton
                     size="xs"
                     variant="ghost"

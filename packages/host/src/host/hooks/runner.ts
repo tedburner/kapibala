@@ -160,7 +160,7 @@ export async function executeHookCommand(
   const wrappedCommand = nativeGroup
     ? `printf '${nativeGroup.token}:%s\\n' "$$" >&2\n${hook.command}`
     : options.shell.kind === 'powershell'
-      ? `$global:LASTEXITCODE = 0; ${hook.command}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }`
+      ? `$global:LASTEXITCODE = 0\n${hook.command}\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }`
       : hook.command;
 
   const child = spawn(

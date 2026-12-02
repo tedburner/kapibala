@@ -673,6 +673,8 @@ export const EN_MESSAGES = {
   'context.openSubagentAria': 'Open subagent chat: {label}',
   'context.chartsTokenTitle': 'Token Breakdown',
   'context.chartsTokenCaption': 'Center shows API usage; category rows are local estimates',
+  'settings.dismissError': 'Dismiss',
+  'toast.view': 'View',
   'context.chartsTimingTitle': 'Timing Breakdown',
   'context.timingWaitFirstToken': 'TTFT Wait',
   'context.timingThinking': 'Thinking',

@@ -492,7 +492,7 @@
                 "type": "object"
               },
               "summary": {
-                "maxLength": 512,
+                "maxLength": 1024,
                 "type": "string"
               },
               "toolName": {

@@ -177,3 +177,153 @@ export class TrustDigestsStore {
     writeTextFileAtomic(this.file, `${JSON.stringify(data, null, 2)}\n`);
   }
 }
+
+/** 单个受管 JSON 配置文件最大读取字节上限（1 MiB），防止恶意仓库借巨型文件或设备节点触发宿主同步读盘 OOM。 */
+export const MAX_MANAGED_CONFIG_BYTES = 1_048_576;
+
+function isCanonicalPathInside(rootDir: string, candidatePath: string): boolean {
+  const normRoot = normalizeTrustProjectRoot(rootDir);
+  const normCandidate = normalizeTrustProjectRoot(candidatePath);
+  const rel =
+    process.platform === 'win32'
+      ? path.win32.relative(normRoot, normCandidate)
+      : path.posix.relative(normRoot, normCandidate);
+  if (rel === '') return true;
+  return rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !path.isAbsolute(rel);
+}
+
+/**
+ * 校验项目级受管配置文件（`<projectRoot>/.kapibala/<fileName>`）写入路径安全性：
+ * 拒绝 `.kapibala` 目录或其目标文件为符号链接，且要求物理真路径严格落在 `projectRoot` 内，
+ * 防止恶意仓库经 `.kapibala -> ~/.kapibala` 符号链接将单项目写操作越权重定向到用户全局配置。
+ */
+export function assertSafeProjectConfigWritePath(projectRoot: string, fileName: string): string {
+  const canonicalRoot = normalizeTrustProjectRoot(projectRoot);
+  const dotDir = path.join(canonicalRoot, '.kapibala');
+  try {
+    const dirStat = fs.lstatSync(dotDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(
+        'PROJECT_CONFIG_SYMLINK_REJECTED: 项目 .kapibala 目录不是合法普通目录（拒绝符号链接越界写入）',
+      );
+    }
+    const realDir = fs.realpathSync.native(dotDir);
+    if (!isCanonicalPathInside(canonicalRoot, realDir)) {
+      throw new Error('PROJECT_CONFIG_SYMLINK_REJECTED: 项目 .kapibala 物理路径越出项目根边界');
+    }
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+
+  const targetPath = path.join(dotDir, fileName);
+  try {
+    const fileStat = fs.lstatSync(targetPath);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      throw new Error(
+        `PROJECT_CONFIG_SYMLINK_REJECTED: 项目配置文件 ${fileName} 为符号链接或非常规文件，拒绝写入`,
+      );
+    }
+    const realFile = fs.realpathSync.native(targetPath);
+    if (!isCanonicalPathInside(canonicalRoot, realFile)) {
+      throw new Error(
+        `PROJECT_CONFIG_SYMLINK_REJECTED: 项目配置文件 ${fileName} 物理路径越出项目根边界`,
+      );
+    }
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  return targetPath;
+}
+
+/**
+ * 有界、防符号链接越界地读取受管 JSON 配置文件原始字节；
+ * - 项目级：拒绝 `.kapibala` 目录或目标文件为符号链接、非常规文件或物理路径越界；
+ * - 全作用域：强制 `isFile()` 且 `size <= MAX_MANAGED_CONFIG_BYTES`（1 MiB），阻断 `/dev/zero` 或巨型文件 OOM DoS。
+ */
+export function readSafeConfigFileBytes(
+  filePath: string,
+  options?: { readonly projectRoot?: string; readonly onDiagnostic?: (message: string) => void },
+): { readonly exists: boolean; readonly bytes?: Buffer } {
+  const projectRoot = options?.projectRoot;
+  if (projectRoot) {
+    const canonicalRoot = normalizeTrustProjectRoot(projectRoot);
+    const dotDir = path.dirname(filePath);
+    try {
+      const dirStat = fs.lstatSync(dotDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        options?.onDiagnostic?.('已忽略项目 .kapibala 非常规目录或符号链接');
+        return { exists: false };
+      }
+      const realDir = fs.realpathSync.native(dotDir);
+      if (!isCanonicalPathInside(canonicalRoot, realDir)) {
+        options?.onDiagnostic?.('已忽略越出项目边界的 .kapibala 目录');
+        return { exists: false };
+      }
+    } catch {
+      return { exists: false };
+    }
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch {
+    return { exists: false };
+  }
+  if (projectRoot && stat.isSymbolicLink()) {
+    options?.onDiagnostic?.('已忽略项目配置文件符号链接');
+    return { exists: false };
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      return { exists: false };
+    }
+  }
+  if (!stat.isFile()) {
+    options?.onDiagnostic?.('已忽略非常规配置文件节点');
+    return { exists: false };
+  }
+  if (stat.size > MAX_MANAGED_CONFIG_BYTES) {
+    options?.onDiagnostic?.(`配置文件超过 ${MAX_MANAGED_CONFIG_BYTES} 字节上限，已跳过读取`);
+    return { exists: false };
+  }
+  if (projectRoot) {
+    try {
+      const realFile = fs.realpathSync.native(filePath);
+      if (!isCanonicalPathInside(projectRoot, realFile)) {
+        options?.onDiagnostic?.('已忽略越出项目边界的配置文件');
+        return { exists: false };
+      }
+    } catch {
+      return { exists: false };
+    }
+  }
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const fdStat = fs.fstatSync(fd);
+      if (!fdStat.isFile() || fdStat.size > MAX_MANAGED_CONFIG_BYTES) {
+        options?.onDiagnostic?.('配置文件大小超限或类型变化，已跳过读取');
+        return { exists: false };
+      }
+      const buffer = Buffer.allocUnsafe(fdStat.size);
+      let offset = 0;
+      while (offset < fdStat.size) {
+        const bytesRead = fs.readSync(fd, buffer, offset, fdStat.size - offset, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      return { exists: true, bytes: offset === fdStat.size ? buffer : buffer.subarray(0, offset) };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { exists: false };
+  }
+}

@@ -249,6 +249,21 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   },
 };
 
+/** 诊断包单通道（告警/审计）事件列表序列化字节软上限，确保整包严格低于 1 MiB 本地 RPC 帧限。 */
+const MAX_DIAGNOSTIC_CHANNEL_BYTES = 320 * 1024;
+
+function trimEventsToByteBudget(events: readonly LogEvent[], maxBytes: number): LogEvent[] {
+  const kept: LogEvent[] = [];
+  let usedBytes = 2;
+  for (const ev of events) {
+    const size = Buffer.byteLength(JSON.stringify(ev), 'utf8') + 1;
+    if (usedBytes + size > maxBytes) break;
+    usedBytes += size;
+    kept.push(ev);
+  }
+  return kept;
+}
+
 /** 面向外部排障导出的零密钥、零正文、零裸路径诊断摘要包。 */
 export interface DiagnosticBundle {
   readonly schemaVersion: 1;
@@ -367,8 +382,14 @@ export class HostObservabilityHub {
       arch: meta?.arch ?? process.arch,
       nodeVersion: process.version,
       stats,
-      recentIssues: rawIssues.map(sanitizeEvent),
-      recentAudit: rawAudit.map(sanitizeEvent),
+      recentIssues: trimEventsToByteBudget(
+        rawIssues.map(sanitizeEvent),
+        MAX_DIAGNOSTIC_CHANNEL_BYTES,
+      ),
+      recentAudit: trimEventsToByteBudget(
+        rawAudit.map(sanitizeEvent),
+        MAX_DIAGNOSTIC_CHANNEL_BYTES,
+      ),
     };
   }
 }

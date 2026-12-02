@@ -1488,6 +1488,9 @@ export class LocalHostServer {
             sessionId: request.params.sessionId ?? 'local-host',
           });
           await service.upsertRule(request.params.scope, request.params.rule);
+          if (request.params.rule.effect === 'deny') {
+            this.registry.clearAllApprovalCaches();
+          }
           return service.getSnapshot() as unknown as JsonValue;
         }
         case 'permissions/remove': {
@@ -1526,6 +1529,7 @@ export class LocalHostServer {
             sessionId: request.params.sessionId ?? 'local-host',
           });
           await service.removeRule(request.params.scope, request.params.ruleId);
+          this.registry.clearAllApprovalCaches();
           return service.getSnapshot() as unknown as JsonValue;
         }
         case 'permissions/approveProject': {

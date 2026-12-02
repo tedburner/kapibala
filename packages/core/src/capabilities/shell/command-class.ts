@@ -648,7 +648,13 @@ function resolveCommandPath(cwd: string, target: string, powershell = false): st
 /** 工作区包含判定；`path.relative` 在 win32 上按大小写不敏感比较，越界一律拒绝。 */
 function isWithinRoot(candidate: string, rootDir: string): boolean {
   const relative = path.relative(path.resolve(rootDir), path.resolve(candidate));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith('../') &&
+      !relative.startsWith('..\\') &&
+      !path.isAbsolute(relative))
+  );
 }
 
 /** 解析后的绝对路径转 workspace 相对 POSIX 路径，供硬禁区与 escape 清单匹配。 */
@@ -1250,6 +1256,11 @@ function classifyPosixWords(
     return classifyReadArguments(rest, cwd, rootDir);
   }
   if (program === 'sort') {
+    if (
+      rest.some((word) => word === '--compress-program' || word.startsWith('--compress-program='))
+    ) {
+      return 'unknown';
+    }
     const hasOutputFlag = rest.some(
       (word) =>
         word === '-o' ||
@@ -1714,6 +1725,18 @@ function classifyGit(rest: readonly string[], cwd: string, rootDir: string): She
   if (subcommand === undefined) return 'unknown';
   const args = rest.slice(1);
   if (GIT_READ_SUBCOMMANDS.has(subcommand)) {
+    if (
+      subcommand === 'grep' &&
+      args.some(
+        (word) =>
+          word === '-O' ||
+          word.startsWith('-O') ||
+          word === '--open-files-in-pager' ||
+          word.startsWith('--open-files-in-pager='),
+      )
+    ) {
+      return 'unknown';
+    }
     const outputs = extractGitOutputTargets(args);
     if (outputs.present) {
       if (outputs.missingValue || outputs.values.length === 0) return 'unknown';
@@ -1761,7 +1784,7 @@ function classifyGit(rest: readonly string[], cwd: string, rootDir: string): She
  * 引号与转义感知分词；引号不闭合或尾随孤立转义返回 undefined。
  * 相邻引号与非引号片段拼接为同一单词（如 `"."env` → `.env`），仅在引号外空白处切词。
  */
-function splitWords(text: string, powershell = false): string[] | undefined {
+export function splitWords(text: string, powershell = false): string[] | undefined {
   const words: string[] = [];
   let current = '';
   let quote: '"' | "'" | undefined;

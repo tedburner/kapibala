@@ -519,7 +519,7 @@
   }
   .kpbl-badge[data-tone="pulse"] {
     background-color: var(--kpbl-pulse-soft);
-    color: var(--kpbl-pulse);
+    color: color-mix(in oklab, var(--kpbl-pulse) 78%, var(--kpbl-ink-strong));
   }
   .kpbl-badge[data-tone="success"] {
     background-color: var(--kpbl-status-success-soft);

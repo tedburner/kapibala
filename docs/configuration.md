@@ -70,8 +70,8 @@ Kapibala 采用统一规范的 `.kapibala` 目录与 `settings.json` 命名。�
 
 除 `settings.json` 外，全局 `~/.kapibala/` 与已信任项目 `.kapibala/` 还承载以下受 `.kapibala/**` 写硬禁区保护的受管文件（详细安全边界见 [v0.1.7 迁移说明](migration/v0.1.7.md)）：
 
-- **权限规则**：`~/.kapibala/permissions.json`（全局）与 `<projectRoot>/.kapibala/permissions.json`（项目级，`allow` 规则 `maxClass` 硬上限 `workspace-write`）。
-- **声明式生命周期钩子**：`~/.kapibala/hooks.json`、`<projectRoot>/.kapibala/hooks.json` 与用户侧启停覆写 `~/.kapibala/hooks-state.json`。
+- **权限规则**：`~/.kapibala/permissions.json`（全局）与 `<projectRoot>/.kapibala/permissions.json`（项目级，`allow` 规则 `maxClass` 硬上限 `workspace-write`，拒绝符号链接越界，单文件读取上限 `1 MiB`）。
+- **声明式生命周期钩子**：`~/.kapibala/hooks.json`、`<projectRoot>/.kapibala/hooks.json`（拒绝符号链接越界，单文件读取上限 `1 MiB`）与用户侧启停覆写 `~/.kapibala/hooks-state.json`。
 - **项目配置摘要信任簿**：`~/.kapibala/trust-digests.json`（仅存用户全局目录，按 `fs.realpathSync.native` 规范化项目根保存已批准的 `permissions.json` / `hooks.json` SHA-256 摘要，文件变更自动重审）。
 - **多模态图片内容寻址库**：`~/.kapibala/blobs/<sha256>.<ext>`（魔数验真 `png / jpeg / gif / webp`，单图 `<= 10 MiB`，总配额 `512 MiB` LRU 回收）。
 

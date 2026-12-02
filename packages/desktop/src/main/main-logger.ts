@@ -156,6 +156,8 @@ export interface MainFallbackLogInput {
   readonly level: 'info' | 'warn' | 'error';
   readonly event: string;
   readonly sessionId?: string;
+  readonly domain?: string;
+  readonly process?: 'main' | 'renderer';
   readonly fields?: Readonly<Record<string, MainLogScalar | undefined>>;
 }
 
@@ -281,8 +283,8 @@ export function appendMainFallbackLog(homeDir: string, entry: MainFallbackLogInp
       timestamp: new Date().toISOString(),
       level: entry.level,
       channel: 'operation',
-      domain: 'desktop.main',
-      process: 'main',
+      domain: entry.domain ?? 'desktop.main',
+      process: entry.process ?? 'main',
       event: entry.event.replace(/[\r\n]+/g, ' ').slice(0, 120),
       sessionId: (entry.sessionId || 'desktop-main').slice(0, 128),
       fields: sanitizeMainFields(entry.fields),
@@ -309,6 +311,25 @@ function sanitizeMetadataText(raw: unknown, maxLen: number): string | undefined 
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
 }
 
+const SAFE_ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const MAX_MAIN_DIAGNOSTIC_CHANNEL_BYTES = 320 * 1024;
+
+function trimDiskEventsToByteBudget(
+  events: readonly MainDiskLogEvent[],
+  maxBytes: number,
+): MainDiskLogEvent[] {
+  const kept: MainDiskLogEvent[] = [];
+  let usedBytes = 2;
+  for (const ev of events) {
+    const size = Buffer.byteLength(JSON.stringify(ev), 'utf8') + 1;
+    if (usedBytes + size > maxBytes) break;
+    usedBytes += size;
+    kept.push(ev);
+  }
+  return kept;
+}
+
 function parseSafeDiskLine(line: string): MainDiskLogEvent | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
@@ -325,7 +346,14 @@ function parseSafeDiskLine(line: string): MainDiskLogEvent | undefined {
       return undefined;
     }
     if (raw.channel !== 'operation' && raw.channel !== 'audit') return undefined;
-    if (typeof raw.timestamp !== 'string' || typeof raw.event !== 'string') return undefined;
+    if (
+      typeof raw.timestamp !== 'string' ||
+      raw.timestamp.length > 40 ||
+      !SAFE_ISO_TIMESTAMP_RE.test(raw.timestamp) ||
+      typeof raw.event !== 'string'
+    ) {
+      return undefined;
+    }
     const safeEvent = sanitizeMetadataText(raw.event, 200);
     if (!safeEvent) return undefined;
     const cleanFields: Record<string, MainLogScalar> = {};
@@ -567,14 +595,20 @@ export function buildDiagnosticBundleFromMainDisk(
     arch: meta.arch,
     nodeVersion: process.version,
     stats: getLogStatsFromMainDisk(homeDir),
-    recentIssues: queryLogsFromMainDisk(homeDir, {
-      channel: 'operation',
-      minLevel: 'warn',
-      limit: 200,
-    }),
-    recentAudit: queryLogsFromMainDisk(homeDir, {
-      channel: 'audit',
-      limit: 200,
-    }),
+    recentIssues: trimDiskEventsToByteBudget(
+      queryLogsFromMainDisk(homeDir, {
+        channel: 'operation',
+        minLevel: 'warn',
+        limit: 200,
+      }),
+      MAX_MAIN_DIAGNOSTIC_CHANNEL_BYTES,
+    ),
+    recentAudit: trimDiskEventsToByteBudget(
+      queryLogsFromMainDisk(homeDir, {
+        channel: 'audit',
+        limit: 200,
+      }),
+      MAX_MAIN_DIAGNOSTIC_CHANNEL_BYTES,
+    ),
   };
 }

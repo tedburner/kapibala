@@ -4,9 +4,12 @@ import { useI18n } from '../../i18n.js';
 import { Icon, IconButton } from '../../ui/index.js';
 
 const BLOB_URL_CACHE_MAX = 32;
+/** 渲染进程图片 data URL 内存缓存总字符软上限（~64 MiB），防止连续预览 32 张 10 MiB 原图占满堆内存。 */
+const BLOB_URL_CACHE_MAX_CHARS = 64 * 1024 * 1024;
+let blobUrlCacheTotalChars = 0;
 
 /**
- * 进程内按 `blobSha256:mediaType` 缓存已读取的缩略图 data URL（LRU 上限 32 条），
+ * 进程内按 `blobSha256:mediaType` 缓存已读取的缩略图 data URL（LRU 上限 32 条且总字符 <= 64 MiB），
  * 避免虚拟列表重绘重复走 IPC，同时防止长会话大图无限常驻渲染进程内存。
  */
 const BLOB_URL_CACHE = new Map<string, string>();
@@ -20,14 +23,23 @@ function getCachedBlobUrl(key: string): string | undefined {
 }
 
 function setCachedBlobUrl(key: string, value: string): void {
-  if (BLOB_URL_CACHE.has(key)) {
+  const prev = BLOB_URL_CACHE.get(key);
+  if (prev !== undefined) {
+    blobUrlCacheTotalChars -= prev.length;
     BLOB_URL_CACHE.delete(key);
   }
+  if (value.length > BLOB_URL_CACHE_MAX_CHARS) return;
   BLOB_URL_CACHE.set(key, value);
-  while (BLOB_URL_CACHE.size > BLOB_URL_CACHE_MAX) {
-    const oldest = BLOB_URL_CACHE.keys().next().value;
-    if (oldest === undefined) break;
-    BLOB_URL_CACHE.delete(oldest);
+  blobUrlCacheTotalChars += value.length;
+  while (
+    BLOB_URL_CACHE.size > BLOB_URL_CACHE_MAX ||
+    blobUrlCacheTotalChars > BLOB_URL_CACHE_MAX_CHARS
+  ) {
+    const oldestKey = BLOB_URL_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestVal = BLOB_URL_CACHE.get(oldestKey);
+    if (oldestVal !== undefined) blobUrlCacheTotalChars -= oldestVal.length;
+    BLOB_URL_CACHE.delete(oldestKey);
   }
 }
 
@@ -122,28 +134,33 @@ export function ImageLightboxDialog({
         if (e.target === e.currentTarget) onClose();
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') onClose();
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          onClose();
+        }
       }}
     >
-      <div className="kpbl-image-lightbox-head">
-        <span className="truncate font-medium">
-          {label}
-          {dims ? ` (${dims})` : ''}
-        </span>
-        <IconButton
-          size="xs"
-          icon="x"
-          aria-label={t('thread.closeLightboxAria')}
-          onClick={onClose}
-        />
-      </div>
-      {src ? (
-        <img src={src} alt={label} className="kpbl-image-lightbox-img" />
-      ) : (
-        <div className="flex items-center justify-center p-6">
-          <Icon name="image" size={24} />
+      <div className="kpbl-image-lightbox-body">
+        <div className="kpbl-image-lightbox-head">
+          <span className="truncate font-medium">
+            {label}
+            {dims ? ` (${dims})` : ''}
+          </span>
+          <IconButton
+            size="xs"
+            icon="x"
+            aria-label={t('thread.closeLightboxAria')}
+            onClick={onClose}
+          />
         </div>
-      )}
+        {src ? (
+          <img src={src} alt={label} className="kpbl-image-lightbox-img" />
+        ) : (
+          <div className="flex items-center justify-center p-6">
+            <Icon name="image" size={24} />
+          </div>
+        )}
+      </div>
     </dialog>
   );
 }

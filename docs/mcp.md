@@ -219,7 +219,8 @@ Server 名称必须满足严格命名规范：
 - **真实底层 IP 复核**：复核底层 Socket 的真实 `socket.remoteAddress`，若发现域名解析到公网但实际 TCP 连接到了内网私有地址（DNS Rebinding 攻击），立即销毁底层 Socket 并中止请求。
 
 ### 4. 跨 Origin 重定向与鉴权隔离
-- **敏感鉴权头强制剥离**：遇到 HTTP 重定向（301, 302, 303, 307, 308）且目标跨 Origin（协议、主机或端口变更）时，强制剥离 `Authorization`、`Proxy-Authorization`、`Cookie`、`X-Api-Key` 等所有鉴权头，确保新目标收到零凭据请求；
+- **阻断跨 Origin 非只读重定向**：严禁对 `POST`（及任意非 `GET`/`HEAD` 或携带请求体的请求，如 `tools/call`）自动跟随跨 Origin 重定向，防止工具载荷跨域外泄或触发非幂等重复派发；同 Origin 的 `303` 与 `POST` 遇 `301`/`302` 按 RFC 9110 降级为无 body 的 `GET`；
+- **敏感鉴权与会话头强制剥离**：`GET`/`HEAD` 遇到跨 Origin 重定向（协议、主机或端口变更）时，强制剥离 `Authorization`、`Proxy-Authorization`、`Cookie`、`X-Api-Key`、`mcp-session-id` 及匹配 `auth`/`token`/`secret`/`key`/`cookie`/`session`/`credential`/`password` 特征的自定义头，确保新目标收到零凭据请求；
 - **禁止协议降级**：严禁由 HTTPS 重定向降级为不安全的 HTTP；
 - **重定向深度上限**：最多允许 5 次重定向，防止重定向死循环。
 

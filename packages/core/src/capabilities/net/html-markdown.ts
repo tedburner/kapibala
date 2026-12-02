@@ -260,17 +260,17 @@ export function htmlToMarkdown(html: string): string {
       if (RAW_TEXT_IGNORED_TAGS.has(ignoredTag)) {
         const closeIdx = html.indexOf('</', i);
         if (closeIdx < 0) break;
-        const gtIdx = html.indexOf('>', closeIdx + 2);
-        if (gtIdx < 0) break;
-        const closeName = html
-          .slice(closeIdx + 2, gtIdx)
-          .trim()
-          .split(/\s+/)[0]
-          ?.toLowerCase();
-        i = gtIdx + 1;
-        if (closeName === ignoredTag) {
+        const afterSlash = html.slice(closeIdx + 2);
+        const closeMatch = afterSlash.match(/^([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>])/);
+        if (closeMatch && closeMatch[1]!.toLowerCase() === ignoredTag) {
+          const gtIdx = html.indexOf('>', closeIdx + 2 + closeMatch[1]!.length);
+          if (gtIdx < 0) break;
+          i = gtIdx + 1;
           ignoredTag = null;
           ignoredDepth = 0;
+        } else {
+          // 原始脚本/样式内字面量可能含 `</div`（无 `>`），只推进过 `</` 避免越过真实的 `</script>`
+          i = closeIdx + 2;
         }
         continue;
       }
@@ -283,13 +283,15 @@ export function htmlToMarkdown(html: string): string {
         continue;
       }
       if (html.startsWith('</', nextLt)) {
-        const gtIdx = html.indexOf('>', nextLt + 2);
+        const afterSlash = html.slice(nextLt + 2);
+        const closeMatch = afterSlash.match(/^([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>])/);
+        if (!closeMatch) {
+          i = nextLt + 2;
+          continue;
+        }
+        const gtIdx = html.indexOf('>', nextLt + 2 + closeMatch[1]!.length);
         if (gtIdx < 0) break;
-        const closeName = html
-          .slice(nextLt + 2, gtIdx)
-          .trim()
-          .split(/\s+/)[0]
-          ?.toLowerCase();
+        const closeName = closeMatch[1]!.toLowerCase();
         i = gtIdx + 1;
         if (closeName === ignoredTag) {
           ignoredDepth -= 1;

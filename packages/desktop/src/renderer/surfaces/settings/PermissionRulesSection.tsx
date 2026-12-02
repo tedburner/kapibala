@@ -367,7 +367,7 @@ export function PermissionRulesSection({
                   action: rule.action,
                   resource: rule.resource,
                 })}
-                disabled={hostDown || removingId === rule.id}
+                disabled={hostDown || Boolean(removingId)}
                 onClick={() => void handleRemoveRule(rule)}
               />
             }
@@ -416,6 +416,7 @@ export function PermissionRulesSection({
             containerClassName="kpbl-rules-resource-field"
             aria-label={t('permissions.rules.resource')}
             placeholder={t('permissions.rules.resourcePlaceholder')}
+            maxLength={512}
             value={formResource}
             onChange={(e) => setFormResource(e.target.value)}
           />

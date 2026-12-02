@@ -228,21 +228,25 @@ export function ContextBrowser({ inspection }: ContextBrowserProps) {
                             ]}
                           />
                         </div>
-                        <ul className="kpbl-context-entry-list kpbl-tabular">
-                          {filteredTools.map((tool) => (
-                            <li key={tool.name} className="kpbl-context-tool-row">
-                              <span className="inline-flex min-w-0 items-center gap-2">
-                                <span className="truncate font-mono text-xs">{tool.name}</span>
-                                <Badge tone={tool.source === 'builtin' ? 'neutral' : 'info'}>
-                                  {tool.source}
-                                </Badge>
-                              </span>
-                              <span className="kpbl-context-entry-tokens">
-                                {formatContextTokens(tool.tokens)} tok
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
+                        {filteredTools.length === 0 ? (
+                          <p className="kpbl-context-muted-hint">{t('context.browserEmpty')}</p>
+                        ) : (
+                          <ul className="kpbl-context-entry-list kpbl-tabular">
+                            {filteredTools.map((tool) => (
+                              <li key={tool.name} className="kpbl-context-tool-row">
+                                <span className="inline-flex min-w-0 items-center gap-2">
+                                  <span className="truncate font-mono text-xs">{tool.name}</span>
+                                  <Badge tone={tool.source === 'builtin' ? 'neutral' : 'info'}>
+                                    {tool.source}
+                                  </Badge>
+                                </span>
+                                <span className="kpbl-context-entry-tokens">
+                                  {formatContextTokens(tool.tokens)} tok
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                     ) : (
                       <ul className="kpbl-context-entry-list">

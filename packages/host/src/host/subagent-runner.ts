@@ -330,13 +330,11 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
           subSession.tools.register(tool);
         }
       }
-      // 子代理同步挂载宿主声明式生命周期钩子，防止经 spawn_agent 绕过已批准的 PreToolUse/PostToolUse 策略。
+      // 子代理同步挂载宿主声明式生命周期钩子，且同父会话一样实时读盘核验项目信任（不冻结启动期快照），
+      // 防止中途授信/撤销信任后子代理与父会话产生策略漂移或经 spawn_agent 绕过 PreToolUse 钩子。
       const subHooksConfig = new HooksConfigService({
         ...(options.homeDirectory ? { homeDir: options.homeDirectory } : {}),
         projectRoot: subagentProjectRoot,
-        ...(options.isTrusted !== undefined
-          ? { isProjectTrusted: () => Boolean(options.isTrusted) }
-          : {}),
         ...(options.eventLogger ? { eventLogger: options.eventLogger } : {}),
         sessionId: handle.conversationId,
       });

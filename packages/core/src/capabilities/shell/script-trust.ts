@@ -440,7 +440,8 @@ function trackDirectoryChange(
   }
   const resolved = resolveShellPath(currentCwd, target, powershell);
   const relative = path.relative(root, resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return 'unknown';
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    return 'unknown';
   return resolved;
 }
 
@@ -549,7 +550,7 @@ function segmentTargets(
       }
       const resolvedDir = resolveShellPath(targetCwd, dirTarget, powershell);
       const rel = path.relative(root, resolvedDir);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) return 'unknown';
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return 'unknown';
       targetCwd = resolvedDir;
     }
     const { subcommand } = parsed;
@@ -688,13 +689,19 @@ function resolveAnyFileTarget(
     return 'unknown';
   const resolved = resolveShellPath(cwd, target, powershell);
   const relative = path.relative(root, resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return 'unknown';
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    return 'unknown';
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return 'unknown';
   try {
     const physical = fs.realpathSync.native(resolved);
     const physicalRoot = fs.realpathSync.native(root);
     const physicalRel = path.relative(physicalRoot, physical);
-    if (physicalRel.startsWith('..') || path.isAbsolute(physicalRel)) return 'unknown';
+    if (
+      physicalRel === '..' ||
+      physicalRel.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(physicalRel)
+    )
+      return 'unknown';
     return [physical];
   } catch {
     return [resolved];
@@ -744,7 +751,7 @@ function resolveDirectoryFiles(
   }
   const resolved = resolveShellPath(cwd, targetDir, powershell);
   const rel = path.relative(root, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return 'unknown';
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return 'unknown';
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return 'unknown';
   const files: string[] = [];
   const queue = [resolved];

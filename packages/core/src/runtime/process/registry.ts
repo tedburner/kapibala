@@ -6,6 +6,8 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import {
   type NativeBashGroup,
+  nativeBashGroupStopped,
+  terminateNativeBashGroup,
   terminateProcessTree,
   utf8Prefix,
 } from '../../capabilities/shell/process-tree.js';
@@ -32,7 +34,7 @@ const MAX_TAIL_LINES = 2_000;
 
 /** 常见凭据片段脱敏模式，防止后台进程 stdout/stderr 将令牌原文回灌给模型。 */
 const SECRET_OUTPUT_PATTERN =
-  /(\bBearer\s+)[^\s"'`]+|(\b(?:sk|rk|pk|xox[baprs])-)[A-Za-z0-9_-]{5,}|(\bgh[pousr]_)[A-Za-z0-9]{16,}|(\bgithub_pat_)[A-Za-z0-9_]{16,}|\bAKIA[0-9A-Z]{16}\b|((?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret)\s*[:=]\s*)[^\s"'`,;]+/gi;
+  /(\bBearer\s+)[^\s"'`]+|(\b(?:sk|rk|pk|xox[baprs])-)[A-Za-z0-9_-]{5,}|(\bgh[pousr]_)[A-Za-z0-9]{16,}|(\bgithub_pat_)[A-Za-z0-9_]{16,}|\bAKIA[0-9A-Z]{16}\b|((?:api[_-]?key|access[_-]?token|auth[_-]?token|password|secret)["']?\s*[:=]\s*["']?)[^\s"'`,;]+/gi;
 
 /** 后台受管子进程生命周期状态。 */
 export type BackgroundProcessStatus = 'running' | 'exited' | 'killed';
@@ -285,7 +287,7 @@ export class ChildProcessRegistry {
       // 若组内仍有后代存活，该 PGID 在后代退出前不会被复用，留待 kill / destroyAll 统一回收。
       if (!entry.treeReaped) {
         if (process.platform === 'win32') {
-          if (!entry.nativeGroup?.pid) {
+          if (!entry.nativeGroup?.pid || nativeBashGroupStopped(entry.nativeGroup)) {
             entry.treeReaped = true;
           }
         } else if (entry.child.pid) {
@@ -448,12 +450,14 @@ export class ChildProcessRegistry {
     const entry = this.requireEntry(handleId);
     if (entry.handle.status !== 'running') {
       // 直接子进程已退出但进程组内可能仍有存活后代时，继续回收整棵进程树，避免泄漏孤儿进程。
+      // Windows 下禁止对已退出的主进程 PID 再次调用 taskkill（防止误杀操作系统复用的无关 PID），仅回收仍存活的 MSYS 进程组。
       if (!entry.treeReaped) {
-        const stopped = await terminateProcessTree(
-          entry.child,
-          entry.closePromise,
-          entry.nativeGroup,
-        );
+        const stopped =
+          process.platform === 'win32'
+            ? entry.nativeGroup
+              ? await terminateNativeBashGroup(entry.nativeGroup)
+              : true
+            : await terminateProcessTree(entry.child, entry.closePromise, entry.nativeGroup);
         if (stopped) entry.treeReaped = true;
       }
       return { ...entry.handle };

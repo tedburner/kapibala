@@ -1958,6 +1958,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           managed.removePermission!(scope, ruleId),
         approveProject: (expectedSha256?: string) =>
           managed.approveProjectPermissions!(expectedSha256),
+        clearApprovalCache: () => {
+          approvalHub.cache.clear();
+          current.clearApprovalCache();
+        },
       },
     };
   } catch (error) {

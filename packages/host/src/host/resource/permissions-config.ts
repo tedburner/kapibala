@@ -21,8 +21,10 @@ import { isProjectTrusted, loadSettings } from '../settings.js';
 import { withFileLock, writeTextFileAtomic } from './file-lock.js';
 import {
   TrustDigestsStore,
+  assertSafeProjectConfigWritePath,
   computeContentSha256,
   normalizeTrustProjectRoot,
+  readSafeConfigFileBytes,
 } from './trust-digests.js';
 
 /** 持久化权限规则文件名（用户全局 `~/.kapibala/permissions.json` 与项目 `<projectRoot>/.kapibala/permissions.json` 同名）。 */
@@ -233,7 +235,7 @@ export class PermissionsConfigService {
 
     const filePath =
       scope === 'project'
-        ? getProjectPermissionsPath(this.projectRoot!)
+        ? assertSafeProjectConfigWritePath(this.projectRoot!, PERMISSIONS_CONFIG_FILE)
         : getGlobalPermissionsPath(this.homeDir);
 
     const normalized = await withFileLock(
@@ -308,7 +310,7 @@ export class PermissionsConfigService {
     }
     const filePath =
       scope === 'project'
-        ? getProjectPermissionsPath(this.projectRoot!)
+        ? assertSafeProjectConfigWritePath(this.projectRoot!, PERMISSIONS_CONFIG_FILE)
         : getGlobalPermissionsPath(this.homeDir);
 
     const removed = await withFileLock(
@@ -386,15 +388,14 @@ export class PermissionsConfigService {
   }
 
   private loadRulesFile(filePath: string, scope: 'project' | 'global'): LoadedRulesFile {
-    if (!fs.existsSync(filePath)) {
+    const safeRead = readSafeConfigFileBytes(filePath, {
+      ...(scope === 'project' && this.projectRoot ? { projectRoot: this.projectRoot } : {}),
+      onDiagnostic: this.onDiagnostic,
+    });
+    if (!safeRead.exists || !safeRead.bytes) {
       return { exists: false, rules: [], strippedHighRiskCount: 0, invalidCount: 0 };
     }
-    let rawBytes: Buffer;
-    try {
-      rawBytes = fs.readFileSync(filePath);
-    } catch {
-      return { exists: false, rules: [], strippedHighRiskCount: 0, invalidCount: 0 };
-    }
+    const rawBytes = safeRead.bytes;
     const sha256 = computeContentSha256(rawBytes);
     let parsed: unknown;
     try {
@@ -457,7 +458,11 @@ export class PermissionsConfigService {
         resource: entry.resource.trim(),
         effect: entry.effect,
         maxClass: entry.maxClass,
-        ...(typeof entry.createdAt === 'number' ? { createdAt: entry.createdAt } : {}),
+        ...(typeof entry.createdAt === 'number' &&
+        Number.isSafeInteger(entry.createdAt) &&
+        entry.createdAt >= 0
+          ? { createdAt: entry.createdAt }
+          : {}),
         ...(typeof entry.note === 'string' ? { note: entry.note } : {}),
       });
     }

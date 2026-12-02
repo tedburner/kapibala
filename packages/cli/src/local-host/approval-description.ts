@@ -135,7 +135,7 @@ export function sanitizeApprovalBatchItems(
     if (!id || !toolName) return undefined;
     const summary =
       toolName === 'run_command'
-        ? describeExecutionField(item.summary, MAX_FIELD_LENGTH, redact)
+        ? describeExecutionField(item.summary, 800, redact)
         : safe(item.summary, MAX_FIELD_LENGTH);
     if (!summary) return undefined;
     const impact = sanitizeApprovalImpact(item.impact, redact);

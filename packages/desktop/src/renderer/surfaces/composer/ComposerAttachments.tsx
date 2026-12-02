@@ -35,12 +35,13 @@ export interface ComposerMediaBridge {
 export function useComposerImageStaging(options: {
   readonly staged: readonly StagedImageAttachment[];
   readonly disabled: boolean;
+  readonly sessionKey?: string;
   readonly workspaceId?: string | null;
   readonly worktreeId?: string | null;
   readonly bridge?: ComposerMediaBridge;
   readonly onAdd: (item: StagedImageAttachment) => void;
 }) {
-  const { staged, disabled, workspaceId, worktreeId, bridge, onAdd } = options;
+  const { staged, disabled, sessionKey, workspaceId, worktreeId, bridge, onAdd } = options;
   const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -51,9 +52,10 @@ export function useComposerImageStaging(options: {
 
   useEffect(() => {
     void workspaceId;
+    void sessionKey;
     setErrorText(null);
     setPreviewItem(null);
-  }, [workspaceId]);
+  }, [workspaceId, sessionKey]);
 
   const resolveStageBlob = () =>
     bridge?.stageBlob ??
@@ -67,8 +69,9 @@ export function useComposerImageStaging(options: {
     const stageBlob = resolveStageBlob();
     if (!stageBlob) return;
     setErrorText(null);
+    let addedInBatch = 0;
     for (const file of files) {
-      if (countRef.current + inFlightCountRef.current >= MAX_COMPOSER_IMAGES) {
+      if (countRef.current + addedInBatch + inFlightCountRef.current >= MAX_COMPOSER_IMAGES) {
         setErrorText(t('composer.imageLimitWarning', { max: MAX_COMPOSER_IMAGES }));
         break;
       }
@@ -77,6 +80,7 @@ export function useComposerImageStaging(options: {
         const prepared = await prepareImageForStaging(file);
         const attachment = await stageBlob({ base64: prepared.base64, name: prepared.name });
         onAdd({ attachment, previewUrl: prepared.previewUrl });
+        addedInBatch += 1;
       } catch (err) {
         setErrorText(
           t('composer.imageStageFailed', {
@@ -94,10 +98,11 @@ export function useComposerImageStaging(options: {
     const stageWsFile = resolveStageWsFile();
     if (!stageWsFile) return;
     setErrorText(null);
-    if (countRef.current >= MAX_COMPOSER_IMAGES) {
+    if (countRef.current + inFlightCountRef.current >= MAX_COMPOSER_IMAGES) {
       setErrorText(t('composer.imageLimitWarning', { max: MAX_COMPOSER_IMAGES }));
       return;
     }
+    inFlightCountRef.current += 1;
     try {
       const attachment = await stageWsFile({
         workspaceId,
@@ -111,6 +116,8 @@ export function useComposerImageStaging(options: {
           reason: err instanceof Error ? err.message : String(err),
         }),
       );
+    } finally {
+      inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
     }
   };
 

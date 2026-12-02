@@ -189,6 +189,51 @@ describe('MCP HTTP Redirection & Auth Isolation', () => {
     }
   });
 
+  it('跨 Origin 重定向应阻断 POST 载荷外泄并在 GET 时剥离 mcp-session-id 与自定义 Token 头', async () => {
+    let serverBReceivedHeaders: Record<string, string | string[] | undefined> = {};
+    const serverB = http.createServer((req, res) => {
+      serverBReceivedHeaders = { ...req.headers };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', () => resolve()));
+    const portB = (serverB.address() as any).port;
+
+    const serverA = http.createServer((req, res) => {
+      res.writeHead(307, { Location: `http://127.0.0.1:${portB}/target` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', () => resolve()));
+    const portA = (serverA.address() as any).port;
+
+    try {
+      const secureFetch = createSecureMcpFetch();
+      await expect(
+        secureFetch(`http://127.0.0.1:${portA}/rpc`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'mcp-session-id': 'sess-secret' },
+          body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: 1 }),
+        }),
+      ).rejects.toThrow(/blocked cross-origin redirect for POST/i);
+
+      const getRes = await secureFetch(`http://127.0.0.1:${portA}/stream`, {
+        method: 'GET',
+        headers: {
+          'mcp-session-id': 'sess-secret',
+          'X-GitHub-Token': 'ghp_secret1234567890',
+          'X-Custom-Tracking': 'trace-ok',
+        },
+      });
+      expect(getRes.status).toBe(200);
+      expect(serverBReceivedHeaders['mcp-session-id']).toBeUndefined();
+      expect(serverBReceivedHeaders['x-github-token']).toBeUndefined();
+      expect(serverBReceivedHeaders['x-custom-tracking']).toBe('trace-ok');
+    } finally {
+      serverA.close();
+      serverB.close();
+    }
+  });
+
   it('重定向尝试协议降级（HTTPS -> HTTP）时必须严格阻断抛错', async () => {
     const secureFetch = createSecureMcpFetch();
     // 模拟服务端响应 Location: http://...

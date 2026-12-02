@@ -124,20 +124,20 @@ export function App() {
       .filter((n) => !rt.dismissedNotices[n.id])
       .map((n) => ({ id: `notice:${n.id}`, level: n.level, title: n.text, durationMs: 3000 }));
     const extToasts: ToastItem[] = rt.externalToasts
-      .filter((t) => t.sessionId !== rt.activeExternal?.sessionId)
-      .map((t) => ({
-        id: `ext:${t.id}`,
-        level: t.level,
-        title: t.text,
-        actionLabel: '查看',
+      .filter((item) => item.sessionId !== rt.activeExternal?.sessionId)
+      .map((item) => ({
+        id: `ext:${item.id}`,
+        level: item.level,
+        title: item.text,
+        actionLabel: t('toast.view'),
         onAction: () => {
-          rt.setExternalToasts((prev) => prev.filter((x) => x.id !== t.id));
-          const sp = rt.spacesRef.current.find((s) => s.id === t.workspaceId);
-          if (sp) void rt.act(() => actions.openExternalSession(sp, t.sessionId));
+          rt.setExternalToasts((prev) => prev.filter((x) => x.id !== item.id));
+          const sp = rt.spacesRef.current.find((s) => s.id === item.workspaceId);
+          if (sp) void rt.act(() => actions.openExternalSession(sp, item.sessionId));
         },
       }));
     return [...extToasts, ...diagToasts];
-  }, [activeNotices, actions, rt]);
+  }, [activeNotices, actions, rt, t]);
 
   const isReadonlyExternalArchive = Boolean(
     rt.activeExternal && rt.activeThread && !rt.activeThread.capabilities.canContinue,

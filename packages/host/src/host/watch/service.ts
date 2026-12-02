@@ -197,6 +197,7 @@ export class WatchService {
   private cooldownTimer?: NodeJS.Timeout;
   private pendingCooldownResume = false;
   private pendingBatchResume = false;
+  private flushing = false;
   private lastResumeAt = 0;
   private resuming?: Promise<void>;
   /** 在途续跑的中止控制器；`dispose()` 必须 abort，否则关闭后仍可能拉起一轮运行。 */
@@ -787,45 +788,57 @@ export class WatchService {
    * （带原因），输出诊断，不再每秒全量重试回读历史。
    */
   private async flush(): Promise<void> {
-    if (this.disposed || this.queue.length === 0) return;
+    if (this.disposed || this.flushing || this.queue.length === 0) return;
     if (this.resuming || !this.options.isIdle()) {
       this.scheduleFlush(IDLE_RETRY_MS);
       return;
     }
-    const batch = this.queue.splice(0, this.queue.length);
-    const activeBranchId = this.options.store.getActiveBranchId();
-    // 只有真实条件命中（fired / timeout / orphaned）且落在当前活动分支才值得唤醒续跑；
-    // 用户主动取消或旧分支延迟到期的通知不触发当前分支的盲目续跑。
-    let resumable = 0;
-    for (const item of batch) {
-      try {
-        const written = await this.options.deliver(item.notification, item.branchId);
-        this.deliveryFailures.delete(item.notification.eventId);
-        await this.advanceWater(item);
-        if (
-          written &&
-          item.notification.state !== 'cancelled' &&
-          item.branchId === activeBranchId
-        ) {
-          resumable++;
+    this.flushing = true;
+    try {
+      const batch = this.queue.splice(0, this.queue.length);
+      const activeBranchId = this.options.store.getActiveBranchId();
+      // 只有真实条件命中（fired / timeout / orphaned）且落在当前活动分支才值得唤醒续跑；
+      // 用户主动取消或旧分支延迟到期的通知不触发当前分支的盲目续跑。
+      let resumable = 0;
+      for (const item of batch) {
+        try {
+          const written = await this.options.deliver(item.notification, item.branchId);
+          this.deliveryFailures.delete(item.notification.eventId);
+          await this.advanceWater(item);
+          if (
+            written &&
+            item.notification.state !== 'cancelled' &&
+            item.branchId === activeBranchId
+          ) {
+            resumable++;
+          }
+        } catch (error) {
+          const attempts = (this.deliveryFailures.get(item.notification.eventId) ?? 0) + 1;
+          this.deliveryFailures.set(item.notification.eventId, attempts);
+          if (attempts >= MAX_DELIVERY_ATTEMPTS) {
+            this.abandonDelivery(item, attempts, error);
+            continue;
+          }
+          // 投递失败：保留原文等待空闲重试，绝不在未落盘时推进水位。
+          this.queue.push(item);
         }
-      } catch (error) {
-        const attempts = (this.deliveryFailures.get(item.notification.eventId) ?? 0) + 1;
-        this.deliveryFailures.set(item.notification.eventId, attempts);
-        if (attempts >= MAX_DELIVERY_ATTEMPTS) {
-          this.abandonDelivery(item, attempts, error);
-          continue;
+      }
+      if (resumable > 0) this.pendingBatchResume = true;
+      if (this.pendingBatchResume && this.queue.length === 0) {
+        if (this.resuming || !this.options.isIdle()) {
+          this.scheduleFlush(IDLE_RETRY_MS);
+        } else {
+          this.pendingBatchResume = false;
+          await this.resumeOnce();
         }
-        // 投递失败：保留原文等待空闲重试，绝不在未落盘时推进水位。
-        this.queue.push(item);
+      }
+      if (this.queue.length) this.scheduleFlush(IDLE_RETRY_MS);
+    } finally {
+      this.flushing = false;
+      if (!this.disposed && (this.queue.length > 0 || this.pendingBatchResume)) {
+        this.scheduleFlush(IDLE_RETRY_MS);
       }
     }
-    if (resumable > 0) this.pendingBatchResume = true;
-    if (this.pendingBatchResume && this.queue.length === 0) {
-      this.pendingBatchResume = false;
-      await this.resumeOnce();
-    }
-    if (this.queue.length) this.scheduleFlush(IDLE_RETRY_MS);
   }
 
   /**
@@ -876,6 +889,11 @@ export class WatchService {
    */
   private async resumeOnce(): Promise<void> {
     if (this.disposed) return;
+    if (this.resuming || !this.options.isIdle()) {
+      this.pendingBatchResume = true;
+      this.scheduleFlush(IDLE_RETRY_MS);
+      return;
+    }
     const now = this.now();
     const elapsed = now - this.lastResumeAt;
     if (elapsed < MIN_RESUME_INTERVAL_MS) {

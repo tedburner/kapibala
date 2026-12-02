@@ -654,6 +654,13 @@ export class SessionRegistry {
     if (failures.length) throw failures[0];
   }
 
+  /** 清理所有已打开会话的审批缓存（供无 sessionId 的全局/项目权限规则撤销或新增 deny 后即时失效旧缓存）。 */
+  clearAllApprovalCaches(): void {
+    for (const entry of this.sessions.values()) {
+      entry.resources.permissions?.clearApprovalCache?.();
+    }
+  }
+
   /** 每个句柄共享同一在途 dispose；失败后允许重试，成功则永久复用结果。 */
   private disposeEntry(entry: RegisteredSession): Promise<void> {
     entry.disposal ??= entry.resources.dispose().catch((error) => {

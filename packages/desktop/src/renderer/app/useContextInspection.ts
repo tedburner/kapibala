@@ -42,6 +42,8 @@ export function useContextInspection(
     rt.messages.length,
     rt.activeExternal?.snapshot.messages.length ?? 0,
     rt.facts.inspection?.status?.contextUsage?.usedTokens ?? 0,
+    rt.opened?.configuration.profileId ?? '',
+    rt.facts.state?.identity.branchId ?? '',
     refreshTick,
   ].join(':');
 

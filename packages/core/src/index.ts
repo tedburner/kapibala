@@ -24,7 +24,18 @@ export * from './extensibility/logging/query.js';
 export * from './capabilities/instructions/index.js';
 export * from './capabilities/skills/index.js';
 export * from './capabilities/shell/detect.js';
-export * from './capabilities/shell/process-tree.js';
+export {
+  type NativeBashGroup,
+  buildShellInterpreterArgs,
+  confirmProcessTreeStopped,
+  createNativeBashGroup,
+  forceProcessTree,
+  limitedShellEnvironment,
+  stopProcessTree,
+  terminateProcessTree,
+  utf8Prefix,
+  waitForClose,
+} from './capabilities/shell/process-tree.js';
 export * from './capabilities/shell/tool.js';
 export * from './capabilities/security/sandbox.js';
 export * from './capabilities/security/permissions.js';

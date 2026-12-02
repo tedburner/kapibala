@@ -221,7 +221,15 @@ export class DesktopHost {
   readonly blobStore: BlobStore;
   private readonly pendingBlobUploads = new Map<
     string,
-    { chunks: string[]; total: number; name?: string; sourcePath?: string; updatedAt: number }
+    {
+      chunks: Array<string | undefined>;
+      received: Set<number>;
+      totalChars: number;
+      total: number;
+      name?: string;
+      sourcePath?: string;
+      updatedAt: number;
+    }
   >();
   private readonly executionCoordinator: ExecutionRootCoordinator;
   private readonly clientErrorWindowMs = 60_000;
@@ -684,7 +692,9 @@ export class DesktopHost {
         if (!upload) {
           if (this.pendingBlobUploads.size >= 8) throw new Error('RESOURCE_LIMIT');
           upload = {
-            chunks: Array.from({ length: p.total }, () => ''),
+            chunks: Array.from({ length: p.total }, () => undefined),
+            received: new Set<number>(),
+            totalChars: 0,
             total: p.total,
             name: p.name,
             sourcePath: p.sourcePath,
@@ -696,9 +706,17 @@ export class DesktopHost {
           this.pendingBlobUploads.delete(p.uploadId);
           throw new Error('INVALID_REQUEST');
         }
+        const prevLen = upload.chunks[p.index]?.length ?? 0;
+        const nextTotalChars = upload.totalChars - prevLen + p.chunk.length;
+        if (nextTotalChars > 14_000_000) {
+          this.pendingBlobUploads.delete(p.uploadId);
+          throw new Error('RESOURCE_LIMIT');
+        }
         upload.chunks[p.index] = p.chunk;
+        upload.received.add(p.index);
+        upload.totalChars = nextTotalChars;
         upload.updatedAt = now;
-        if (p.index < upload.total - 1) {
+        if (upload.received.size < upload.total) {
           return { done: false };
         }
         this.pendingBlobUploads.delete(p.uploadId);

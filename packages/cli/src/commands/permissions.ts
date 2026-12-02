@@ -228,6 +228,44 @@ function buildService(ctx: CommandContext): PermissionsConfigService {
   });
 }
 
+/** 转义 C0/C1 控制符、DEL 与 Unicode BiDi 方向覆盖符，防止恶意项目权限规则借终端控制序列欺骗审批预览。 */
+function escapeTerminalControlChars(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    if (code === 0x09) {
+      out += '\\t';
+    } else if (code === 0x0a) {
+      out += '\\n';
+    } else if (code === 0x0d) {
+      out += '\\r';
+    } else if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      out += `\\x${code.toString(16).padStart(2, '0')}`;
+    } else if (
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      out += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function formatRulePreviewLine(r: {
+  readonly id: string;
+  readonly effect: string;
+  readonly action: string;
+  readonly resource: string;
+  readonly maxClass: string;
+}): string {
+  return `[${escapeTerminalControlChars(r.id)}] ${r.effect.toUpperCase()} ${escapeTerminalControlChars(r.action)} ${escapeTerminalControlChars(r.resource)} (max: ${escapeTerminalControlChars(r.maxClass)})`;
+}
+
 function printRulesSnapshot(ctx: CommandContext, includeModeHeader: boolean): void {
   const out = resolveCommandOutput(ctx);
   if (includeModeHeader) {
@@ -242,9 +280,7 @@ function printRulesSnapshot(ctx: CommandContext, includeModeHeader: boolean): vo
     out.log('  (无)');
   } else {
     for (const r of snapshot.globalRules) {
-      out.log(
-        `  [${r.id}] ${r.effect.toUpperCase()} ${r.action} ${r.resource} (max: ${r.maxClass})`,
-      );
+      out.log(`  ${formatRulePreviewLine(r)}`);
     }
   }
 
@@ -267,9 +303,7 @@ function printRulesSnapshot(ctx: CommandContext, includeModeHeader: boolean): vo
   } else {
     for (const r of ps.rules) {
       const activeTag = ps.trusted && ps.approved ? '' : ' [未生效]';
-      out.log(
-        `  [${r.id}] ${r.effect.toUpperCase()} ${r.action} ${r.resource} (max: ${r.maxClass})${activeTag}`,
-      );
+      out.log(`  ${formatRulePreviewLine(r)}${activeTag}`);
     }
   }
 
@@ -278,9 +312,7 @@ function printRulesSnapshot(ctx: CommandContext, includeModeHeader: boolean): vo
     out.log('  (无)');
   } else {
     for (const r of snapshot.sessionRules) {
-      out.log(
-        `  [${r.id}] ${r.effect.toUpperCase()} ${r.action} ${r.resource} (max: ${r.maxClass})`,
-      );
+      out.log(`  ${formatRulePreviewLine(r)}`);
     }
   }
 }
@@ -311,6 +343,11 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
+  const clearCaches = (): void => {
+    ctx.clearApprovalCache?.();
+    ctx.session.clearApprovalCache?.();
+  };
+
   const service = buildService(ctx);
   if (cmd.kind === 'upsert') {
     if (cmd.scope === 'session') {
@@ -320,9 +357,21 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
         effect: cmd.effect,
         maxClass: cmd.maxClass,
       });
-      out.log(
-        `已写入会话权限规则 [${rule.id}]: ${rule.effect.toUpperCase()} ${rule.action} ${rule.resource} (max: ${rule.maxClass})`,
-      );
+      await ctx.eventLogger?.recordAudit({
+        level: 'info',
+        domain: 'host.permission',
+        event: 'permission.rule_upserted',
+        sessionId: ctx.session.conversationId,
+        fields: {
+          ruleId: rule.id,
+          ruleScope: 'session',
+          toolName: rule.action,
+          decision: rule.effect,
+          maxClass: rule.maxClass,
+        },
+      });
+      if (rule.effect === 'deny') clearCaches();
+      out.log(`已写入会话权限规则 ${formatRulePreviewLine(rule)}`);
       return;
     }
     const rule = await service.upsertRule(cmd.scope, {
@@ -331,20 +380,31 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
       effect: cmd.effect,
       maxClass: cmd.maxClass,
     });
+    if (rule.effect === 'deny') clearCaches();
     const scopeLabel = cmd.scope === 'project' ? '项目' : '全局';
-    out.log(
-      `已写入${scopeLabel}权限规则 [${rule.id}]: ${rule.effect.toUpperCase()} ${rule.action} ${rule.resource} (max: ${rule.maxClass})`,
-    );
+    out.log(`已写入${scopeLabel}权限规则 ${formatRulePreviewLine(rule)}`);
     return;
   }
 
   if (cmd.kind === 'remove') {
     if (ctx.session.removeSessionPermissionRule(cmd.ruleId)) {
-      out.log(`已移除会话权限规则 [${cmd.ruleId}]。`);
+      clearCaches();
+      await ctx.eventLogger?.recordAudit({
+        level: 'info',
+        domain: 'host.permission',
+        event: 'permission.rule_removed',
+        sessionId: ctx.session.conversationId,
+        fields: {
+          ruleId: cmd.ruleId,
+          ruleScope: 'session',
+        },
+      });
+      out.log(`已移除会话权限规则 [${escapeTerminalControlChars(cmd.ruleId)}]。`);
       return;
     }
     if (await service.removeRule('global', cmd.ruleId)) {
-      out.log(`已移除全局权限规则 [${cmd.ruleId}]。`);
+      clearCaches();
+      out.log(`已移除全局权限规则 [${escapeTerminalControlChars(cmd.ruleId)}]。`);
       return;
     }
     const snap = service.getSnapshot(ctx.session.getSessionPermissionRules());
@@ -353,7 +413,8 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
       snap.projectStatus.rules.some((rule) => rule.id === cmd.ruleId)
     ) {
       if (await service.removeRule('project', cmd.ruleId)) {
-        out.log(`已移除项目权限规则 [${cmd.ruleId}]。`);
+        clearCaches();
+        out.log(`已移除项目权限规则 [${escapeTerminalControlChars(cmd.ruleId)}]。`);
         return;
       }
     }
@@ -378,9 +439,7 @@ export const permissionsCommand: CommandHandler = async (args, ctx) => {
       );
     }
     for (const r of ps.rules) {
-      out.log(
-        `  - [${r.id}] ${r.effect.toUpperCase()} ${r.action} ${r.resource} (max: ${r.maxClass})`,
-      );
+      out.log(`  - ${formatRulePreviewLine(r)}`);
     }
     if (
       cmd.expectedSha256Prefix &&

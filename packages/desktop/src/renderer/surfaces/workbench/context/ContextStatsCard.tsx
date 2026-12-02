@@ -160,10 +160,13 @@ export function ContextOverviewCard({ inspection, onOpenSubagentSession }: Conte
  */
 export function ContextWindowCard({ inspection }: Pick<ContextStatsCardProps, 'inspection'>) {
   const { t } = useI18n();
+  const hasWindowLimit = inspection.contextWindowTokens > 0;
   const windowLimit = Math.max(1, inspection.contextWindowTokens);
-  const usedPercent = Math.min(100, Math.round(inspection.usageRatio * 100));
+  const usedPercent = hasWindowLimit ? Math.min(100, Math.round(inspection.usageRatio * 100)) : 0;
   const compactionStartPct =
-    inspection.compactionThresholdTokens > 0 && inspection.compactionThresholdTokens < windowLimit
+    hasWindowLimit &&
+    inspection.compactionThresholdTokens > 0 &&
+    inspection.compactionThresholdTokens < windowLimit
       ? Math.max(0, Math.min(100, (inspection.compactionThresholdTokens / windowLimit) * 100))
       : null;
 
@@ -182,11 +185,13 @@ export function ContextWindowCard({ inspection }: Pick<ContextStatsCardProps, 'i
           </Badge>
         </div>
         <span className="kpbl-context-window-readout kpbl-tabular">
-          {t('context.windowUsedSummary', {
-            used: formatContextTokens(inspection.usedTokens),
-            limit: formatContextTokens(windowLimit),
-            percent: usedPercent,
-          })}
+          {hasWindowLimit
+            ? t('context.windowUsedSummary', {
+                used: formatContextTokens(inspection.usedTokens),
+                limit: formatContextTokens(windowLimit),
+                percent: usedPercent,
+              })
+            : `${formatContextTokens(inspection.usedTokens)} tok`}
         </span>
       </header>
 

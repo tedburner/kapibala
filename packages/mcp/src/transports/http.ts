@@ -26,7 +26,7 @@ import {
 } from './ip-security.js';
 
 /**
- * 跨 Origin 重定向时必须强制剥离的敏感鉴权头名称集合（小写）。
+ * 跨 Origin 重定向时必须强制剥离的敏感鉴权与会话头名称集合（小写）。
  */
 const SENSITIVE_AUTH_HEADERS = new Set([
   'authorization',
@@ -35,7 +35,12 @@ const SENSITIVE_AUTH_HEADERS = new Set([
   'x-api-key',
   'api-key',
   'x-auth-token',
+  'mcp-session-id',
 ]);
+
+/** 跨 Origin 重定向时同步剥离的自定义凭据/会话头名称特征，防止用户自定鉴权头跨域泄露。 */
+const SENSITIVE_HEADER_NAME_PATTERN =
+  /(?:auth|token|secret|key|cookie|session|credential|password)/i;
 
 import { resolveHttpHeaders } from '../env.js';
 
@@ -114,6 +119,9 @@ export function createSecureMcpFetch(
       }
     }
 
+    let currentMethod = (init?.method ?? 'GET').toUpperCase();
+    let currentBody: RequestInit['body'] | undefined = init?.body;
+
     while (true) {
       const hopAllowLoopback = initialIsLoopback && allowLoopbackHttp;
       // 1. URL 静态安全性校验
@@ -130,18 +138,28 @@ export function createSecureMcpFetch(
       const permitLoopback = isLoopback && hopAllowLoopback;
       await resolveAndValidateHostIps(targetUrl.hostname, permitLoopback);
 
-      // 3. 跨 Origin 重定向鉴权头剥离检测
+      // 3. 跨 Origin 重定向鉴权与会话头剥离检测
       if (targetUrl.origin !== initialOrigin) {
-        for (const authHeader of SENSITIVE_AUTH_HEADERS) {
-          delete currentHeaders[authHeader];
+        for (const headerName of Object.keys(currentHeaders)) {
+          if (
+            SENSITIVE_AUTH_HEADERS.has(headerName) ||
+            SENSITIVE_HEADER_NAME_PATTERN.test(headerName)
+          ) {
+            delete currentHeaders[headerName];
+          }
         }
       }
 
       // 4. 执行单次带底层 Socket Remote IP 复核的网络请求
+      const hopInit: RequestInit = {
+        ...init,
+        method: currentMethod,
+        body: currentBody,
+      };
       const response = await executeSecureHttpRequest(
         targetUrl,
         currentHeaders,
-        init,
+        hopInit,
         permitLoopback,
         requestTimeoutMs,
       );
@@ -169,6 +187,26 @@ export function createSecureMcpFetch(
           throw new Error(
             `MCP HTTP transport blocked insecure protocol downgrade from HTTPS to HTTP during redirect to '${nextUrl.toString()}'`,
           );
+        }
+
+        // 禁止对非 GET/HEAD 或携带请求体的调用（如 tools/call POST）自动跟随跨 Origin 重定向，防止载荷外泄或重复派发
+        const isCrossOrigin = nextUrl.origin !== initialOrigin;
+        const isReadOnlyMethod = currentMethod === 'GET' || currentMethod === 'HEAD';
+        if (isCrossOrigin && (!isReadOnlyMethod || currentBody !== undefined)) {
+          throw new Error(
+            `MCP HTTP transport blocked cross-origin redirect for ${currentMethod} request to '${nextUrl.origin}'`,
+          );
+        }
+
+        // RFC 9110：303 或 POST 遇到 301/302 时切换为无 body 的 GET
+        if (
+          statusCode === 303 ||
+          ((statusCode === 301 || statusCode === 302) && currentMethod === 'POST')
+        ) {
+          currentMethod = 'GET';
+          currentBody = undefined;
+          Reflect.deleteProperty(currentHeaders, 'content-length');
+          Reflect.deleteProperty(currentHeaders, 'content-type');
         }
 
         currentUrlString = nextUrl.toString();
@@ -199,7 +237,7 @@ function executeSecureHttpRequest(
 
     const requestOptions: http.RequestOptions = {
       protocol: targetUrl.protocol,
-      hostname: targetUrl.hostname,
+      hostname: targetUrl.hostname.replace(/^\[|\]$/g, ''),
       port: targetUrl.port ? Number(targetUrl.port) : isHttps ? 443 : 80,
       path: `${targetUrl.pathname}${targetUrl.search}`,
       method: init?.method ?? 'GET',

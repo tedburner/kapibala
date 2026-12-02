@@ -85,7 +85,7 @@
 
   .kpbl-context-tiles-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
     gap: var(--kpbl-space-2);
   }
 
@@ -342,6 +342,7 @@
   .kpbl-context-trend-val {
     font-family: var(--kpbl-font-mono);
     font-size: 10px;
+    white-space: nowrap;
     color: var(--kpbl-ink-subtle);
   }
 
@@ -369,9 +370,17 @@
     color: var(--kpbl-ink-subtle);
   }
 
+  .kpbl-context-trend-flag-slot {
+    min-height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .kpbl-context-trend-flag {
     font-size: 10px;
     padding: 0 4px;
+    white-space: nowrap;
     border-radius: var(--kpbl-r-xs);
     background: var(--kpbl-status-warning-soft);
     color: var(--kpbl-status-warning);

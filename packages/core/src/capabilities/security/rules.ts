@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { type ShellCommandClass, splitSegments } from '../shell/command-class.js';
+import { type ShellCommandClass, splitSegments, splitWords } from '../shell/command-class.js';
 import type { Capability } from '../tools/index.js';
 import type { ApprovalRequest } from './approval.js';
 import { normalizePathSegments, normalizeWorkspacePathIdentity } from './escape-paths.js';
@@ -134,16 +134,27 @@ export function isProjectAllowMaxClassAllowed(maxClass: ShellCommandClass): bool
 
 /** Shell 规则禁止出现的组合、后台并发、子 shell 分组、重定向或命令/变量替换元字符。 */
 const SHELL_COMPOUND_METACHAR_RE = /[&;|`<>\r\n$(){}]/;
+/** 批次审批合并允许的最大 shell 命令原文长度（与宿主审批展示 800 字符及 Wire 1024 上限对齐）。 */
 const MAX_APPROVAL_COMMAND_SUMMARY_CHARS = 800;
 const MAX_APPROVAL_BATCH_ITEMS = 32;
 const EXECUTABLE_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
 const SUBCOMMAND_TOKEN_RE = /^[A-Za-z0-9._:-]+$/;
 
-/** 检查字符串是否包含 ASCII 控制字符（含 NUL 与 DEL），替代正则字面量控制符避免静态扫描告警。 */
+/** 检查字符串是否包含 ASCII 控制符、C1 控制符（0x80–0x9F）或 Unicode BiDi 方向覆盖符，防止终端审批预览视觉欺骗。 */
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -349,9 +360,9 @@ function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** 将受控工作区路径 glob（支持 `**` 与单段 `*`/`?`）编译为完整锚定正则。 */
+/** 将受控工作区路径 glob（支持 `**` 与单段 `*`/`?`）编译为完整锚定正则；规则统一按 `/` 分隔以兼容跨平台仓库规则。 */
 function compileWorkspaceGlob(pattern: string): RegExp {
-  const cleaned = normalizeWorkspacePathIdentity(pattern);
+  const cleaned = normalizeWorkspacePathIdentity(pattern.replace(/\\/g, '/'));
   let regexSource = '^';
   for (let i = 0; i < cleaned.length; ) {
     if (cleaned[i] === '*' && cleaned[i + 1] === '*') {
@@ -391,13 +402,64 @@ function isSinglePlainShellCommand(trimmedCmd: string): boolean {
   );
 }
 
+function isPowerShellInterpreter(interpreter?: string): boolean {
+  if (!interpreter) return false;
+  const lower = interpreter.toLowerCase();
+  return lower === 'pwsh' || lower.includes('powershell');
+}
+
+/** 剥离段首尾可能包裹命令的子 shell `(...)` 或花括号 `{ ... }` 分组定界符。 */
+function stripGroupingDelimiters(rawSegment: string): string {
+  let current = rawSegment.trim();
+  while (current.length > 0) {
+    const prev = current;
+    if (current.startsWith('(') || current.startsWith('{')) {
+      current = current.slice(1).trim();
+    }
+    if (current.endsWith(')') || current.endsWith('}') || current.endsWith(';')) {
+      current = current.slice(0, -1).trim();
+    }
+    if (current === prev) break;
+  }
+  return current;
+}
+
+/**
+ * 为 `deny` 规则防御性提取所有潜在命令段：
+ * 当标准 `splitSegments` 因 `$()` / `` ` `` / `<(` / 未闭合引号返回 `undefined` 时，
+ * 按复合分隔符与命令替换边界拆出全部候选片段，防止攻击者借前导命令替换遮蔽后段被拒命令。
+ */
+function extractDefensiveDenySegments(trimmedCmd: string, powershell: boolean): string[] {
+  const parsed = splitSegments(trimmedCmd, powershell);
+  if (parsed && parsed.length > 0) {
+    return parsed.map((segment) => segment.text);
+  }
+  const candidates = new Set<string>([trimmedCmd]);
+  const splitParts = trimmedCmd.split(/(?:\r?\n|&&|\|\||[;|&`]|<\(|>\(|\$\(|\$\{|[()])+/);
+  for (const part of splitParts) {
+    const trimmed = part.trim();
+    if (trimmed) candidates.add(trimmed);
+  }
+  return [...candidates];
+}
+
 /**
  * 归一化单段 shell 命令用于 `deny` 规则防御性匹配：
- * 剥离前导 `KEY=VAL` 环境变量赋值与 `command`/`time`/`env` 包装词、去除首词包裹引号与目录前缀、折叠连续空白，
- * 防止复合命令、双空格、绝对路径或引号包装绕过拒绝规则。
+ * 剥离分组定界符、前导 `KEY=VAL` 环境变量赋值与 `command`/`time`/`env` 包装词，
+ * 复用引号与转义感知分词器 `splitWords` 还原词内引号与转义，去除可执行文件路径前缀并折叠空白，
+ * 防止复合命令、词内引号/转义、大小写变体、绝对路径或子 shell 分组绕过拒绝规则。
  */
-function normalizeDenyShellSegment(rawSegment: string): string {
-  const tokens = rawSegment.trim().split(/\s+/).filter(Boolean);
+function normalizeDenyShellSegment(rawSegment: string, powershell: boolean): string {
+  const stripped = stripGroupingDelimiters(rawSegment);
+  if (!stripped) return '';
+  const parsedWords = splitWords(stripped, powershell);
+  const tokens =
+    parsedWords && parsedWords.length > 0
+      ? parsedWords
+      : stripped
+          .split(/\s+/)
+          .map((tok) => tok.replace(/['"]/g, ''))
+          .filter(Boolean);
   let idx = 0;
   while (idx < tokens.length) {
     const tok = tokens[idx]!;
@@ -405,8 +467,8 @@ function normalizeDenyShellSegment(rawSegment: string): string {
       idx += 1;
       continue;
     }
-    const unquoted = tok.replace(/^['"]+|['"]+$/g, '');
-    if (unquoted === 'command' || unquoted === 'time' || unquoted === 'env') {
+    const lowerTok = tok.toLowerCase();
+    if (lowerTok === 'command' || lowerTok === 'time' || lowerTok === 'env') {
       idx += 1;
       while (idx < tokens.length && tokens[idx]!.startsWith('-')) {
         idx += 1;
@@ -416,35 +478,48 @@ function normalizeDenyShellSegment(rawSegment: string): string {
     break;
   }
   if (idx >= tokens.length) return '';
-  const rawExec = tokens[idx]!.replace(/^['"]+|['"]+$/g, '');
+  const rawExec = tokens[idx]!;
   const baseExec = path.posix.basename(rawExec.replace(/\\/g, '/'));
-  const normalizedTokens = [baseExec, ...tokens.slice(idx + 1)];
-  return normalizedTokens.join(' ');
+  const normalizedExec =
+    powershell || process.platform === 'win32' ? baseExec.toLowerCase() : baseExec;
+  const normalizedArgs = tokens.slice(idx + 1).map((arg) => (powershell ? arg.toLowerCase() : arg));
+  return [normalizedExec, ...normalizedArgs].join(' ');
 }
 
-function matchSingleNormalizedShellPattern(normalizedPat: string, normalizedCmd: string): boolean {
+function matchSingleNormalizedShellPattern(
+  normalizedPat: string,
+  normalizedCmd: string,
+  caseInsensitive: boolean,
+): boolean {
   if (!normalizedCmd || !normalizedPat) return false;
-  const cmdFirst = normalizedCmd.split(' ', 1)[0] ?? '';
-  const patFirst = normalizedPat.split(' ', 1)[0] ?? '';
+  const pat = caseInsensitive ? normalizedPat.toLowerCase() : normalizedPat;
+  const cmd = caseInsensitive ? normalizedCmd.toLowerCase() : normalizedCmd;
+  const cmdFirst = cmd.split(' ', 1)[0] ?? '';
+  const patFirst = pat.split(' ', 1)[0] ?? '';
   if (!cmdFirst || cmdFirst !== patFirst) return false;
 
-  if (normalizedPat.endsWith(' *')) {
-    const prefix = normalizedPat.slice(0, -2).trim();
-    return normalizedCmd === prefix || normalizedCmd.startsWith(`${prefix} `);
+  if (pat.endsWith(' *')) {
+    const prefix = pat.slice(0, -2).trim();
+    return cmd === prefix || cmd.startsWith(`${prefix} `);
   }
-  if (normalizedPat.endsWith('*')) {
-    const prefix = normalizedPat.slice(0, -1);
-    return normalizedCmd.startsWith(prefix);
+  if (pat.endsWith('*')) {
+    const prefix = pat.slice(0, -1);
+    return cmd.startsWith(prefix);
   }
-  return normalizedCmd === normalizedPat;
+  return cmd === pat;
 }
 
 /**
  * 匹配单条 `run_command` 规则模式与实际命令行：
  * - `forAllow === true`：严格拒绝复合命令、未闭合引号与子 shell，且要求字面单命令精准匹配；
- * - `forAllow === false`（`deny`）：拆解复合命令各段并对每段做环境变量/包装词/路径/空白归一，任一段命中即拒绝。
+ * - `forAllow === false`（`deny`）：拆解复合命令及子 shell / 替换段并对每段做引号/转义/包装词/路径/空白归一，任一段命中即拒绝。
  */
-function matchShellCommandPattern(pattern: string, command: string, forAllow: boolean): boolean {
+function matchShellCommandPattern(
+  pattern: string,
+  command: string,
+  forAllow: boolean,
+  interpreter?: string,
+): boolean {
   const trimmedCmd = command.trim();
   const trimmedPat = pattern.trim();
   if (!trimmedCmd || !trimmedPat) return false;
@@ -465,12 +540,13 @@ function matchShellCommandPattern(pattern: string, command: string, forAllow: bo
     return trimmedCmd === trimmedPat;
   }
 
+  const powershell = isPowerShellInterpreter(interpreter);
+  const caseInsensitive = powershell || process.platform === 'win32';
   const normalizedPat = trimmedPat.replace(/\s+/g, ' ');
-  const segments = splitSegments(trimmedCmd);
-  const rawSegments = segments && segments.length > 0 ? segments.map((s) => s.text) : [trimmedCmd];
+  const rawSegments = extractDefensiveDenySegments(trimmedCmd, powershell);
   for (const rawSeg of rawSegments) {
-    const normalizedSeg = normalizeDenyShellSegment(rawSeg);
-    if (matchSingleNormalizedShellPattern(normalizedPat, normalizedSeg)) {
+    const normalizedSeg = normalizeDenyShellSegment(rawSeg, powershell);
+    if (matchSingleNormalizedShellPattern(normalizedPat, normalizedSeg, caseInsensitive)) {
       return true;
     }
   }
@@ -521,9 +597,24 @@ export function matchPermissionRuleResource(
   },
   forAllow = true,
 ): boolean {
+  return matchPermissionRuleResourceWithInterpreter(action, pattern, target, forAllow);
+}
+
+function matchPermissionRuleResourceWithInterpreter(
+  action: string,
+  pattern: string,
+  target: {
+    readonly command?: string;
+    readonly interpreter?: string;
+    readonly path?: string;
+    readonly url?: string;
+    readonly resourceKey?: string;
+  },
+  forAllow = true,
+): boolean {
   if (action === 'run_command') {
     if (!target.command) return false;
-    return matchShellCommandPattern(pattern, target.command, forAllow);
+    return matchShellCommandPattern(pattern, target.command, forAllow, target.interpreter);
   }
   if (FILE_WRITE_RULE_ACTIONS.has(action)) {
     if (!target.path) return false;
@@ -650,11 +741,12 @@ export function evaluatePermissionRuleEntries(
       continue;
     }
     if (
-      matchPermissionRuleResource(
+      matchPermissionRuleResourceWithInterpreter(
         context.toolName,
         item.rule.resource,
         {
           command: context.shell?.command,
+          interpreter: context.shell?.interpreter,
           url: context.url,
           resourceKey: context.resourceKey,
         },
@@ -670,10 +762,11 @@ export function evaluatePermissionRuleEntries(
     }
   }
 
-  // 2. 再扫描受 maxClass 封顶约束的 allow 规则
+  // 2. 再扫描受 maxClass 封顶约束的 allow 规则（项目级 allow 在 Core 层同样强制 <= workspace-write）
   const eligibleAllows = relevant.filter(
     (item) =>
       item.rule.effect === 'allow' &&
+      (item.scope !== 'project' || isProjectAllowMaxClassAllowed(item.rule.maxClass)) &&
       isRiskClassWithinCeiling(context.riskClass, item.rule.maxClass),
   );
   if (eligibleAllows.length === 0) return undefined;

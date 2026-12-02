@@ -151,7 +151,7 @@ const approvalImpactSchema = object({
 const approvalBatchItemSchema = object({
   id,
   toolName: id,
-  summary: { type: 'string', maxLength: 512 },
+  summary: { type: 'string', maxLength: 1_024 },
   impact: approvalImpactSchema,
 });
 const permissionRuleInputSchema = object(

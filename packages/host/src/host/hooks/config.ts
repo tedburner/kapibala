@@ -20,6 +20,7 @@ import {
   TrustDigestsStore,
   computeContentSha256,
   normalizeTrustProjectRoot,
+  readSafeConfigFileBytes,
 } from '../resource/trust-digests.js';
 import { isProjectTrusted, loadSettings } from '../settings.js';
 
@@ -286,7 +287,15 @@ export class HooksConfigService {
       (!scope || scope === 'global') && snap.globalHooks.find((item) => item.id === trimmed);
     const matchProject =
       (!scope || scope === 'project') && snap.projectHooks.find((item) => item.id === trimmed);
-    const target = matchProject || matchGlobal;
+    const projectActive = snap.projectStatus.trusted && snap.projectStatus.approved;
+    const target =
+      scope === 'project'
+        ? matchProject
+        : scope === 'global'
+          ? matchGlobal
+          : projectActive
+            ? matchProject || matchGlobal
+            : matchGlobal || matchProject;
     if (!target) {
       throw new Error(`HOOK_NOT_FOUND: 未找到钩子 ID '${trimmed}'`);
     }
@@ -320,15 +329,14 @@ export class HooksConfigService {
     scope: ViewHookScope,
     overrides: Record<string, boolean>,
   ): LoadedHooksFile {
-    if (!fs.existsSync(filePath)) {
+    const safeRead = readSafeConfigFileBytes(filePath, {
+      ...(scope === 'project' && this.projectRoot ? { projectRoot: this.projectRoot } : {}),
+      onDiagnostic: this.onDiagnostic,
+    });
+    if (!safeRead.exists || !safeRead.bytes) {
       return { exists: false, entries: [], invalidCount: 0 };
     }
-    let rawBytes: Buffer;
-    try {
-      rawBytes = fs.readFileSync(filePath);
-    } catch {
-      return { exists: false, entries: [], invalidCount: 0 };
-    }
+    const rawBytes = safeRead.bytes;
     const sha256 = computeContentSha256(rawBytes);
     let parsed: unknown;
     try {
@@ -369,10 +377,11 @@ export class HooksConfigService {
           invalidCount++;
           continue;
         }
-        const baseId =
+        const rawBaseId =
           typeof entry.id === 'string' && entry.id.trim().length > 0
             ? entry.id.trim()
             : `${scope}:${eventName}:${index + 1}`;
+        const baseId = rawBaseId.length > 240 ? rawBaseId.slice(0, 240) : rawBaseId;
         let uniqueId = baseId;
         let suffix = 2;
         while (seenIds.has(uniqueId)) {

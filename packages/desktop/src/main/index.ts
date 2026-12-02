@@ -146,7 +146,7 @@ let tray: Tray | undefined;
 let preferences: Preferences;
 const currentResolvedLocale = () => {
   const pref = preferences?.read().locale ?? 'system';
-  if (process.env.KPBL_DESKTOP_E2E === '1' && pref === 'system') {
+  if (Boolean(isolated) && pref === 'system') {
     return 'zh-CN' as const;
   }
   return resolveDesktopLocale(pref, app.getLocale());
@@ -504,7 +504,7 @@ async function handle(
       PARAMS[method].parse(params);
       const logsDir = path.join(homeDirectory, '.kapibala', 'logs');
       fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
-      if (process.env.KPBL_DESKTOP_E2E === '1') {
+      if (isolated) {
         return { opened: true };
       }
       const openErr = await shell.openPath(logsDir);
@@ -523,8 +523,7 @@ async function handle(
               .call('diagnostics.buildBundle', meta)
               .catch(() => buildDiagnosticBundleFromMainDisk(homeDirectory, meta))
           : buildDiagnosticBundleFromMainDisk(homeDirectory, meta);
-      const e2eTarget =
-        process.env.KPBL_DESKTOP_E2E === '1' ? process.env.KPBL_DESKTOP_E2E_EXPORT_PATH : undefined;
+      const e2eTarget = isolated ? process.env.KPBL_DESKTOP_E2E_EXPORT_PATH : undefined;
       if (e2eTarget) {
         fs.mkdirSync(path.dirname(e2eTarget), { recursive: true, mode: 0o700 });
         fs.writeFileSync(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`, {
@@ -576,6 +575,8 @@ async function handle(
       offlineClientErrorTimestamps.push(now);
       appendMainFallbackLog(homeDirectory, {
         level: 'error',
+        domain: 'desktop.renderer',
+        process: 'renderer',
         event: 'renderer.offline_error',
         fields: {
           errorName: p.errorName.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 64) || 'ClientError',
