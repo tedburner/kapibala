@@ -41,6 +41,8 @@ export interface ProviderVendorDetailProps {
   readonly onEditModel: (model: SettingsModelProfile) => void;
   readonly onDeleteModel: (model: SettingsModelProfile) => void;
   readonly onToggleModel: (model: SettingsModelProfile, enabled: boolean) => void;
+  /** 自定义服务商快捷拉取并批量勾选同端点模型；内置服务商不传此回调。 */
+  readonly onManageModels?: () => void;
 }
 
 /**
@@ -65,6 +67,7 @@ export function ProviderVendorDetail({
   onEditModel,
   onDeleteModel,
   onToggleModel,
+  onManageModels,
 }: ProviderVendorDetailProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
   const vendorConfigured = providerModels.some((m) => m.credential.configured);
@@ -132,6 +135,19 @@ export function ProviderVendorDetail({
       <SettingSection
         title={`${vendorName} · 模型列表`}
         description="关闭开关仅将该模型从对话选择器隐藏，保留已存凭证与自定义参数。"
+        actions={
+          onManageModels ? (
+            <Button
+              variant="outline"
+              size="xs"
+              leadingIcon="list-checks"
+              disabled={busy || hostDown}
+              onClick={onManageModels}
+            >
+              拉取/勾选模型
+            </Button>
+          ) : undefined
+        }
       >
         {providerModels.length === 0 ? (
           <EmptyState

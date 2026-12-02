@@ -1,6 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
-import type { Output, ProfileDraft } from '../../../shared/contracts.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ProfileDraft } from '../../../shared/contracts.js';
 import { Button, ModalDialog, SecretField, Select, Switch, TextField } from '../../ui/index.js';
+import { ModelChipPicker } from './ModelChipPicker.js';
+import {
+  CONTEXT_WINDOW_PRESETS,
+  OUTPUT_TOKEN_PRESETS,
+  findSameEndpointModels,
+  formatTokenPreset,
+  persistProviderModelForm,
+  resolveInitialProbedSelection,
+  translateModelListError,
+} from './provider-model-helpers.js';
 import {
   type SettingsModelProfile,
   createBlankCustomProfileDraft,
@@ -8,56 +18,39 @@ import {
   withSettingsWatchdog,
 } from './settings-helpers.js';
 
-/** 上下文窗口容量快捷预设刻度（点击写入数值，仍允许手工输入任意正整数）。 */
-export const CONTEXT_WINDOW_PRESETS = [128_000, 256_000, 500_000, 1_000_000] as const;
-
-/** 最大输出 Token 容量快捷预设刻度。 */
-export const OUTPUT_TOKEN_PRESETS = [8_000, 16_000, 32_000, 64_000] as const;
-
-function formatTokenPreset(tokens: number): string {
-  return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${tokens / 1000}k`;
-}
-
-function translateModelListError(error: unknown): string {
-  const code = error instanceof Error ? error.message : '';
-  if (code === 'MODEL_LIST_TIMEOUT' || code === 'REQUEST_TIMEOUT') {
-    return '获取模型列表超时：请检查 Base URL 与网络连接后重试。';
-  }
-  if (code === 'MODEL_LIST_UNAVAILABLE') {
-    return '无法获取模型列表：请检查 Base URL 与 API Key。';
-  }
-  if (code === 'MODEL_LIST_INVALID') {
-    return '端点返回的不是标准模型列表，请手动填写模型名。';
-  }
-  return code || '获取模型列表失败，请手动填写模型名。';
-}
+export { CONTEXT_WINDOW_PRESETS, OUTPUT_TOKEN_PRESETS };
 
 type CustomFieldErrors = Partial<Record<'baseURL' | 'modelName' | 'apiKey', string>>;
 
 /**
  * `ProviderModelModal` 入参契约（017 §0 铁律 3 & §6.7）：
- * 以单层原生 `<ModalDialog>` 承载自定义兼容端点新增与模型参数编辑，消灭页内长表单嵌套。
+ * 以单层原生 `<ModalDialog>` 承载自定义兼容端点新增、多模型勾选与单模型参数编辑，消灭页内长表单嵌套。
  */
 export interface ProviderModelModalProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly editingModel?: SettingsModelProfile;
+  readonly existingModels?: readonly SettingsModelProfile[];
   readonly defaultVendorName?: string;
   readonly isCustomGroup: boolean;
+  /** 打开弹窗时自动拉取当前端点的 `/models` 列表并进入多选勾选态。 */
+  readonly autoProbe?: boolean;
   readonly hostDown?: boolean;
-  readonly onSaved: (saved: SettingsModelProfile, noticeText: string) => Promise<void>;
+  readonly onSaved: (saved: SettingsModelProfile | undefined, noticeText: string) => Promise<void>;
   readonly report?: (message: string) => void;
 }
 
 /**
- * 模型与自定义服务商单层新建/编辑模态框：支持端点在线枚举 `/models`、容量预设芯片与改端点自动另存。
+ * 模型与自定义服务商单层新建/编辑模态框：支持端点在线枚举 `/models` 多选勾选、容量预设芯片与改端点自动另存。
  */
 export function ProviderModelModal({
   open,
   onOpenChange,
   editingModel,
+  existingModels = [],
   defaultVendorName = '',
   isCustomGroup,
+  autoProbe = false,
   hostDown = false,
   onSaved,
   report,
@@ -70,34 +63,52 @@ export function ProviderModelModal({
   const [fetching, setFetching] = useState(false);
   const [fetchStatus, setFetchStatus] = useState('');
   const [probedModels, setProbedModels] = useState<readonly string[]>();
+  const [selectedModels, setSelectedModels] = useState<readonly string[]>([]);
   const [manualModel, setManualModel] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<CustomFieldErrors>({});
   const probeSeq = useRef(0);
 
+  const customMode = !editingModel || !editingModel.builtin || isCustomGroup;
+  const sameEndpointModels = useMemo(
+    () => findSameEndpointModels(existingModels, draft.provider, draft.baseURL),
+    [existingModels, draft.provider, draft.baseURL],
+  );
+  const previouslyEnabledModels = useMemo(
+    () =>
+      new Set(sameEndpointModels.filter((item) => !item.disabled).map((item) => item.modelName)),
+    [sameEndpointModels],
+  );
+  const endpointHasCredential =
+    Boolean(editingModel?.credential.configured) ||
+    sameEndpointModels.some((item) => item.credential.configured);
+  const multiSelectActive = Boolean(probedModels && probedModels.length > 0 && !manualModel);
+
   useEffect(() => {
     if (!open) return;
     probeSeq.current += 1;
-    setDraft(
-      editingModel
-        ? profileToDraft(editingModel)
-        : createBlankCustomProfileDraft(defaultVendorName),
-    );
+    const initialDraft = editingModel
+      ? profileToDraft(editingModel)
+      : createBlankCustomProfileDraft(defaultVendorName);
+    setDraft(initialDraft);
     setApiKey('');
     setFetching(false);
     setFetchStatus('');
     setProbedModels(undefined);
+    setSelectedModels(initialDraft.modelName ? [initialDraft.modelName] : []);
     setManualModel(false);
     setFieldErrors({});
-  }, [open, editingModel, defaultVendorName]);
-
-  const customMode = !editingModel || !editingModel.builtin || isCustomGroup;
+    if (autoProbe && initialDraft.baseURL.trim()) {
+      void probeEndpointModels(initialDraft);
+    }
+  }, [open, editingModel, defaultVendorName, autoProbe]);
 
   function patchDraft<K extends keyof ProfileDraft>(field: K, value: ProfileDraft[K]): void {
     setDraft((prev) => ({ ...prev, [field]: value }));
   }
 
-  async function probeEndpointModels(): Promise<void> {
-    if (!draft.baseURL.trim()) {
+  async function probeEndpointModels(overrideDraft?: ProfileDraft): Promise<void> {
+    const targetDraft = overrideDraft ?? draft;
+    if (!targetDraft.baseURL.trim()) {
       setFetchStatus('请先填写 Base URL。');
       return;
     }
@@ -108,10 +119,10 @@ export function ProviderModelModal({
     try {
       const result = await withSettingsWatchdog(
         window.kapibala.settings.listModels({
-          baseURL: draft.baseURL.trim(),
+          baseURL: targetDraft.baseURL.trim(),
           apiKey: apiKey.trim() || undefined,
           profileId: editingModel?.id,
-          provider: draft.provider,
+          provider: targetDraft.provider,
         }),
         'MODEL_LIST_TIMEOUT',
         12_000,
@@ -121,11 +132,18 @@ export function ProviderModelModal({
       setManualModel(result.models.length === 0);
       setFetchStatus(
         result.models.length > 0
-          ? `已获取 ${result.models.length} 个模型。`
+          ? `已获取 ${result.models.length} 个模型，可勾选多个。`
           : '端点未返回模型，请手动填写模型名。',
       );
-      if (result.models.length > 0 && !draft.modelName.trim()) {
-        patchDraft('modelName', result.models[0]!);
+      const matched = findSameEndpointModels(
+        existingModels,
+        targetDraft.provider,
+        targetDraft.baseURL,
+      );
+      const initial = resolveInitialProbedSelection(result.models, matched, targetDraft.modelName);
+      setSelectedModels(initial);
+      if (initial.length === 1 && !targetDraft.modelName.trim()) {
+        patchDraft('modelName', initial[0]!);
       }
     } catch (error) {
       if (seq !== probeSeq.current) return;
@@ -137,13 +155,36 @@ export function ProviderModelModal({
     }
   }
 
+  function addManualCandidate(modelId: string): void {
+    setProbedModels((prev) => {
+      const list = prev ?? [];
+      return list.includes(modelId) ? list : [...list, modelId];
+    });
+    setSelectedModels((prev) => (prev.includes(modelId) ? prev : [...prev, modelId]));
+    setFieldErrors((prev) => ({ ...prev, modelName: undefined }));
+  }
+
   async function submitSave(): Promise<void> {
+    const selectedSet = new Set(selectedModels);
+    const disableIds = multiSelectActive
+      ? sameEndpointModels
+          .filter((item) => !item.disabled && !selectedSet.has(item.modelName))
+          .map((item) => item.id)
+      : [];
+
     if (customMode) {
-      const needsKey = !apiKey.trim() && !editingModel?.credential.configured;
+      const needsKey = !apiKey.trim() && !endpointHasCredential;
+      const missingModel = multiSelectActive
+        ? selectedModels.length === 0 && disableIds.length === 0
+        : !draft.modelName.trim();
       const errors: CustomFieldErrors = {
         baseURL: draft.baseURL.trim() ? undefined : '请填写 Base URL。',
         apiKey: needsKey ? '请填写 API Key。' : undefined,
-        modelName: draft.modelName.trim() ? undefined : '请填写模型名。',
+        modelName: missingModel
+          ? multiSelectActive
+            ? '请至少勾选一个模型。'
+            : '请填写模型名。'
+          : undefined,
       };
       if (errors.baseURL || errors.apiKey || errors.modelName) {
         setFieldErrors(errors);
@@ -154,51 +195,17 @@ export function ProviderModelModal({
     setFieldErrors({});
     setBusy(true);
     try {
-      const target: ProfileDraft = {
-        ...draft,
-        name: customMode
-          ? draft.name.trim() || draft.modelName.trim()
-          : draft.name.trim() || draft.modelName.trim(),
-        modelName: draft.modelName.trim(),
-        baseURL: draft.baseURL.trim(),
-        vendorName: draft.vendorName?.trim() || undefined,
-        apiKeyEnv: customMode && apiKey.trim() ? 'CUSTOM_API_KEY' : draft.apiKeyEnv,
-      };
-      const pendingKey = apiKey.trim() || undefined;
-      let saved: Output<'settings.saveProfile'>;
-      let savedAsNew = false;
-      try {
-        saved = await withSettingsWatchdog(
-          window.kapibala.settings.saveProfile({
-            profile: target,
-            apiKey: pendingKey,
-            editId: editingModel?.id,
-          }),
-          '保存超时：Host 可能已断开，请重启应用后确认配置。',
-        );
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message === 'SAVE_AS_NEW_PROFILE' &&
-          customMode &&
-          editingModel
-        ) {
-          savedAsNew = true;
-          saved = await withSettingsWatchdog(
-            window.kapibala.settings.saveProfile({
-              profile: { ...target, id: `custom-${crypto.randomUUID().slice(0, 8)}` },
-              apiKey: pendingKey,
-            }),
-            '保存超时：Host 可能已断开，请重启应用后确认配置。',
-          );
-        } else {
-          throw error;
-        }
-      }
-      await onSaved(
-        saved.profile,
-        savedAsNew ? '端点已变更，已另存为新模型。' : '已保存到本地配置。',
-      );
+      const { saved, noticeText } = await persistProviderModelForm({
+        customMode,
+        multiSelectActive,
+        draft,
+        selectedModels,
+        sameEndpointModels,
+        disableIds,
+        apiKey: apiKey.trim() || undefined,
+        editingModel,
+      });
+      await onSaved(saved, noticeText);
       onOpenChange(false);
     } catch (error) {
       if (error instanceof Error && error.message === 'CONFIG_REQUIRED') {
@@ -217,10 +224,16 @@ export function ProviderModelModal({
       onOpenChange={(nextOpen) => {
         if (!busy) onOpenChange(nextOpen);
       }}
-      title={editingModel ? `编辑模型 · ${editingModel.name}` : '新增自定义模型'}
+      title={
+        autoProbe && editingModel
+          ? `管理模型列表 · ${editingModel.vendorName || editingModel.name}`
+          : editingModel
+            ? `编辑模型 · ${editingModel.name}`
+            : '新增自定义模型'
+      }
       description={
         customMode
-          ? '配置兼容 OpenAI 或 Anthropic 协议的服务商端点，保存后立即写入全局 settings.json。'
+          ? '配置兼容 OpenAI 或 Anthropic 协议的服务商端点，可一次勾选多个模型写入全局 settings.json。'
           : '调整内置模型的输出上限、思考模式或更新凭证。'
       }
       width="lg"
@@ -281,11 +294,11 @@ export function ProviderModelModal({
             <SecretField
               label="API Key（必填）"
               value={apiKey}
-              configured={Boolean(editingModel?.credential.configured)}
+              configured={endpointHasCredential}
               error={fieldErrors.apiKey}
               disabled={busy}
               description={
-                editingModel?.credential.configured
+                endpointHasCredential
                   ? '已有密钥不会回显；留空继续复用当前分组已存凭证。'
                   : '密钥保存在全局 settings.json 中，与 CLI 共用。'
               }
@@ -306,22 +319,24 @@ export function ProviderModelModal({
               </Button>
               {probedModels && probedModels.length > 0 ? (
                 <Button variant="ghost" size="sm" onClick={() => setManualModel((prev) => !prev)}>
-                  {manualModel ? '从列表选择模型' : '手动填写模型名'}
+                  {manualModel ? '从列表勾选模型' : '手动填写单个模型'}
                 </Button>
               ) : null}
               {fetchStatus ? <span className="kpbl-field-hint">{fetchStatus}</span> : null}
             </div>
-            {probedModels && probedModels.length > 0 && !manualModel ? (
-              <Select
-                aria-label="模型（必填）"
-                value={draft.modelName || undefined}
-                placeholder="选择端点返回的模型"
+            {multiSelectActive ? (
+              <ModelChipPicker
+                availableModels={probedModels ?? []}
+                selectedModels={selectedModels}
+                previouslyEnabledModels={previouslyEnabledModels}
                 disabled={busy}
-                options={probedModels.map((item) => ({ value: item, label: item }))}
-                onValueChange={(val) => {
-                  patchDraft('modelName', val);
+                error={fieldErrors.modelName}
+                onChangeSelected={(next) => {
+                  setSelectedModels(next);
+                  if (next.length === 1) patchDraft('modelName', next[0]!);
                   setFieldErrors((prev) => ({ ...prev, modelName: undefined }));
                 }}
+                onAddManualModel={addManualCandidate}
               />
             ) : (
               <TextField
@@ -337,13 +352,15 @@ export function ProviderModelModal({
                 }}
               />
             )}
-            <TextField
-              label="显示名"
-              placeholder="留空默认使用模型名"
-              value={draft.name}
-              disabled={busy}
-              onValueChange={(val) => patchDraft('name', val)}
-            />
+            {!multiSelectActive || selectedModels.length <= 1 ? (
+              <TextField
+                label="显示名"
+                placeholder="留空默认使用模型名"
+                value={draft.name}
+                disabled={busy}
+                onValueChange={(val) => patchDraft('name', val)}
+              />
+            ) : null}
           </>
         ) : (
           <SecretField

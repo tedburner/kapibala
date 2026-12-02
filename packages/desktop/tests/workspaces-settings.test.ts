@@ -599,3 +599,116 @@ it('项目级模型在目录投影中标记 scope=project，供页面禁用管�
   expect(scopes['project-only-model']).toBe('project');
   expect(scopes['deepseek-flash']).toBe('global');
 });
+
+it('saveProfiles 批量原子保存同端点多模型、自动去重、共享单副本密钥，且取消勾选仅停用不物理删除', async () => {
+  const { root, workspaces } = fixture();
+  const service = new SettingsService(workspaces);
+
+  // 1) 一次勾选 3 个同端点模型保存：全部启用、只存一份共享密钥
+  const first = await service.saveProfiles(
+    [
+      {
+        id: 'custom-m1',
+        name: 'model-a',
+        provider: 'openai-compatible',
+        modelName: 'model-a',
+        baseURL: 'http://127.0.0.1:3425/',
+        apiKeyEnv: 'CUSTOM_API_KEY',
+        vendorName: 'Magpie',
+      },
+      {
+        id: 'custom-m2',
+        name: 'model-b',
+        provider: 'openai-compatible',
+        modelName: 'model-b',
+        baseURL: 'http://127.0.0.1:3425/',
+        apiKeyEnv: 'CUSTOM_API_KEY',
+        vendorName: 'Magpie',
+      },
+      {
+        id: 'custom-m3',
+        name: 'model-c',
+        provider: 'openai-compatible',
+        modelName: 'model-c',
+        baseURL: 'http://127.0.0.1:3425/',
+        apiKeyEnv: 'CUSTOM_API_KEY',
+        vendorName: 'Magpie',
+      },
+    ],
+    [],
+    'sk-magpie-shared',
+  );
+  expect(first.addedCount).toBe(3);
+  expect(first.enabledCount).toBe(0);
+  expect(first.disabledCount).toBe(0);
+  expect(first.profiles).toHaveLength(3);
+  expect(first.profiles.every((p) => !p.disabled && p.credential.configured)).toBe(true);
+
+  const storedAfterFirst = JSON.parse(
+    fs.readFileSync(path.join(root, '.kapibala/settings.json'), 'utf8'),
+  );
+  const keyCopies = storedAfterFirst.profiles.filter(
+    (p: { apiKey?: string }) => typeof p.apiKey === 'string' && p.apiKey.length > 0,
+  );
+  expect(keyCopies).toHaveLength(1);
+
+  // 将 model-b 设为默认模型，验证停用时会自动迁移默认引用
+  service.setDefault('custom-m2');
+
+  // 2) 取消勾选 model-b（传入 disableIds），同时保留 model-a、新增 model-d，不重复创建 model-a
+  const second = await service.saveProfiles(
+    [
+      {
+        id: 'custom-dup-id',
+        name: 'model-a',
+        provider: 'openai-compatible',
+        modelName: 'model-a',
+        baseURL: 'http://127.0.0.1:3425',
+        apiKeyEnv: 'CUSTOM_API_KEY',
+        vendorName: 'Magpie',
+      },
+      {
+        id: 'custom-m4',
+        name: 'model-d',
+        provider: 'openai-compatible',
+        modelName: 'model-d',
+        baseURL: 'http://127.0.0.1:3425/',
+        apiKeyEnv: 'CUSTOM_API_KEY',
+        vendorName: 'Magpie',
+      },
+    ],
+    ['custom-m2'],
+  );
+  expect(second.addedCount).toBe(1);
+  expect(second.disabledCount).toBe(1);
+
+  const catalog = service.read();
+  const magpieModels = catalog.profiles.filter((p) => p.vendorName === 'Magpie');
+  expect(magpieModels.map((p) => p.modelName).sort()).toEqual([
+    'model-a',
+    'model-b',
+    'model-c',
+    'model-d',
+  ]);
+  const modelB = magpieModels.find((p) => p.modelName === 'model-b');
+  expect(modelB?.disabled).toBe(true);
+  expect(catalog.defaultModel).not.toBe('custom-m2');
+
+  // 3) 重新勾选已停用的 model-b：原地恢复启用，不新建重复条目
+  const third = await service.saveProfiles([
+    {
+      id: 'custom-recheck-b',
+      name: 'model-b',
+      provider: 'openai-compatible',
+      modelName: 'model-b',
+      baseURL: 'http://127.0.0.1:3425/',
+      apiKeyEnv: 'CUSTOM_API_KEY',
+      vendorName: 'Magpie',
+    },
+  ]);
+  expect(third.addedCount).toBe(0);
+  expect(third.enabledCount).toBe(1);
+  const afterThird = service.read().profiles.filter((p) => p.vendorName === 'Magpie');
+  expect(afterThird).toHaveLength(4);
+  expect(afterThird.find((p) => p.modelName === 'model-b')?.disabled).toBe(false);
+});

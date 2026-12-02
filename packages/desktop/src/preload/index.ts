@@ -129,6 +129,7 @@ const api: DesktopAPI = {
   settings: {
     read: (workspaceId) => call('settings.read', { workspaceId }),
     saveProfile: (params) => call('settings.saveProfile', params),
+    saveProfiles: (params) => call('settings.saveProfiles', params),
     listModels: (params) => call('settings.listModels', params),
     setDefault: (profileId) => done('settings.setDefault', { profileId }),
     setPermissionMode: (mode) => done('settings.setPermissionMode', { mode }),

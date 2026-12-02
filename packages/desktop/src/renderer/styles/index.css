@@ -14,6 +14,7 @@
 @import "./context-tab.css";
 @import "./settings.css";
 @import "./settings-rules.css";
+@import "./settings-model-picker.css";
 @import "./diagnostics.css";
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));

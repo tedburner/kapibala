@@ -1396,6 +1396,22 @@ export const PARAMS = {
       editId: id.optional(),
     })
     .strict(),
+  /**
+   * 批量原子保存多模型草稿并同步停用取消勾选的同端点已有模型：
+   * 单次事务落盘 settings.json，按端点+协议+模型名自动去重，同组共享一份 API Key。
+   */
+  'settings.saveProfiles': z
+    .object({
+      profiles: z.array(profile).max(200),
+      /** 取消勾选的已有模型 id 列表：仅置为 disabled=true 并迁移默认/路由引用，不物理删除。 */
+      disableIds: z.array(id).max(200).optional(),
+      /** 本次输入的新密钥；留空沿用同组已存凭证，写入时同凭证组只留一份。 */
+      apiKey: z.string().min(1).max(32_768).optional(),
+    })
+    .strict()
+    .refine((value) => value.profiles.length > 0 || (value.disableIds?.length ?? 0) > 0, {
+      message: 'profiles or disableIds must be non-empty',
+    }),
   'settings.listModels': z
     .object({
       baseURL: z.url(),
@@ -2248,6 +2264,15 @@ export const RESULTS = {
   'settings.read': settings,
   /** 保存后回读的落盘结果，页面用它刷新选中项，不必再发一次 settings.read。 */
   'settings.saveProfile': z.object({ profile: publicProfile }).strict(),
+  /** 批量保存后回读的受影响模型列表与变更统计。 */
+  'settings.saveProfiles': z
+    .object({
+      profiles: z.array(publicProfile),
+      addedCount: z.number().int().min(0),
+      enabledCount: z.number().int().min(0),
+      disabledCount: z.number().int().min(0),
+    })
+    .strict(),
   /** 端点返回的模型 id 清单；条目数与长度由 host 设上限，只用于页面选择，不落盘。 */
   'settings.listModels': z.object({ models: z.array(text).max(500) }).strict(),
   'settings.setDefault': empty,
@@ -2746,6 +2771,8 @@ export type DesktopAPI = {
     read(workspaceId?: string): Promise<Output<'settings.read'>>;
     /** 直接写入本地配置并回读结果；不经过预览令牌。 */
     saveProfile(params: Params<'settings.saveProfile'>): Promise<Output<'settings.saveProfile'>>;
+    /** 批量原子保存多模型并同步停用取消勾选的同端点已有模型。 */
+    saveProfiles(params: Params<'settings.saveProfiles'>): Promise<Output<'settings.saveProfiles'>>;
     /** 只读探测：按 Base URL 拉取模型目录，供自定义端点直接选模型。 */
     listModels(params: Params<'settings.listModels'>): Promise<Output<'settings.listModels'>>;
     setDefault(profileId: string): Promise<void>;

@@ -51,6 +51,7 @@ export function ProvidersPage({
   const [notice, setNotice] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<SettingsModelProfile>();
+  const [autoProbeModal, setAutoProbeModal] = useState(false);
 
   useEffect(() => {
     if (!catalog) return;
@@ -229,6 +230,7 @@ export function ProvidersPage({
           leadingIcon="plus"
           disabled={hostDown}
           onClick={() => {
+            setAutoProbeModal(false);
             setEditingModel(undefined);
             setModalOpen(true);
           }}
@@ -289,26 +291,41 @@ export function ProvidersPage({
           onClearSharedKey={() => void clearVendorKey()}
           onTestModel={(item) => void probeModelConnection(item)}
           onEditModel={(item) => {
+            setAutoProbeModal(false);
             setEditingModel(item);
             setModalOpen(true);
           }}
           onDeleteModel={(item) => void deleteModelProfile(item)}
           onToggleModel={(item, enabled) => void toggleModelEnabled(item, enabled)}
+          onManageModels={
+            isCustomGroup && primaryGlobalModel
+              ? () => {
+                  setAutoProbeModal(true);
+                  setEditingModel(primaryGlobalModel);
+                  setModalOpen(true);
+                }
+              : undefined
+          }
         />
       </div>
 
       <ProviderModelModal
         open={modalOpen}
-        onOpenChange={setModalOpen}
+        onOpenChange={(nextOpen) => {
+          setModalOpen(nextOpen);
+          if (!nextOpen) setAutoProbeModal(false);
+        }}
         editingModel={editingModel}
+        existingModels={catalog?.profiles}
         defaultVendorName={
           isCustomGroup && selectedVendorKey !== 'custom' ? (providerMeta?.name ?? '') : ''
         }
         isCustomGroup={isCustomGroup}
+        autoProbe={autoProbeModal}
         hostDown={hostDown}
         report={report}
         onSaved={async (savedProfile, noticeText) => {
-          setSelectedVendorKey(savedProfile.providerKey);
+          if (savedProfile) setSelectedVendorKey(savedProfile.providerKey);
           await reload?.();
           setNotice(noticeText);
         }}

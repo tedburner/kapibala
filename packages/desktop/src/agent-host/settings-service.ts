@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type ModelProfile, resolveContextWindow } from '@kiturone/kapibala';
 import {
   API_KEY_ENV_NONE,
@@ -148,6 +149,123 @@ export class SettingsService {
     };
   }
   /**
+   * 批量原子保存多个自定义模型草稿并同步停用取消勾选的同端点已有模型：
+   * 单次 `mutateGlobalSettings` 落盘，按 `(provider, 归一化 baseURL, modelName)` 去重，
+   * 取消勾选仅写 `disabled: true` 并迁移默认/路由引用而不物理删除，密钥按凭证组只存一份。
+   */
+  async saveProfiles(
+    drafts: readonly ProfileDraft[],
+    disableIds: readonly string[] = [],
+    apiKey?: string,
+  ): Promise<Output<'settings.saveProfiles'>> {
+    const parsedDrafts = drafts.map((item) => ProfileDraftSchema.parse(item));
+    const uniqueDisableIds = [...new Set(disableIds.filter((item) => item.length > 0))];
+    if (parsedDrafts.length === 0 && uniqueDisableIds.length === 0) {
+      throw new Error('SETTINGS_EMPTY_BATCH');
+    }
+    const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, '');
+    const endpointKey = (provider: string, baseURL: string, modelName: string) =>
+      `${provider}\0${normalizeUrl(baseURL)}\0${modelName.trim()}`;
+
+    // 同一批次内按 (provider, baseURL, modelName) 去重，保留首次出现的草稿。
+    const dedupedDrafts: ProfileDraft[] = [];
+    const seenKeys = new Set<string>();
+    for (const draft of parsedDrafts) {
+      const key = endpointKey(draft.provider, draft.baseURL, draft.modelName);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      dedupedDrafts.push(draft);
+    }
+
+    const settings = this.global();
+    const builtinIds = new Set(BUILTIN_PROFILES.map((item) => item.id));
+    if (apiKey === undefined) {
+      for (const draft of dedupedDrafts) {
+        const original =
+          settings.profiles.find((item) => item.id === draft.id) ??
+          settings.profiles.find(
+            (item) =>
+              !builtinIds.has(item.id) &&
+              endpointKey(item.provider, item.baseURL, item.modelName) ===
+                endpointKey(draft.provider, draft.baseURL, draft.modelName),
+          );
+        const resolved = resolveApiKeyDetailed({ ...original, ...draft }, settings);
+        if ((!resolved || resolved.source === 'none') && draft.apiKeyEnv !== API_KEY_ENV_NONE) {
+          throw new Error('CONFIG_REQUIRED');
+        }
+      }
+    }
+
+    const savedIds: string[] = [];
+    const affectedIds = new Set<string>();
+    let addedCount = 0;
+    let enabledCount = 0;
+    let disabledCount = 0;
+
+    mutateGlobalSettings(
+      (raw) => {
+        for (const draft of dedupedDrafts) {
+          const targetKey = endpointKey(draft.provider, draft.baseURL, draft.modelName);
+          let matchIndex = raw.profiles.findIndex((item) => item.id === draft.id);
+          if (matchIndex < 0) {
+            matchIndex = raw.profiles.findIndex(
+              (item) =>
+                !builtinIds.has(item.id) &&
+                endpointKey(item.provider, item.baseURL, item.modelName) === targetKey,
+            );
+          }
+          if (matchIndex >= 0) {
+            const existing = raw.profiles[matchIndex]!;
+            const wasDisabled = Boolean(existing.disabled);
+            if (builtinIds.has(existing.id)) {
+              raw.profiles[matchIndex] = { ...existing, disabled: false };
+            } else {
+              raw.profiles[matchIndex] = {
+                ...existing,
+                ...draft,
+                id: existing.id,
+                disabled: false,
+              };
+            }
+            if (wasDisabled) enabledCount += 1;
+            savedIds.push(existing.id);
+            affectedIds.add(existing.id);
+          } else {
+            const usedIds = new Set([...builtinIds, ...raw.profiles.map((item) => item.id)]);
+            const nextId = usedIds.has(draft.id) ? `custom-${randomUUID().slice(0, 8)}` : draft.id;
+            ensureProfile(raw, { ...draft, id: nextId, disabled: false });
+            addedCount += 1;
+            savedIds.push(nextId);
+            affectedIds.add(nextId);
+          }
+        }
+        if (apiKey !== undefined && savedIds.length > 0) {
+          updateProfileApiKey(raw, savedIds[0]!, apiKey);
+        }
+        const keepEnabled = new Set(savedIds);
+        for (const disableId of uniqueDisableIds) {
+          if (keepEnabled.has(disableId)) continue;
+          const profile = this.merge(raw).profiles.find((item) => item.id === disableId);
+          if (!profile || profile.disabled) continue;
+          const index = raw.profiles.findIndex((item) => item.id === disableId);
+          if (index >= 0) raw.profiles[index] = { ...raw.profiles[index]!, disabled: true };
+          else raw.profiles.push({ ...profile, disabled: true });
+          this.reassignReferences(raw, disableId);
+          disabledCount += 1;
+          affectedIds.add(disableId);
+        }
+      },
+      { homeDir: this.workspaces.home },
+    );
+
+    const saved = this.global();
+    const globalIds = new Set(saved.profiles.map((item) => item.id));
+    const profiles = saved.profiles
+      .filter((item) => affectedIds.has(item.id))
+      .map((item) => this.publicProfile(item, saved, globalIds));
+    return { profiles, addedCount, enabledCount, disabledCount };
+  }
+  /**
    * 按 Base URL 只读探测模型目录，供自定义端点直接选模型。
    *
    * 只发一次 GET {baseURL}/models：8 秒超时、1MB 响应上限、500 条结果上限，失败以固定错误码
@@ -170,9 +288,19 @@ export class SettingsService {
     const url = `${endpoint.href.replace(/\/$/, '')}/models`;
     const settings = this.global();
     const profile = profileId ? settings.profiles.find((item) => item.id === profileId) : undefined;
-    const stored = profile ? resolveApiKeyDetailed(profile, settings) : undefined;
-    const credential = apiKey ?? (stored && stored.source !== 'none' ? stored.key : undefined);
     const protocol = provider ?? profile?.provider ?? 'openai-compatible';
+    const stored = resolveApiKeyDetailed(
+      profile ?? {
+        id: '__probe__',
+        name: '__probe__',
+        provider: protocol,
+        modelName: '__probe__',
+        baseURL,
+        apiKeyEnv: 'CUSTOM_API_KEY',
+      },
+      settings,
+    );
+    const credential = apiKey ?? (stored && stored.source !== 'none' ? stored.key : undefined);
     const headers: Record<string, string> = { accept: 'application/json' };
     if (credential) {
       if (protocol === 'anthropic') {

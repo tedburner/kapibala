@@ -16,6 +16,7 @@ interface LoadedSettingsModule {
   readonly SettingsStage: FunctionComponent<Record<string, unknown>>;
   readonly GeneralPage: FunctionComponent<Record<string, unknown>>;
   readonly ProvidersPage: FunctionComponent<Record<string, unknown>>;
+  readonly ModelChipPicker: FunctionComponent<Record<string, unknown>>;
   readonly ProviderModelModal: FunctionComponent<Record<string, unknown>>;
   readonly RoutingPage: FunctionComponent<Record<string, unknown>>;
   readonly ExternalHarnessesPage: FunctionComponent<Record<string, unknown>>;
@@ -232,6 +233,23 @@ describe('八大设置分组页 SSR 语义与 E2E 可访问名契约', () => {
     expect(modalHtml).toContain('128k');
     expect(modalHtml).toContain('8k');
     expect(modalHtml).toContain('保存到本地');
+
+    const pickerHtml = renderToStaticMarkup(
+      createElement(settingsMod.ModelChipPicker, {
+        availableModels: ['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'hithink/glm-5.3'],
+        selectedModels: ['deepseek/deepseek-flash', 'hithink/glm-5.3'],
+        previouslyEnabledModels: new Set(['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro']),
+        onChangeSelected: () => {},
+        onAddManualModel: () => {},
+      }),
+    );
+    expect(pickerHtml).toContain('全部 (3)');
+    expect(pickerHtml).toContain('仅已选 (2)');
+    expect(pickerHtml).toContain('全选');
+    expect(pickerHtml).toContain('全不选');
+    expect(pickerHtml).toContain('deepseek/deepseek-flash');
+    expect(pickerHtml).toContain('将停用');
+    expect(pickerHtml).toContain('添加模型');
   });
 
   it('ExternalHarnessesPage 完整保留内置外部代理双行布局、MiddleTruncate 命令与自定义握手契约', () => {

@@ -423,6 +423,10 @@ export class DesktopHost {
         const p = PARAMS[method].parse(params);
         return this.settings.saveProfile(p.profile, p.apiKey, p.editId);
       }
+      case 'settings.saveProfiles': {
+        const p = PARAMS[method].parse(params);
+        return this.settings.saveProfiles(p.profiles, p.disableIds, p.apiKey);
+      }
       case 'settings.listModels': {
         const p = PARAMS[method].parse(params);
         return {

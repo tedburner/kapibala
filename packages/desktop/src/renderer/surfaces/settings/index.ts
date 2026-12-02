@@ -86,6 +86,10 @@ export {
   type PermissionsPageProps,
 } from './PermissionsPage.js';
 export {
+  ModelChipPicker,
+  type ModelChipPickerProps,
+} from './ModelChipPicker.js';
+export {
   CONTEXT_WINDOW_PRESETS,
   OUTPUT_TOKEN_PRESETS,
   ProviderModelModal,
