@@ -1,15 +1,20 @@
 import type {
   PresentationState,
+  ViewApprovalBatchItem,
+  ViewApprovalImpact,
   ViewArtifact,
   ViewBlock,
   ViewCheckpointItem,
   ViewEvidence,
-  ViewExternalApproval,
   ViewExternalConfigCategory,
   ViewExternalSnapshot,
+  ViewImageAttachment,
   ViewMessage,
   ViewNotice,
+  ViewPermissionRiskClass,
+  ViewQuestionRequest,
   ViewRetryStatus,
+  ViewSuggestedPermissionRule,
   ViewTodoState,
   ViewTool,
   ViewTurnMeta,
@@ -51,6 +56,8 @@ export interface UnifiedApprovalItem {
     readonly childSessionId?: string;
     readonly parentSessionId: string;
   };
+  readonly suggestedRule?: ViewSuggestedPermissionRule;
+  readonly batchItems?: readonly ViewApprovalBatchItem[];
   readonly expiresAt?: number;
   readonly actions: readonly {
     readonly id: string;
@@ -142,6 +149,7 @@ export interface UnifiedTurn {
     readonly id: string;
     readonly text: string;
     readonly skillNames: readonly string[];
+    readonly images?: readonly ViewImageAttachment[];
     readonly state: ViewMessage['state'];
     readonly persisted: boolean;
     readonly isSystemEvent: boolean;
@@ -183,6 +191,7 @@ export interface UnifiedThreadViewModel {
   readonly harness: ThreadHarnessIdentity;
   readonly turns: readonly UnifiedTurn[];
   readonly approvals: readonly UnifiedApprovalItem[];
+  readonly pendingQuestion?: ViewQuestionRequest;
   readonly retryStatus?: ViewRetryStatus;
   readonly worktree?: ThreadWorktreeBinding;
   readonly todos?: ViewTodoState;
@@ -212,6 +221,11 @@ export interface NativeApprovalProjectionInput {
   readonly capabilities: readonly string[];
   readonly description: string;
   readonly sessionAllowed: boolean;
+  readonly projectRuleAllowed?: boolean;
+  readonly riskClass?: ViewPermissionRiskClass;
+  readonly suggestedRule?: ViewSuggestedPermissionRule;
+  readonly impact?: ViewApprovalImpact;
+  readonly batchItems?: readonly ViewApprovalBatchItem[];
   readonly expiresAt: number;
   readonly riskLabel?: string;
   readonly subagentOrigin?: UnifiedApprovalItem['subagentBadge'];
@@ -228,6 +242,7 @@ export interface ProjectNativeThreadInput {
   readonly agentLabel?: string;
   readonly presentation: PresentationState;
   readonly approvals?: readonly NativeApprovalProjectionInput[];
+  readonly pendingQuestion?: ViewQuestionRequest;
   readonly activeWatchesCount?: number;
   readonly evidence?: ViewEvidence;
   readonly worktree?: ThreadWorktreeBinding;
@@ -246,14 +261,6 @@ export interface ProjectExternalThreadInput {
   readonly diffSummary?: { readonly additions: number; readonly deletions: number };
   readonly evidence?: ViewEvidence;
 }
-
-const APPROVAL_TOOL_TITLES: Readonly<Record<string, string>> = {
-  run_command: '运行终端命令',
-  write_file: '写入工作区文件',
-  edit_file: '修改工作区文件',
-  delete_file: '删除工作区文件',
-  spawn_agent: '启动委派子代理',
-};
 
 /** 构造本地会话全局唯一 `sessionKey`（`native:<workspaceId>:<conversationId>`）。 */
 export function buildNativeSessionKey(workspaceId: string, conversationId: string): string {
@@ -327,83 +334,7 @@ export function extractPreviewableCodeBlocks(
   return results;
 }
 
-/** 将本地直接审批或委派子代理冒泡审批映射为 `UnifiedApprovalItem`。 */
-export function projectNativeApproval(
-  item: NativeApprovalProjectionInput,
-  fallbackRoot?: string,
-): UnifiedApprovalItem {
-  const actionTitle = APPROVAL_TOOL_TITLES[item.toolName] ?? `调用 ${item.toolName}`;
-  const sub = item.subagentOrigin;
-  const actions: UnifiedApprovalItem['actions'][number][] = [
-    { id: 'deny_once', label: '拒绝', intent: 'danger', shortcutHint: 'N' },
-    ...(item.sessionAllowed
-      ? [
-          {
-            id: 'allow_session',
-            label: '本会话允许相同调用',
-            intent: 'secondary',
-            shortcutHint: 'S',
-          } as const,
-        ]
-      : []),
-    { id: 'allow_once', label: '批准一次', intent: 'primary', shortcutHint: 'Y' },
-  ];
-  return {
-    id: item.approvalId,
-    source: sub ? 'delegation' : 'native',
-    title: sub ? `子代理（${sub.role}）请求${actionTitle}` : `请求${actionTitle}`,
-    riskLabel: item.riskLabel ?? (item.capabilities[0] || undefined),
-    summaryCode: relativizeWorkspaceText(
-      item.description.trim() || item.toolName,
-      item.workspaceRoot || fallbackRoot,
-    ),
-    relativeCwd: '.',
-    subagentBadge: sub,
-    expiresAt: item.expiresAt,
-    actions,
-    inspectorPayload: { ...item },
-  };
-}
-
-/** 将外部代理审批单映射为统一 `UnifiedApprovalItem` 并补齐快捷键提示与兜底拒绝动作。 */
-export function projectExternalApproval(
-  item: ViewExternalApproval,
-  workspaceRoot?: string,
-): UnifiedApprovalItem {
-  let hasPrimary = false;
-  let hasSession = false;
-  let hasReject = false;
-  const actions: UnifiedApprovalItem['actions'][number][] = item.options.map((opt) => {
-    if (/reject|deny|cancel/i.test(opt.kind)) {
-      const hint = hasReject ? undefined : ('N' as const);
-      hasReject = true;
-      return { id: opt.optionId, label: opt.label, intent: 'danger', shortcutHint: hint };
-    }
-    if (/session|always/i.test(opt.kind) || /会话|始终|always|session/i.test(opt.label)) {
-      const hint = hasSession ? undefined : ('S' as const);
-      hasSession = true;
-      return { id: opt.optionId, label: opt.label, intent: 'secondary', shortcutHint: hint };
-    }
-    const intent = hasPrimary ? 'secondary' : 'primary';
-    const hint = hasPrimary ? undefined : ('Y' as const);
-    hasPrimary = true;
-    return { id: opt.optionId, label: opt.label, intent, shortcutHint: hint };
-  });
-  if (!hasReject) {
-    actions.unshift({ id: '__cancel__', label: '拒绝', intent: 'danger', shortcutHint: 'N' });
-  }
-  return {
-    id: item.approvalId,
-    source: 'external',
-    title: `外部代理请求授权：${item.toolTitle}`,
-    riskLabel: item.warning ? '外部权限请求' : undefined,
-    summaryCode: relativizeWorkspaceText(item.target?.trim() || item.toolTitle, workspaceRoot),
-    relativeCwd: workspaceRoot ? '.' : undefined,
-    expiresAt: item.expiresAt,
-    actions,
-    inspectorPayload: { ...item, workspaceRoot },
-  };
-}
+export { projectExternalApproval, projectNativeApproval } from './approval-projection.js';
 
 /** 提取结构化或纯文本工具输出的首条非空错误摘要（过滤孤立大括号）。 */
 export function extractToolFailureSummary(result: string | undefined): string | undefined {

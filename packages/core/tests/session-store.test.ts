@@ -88,16 +88,21 @@ describe('versioned session store', () => {
     });
     await store.appendWatchState({
       ...armed,
+      watchId: 'watch-process-exit-ok',
+      spec: { kind: 'process_exit', target: 'proc_deadbeef', deadlineAt: 2_000_000 },
+    });
+    await store.appendWatchState({
+      ...armed,
       watchId: 'watch-legacy-kind',
-      spec: { kind: 'process_exit', target: '4242', deadlineAt: 1 },
+      spec: { kind: 'legacy_unknown_kind', target: '4242', deadlineAt: 1 },
     } as unknown as typeof armed);
 
     const states = await store.readWatchStates();
-    expect(states).toHaveLength(1);
-    expect(states[0].watchId).toBe('watch-ok');
+    expect(states).toHaveLength(2);
+    expect(states.map((s) => s.watchId)).toEqual(['watch-ok', 'watch-process-exit-ok']);
     expect(diagnostics).toHaveLength(3);
     expect(diagnostics.join('\n')).toContain('watch-legacy-kind');
-    expect(diagnostics.join('\n')).toContain('process_exit');
+    expect(diagnostics.join('\n')).toContain('legacy_unknown_kind');
   });
 
   it('persists stable IDs, causal envelopes and a durable reset boundary', async () => {

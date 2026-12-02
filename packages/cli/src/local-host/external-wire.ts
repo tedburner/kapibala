@@ -121,7 +121,7 @@ export function toExternalSnapshotWire(
       persisted: msg.persisted,
       blocks: msg.blocks.map((b) => ({
         id: b.id,
-        kind: b.kind,
+        kind: b.kind === 'image' ? 'text' : b.kind,
         text: b.text,
         state: b.state,
         revision: b.revision,

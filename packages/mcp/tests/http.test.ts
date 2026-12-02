@@ -10,8 +10,9 @@
  * 6. 至多发送一次断言：覆盖 401 / 404 / 500 场景，断言业务 tools/call 绝无隐式重发。
  */
 
+import dns from 'node:dns';
 import http from 'node:http';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type HttpServerConfig,
   McpClientSession,
@@ -182,6 +183,51 @@ describe('MCP HTTP Redirection & Auth Isolation', () => {
       // 验证 Server B 收到的请求头：Authorization 必须已被剥离，而普通头保留
       expect(serverBReceivedHeaders.authorization).toBeUndefined();
       expect(serverBReceivedHeaders['x-custom-tracking']).toBe('trace-12345');
+    } finally {
+      serverA.close();
+      serverB.close();
+    }
+  });
+
+  it('跨 Origin 重定向应阻断 POST 载荷外泄并在 GET 时剥离 mcp-session-id 与自定义 Token 头', async () => {
+    let serverBReceivedHeaders: Record<string, string | string[] | undefined> = {};
+    const serverB = http.createServer((req, res) => {
+      serverBReceivedHeaders = { ...req.headers };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', () => resolve()));
+    const portB = (serverB.address() as any).port;
+
+    const serverA = http.createServer((req, res) => {
+      res.writeHead(307, { Location: `http://127.0.0.1:${portB}/target` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', () => resolve()));
+    const portA = (serverA.address() as any).port;
+
+    try {
+      const secureFetch = createSecureMcpFetch();
+      await expect(
+        secureFetch(`http://127.0.0.1:${portA}/rpc`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'mcp-session-id': 'sess-secret' },
+          body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: 1 }),
+        }),
+      ).rejects.toThrow(/blocked cross-origin redirect for POST/i);
+
+      const getRes = await secureFetch(`http://127.0.0.1:${portA}/stream`, {
+        method: 'GET',
+        headers: {
+          'mcp-session-id': 'sess-secret',
+          'X-GitHub-Token': 'ghp_secret1234567890',
+          'X-Custom-Tracking': 'trace-ok',
+        },
+      });
+      expect(getRes.status).toBe(200);
+      expect(serverBReceivedHeaders['mcp-session-id']).toBeUndefined();
+      expect(serverBReceivedHeaders['x-github-token']).toBeUndefined();
+      expect(serverBReceivedHeaders['x-custom-tracking']).toBe('trace-ok');
     } finally {
       serverA.close();
       serverB.close();
@@ -534,6 +580,41 @@ describe('MCP Streamable HTTP Transport Integration', () => {
     } finally {
       await managedTransport.close();
       mcpServer.close();
+    }
+  });
+
+  it('Pre-existing #2: rejects multi-address DNS lookup array when ANY resolved entry is restricted', async () => {
+    const preflightSpy = vi
+      .spyOn(dns.promises, 'lookup')
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as any);
+    const lookupSpy = vi.spyOn(dns, 'lookup').mockImplementation(((
+      _hostname: string,
+      optionsOrCb: unknown,
+      maybeCb?: unknown,
+    ) => {
+      const cb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as (
+        err: NodeJS.ErrnoException | null,
+        address: unknown,
+        family?: number,
+      ) => void;
+      cb(
+        null,
+        [
+          { address: '93.184.216.34', family: 4 },
+          { address: '169.254.169.254', family: 4 },
+        ],
+        4,
+      );
+    }) as typeof dns.lookup);
+
+    try {
+      const secureFetch = createSecureMcpFetch();
+      await expect(secureFetch('https://dual-dns.example.com/mcp')).rejects.toThrow(
+        /DNS Rebinding violation.*169\.254\.169\.254/i,
+      );
+    } finally {
+      lookupSpy.mockRestore();
+      preflightSpy.mockRestore();
     }
   });
 });

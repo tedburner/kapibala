@@ -1,9 +1,2 @@
-/**
- * Kapibala UI 2.0 启动台（Launchpad）公共导出入口。
- */
-export {
-  DEFAULT_LAUNCHPAD_STARTERS,
-  type LaunchpadStarterCard,
-  LaunchpadView,
-  type LaunchpadViewProps,
-} from './LaunchpadView.js';
+/** 启动台入口，供桌面壳复用统一的首页布局。 */
+export { LaunchpadView, type LaunchpadViewProps } from './LaunchpadView.js';

@@ -1,15 +1,21 @@
 import type {
   ApprovalChannel,
+  ApprovalRequest,
   SessionApprovalCache,
 } from '../../capabilities/security/approval.js';
 import type { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
 import type { PermissionRule, SessionMode } from '../../capabilities/security/permissions.js';
+import type {
+  PermissionRuleEntry,
+  ScopedPermissionRuleEntry,
+} from '../../capabilities/security/rules.js';
 import type { PathSandbox } from '../../capabilities/security/sandbox.js';
 import type { Tool } from '../../capabilities/tools/index.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
-import type { ToolResultBlock } from '../../types/index.js';
+import type { ImageBlobStager, QuestionHandler, ToolResultBlock } from '../../types/index.js';
+import type { ChildProcessRegistry } from '../process/index.js';
 
 /** 宿主运行级硬限制；优先于模式、审批及缓存，文案和字段不得携带凭据。 */
 export interface ToolHardDenial {
@@ -58,10 +64,31 @@ export interface ExecutorOptions {
   /** 固定模式或每次裁决时读取的取值函数；宿主可中途切换。 */
   mode?: SessionMode | (() => SessionMode);
   permissionRules?: readonly PermissionRule[];
+  /**
+   * 动态解析宿主级结构化权限规则（全局与已确认项目规则）；每次工具裁决前实时读取以支持热重载。
+   */
+  resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
+  /**
+   * 用户在审批卡选择 `allow_project` / `allow_global` 时由宿主持久化的回调；
+   * 若回调抛错则本次持久化中止且安全降级，绝不静默跳过信任或摘要校验。
+   */
+  onPersistApprovalRule?: (
+    scope: 'project' | 'global',
+    rule: PermissionRuleEntry,
+    request: ApprovalRequest,
+  ) => Promise<void> | void;
   /** 审批入口；缺省视为非交互环境，需要询问的调用一律拒绝。 */
   approvalChannel?: ApprovalChannel;
+  /** 结构化交互提问入口；缺省视为非交互环境，`ask_question` 立即返回 `unavailable` 回退。 */
+  questionHandler?: QuestionHandler;
+  /** 当前绑定模型是否支持视觉输入；`read_file` 读图时据此决定是否附带图像块。 */
+  supportsVision?: boolean;
+  /** 宿主提供的图片 Blob 暂存回调；缺省时纯 SDK 路径允许 `<= 5 MiB` 内联 Base64。 */
+  stageImageBlob?: ImageBlobStager;
   /** 会话内 allow_session / deny_session 审批缓存；缺省使用实例私有缓存。 */
   approvalCache?: SessionApprovalCache;
+  /** 会话级后台子进程登记表；供 `run_command(run_in_background)` 与 `process_*` 工具消费。 */
+  processRegistry?: ChildProcessRegistry;
 }
 
 /** 单次工具执行默认超时（毫秒）；ExecutorOptions.toolTimeoutMs 未提供时生效。 */

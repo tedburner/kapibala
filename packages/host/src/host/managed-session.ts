@@ -7,10 +7,15 @@ import {
   type ApprovalChannel,
   type CanonicalMessage,
   type CreateBranchWithSummaryOptions,
+  type EventLogger,
+  type ImageBlock,
   KapibalaError,
+  type LogProcess,
   type ManagedSession,
   type PreparedTaskResult,
   type PrimaryModelRole,
+  type QuestionHandler,
+  type ScopedPermissionRuleEntry,
   SessionBusyError,
   type SessionEvent,
   SessionManager,
@@ -19,6 +24,9 @@ import {
   type SessionWorktreeBinding,
   WatchInbox,
   type WorkspaceLeaseCoordinator,
+  defaultUserInstructionFiles,
+  formatCurrencyLedger,
+  formatImageTextPlaceholder,
   isSessionMode,
   sanitizeSessionTitle,
 } from '@kiturone/kapibala';
@@ -31,12 +39,17 @@ import {
   type CheckpointService,
   type RestoreCheckpointResult,
 } from './checkpoint/index.js';
+import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
+import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
 import { resolveCliMcpOptions } from './mcp.js';
+import { BlobStore } from './media/index.js';
 import { CliModelBindings, ROUTABLE_MODEL_ROLES } from './model-bindings.js';
+import { HostObservabilityHub } from './observability.js';
 import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.js';
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
+import { PermissionsConfigService } from './resource/permissions-config.js';
 import {
   BUILTIN_PROFILES,
   type UserSettings,
@@ -53,9 +66,11 @@ import type {
   PresentationEvent,
   PresentationState,
   ViewCheckpointItem,
+  ViewContextInspection,
   ViewDiffSummary,
   ViewEvidence,
   ViewFileDiff,
+  ViewPermissionRulesSnapshot,
   ViewTurnMeta,
   ViewWorktreeSummary,
 } from '../view-model/index.js';
@@ -161,6 +176,8 @@ function publicHistory(history: CanonicalMessage[], redact: (text: string) => st
       if (block.type === 'tool_result')
         return [{ kind: 'tool_result', text: redact(formatToolDetail(block.content)) }];
       if (block.type === 'tool_use') return [{ kind: 'tool_use', text: block.name }];
+      if (block.type === 'image')
+        return [{ kind: 'text', text: redact(formatImageTextPlaceholder(block)) }];
       return [];
     }),
   }));
@@ -179,11 +196,19 @@ export interface ManagedSessionOptions {
   worktrees?: WorktreeService;
   /** 横跨本地与外部代理会话的物理执行根互斥与移除门闩协调器；缺省复用 `worktrees?.coordinator`。 */
   executionCoordinator?: ExecutionRootCoordinator;
+  /** 宿主共享的可观测性中枢；注入后本会话的 Core、Watch、MCP 与子代理统一复用同一实例与 `process` 标签。 */
+  observability?: HostObservabilityHub;
+  /** 可选共享内容寻址图片库；缺省按 `homeDirectory` 自动构造并接入 `core.media` 日志。 */
+  blobStore?: BlobStore;
+  /** 未显式注入 `observability` 时创建默认中枢所用的宿主进程角色（默认 `'cli'`）。 */
+  process?: LogProcess;
   homeDirectory: string;
   conversationId?: string;
   /** 新会话的临时默认模型；仅影响此会话，不写回用户配置。 */
   initialProfileId?: string;
   approvalChannel: ApprovalChannel;
+  /** 可选结构化交互提问通道；缺省时 `ask_question` 立即回退非交互语义，后台子代理默认不传。 */
+  questionHandler?: QuestionHandler;
   leaseCoordinator: WorkspaceLeaseCoordinator;
   /** 未传时保持 SDK 读取行为；桌面调用方应显式设置读取预算。 */
   maxReadBytes?: number;
@@ -238,6 +263,8 @@ export interface ManagedHostSession {
       readonly handoff?: { readonly fromTitle: string; readonly context: string };
       /** 可选覆盖本轮模型断流自动回滚重试开关（默认开启 `true`）。 */
       readonly allowMidStreamRetry?: boolean;
+      /** 本轮附带的已入库图片块列表（单条消息上限 5 张）。 */
+      readonly attachments?: readonly ImageBlock[];
     },
   ): Promise<void>;
   /**
@@ -257,9 +284,24 @@ export interface ManagedHostSession {
     input: string,
     references: readonly ReferenceSelection[],
     signal?: AbortSignal,
+    attachments?: readonly ImageBlock[],
   ): Promise<void>;
   /** 中止当前父子任务并等待清理；不因退订展示而自动触发。 */
   cancel(): Promise<void>;
+  /** 返回当前会话生效的三级权限规则聚合快照（全局、项目、会话内存与项目摘要确认状态）。 */
+  listPermissions?(): ViewPermissionRulesSnapshot;
+  /** 在指定作用域（`session` / `project` / `global`）新增或更新单条结构化权限规则。 */
+  upsertPermission?(
+    scope: 'session' | 'project' | 'global',
+    rule: Omit<import('@kiturone/kapibala').PermissionRuleEntry, 'id'> & { id?: string },
+  ): Promise<ViewPermissionRulesSnapshot>;
+  /** 从指定作用域移除单条结构化权限规则。 */
+  removePermission?(
+    scope: 'session' | 'project' | 'global',
+    ruleId: string,
+  ): Promise<ViewPermissionRulesSnapshot>;
+  /** 显式批准当前项目 `.kapibala/permissions.json` 的 SHA-256 摘要，使项目规则生效。 */
+  approveProjectPermissions?(expectedSha256?: string): Promise<ViewPermissionRulesSnapshot>;
   /** 清理失败保留写锁，可重试；成功后禁止再运行或配置。 */
   dispose(): Promise<void>;
   /** 清理中的句柄仍忙碌，只有终态且清理结束才能复用。 */
@@ -303,6 +345,10 @@ export interface ManagedHostSession {
    * 从当前 canonical 历史实时重算，不落新记录；委派列表需要读取项目桶元数据，因此为异步。
    */
   evidence(): Promise<ViewEvidence>;
+  /**
+   * 按需上下文探针：返回 8 维 Token 构成、工具定义 Schema 排序清单、耗时拆解、趋势时间线、构成浏览器与编队账本。
+   */
+  inspectContext(): Promise<ViewContextInspection>;
   /** 当前会话的监视视图（只读）；缺省没有监视时返回空数组。 */
   watches(): WatchView[];
   /** 取消一条仍在监视中的条目；终态条目明确拒绝而不是静默成功。 */
@@ -374,6 +420,12 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   const checkpoints = options.checkpoints;
   const worktrees = options.worktrees;
   const coordinator = options.executionCoordinator ?? worktrees?.coordinator;
+  const observability =
+    options.observability ??
+    new HostObservabilityHub({
+      homeDir: homeDirectory,
+      process: options.process ?? 'cli',
+    });
   const worktreesRoot =
     worktrees?.worktreesRoot ?? path.join(homeDirectory, '.kapibala', 'worktrees');
   const projectRoot = fs.realpathSync.native(options.projectRoot ?? workspaceRoot);
@@ -429,7 +481,19 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   let handle: ManagedSession | undefined;
   let session: AgentSession | undefined;
   let runtime: AgentRuntime | undefined;
-  const approvalHub = new SessionApprovalHub(approval);
+  let currentSessionId = conversationId ?? 'host';
+  const resolveSessionId = () => currentSessionId;
+  const permissionLogger = observability.forDomain('host.permission', resolveSessionId);
+  const permissionsConfig = new PermissionsConfigService({
+    homeDir: homeDirectory,
+    projectRoot,
+    eventLogger: permissionLogger,
+    sessionId: resolveSessionId,
+  });
+  const approvalHub = new SessionApprovalHub(approval, {
+    eventLogger: permissionLogger,
+    sessionId: resolveSessionId,
+  });
   const rootApproval = approvalHub.createRootChannel();
   // 监视服务先于装配完成进入 liveServices；创建失败时也要停掉它，避免泄漏进全局并发统计。
   let watches: WatchService | undefined;
@@ -444,6 +508,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         throw new ManagedHostError(code, error);
       throw error;
     }
+    currentSessionId = handle.conversationId;
     const persistedWorktree: SessionWorktreeBinding | undefined =
       typeof handle.store.getWorktreeBinding === 'function'
         ? handle.store.getWorktreeBinding()
@@ -497,6 +562,21 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     // 会话级记忆优先：同一会话重开后沿用上次显式切换的档位；
     // 同时从历史 `run_started` 记录恢复每一轮实际使用的模型与角色，不被后续切换覆盖。
     const { persistedMode, turnRecords } = await readPersistedSessionRecords(handle.store);
+    const blobStore =
+      options.blobStore ??
+      new BlobStore({
+        homeDir: homeDirectory,
+        eventLogger: observability.forDomain('core.media', handle.conversationId),
+        sessionId: handle.conversationId,
+      });
+    const resolveImageBlob = blobStore.createBlobResolver();
+    const stageImageBlob = blobStore.createBlobStager(handle.conversationId);
+    const resolveSubagentScopedRules = (): ScopedPermissionRuleEntry[] => {
+      const sessionRules: ScopedPermissionRuleEntry[] = (
+        session?.getSessionPermissionRules() ?? []
+      ).map((rule) => ({ scope: 'session', rule }));
+      return [...sessionRules, ...permissionsConfig.getEffectiveScopedRules()];
+    };
     runtime = new AgentRuntime({
       runner: (...args) =>
         createCliSubagentRunner({
@@ -510,9 +590,13 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           approvalHub,
           runtime,
           leaseCoordinator: leases,
+          eventLogger: observability.logger,
+          resolvePermissionRuleEntries: resolveSubagentScopedRules,
+          resolveImageBlob,
+          stageImageBlob,
           ...(coordinator ? { executionCoordinator: coordinator } : {}),
         })(...args),
-      // 续聊与首次派发共享同一租约、审批中枢与模型装配，避免独立入口绕过父宿主权限。
+      // 续聊与首次派发共享同一租约、审批中枢、权限规则源、图片库与模型装配，避免独立入口绕过父宿主安全边界。
       resumer: (...args) =>
         createCliSubagentResumer({
           homeDirectory,
@@ -525,6 +609,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           approvalHub,
           runtime,
           leaseCoordinator: leases,
+          eventLogger: observability.logger,
+          resolvePermissionRuleEntries: resolveSubagentScopedRules,
+          resolveImageBlob,
+          stageImageBlob,
           ...(coordinator ? { executionCoordinator: coordinator } : {}),
         })(...args),
       ...(worktrees ? { worktreeProvider: worktrees.asSubagentWorktreeProvider() } : {}),
@@ -534,9 +622,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       outboxPath: path.join(projectRoot, '.kapibala/outbox.jsonl'),
     });
     session = new AgentSession({
-      userInstructionsPath: path.join(homeDirectory, '.kapibala/AGENTS.md'),
+      userInstructionsPaths: defaultUserInstructionFiles(homeDirectory),
       loggingDirectory: path.join(homeDirectory, '.kapibala'),
       auditRecoveryDirectory: path.join(homeDirectory, '.kapibala/audit'),
+      eventLogger: observability.logger,
       toolResultsDirectory: path.join(homeDirectory, '.kapibala', 'tool-results'),
       workspaceRoot: root,
       executionCwd: root,
@@ -546,9 +635,19 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       defaultProfile: models.defaultBinding.profile,
       defaultProvider: models.defaultBinding.provider,
       approvalChannel: rootApproval,
+      ...(options.questionHandler ? { questionHandler: options.questionHandler } : {}),
+      resolveImageBlob,
+      stageImageBlob,
       leaseCoordinator: leases,
       permissionRules: settings.permissionRules,
+      resolvePermissionRuleEntries: () => permissionsConfig.getEffectiveScopedRules(),
+      onPersistApprovalRule: async (scope, rule) => {
+        await permissionsConfig.upsertRule(scope, rule);
+      },
       retry: { maxRetries: 2, allowMidStreamRetry: true },
+      resolveModelPricing: (modelId) =>
+        settings.profiles.find((p) => p.id === modelId)?.pricing ??
+        BUILTIN_PROFILES.find((p) => p.id === modelId)?.pricing,
       mode:
         persistedMode ??
         (settings.permissionMode === 'FullAccess'
@@ -566,6 +665,19 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         shell: preference,
         disableShell: settings.shell?.enabled === false,
         runtime,
+      });
+      const hookLogger = observability.forDomain('host.hook', handle.conversationId);
+      const hooksConfig = new HooksConfigService({
+        homeDir: homeDirectory,
+        projectRoot,
+        eventLogger: hookLogger,
+        sessionId: handle.conversationId,
+      });
+      attachHooksToSession(session, hooksConfig, {
+        projectRoot,
+        executionRoot: root,
+        shellPreference: preference,
+        eventLogger: hookLogger,
       });
     }
     models.attach(session);
@@ -601,11 +713,17 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       const mcpApprovals = new McpServerApprovalStore({
         homeDir: homeDirectory,
         projectRoot,
+        eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
+        sessionId: mcpSession.conversationId,
       });
       mountMcp = async (runSignal) => {
         mcpPlugin = createMcpPlugin(servers, {
+          eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
+          sessionId: mcpSession.conversationId,
           authorizer: createApprovedStartAuthorizer({
             store: mcpApprovals,
+            eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
+            sessionId: mcpSession.conversationId,
             entries: new Map(
               [...mcp.servers].map(([name, entry]) => [
                 name,
@@ -624,7 +742,9 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
                 },
                 signal ? AbortSignal.any([signal, runSignal]) : runSignal,
               );
-              return choice === 'cancel' ? 'deny_once' : choice;
+              if (choice === 'cancel') return 'deny_once';
+              if (choice === 'allow_project' || choice === 'allow_global') return 'allow_session';
+              return choice;
             },
           }),
         });
@@ -887,6 +1007,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         readonly targetMessageId?: string;
         readonly onBeforeModelStart?: () => void;
         readonly allowMidStreamRetry?: boolean;
+        readonly attachments?: readonly ImageBlock[];
       },
     ): AsyncGenerator<SessionEvent> {
       if (worktreeMissing) {
@@ -931,6 +1052,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       let effectiveInput = input;
       let effectiveSkillName = skillName;
       let effectivePrepare = prepare;
+      let effectiveAttachments = runOptions?.attachments;
       let replaceHistory = false;
       let nextBranchId: string | undefined;
       let turnOrdinal = 0;
@@ -1092,13 +1214,21 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
                     item.available &&
                     !item.disabled,
                 );
-            const extraBlocks = blocks.filter((_, index) => {
+            const nonImageExtraBlocks = blocks.filter((block, index) => {
               if (index === primaryIndex) return false;
               if (index === skillBlockIndex && skillAvailable) return false;
+              if (block.type === 'image') return false;
               return true;
             });
-            if (extraBlocks.length > 0) {
-              const frozenBlocks = structuredClone(extraBlocks);
+            const rewoundImages = blocks.filter(
+              (block): block is Extract<(typeof blocks)[number], { type: 'image' }> =>
+                block.type === 'image',
+            );
+            if (rewoundImages.length > 0 && !runOptions?.attachments?.length) {
+              effectiveAttachments = structuredClone(rewoundImages);
+            }
+            if (nonImageExtraBlocks.length > 0) {
+              const frozenBlocks = structuredClone(nonImageExtraBlocks);
               effectivePrepare = async () => ({
                 content: frozenBlocks,
                 ...(skillAvailable && candidateSkill ? { skillName: candidateSkill } : {}),
@@ -1167,11 +1297,18 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           const textRedactor = new StreamingRedactor(credentials);
           const thinkingRedactor = new StreamingRedactor(credentials);
           // 引用经 runPreparedTask 在运行锁内读取与校验，准备失败时 Core 零 append。
+          const attachments = effectiveAttachments;
           const source: AsyncIterable<SessionEvent> = effectivePrepare
-            ? current.runPreparedTask(effectiveInput, effectivePrepare, { signal: combinedSignal })
+            ? current.runPreparedTask(effectiveInput, effectivePrepare, {
+                signal: combinedSignal,
+                ...(attachments?.length ? { attachments } : {}),
+              })
             : effectiveSkillName
               ? current.runSkill(effectiveSkillName, effectiveInput, { signal: combinedSignal })
-              : current.run(effectiveInput, { signal: combinedSignal });
+              : current.run(effectiveInput, {
+                  signal: combinedSignal,
+                  ...(attachments?.length ? { attachments } : {}),
+                });
           for await (const event of source) {
             // 在首个工具落地执行前确保并发前置检查点基线（含 5s 超时熔断预算）已完成就位。
             if (event.type === 'tool_start' && preTurnPromise && !preTurnResolved) {
@@ -1282,6 +1419,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     const watchService = new WatchService({
       workspaceRoot: root,
       store: ownedHandle.store,
+      processRegistry: current.processRegistry,
       deliver: async (notification, branchId) => {
         const written = await watchInbox.consume(notification, branchId);
         if (written && branchId === ownedHandle.store.getActiveBranchId()) {
@@ -1308,6 +1446,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
       },
       onChange: inspectionChanged,
+      eventLogger: observability.forDomain('host.watch', ownedHandle.conversationId),
+      sessionId: ownedHandle.conversationId,
       ...(options.onWatchEvent ? { onNotify: options.onWatchEvent } : {}),
     });
     watches = watchService;
@@ -1345,6 +1485,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           targetMessageId: runOpts?.targetMessageId,
           onBeforeModelStart: runOpts?.onBeforeModelStart,
           allowMidStreamRetry: runOpts?.allowMidStreamRetry,
+          attachments: runOpts?.attachments,
         })) {
           /* 投影已在内部完成。 */
         }
@@ -1354,9 +1495,9 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           /* 投影已在内部完成。 */
         }
       },
-      async runWithReferences(input, references, signal) {
+      async runWithReferences(input, references, signal, attachments) {
         if (references.length === 0) {
-          for await (const _ of run(input, signal)) {
+          for await (const _ of run(input, signal, undefined, undefined, { attachments })) {
             /* 无引用时与 run 完全同路径。 */
           }
           return;
@@ -1365,7 +1506,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         const prepare = async (): Promise<PreparedTaskResult> => ({
           content: await readReferenceBlocks(referenceReader, projectRoot, references, { redact }),
         });
-        for await (const _ of run(input, signal, undefined, prepare)) {
+        for await (const _ of run(input, signal, undefined, prepare, { attachments })) {
           /* 投影已在内部完成。 */
         }
       },
@@ -1513,6 +1654,44 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           redact,
         );
       },
+      inspectContext: async () => {
+        const inspector = new ContextInspector({
+          eventLogger: observability.forDomain('core.context', ownedHandle.conversationId),
+        });
+        const delegations = await listDelegationSessions(manager).catch(() => []);
+        const subagentTasks = (
+          runtime?.listTasks({ parentSessionId: ownedHandle.conversationId }) ?? []
+        ).map((task) => ({
+          agentId: task.agentId,
+          ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+          description: task.description,
+          role: task.role,
+          mode: task.mode,
+          status: task.status,
+          ...(task.usage ? { usage: task.usage } : {}),
+          ...(task.costsByCurrency ? { costsByCurrency: task.costsByCurrency } : {}),
+          ...(task.costAvailable !== undefined ? { costAvailable: task.costAvailable } : {}),
+        }));
+        const relFromProject = path.relative(projectRoot, root);
+        const effectiveInstructionRoot =
+          relFromProject &&
+          (relFromProject === '..' ||
+            relFromProject.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relFromProject))
+            ? root
+            : projectRoot;
+        return inspector.inspectManagedSession({
+          session: current,
+          projectRoot: effectiveInstructionRoot,
+          redact,
+          subagentTasks,
+          delegations,
+          manager,
+          resolvePricing: (modelId) =>
+            settings.profiles.find((p) => p.id === modelId)?.pricing ??
+            BUILTIN_PROFILES.find((p) => p.id === modelId)?.pricing,
+        });
+      },
       watches: () => watchService.list(),
       cancelWatch: (watchId) => watchService.cancel(watchId),
       subscribeWatches: (listener) => {
@@ -1615,6 +1794,56 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
       },
       worktree: () => (viewWorktree ? { ...viewWorktree } : undefined),
+      listPermissions: () => permissionsConfig.getSnapshot(current.getSessionPermissionRules()),
+      upsertPermission: async (scope, rule) => {
+        if (scope === 'session') {
+          await permissionLogger.recordAudit({
+            level: 'info',
+            domain: 'host.permission',
+            event: 'permission.rule_upserted',
+            sessionId: resolveSessionId(),
+            fields: {
+              ruleId: rule.id,
+              ruleScope: 'session',
+              toolName: rule.action,
+              maxClass: rule.maxClass,
+              decision: rule.effect,
+            },
+          });
+          current.upsertSessionPermissionRule(rule);
+        } else {
+          await permissionsConfig.upsertRule(scope, rule);
+        }
+        if (rule.effect === 'deny') {
+          approvalHub.cache.clear();
+          current.clearApprovalCache();
+        }
+        return permissionsConfig.getSnapshot(current.getSessionPermissionRules());
+      },
+      removePermission: async (scope, ruleId) => {
+        if (scope === 'session') {
+          await permissionLogger.recordAudit({
+            level: 'info',
+            domain: 'host.permission',
+            event: 'permission.rule_removed',
+            sessionId: resolveSessionId(),
+            fields: {
+              ruleId,
+              ruleScope: 'session',
+            },
+          });
+          current.removeSessionPermissionRule(ruleId);
+        } else {
+          await permissionsConfig.removeRule(scope, ruleId);
+        }
+        approvalHub.cache.clear();
+        current.clearApprovalCache();
+        return permissionsConfig.getSnapshot(current.getSessionPermissionRules());
+      },
+      approveProjectPermissions: async (expectedSha256) => {
+        await permissionsConfig.approveProject(expectedSha256);
+        return permissionsConfig.getSnapshot(current.getSessionPermissionRules());
+      },
       rebindExecutionRoot: async (target) => {
         assertIdle();
         if (target.mode === 'worktree') {
@@ -1639,8 +1868,20 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
         inspectionChanged();
       },
-      status: () =>
-        projectStatusFacts(
+      status: () => {
+        const stats = current.getStats();
+        const promptTok = stats.totalTokens.promptTokens;
+        const cachedTok = stats.totalTokens.cachedPromptTokens;
+        const cacheHitRatio =
+          promptTok > 0 && cachedTok !== undefined ? Math.min(1, cachedTok / promptTok) : undefined;
+        const throughputTokPerSec =
+          stats.lastRunMetrics?.outputTokensPerSecond ?? stats.lastMetrics?.outputTokensPerSecond;
+        const assistantCount = current.getHistory().filter((m) => m.role === 'assistant').length;
+        const costSummary =
+          stats.costAvailable || stats.costsByCurrency
+            ? formatCurrencyLedger(stats.costsByCurrency, Boolean(stats.costAvailable))
+            : undefined;
+        return projectStatusFacts(
           {
             phase:
               closing || (!activeController && current.isBusy())
@@ -1649,12 +1890,19 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
             model: current.getActiveProfile().name,
             permissionMode: current.getMode(),
             gitBranch: sessionWorktree?.branch ?? manager.project.gitBranch,
-            contextUsage: current.getStats().contextUsage,
+            contextUsage: stats.contextUsage,
             runUsage: hasUsage && usageComplete && !awaitingUsage ? runUsage : undefined,
+            turnCount: stats.totalTurns,
+            stepCount: Math.max(assistantCount, stats.totalTurns),
+            ...(throughputTokPerSec !== undefined ? { throughputTokPerSec } : {}),
+            ...(cacheHitRatio !== undefined ? { cacheHitRatio } : {}),
+            sessionTokens: stats.totalTokens.totalTokens,
+            ...(costSummary ? { costSummary } : {}),
             tasks: tasks.snapshot(),
           },
           redact,
-        ),
+        );
+      },
     };
     return {
       managed,
@@ -1662,6 +1910,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       history: () => publicHistory(current.getHistory(), redact),
       // 本地 wire 适配器只读证据面；复用 managed 的同一聚合，避免两套口径。
       evidence: () => managed.evidence(),
+      inspectContext: () => managed.inspectContext(),
       redact,
       isBusy: managed.isBusy,
       cancelChildren,
@@ -1669,7 +1918,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         input: string,
         signal?: AbortSignal,
         references?: readonly ReferenceSelection[],
-        runResourceOptions?: { readonly allowMidStreamRetry?: boolean },
+        runResourceOptions?: {
+          readonly allowMidStreamRetry?: boolean;
+          readonly attachments?: readonly ImageBlock[];
+        },
       ): AsyncGenerator<SessionEvent> {
         const prepare =
           references && references.length > 0
@@ -1681,6 +1933,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
             : undefined;
         yield* run(input, signal, undefined, prepare, {
           allowMidStreamRetry: runResourceOptions?.allowMidStreamRetry,
+          attachments: runResourceOptions?.attachments,
         });
       },
       dispose,
@@ -1695,6 +1948,21 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       restoreCheckpoint: (targetOrdinal: number, force?: boolean) =>
         managed.restoreCheckpoint(targetOrdinal, force),
       worktree: () => managed.worktree(),
+      permissions: {
+        list: () => managed.listPermissions!(),
+        upsert: (
+          scope: 'session' | 'project' | 'global',
+          rule: Omit<import('@kiturone/kapibala').PermissionRuleEntry, 'id'> & { id?: string },
+        ) => managed.upsertPermission!(scope, rule),
+        remove: (scope: 'session' | 'project' | 'global', ruleId: string) =>
+          managed.removePermission!(scope, ruleId),
+        approveProject: (expectedSha256?: string) =>
+          managed.approveProjectPermissions!(expectedSha256),
+        clearApprovalCache: () => {
+          approvalHub.cache.clear();
+          current.clearApprovalCache();
+        },
+      },
     };
   } catch (error) {
     // 创建失败时也按依赖顺序清理；上游未清理完不能释放存储锁，原始错误优先上报。

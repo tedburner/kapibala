@@ -52,11 +52,18 @@ export function ApprovalDeck({
 }: ApprovalDeckProps) {
   const { locale, t } = useI18n();
   const [liveNow, setLiveNow] = useState(() => nowMs ?? Date.now());
+  const [batchExpanded, setBatchExpanded] = useState(true);
   const storeReplyingIds = useSessionStore((s) => s.replyingApprovalIds);
   const storeReplyApproval = useSessionStore((s) => s.replyApproval);
 
   const topApproval = approvals[0];
+  const topApprovalId = topApproval?.id;
   const hasExpiry = topApproval?.expiresAt !== undefined && nowMs === undefined;
+
+  useEffect(() => {
+    void topApprovalId;
+    setBatchExpanded(true);
+  }, [topApprovalId]);
 
   useEffect(() => {
     if (!hasExpiry || typeof window === 'undefined') return undefined;
@@ -110,6 +117,8 @@ export function ApprovalDeck({
     if (locale !== 'en') return action.label;
     if (action.id === 'allow_once') return t('approval.allowOnce');
     if (action.id === 'allow_session') return t('approval.allowSession');
+    if (action.id === 'allow_project') return t('approval.allowProject');
+    if (action.id === 'allow_global') return t('approval.allowGlobal');
     if (action.id === 'deny_once' || action.id === '__cancel__') return t('approval.deny');
     return action.label;
   };
@@ -177,6 +186,55 @@ export function ApprovalDeck({
             ? `[${sanitizeApprovalDisplayText(topApproval.relativeCwd)}] ${cleanSummary}`
             : cleanSummary}
         </pre>
+
+        {topApproval.suggestedRule ? (
+          <div
+            className="flex flex-wrap items-center gap-1.5 text-xs"
+            style={{ color: 'var(--kpbl-ink-subtle)' }}
+          >
+            <Icon name="shield-check" size={13} />
+            <span className="font-mono">
+              {t('approval.suggestedRule', {
+                action: topApproval.suggestedRule.action,
+                resource: topApproval.suggestedRule.resource,
+                maxClass: topApproval.suggestedRule.maxClass,
+              })}
+            </span>
+          </div>
+        ) : null}
+
+        {topApproval.batchItems && topApproval.batchItems.length > 1 ? (
+          <div className="flex flex-col gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              leadingIcon={batchExpanded ? 'caret-down' : 'caret-right'}
+              aria-expanded={batchExpanded}
+              onClick={() => setBatchExpanded((prev) => !prev)}
+            >
+              {t('approval.batchToggle', { count: topApproval.batchItems.length })}
+            </Button>
+            {batchExpanded ? (
+              <ul className="flex flex-col gap-1 pl-4 text-xs">
+                {topApproval.batchItems.map((item) => (
+                  <li key={item.id} className="flex flex-wrap items-center gap-1.5">
+                    <code className="kpbl-mono-inline">
+                      {sanitizeApprovalDisplayText(item.summary)}
+                    </code>
+                    {item.impact.writes.length > 0 ? (
+                      <Badge tone="warning">
+                        {t('approval.batchWrites', { count: item.impact.writes.length })}
+                      </Badge>
+                    ) : null}
+                    {item.impact.network ? (
+                      <Badge tone="info">{t('approval.batchNetwork')}</Badge>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button

@@ -1,4 +1,11 @@
-import type { ApprovalChannel, SessionEvent, SessionWorktreeBinding } from '@kiturone/kapibala';
+import type {
+  ApprovalChannel,
+  ImageBlock,
+  PermissionRuleEntry,
+  QuestionHandler,
+  SessionEvent,
+  SessionWorktreeBinding,
+} from '@kiturone/kapibala';
 import type {
   ReferenceSelection,
   RestoreCheckpointResult,
@@ -7,8 +14,10 @@ import type {
 import type { JsonValue } from '@kiturone/kapibala-host/protocol';
 import type {
   ViewCheckpointItem,
+  ViewContextInspection,
   ViewEvidence,
   ViewFileDiff,
+  ViewPermissionRulesSnapshot,
   ViewWorktreeSummary,
 } from '@kiturone/kapibala-host/view-model';
 
@@ -23,10 +32,12 @@ export interface SessionWatchControl {
   cancel(watchId: string): Promise<void>;
 }
 
-/** 单轮本地会话运行附加选项（按当前控制连接协商能力动态收放流中重试）。 */
+/** 单轮本地会话运行附加选项（按当前控制连接协商能力动态收放流中重试与多模态附件）。 */
 export interface SessionRunOptions {
   /** 是否允许在模型已吐出部分流式增量后执行 `stream_reset` 流中重置重试；未声明 `'retry'` 能力的连接必须传 `false`。 */
   readonly allowMidStreamRetry?: boolean;
+  /** 本轮附带的已入库图片块列表（需握手声明 `'multimodal'` 能力）。 */
+  readonly attachments?: readonly ImageBlock[];
 }
 
 /** 每次打开会话都持有独立资源；dispose 失败不得释放底层存储锁。 */
@@ -44,6 +55,8 @@ export interface SessionResources {
   watches?: SessionWatchControl;
   /** 会话看板只读聚合；不提供时协议层明确拒绝，而不是返回一份看似正常的空面板。 */
   evidence?(): Promise<ViewEvidence>;
+  /** 按需上下文探针：返回 8 维 Token 构成、工具定义与编队账本。 */
+  inspectContext?(): Promise<ViewContextInspection>;
   /** run 迭代结束后 Core 仍忙时返回 true；宿主据此拒绝新运行，但 close/shutdown 仍可重试。 */
   isBusy?(): boolean;
   /** 控制连接断开或显式取消时终止该容器内后台子代理，等待清理后才能接管。 */
@@ -69,12 +82,28 @@ export interface SessionResources {
   restoreCheckpoint?(targetOrdinal: number, force?: boolean): Promise<RestoreCheckpointResult>;
   /** 返回当前本地会话绑定的受管 Git Worktree 摘要（运行在主工作区时为 `undefined`）。 */
   worktree?(): ViewWorktreeSummary | undefined;
+  /** 会话级三级权限规则与项目摘要确认控制门面。 */
+  permissions?: {
+    list(): ViewPermissionRulesSnapshot;
+    upsert(
+      scope: 'session' | 'project' | 'global',
+      rule: Omit<PermissionRuleEntry, 'id'> & { id?: string },
+    ): Promise<ViewPermissionRulesSnapshot>;
+    remove(
+      scope: 'session' | 'project' | 'global',
+      ruleId: string,
+    ): Promise<ViewPermissionRulesSnapshot>;
+    approveProject(expectedSha256?: string): Promise<ViewPermissionRulesSnapshot>;
+    clearApprovalCache?(): void;
+  };
 }
 
 /** 宿主注入给会话资源工厂的运行期协同钩子（空闲门、自动续跑接管与可选新建工作树绑定）。 */
 export interface ResourceFactoryHooks {
   isHostIdle?(): boolean;
   onAutoResume?(input: string, signal: AbortSignal): Promise<void>;
+  /** 可选结构化交互提问通道；由 `LocalHostServer` 按当前控制连接是否声明 `'question'` 动态路由。 */
+  questionHandler?: QuestionHandler;
   /** 新建会话时显式绑定的受管 Git Worktree 元数据。 */
   worktree?: SessionWorktreeBinding;
 }

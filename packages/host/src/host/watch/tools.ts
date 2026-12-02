@@ -37,21 +37,21 @@ export function createWatchTools(service: WatchService): Tool[] {
   const start = defineTool<WatchStartInput, unknown>({
     name: 'watch_start',
     description:
-      "Register a session-level watch that wakes this conversation when an external condition is met (file change or localhost port ready). The current turn ends normally; the host delivers a background notification and resumes one turn when the condition fires or the deadline is reached. Never watch a path that this session's own tools are going to write: the watch would fire on the session's own writes and resume in a self-triggering loop (known v1 limitation, avoid it by choosing targets only the user or other processes touch).",
+      "Register a session-level watch that wakes this conversation when an external condition is met (file change, localhost port ready, or session background process exit). The current turn ends normally; the host delivers a background notification and resumes one turn when the condition fires or the deadline is reached. For process_exit, target MUST be an opaque proc_<8hex> handle returned by run_command(run_in_background: true) in this session (raw OS PIDs are strictly rejected). Never watch a path that this session's own tools are going to write.",
     metadata: { source: 'builtin', readOnlyHint: false },
     parameters: {
       type: 'object',
       properties: {
         kind: {
           type: 'string',
-          enum: ['file_change', 'port_ready'],
+          enum: ['file_change', 'port_ready', 'process_exit'],
           description:
-            'Trigger source. file_change watches a workspace-relative file; port_ready watches a localhost TCP port.',
+            'Trigger source. file_change watches a workspace-relative file; port_ready watches a localhost TCP port; process_exit watches an opaque proc_<8hex> background handle started in this session.',
         },
         target: {
           type: 'string',
           description:
-            'Watch target: workspace-relative path for file_change, port number for port_ready.',
+            'Watch target: workspace-relative path for file_change, port number for port_ready, or opaque proc_<8hex> handle for process_exit.',
         },
         intervalMs: {
           type: 'integer',

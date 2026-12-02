@@ -37,6 +37,16 @@ const session = z.object({ workspaceId: id, sessionId: id }).strict();
 const theme = z.enum(['light', 'dark', 'system']);
 const mode = z.enum(['Approval', 'Plan', 'Auto', 'FullAccess']);
 const role = z.enum(['default', 'planning', 'execution', 'fast']);
+const modelPricing = z
+  .object({
+    currency: z.enum(['CNY', 'USD']),
+    inputPerMillion: z.number().nonnegative(),
+    outputPerMillion: z.number().nonnegative(),
+    cacheReadPerMillion: z.number().nonnegative().optional(),
+    cacheWritePerMillion: z.number().nonnegative().optional(),
+  })
+  .strict();
+
 const profile = z
   .object({
     id: id.regex(/^[a-zA-Z0-9._-]+$/),
@@ -63,6 +73,8 @@ const profile = z
     contextWindow: z.number().int().positive().max(10_000_000).optional(),
     maxOutputTokens: z.number().int().positive().max(10_000_000).optional(),
     supportsThinking: z.boolean().optional(),
+    supportsVision: z.boolean().optional(),
+    pricing: modelPricing.optional(),
   })
   .strict();
 /** 输入 Profile 不含已有密钥；凭证仅通过专用提交入口接收。 */
@@ -128,6 +140,25 @@ const workspace = z
 const error = z.object({ code: z.string().max(100), message: z.string().max(2000) }).strict();
 /** 错误只输出稳定业务码和安全说明，不携带 stack 或内部 cause。 */
 export type DesktopError = z.infer<typeof error>;
+/** 多模态栅格图片 MIME 枚举（拒绝 PDF / SVG 二进制直传）。 */
+const imageMediaTypeSchema = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+/** 内容寻址图片附件展示元数据（零 Base64）。 */
+const imageAttachmentSchema = z
+  .object({
+    blobSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    mediaType: imageMediaTypeSchema,
+    byteLength: z
+      .number()
+      .int()
+      .positive()
+      .max(10 * 1024 * 1024),
+    width: z.number().int().positive().max(65_535).optional(),
+    height: z.number().int().positive().max(65_535).optional(),
+    name: z.string().max(256).optional(),
+    sourcePath: z.string().max(1024).optional(),
+  })
+  .strict();
+
 /** 工具产物只投影宿主已按允许根校验过的图片；路径与扩展名都是宿主下发值。 */
 const artifact = z
   .object({
@@ -158,16 +189,19 @@ const tool = z
     outputBytes: z.number().optional(),
     /** 缺省表示本次调用不投影产物；失败终态与非图片扩展一律缺省（SVG 纳入图片）。 */
     artifacts: z.array(artifact).optional(),
+    /** 工具结果附带的内容寻址图片附件（如 `read_file` 读图）。 */
+    attachments: z.array(imageAttachmentSchema).max(5).optional(),
   })
   .strict();
 const block = z
   .object({
     id: text,
-    kind: z.enum(['text', 'thinking', 'tool']),
+    kind: z.enum(['text', 'thinking', 'tool', 'image']),
     text,
     state: z.enum(['streaming', 'completed', 'interrupted']),
     revision: z.number(),
     tool: tool.optional(),
+    image: imageAttachmentSchema.optional(),
     /** 技能信封文本块的来源技能名；页面据此折叠为徽章，正文不再整段展开。 */
     skillName: text.optional(),
   })
@@ -192,6 +226,33 @@ const handoffPayload = z
   .object({
     fromTitle: z.string().max(200),
     context: z.string().min(1).max(64_000),
+  })
+  .strict();
+const questionOptionSchema = z
+  .object({
+    label: z.string().min(1).max(256),
+    description: z.string().max(1024).optional(),
+  })
+  .strict();
+const questionItemSchema = z
+  .object({
+    id,
+    header: z.string().max(128).optional(),
+    question: z.string().min(1).max(2048),
+    multiSelect: z.boolean().optional(),
+    options: z.array(questionOptionSchema).min(2).max(5),
+  })
+  .strict();
+const questionAnswerSchema = z
+  .object({
+    selectedLabels: z.array(z.string().min(1).max(256)).max(16),
+    customText: z.string().max(4096).optional(),
+  })
+  .strict();
+const questionResolutionSchema = z
+  .object({
+    status: z.enum(['answered', 'skipped', 'unavailable']),
+    answers: z.record(z.string(), questionAnswerSchema),
   })
   .strict();
 const message = z
@@ -461,6 +522,113 @@ const subagentOrigin = z
     parentSessionId: id,
   })
   .strict();
+const permissionRuleScopeSchema = z.enum(['session', 'project', 'global']);
+const permissionRuleEffectSchema = z.enum(['allow', 'deny']);
+const permissionRiskClassSchema = z.enum([
+  'read',
+  'workspace-write',
+  'vcs-write',
+  'network',
+  'destructive',
+  'escape',
+  'unknown',
+]);
+const suggestedPermissionRuleSchema = z
+  .object({
+    action: id,
+    resource: z.string().min(1).max(512),
+    maxClass: permissionRiskClassSchema,
+  })
+  .strict();
+const approvalImpactSchema = z
+  .object({
+    writes: z.array(z.string().max(1024)).max(64),
+    network: z.boolean(),
+  })
+  .strict();
+const approvalBatchItemSchema = z
+  .object({
+    id,
+    toolName: id,
+    summary: z.string().max(1_024),
+    impact: approvalImpactSchema,
+  })
+  .strict();
+const permissionRuleSchema = z
+  .object({
+    id,
+    scope: permissionRuleScopeSchema,
+    action: id,
+    resource: z.string().min(1).max(512),
+    effect: permissionRuleEffectSchema,
+    maxClass: permissionRiskClassSchema,
+    createdAt: z.number().int().nonnegative().optional(),
+    note: z.string().max(512).optional(),
+  })
+  .strict();
+const permissionRuleInputSchema = z
+  .object({
+    id: id.optional(),
+    action: id,
+    resource: z.string().min(1).max(512),
+    effect: permissionRuleEffectSchema,
+    maxClass: permissionRiskClassSchema,
+    note: z.string().max(512).optional(),
+  })
+  .strict();
+const permissionProjectStatusSchema = z
+  .object({
+    exists: z.boolean(),
+    trusted: z.boolean(),
+    approved: z.boolean(),
+    currentSha256: z.string().max(128).optional(),
+    approvedSha256: z.string().max(128).optional(),
+    strippedHighRiskCount: z.number().int().nonnegative(),
+    rules: z.array(permissionRuleSchema),
+  })
+  .strict();
+const permissionRulesSnapshotSchema = z
+  .object({
+    globalRules: z.array(permissionRuleSchema),
+    projectRules: z.array(permissionRuleSchema),
+    sessionRules: z.array(permissionRuleSchema),
+    projectStatus: permissionProjectStatusSchema,
+  })
+  .strict();
+const hookEventSchema = z.enum(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']);
+const hookScopeSchema = z.enum(['global', 'project']);
+const hookEntrySchema = z
+  .object({
+    id,
+    scope: hookScopeSchema,
+    event: hookEventSchema,
+    command: text,
+    matcher: text.optional(),
+    timeoutMs: z.number().int().positive(),
+    enabled: z.boolean(),
+    active: z.boolean(),
+    description: text.optional(),
+  })
+  .strict();
+const hooksProjectStatusSchema = z
+  .object({
+    exists: z.boolean(),
+    trusted: z.boolean(),
+    approved: z.boolean(),
+    pendingApproval: z.boolean(),
+    currentSha256: z.string().max(128).optional(),
+    approvedSha256: z.string().max(128).optional(),
+    invalidCount: z.number().int().nonnegative(),
+    hooks: z.array(hookEntrySchema),
+  })
+  .strict();
+const hooksSnapshotSchema = z
+  .object({
+    globalHooks: z.array(hookEntrySchema),
+    projectHooks: z.array(hookEntrySchema),
+    projectStatus: hooksProjectStatusSchema,
+  })
+  .strict();
 const approval = session.extend({
   workspaceName: text,
   workspaceRoot: text,
@@ -471,6 +639,11 @@ const approval = session.extend({
   capabilities: z.array(text),
   description: text,
   sessionAllowed: z.boolean(),
+  projectRuleAllowed: z.boolean().optional(),
+  riskClass: permissionRiskClassSchema.optional(),
+  suggestedRule: suggestedPermissionRuleSchema.optional(),
+  impact: approvalImpactSchema.optional(),
+  batchItems: z.array(approvalBatchItemSchema).max(32).optional(),
   expiresAt: z.number(),
   subagentOrigin: subagentOrigin.optional(),
 });
@@ -917,11 +1090,54 @@ const externalHarness = z
     registryId: id.optional(),
     hasOverride: z.boolean(),
     enabled: z.boolean(),
+    quotaSupported: z.boolean().optional(),
     probe: externalProbe.optional(),
     cachedConfigOptions: z.array(externalConfigOption).max(16).optional(),
     cachedConfigUpdatedAt: z.number().int().nonnegative().optional(),
   })
   .strict();
+const quotaWindow = z
+  .object({
+    id,
+    period: z.enum(['five-hour', 'weekly', 'monthly', 'other']),
+    label: z.string().max(128).optional(),
+    state: z.enum(['available', 'disabled']),
+    remainingPercent: z.number().min(0).max(100).optional(),
+    resetsAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+  })
+  .strict();
+const quotaGroup = z
+  .object({
+    id,
+    label: z.string().max(128),
+    scope: z.enum(['account', 'model-group', 'model']),
+    modelPrefixes: z.array(id).max(64).optional(),
+    windows: z.array(quotaWindow).max(16),
+  })
+  .strict();
+const externalQuotaResult = z.union([
+  z
+    .object({
+      status: z.literal('ok'),
+      snapshot: z
+        .object({
+          observedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
+          refreshable: z.boolean(),
+          groups: z.array(quotaGroup).min(1).max(32),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.enum(['unsupported', 'login_required', 'unavailable', 'failed']),
+    })
+    .strict(),
+]);
+/** 浏览器可消费的额度快照或安全失败状态，由桌面 IPC 校验后交给输入框。 */
+export type DesktopQuotaResult = z.infer<typeof externalQuotaResult>;
+/** 单组可见额度；同组模型共用各窗口，缺省百分比表示未上报。 */
+export type DesktopQuotaGroup = z.infer<typeof quotaGroup>;
 const externalTemplate = z
   .object({
     registryId: id,
@@ -1180,6 +1396,22 @@ export const PARAMS = {
       editId: id.optional(),
     })
     .strict(),
+  /**
+   * 批量原子保存多模型草稿并同步停用取消勾选的同端点已有模型：
+   * 单次事务落盘 settings.json，按端点+协议+模型名自动去重，同组共享一份 API Key。
+   */
+  'settings.saveProfiles': z
+    .object({
+      profiles: z.array(profile).max(200),
+      /** 取消勾选的已有模型 id 列表：仅置为 disabled=true 并迁移默认/路由引用，不物理删除。 */
+      disableIds: z.array(id).max(200).optional(),
+      /** 本次输入的新密钥；留空沿用同组已存凭证，写入时同凭证组只留一份。 */
+      apiKey: z.string().min(1).max(32_768).optional(),
+    })
+    .strict()
+    .refine((value) => value.profiles.length > 0 || (value.disableIds?.length ?? 0) > 0, {
+      message: 'profiles or disableIds must be non-empty',
+    }),
   'settings.listModels': z
     .object({
       baseURL: z.url(),
@@ -1366,27 +1598,77 @@ export const PARAMS = {
   'session.pin': conversation.extend({ pinned: z.boolean() }),
   /** 会话看板只读聚合；每次按当前 canonical 历史重算，页面只消费聚合结果。 */
   'session.evidence': session,
+  /** 按需上下文探针：同时覆盖受管本地会话与外部代理会话优雅降级。 */
+  'session.contextInspect': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
+      externalSessionId: id.optional(),
+    })
+    .strict(),
   /** 在当前分支或指定记录处分叉并自动生成前序背景摘要。 */
   'session.branchWithSummary': conversation.extend({
     branchName: z.string().trim().min(1).max(128).optional(),
     baseRecordId: id.optional(),
   }),
-  'run.start': session.extend({
-    operationId: z.uuid(),
-    input: z.string().min(1).max(512_000),
-    /** 重试：宿主先截断上一轮再按同一输入重跑；缺省为普通发送。 */
-    regenerate: z.boolean().optional(),
-    /** 重试时是否同步按检查点还原上一轮归因磁盘文件。 */
-    restoreFiles: z.boolean().optional(),
-    /** 还原检查点命中手动改动冲突时是否强制覆盖。 */
-    force: z.boolean().optional(),
-    /** 重试时可选指定历史轮次用户消息 ID；缺省重试最后一轮。 */
-    targetMessageId: id.optional(),
-    /** 跨代理接力上下文：以受控 `promptSource` 注入请求，不在用户气泡平铺历史文本。 */
-    handoff: handoffPayload.optional(),
-    /** 跨会话引用身份选择（客户端只传身份，宿主在运行锁内读取冻结并脱敏展开）。 */
-    references: z.array(referenceSelection).max(8).optional(),
+  /** 提交或跳过 `ask_question` 结构化交互澄清卡答案。 */
+  'session.answerQuestion': session.extend({
+    requestId: id,
+    resolution: questionResolutionSchema,
   }),
+  'run.start': session
+    .extend({
+      operationId: z.uuid(),
+      input: z.string().max(512_000),
+      /** 重试：宿主先截断上一轮再按同一输入重跑；缺省为普通发送。 */
+      regenerate: z.boolean().optional(),
+      /** 重试时是否同步按检查点还原上一轮归因磁盘文件。 */
+      restoreFiles: z.boolean().optional(),
+      /** 还原检查点命中手动改动冲突时是否强制覆盖。 */
+      force: z.boolean().optional(),
+      /** 重试时可选指定历史轮次用户消息 ID；缺省重试最后一轮。 */
+      targetMessageId: id.optional(),
+      /** 跨代理接力上下文：以受控 `promptSource` 注入请求，不在用户气泡平铺历史文本。 */
+      handoff: handoffPayload.optional(),
+      /** 跨会话引用身份选择（客户端只传身份，宿主在运行锁内读取冻结并脱敏展开）。 */
+      references: z.array(referenceSelection).max(8).optional(),
+      /** 已入库的多模态图片附件元数据列表（单条消息上限 5 张）。 */
+      attachments: z.array(imageAttachmentSchema).max(5).optional(),
+    })
+    .refine((data) => data.input.length > 0 || (data.attachments?.length ?? 0) > 0, {
+      message: 'Either text input or image attachments must be provided',
+    }),
+  'media.stageBlob': z
+    .object({
+      base64: z.string().min(1).max(700_000),
+      name: z.string().max(256).optional(),
+      sourcePath: z.string().max(1024).optional(),
+    })
+    .strict(),
+  'media.stageBlobChunk': z
+    .object({
+      uploadId: z.uuid(),
+      index: z.number().int().nonnegative(),
+      total: z.number().int().min(1).max(32),
+      chunk: z.string().min(1).max(600_000),
+      name: z.string().max(256).optional(),
+      sourcePath: z.string().max(1024).optional(),
+    })
+    .strict(),
+  'media.stageWorkspaceFile': z
+    .object({
+      workspaceId: id,
+      relativePath: z.string().min(1).max(1024),
+      worktreeId: id.optional(),
+    })
+    .strict(),
+  'media.readBlobDataUrl': z
+    .object({
+      blobSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      mediaType: imageMediaTypeSchema,
+      chunkIndex: z.number().int().nonnegative().optional(),
+    })
+    .strict(),
   /** 专用重生上一轮或指定历史轮次回答入口；支持原子联动回退目标轮次检查点文件。 */
   'run.regenerate': session.extend({
     operationId: z.uuid().optional(),
@@ -1400,7 +1682,15 @@ export const PARAMS = {
   'approval.reply': session.extend({
     approvalId: id,
     runId: id,
-    choice: z.enum(['allow_once', 'allow_session', 'deny_once', 'deny_session', 'cancel']),
+    choice: z.enum([
+      'allow_once',
+      'allow_session',
+      'allow_project',
+      'allow_global',
+      'deny_once',
+      'deny_session',
+      'cancel',
+    ]),
   }),
   'reference.candidates': z
     .object({
@@ -1558,6 +1848,7 @@ export const PARAMS = {
     })
     .strict(),
   'external.harnesses': z.object({ workspaceId: id.optional() }).strict(),
+  'external.quota': z.object({ workspaceId: id, harnessId: id }).strict(),
   'external.saveHarness': z
     .object({
       id,
@@ -1638,11 +1929,309 @@ export const PARAMS = {
     snapshotId: id,
     sequence: z.number().int().nonnegative(),
   }),
+  'diagnostics.queryLogs': z
+    .object({
+      channel: z.enum(['all', 'operation', 'audit']).optional(),
+      minLevel: z.enum(['trace', 'debug', 'info', 'warn', 'error']).optional(),
+      domain: z.string().max(64).optional(),
+      sessionId: z.string().max(256).optional(),
+      keyword: z.string().max(256).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    })
+    .strict(),
+  'diagnostics.getLogStats': empty,
+  'diagnostics.openLogsDir': empty,
+  'diagnostics.exportBundle': empty,
+  'diagnostics.reportClientError': z
+    .object({
+      source: z.enum(['error-boundary', 'uncaught-error', 'unhandled-rejection']),
+      errorName: z.string().max(256),
+      surface: z.string().max(512).optional(),
+      message: z.string().max(2000).optional(),
+      componentStack: z.string().max(8192).optional(),
+    })
+    .strict(),
+  /** 仅允许 Main 进程向 Agent Host 调用以打包脱敏诊断包，页面直连一律在 Main 拒绝。 */
+  'diagnostics.buildBundle': z
+    .object({
+      appVersion: z.string().max(128),
+      platform: z.string().max(64),
+      arch: z.string().max(64),
+    })
+    .strict(),
+  /** 仅允许 Main 进程将窗口/守护生命周期事件转发给 Agent Host 落盘。 */
+  'diagnostics.recordMainEvent': z
+    .object({
+      level: z.enum(['info', 'warn', 'error']),
+      event: z.string().min(1).max(120),
+      sessionId: z.string().max(256).optional(),
+      fields: z
+        .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+        .optional(),
+    })
+    .strict(),
+  'permissions.list': z
+    .object({
+      workspaceId: id.optional(),
+      sessionId: id.optional(),
+    })
+    .strict(),
+  'permissions.upsert': z
+    .object({
+      workspaceId: id.optional(),
+      sessionId: id.optional(),
+      scope: permissionRuleScopeSchema,
+      rule: permissionRuleInputSchema,
+    })
+    .strict(),
+  'permissions.remove': z
+    .object({
+      workspaceId: id.optional(),
+      sessionId: id.optional(),
+      scope: permissionRuleScopeSchema,
+      ruleId: id,
+    })
+    .strict(),
+  'permissions.approveProject': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/i),
+    })
+    .strict(),
+  'hooks.list': z
+    .object({
+      workspaceId: id.optional(),
+    })
+    .strict(),
+  'hooks.toggle': z
+    .object({
+      workspaceId: id.optional(),
+      hookId: id,
+      enabled: z.boolean(),
+      scope: hookScopeSchema.optional(),
+    })
+    .strict(),
+  'hooks.approveProject': z
+    .object({
+      workspaceId: id,
+      sha256: z.string().regex(/^[a-f0-9]{64}$/i),
+    })
+    .strict(),
 } as const;
 /** 公开业务方法全集，内部 Host 管理命令不在其中。 */
 export type Method = keyof typeof PARAMS;
 /** 调用参数从运行时契约推导，防止类型与校验维护两份。 */
 export type Params<M extends Method> = z.infer<(typeof PARAMS)[M]>;
+
+const logScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const logProcessSchema = z.enum(['cli', 'daemon', 'sdk', 'main', 'agent-host', 'renderer']);
+/** 脱敏结构化日志事件只读载荷 Schema（严格限制标量字段，零凭证与多行原文）。 */
+export const LogEventSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    timestamp: text,
+    level: z.enum(['trace', 'debug', 'info', 'warn', 'error']),
+    channel: z.enum(['operation', 'audit']),
+    domain: z.string().max(64).optional(),
+    process: logProcessSchema.optional(),
+    event: z.string().min(1).max(200),
+    sessionId: z.string().max(256),
+    conversationId: z.string().max(256).optional(),
+    runId: z.string().max(256).optional(),
+    operationId: z.string().max(256).optional(),
+    toolUseId: z.string().max(256).optional(),
+    fields: z.record(z.string(), logScalarSchema),
+  })
+  .strict();
+/** 双通道日志磁盘占用与今日告警计数 Schema。 */
+export const LogStatsSchema = z
+  .object({
+    logsBytes: z.number().int().nonnegative(),
+    auditBytes: z.number().int().nonnegative(),
+    logsFileCount: z.number().int().nonnegative(),
+    auditFileCount: z.number().int().nonnegative(),
+    todayWarnCount: z.number().int().nonnegative(),
+    todayErrorCount: z.number().int().nonnegative(),
+    auditEventCount: z.number().int().nonnegative(),
+  })
+  .strict();
+/** 脱敏诊断导出包 Schema（与 `ViewDiagnosticBundle` 严格同构，不含任何密钥、裸路径或对话正文）。 */
+export const DiagnosticBundleSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    generatedAt: text,
+    appVersion: text,
+    platform: text,
+    arch: text,
+    nodeVersion: text,
+    stats: LogStatsSchema,
+    recentIssues: z.array(LogEventSchema).max(200),
+    recentAudit: z.array(LogEventSchema).max(200),
+  })
+  .strict();
+
+const contextCategoryKeySchema = z.enum([
+  'system',
+  'tools',
+  'injections',
+  'skills',
+  'user',
+  'thinking',
+  'assistant',
+  'toolResults',
+]);
+const currencyLedgerSchema = z
+  .object({
+    CNY: z.number().nonnegative().optional(),
+    USD: z.number().nonnegative().optional(),
+  })
+  .strict();
+const contextTrendPointSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    kind: z.enum(['step', 'turn']),
+    label: text,
+    totalTokens: z.number().int().nonnegative(),
+    deltaTokens: z.number().int(),
+    promptTokens: z.number().int().nonnegative(),
+    completionTokens: z.number().int().nonnegative(),
+    cachedTokens: z.number().int().nonnegative(),
+    flags: z.array(z.enum(['injection', 'compaction', 'prune', 'modelSwitch'])).max(16),
+  })
+  .strict();
+/** 工作台「上下文」Tab 的只读 8 维构成与编队账本 Schema（与 `ViewContextInspection` 同构）。 */
+export const ContextInspectionSchema = z
+  .object({
+    sessionId: id,
+    isExternal: z.boolean(),
+    externalNote: text.optional(),
+    modelId: text,
+    modelLabel: text,
+    providerFamily: text,
+    supportsVision: z.boolean(),
+    contextWindowTokens: z.number().int().nonnegative(),
+    compactionThresholdTokens: z.number().int().nonnegative(),
+    usedTokens: z.number().int().nonnegative(),
+    usageRatio: z.number().nonnegative(),
+    turnCount: z.number().int().nonnegative(),
+    stepCount: z.number().int().nonnegative(),
+    skillLoadCount: z.number().int().nonnegative(),
+    modelReplyCount: z.number().int().nonnegative(),
+    eventsSummary: z
+      .object({
+        injections: z.number().int().nonnegative(),
+        compactions: z.number().int().nonnegative(),
+        prunes: z.number().int().nonnegative(),
+        modelSwitches: z.number().int().nonnegative(),
+      })
+      .strict(),
+    ioSummary: z
+      .object({
+        userPrompts: z.number().int().nonnegative(),
+        fileReads: z.number().int().nonnegative(),
+        fileWrites: z.number().int().nonnegative(),
+        shellCommands: z.number().int().nonnegative(),
+        toolCalls: z.number().int().nonnegative(),
+      })
+      .strict(),
+    fleet: z
+      .object({
+        currentAgent: z
+          .object({
+            tokens: z.number().int().nonnegative(),
+            promptTokens: z.number().int().nonnegative(),
+            completionTokens: z.number().int().nonnegative(),
+            cachedTokens: z.number().int().nonnegative(),
+            cacheCreationTokens: z.number().int().nonnegative(),
+            cachedRatio: z.number().nonnegative(),
+            costFormatted: text,
+            costsByCurrency: currencyLedgerSchema.optional(),
+            costAvailable: z.boolean(),
+          })
+          .strict(),
+        subagents: z
+          .array(
+            z
+              .object({
+                agentId: text,
+                sessionId: id.optional(),
+                label: text,
+                role: text,
+                kind: z.enum(['ephemeral', 'detached']),
+                status: text,
+                tokens: z.number().int().nonnegative(),
+                costFormatted: text,
+                costsByCurrency: currencyLedgerSchema.optional(),
+              })
+              .strict(),
+          )
+          .max(200),
+        totalTokens: z.number().int().nonnegative(),
+        totalCostFormatted: text,
+        totalCostsByCurrency: currencyLedgerSchema.optional(),
+        costAvailable: z.boolean(),
+      })
+      .strict(),
+    categories: z
+      .array(
+        z
+          .object({
+            key: contextCategoryKeySchema,
+            tokens: z.number().int().nonnegative(),
+            ratio: z.number().nonnegative(),
+            itemCount: z.number().int().nonnegative(),
+          })
+          .strict(),
+      )
+      .max(16),
+    toolSchemas: z
+      .array(
+        z
+          .object({
+            name: text,
+            source: text,
+            tokens: z.number().int().nonnegative(),
+            descriptionPreview: text,
+          })
+          .strict(),
+      )
+      .max(1000),
+    timing: z
+      .object({
+        waitDurationMs: z.number().nonnegative(),
+        thinkingDurationMs: z.number().nonnegative(),
+        generationDurationMs: z.number().nonnegative(),
+        toolDurationMs: z.number().nonnegative(),
+        totalDurationMs: z.number().nonnegative(),
+        throughputTokPerSec: z.number().nonnegative().nullable(),
+      })
+      .strict(),
+    stepTrends: z.array(contextTrendPointSchema).max(2000),
+    turnTrends: z.array(contextTrendPointSchema).max(2000),
+    browserItems: z
+      .array(
+        z
+          .object({
+            id: text,
+            sequence: z.number().int().nonnegative(),
+            category: contextCategoryKeySchema,
+            title: text,
+            subtitle: text.optional(),
+            sourceTag: text.optional(),
+            tokens: z.number().int().nonnegative(),
+            shareRatio: z.number().nonnegative(),
+            pruned: z.boolean().optional(),
+            isNewInLatestTurn: z.boolean().optional(),
+            preview: text,
+            attachment: imageAttachmentSchema.optional(),
+          })
+          .strict(),
+      )
+      .max(5000),
+  })
+  .strict();
+
 /** 每个回复同样校验白名单；不把原始历史或设置对象反传给页面。 */
 export const RESULTS = {
   'app.checkUpdate': updateCheckResult,
@@ -1675,6 +2264,15 @@ export const RESULTS = {
   'settings.read': settings,
   /** 保存后回读的落盘结果，页面用它刷新选中项，不必再发一次 settings.read。 */
   'settings.saveProfile': z.object({ profile: publicProfile }).strict(),
+  /** 批量保存后回读的受影响模型列表与变更统计。 */
+  'settings.saveProfiles': z
+    .object({
+      profiles: z.array(publicProfile),
+      addedCount: z.number().int().min(0),
+      enabledCount: z.number().int().min(0),
+      disabledCount: z.number().int().min(0),
+    })
+    .strict(),
   /** 端点返回的模型 id 清单；条目数与长度由 host 设上限，只用于页面选择，不落盘。 */
   'settings.listModels': z.object({ models: z.array(text).max(500) }).strict(),
   'settings.setDefault': empty,
@@ -1713,8 +2311,25 @@ export const RESULTS = {
   'session.rename': empty,
   'session.pin': empty,
   'session.evidence': evidence,
+  'session.contextInspect': ContextInspectionSchema,
   'session.branchWithSummary': z.object({ branchId: id, summary: text }).strict(),
+  'session.answerQuestion': z.object({ resolved: z.literal(true) }).strict(),
   'run.start': runReceipt,
+  'media.stageBlob': imageAttachmentSchema,
+  'media.stageBlobChunk': z
+    .object({
+      done: z.boolean(),
+      attachment: imageAttachmentSchema.optional(),
+    })
+    .strict(),
+  'media.stageWorkspaceFile': imageAttachmentSchema,
+  'media.readBlobDataUrl': z
+    .object({
+      dataUrl: z.string().nullable(),
+      totalChunks: z.number().int().min(1).optional(),
+      chunk: z.string().optional(),
+    })
+    .strict(),
   'run.regenerate': runReceipt,
   'run.cancel': runReceipt,
   'run.status': runReceipt.nullable(),
@@ -1863,6 +2478,7 @@ export const RESULTS = {
   'external.toggleHarness': z.object({ harnesses: z.array(externalHarness).max(200) }).strict(),
   'external.deleteHarness': z.object({ harnesses: z.array(externalHarness).max(200) }).strict(),
   'external.testHarness': externalProbe,
+  'external.quota': externalQuotaResult,
   'external.list': z.object({ items: z.array(externalSession).max(100) }).strict(),
   'external.open': externalSnapshot,
   'external.snapshot': externalSnapshot,
@@ -1878,6 +2494,25 @@ export const RESULTS = {
   'presentation.unsubscribe': empty,
   'presentation.resync': empty,
   'presentation.installed': empty,
+  'diagnostics.queryLogs': z.array(LogEventSchema).max(200),
+  'diagnostics.getLogStats': LogStatsSchema,
+  'diagnostics.openLogsDir': z.object({ opened: z.boolean() }).strict(),
+  'diagnostics.exportBundle': z
+    .object({
+      saved: z.boolean(),
+      bundle: DiagnosticBundleSchema,
+    })
+    .strict(),
+  'diagnostics.reportClientError': empty,
+  'diagnostics.buildBundle': DiagnosticBundleSchema,
+  'diagnostics.recordMainEvent': empty,
+  'permissions.list': permissionRulesSnapshotSchema,
+  'permissions.upsert': permissionRulesSnapshotSchema,
+  'permissions.remove': permissionRulesSnapshotSchema,
+  'permissions.approveProject': permissionRulesSnapshotSchema,
+  'hooks.list': hooksSnapshotSchema,
+  'hooks.toggle': hooksSnapshotSchema,
+  'hooks.approveProject': hooksSnapshotSchema,
 } as const;
 /** 公开回复类型，与具体方法的结果 schema 保持一致。 */
 export type Output<M extends Method> = z.infer<(typeof RESULTS)[M]>;
@@ -1956,16 +2591,29 @@ export const NOTIFICATION = z.discriminatedUnion('type', [
     requestId: id,
     reason: z.enum(['resolved', 'timeout', 'aborted']).optional(),
   }),
+  session.extend({
+    type: z.literal('question.requested'),
+    conversationId: id,
+    runId: id,
+    requestId: id,
+    toolCallId: id.optional(),
+    questions: z.array(questionItemSchema).min(1).max(4),
+  }),
+  z
+    .object({
+      type: z.literal('question.closed'),
+      requestId: id,
+      reason: z.enum(['resolved', 'aborted']).optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('run.changed'), receipt: runReceipt }).strict(),
   // 监视终态只带身份与状态：目标路径与文件内容留在宿主侧，系统通知也不需要它们。
-  // kind 与宿主协议同源收窄：process_exit 自 v0.1.4 摘除、不再出现在 wire 上，
-  // 通知面保留它会放宽出宿主永远不会发送的死枚举值。
   z
     .object({
       type: z.literal('watch.triggered'),
       sessionId: id,
       watchId: id,
-      kind: z.enum(['file_change', 'port_ready']),
+      kind: z.enum(['file_change', 'port_ready', 'process_exit']),
       state: z.enum(['fired', 'timeout', 'cancelled', 'orphaned']),
     })
     .strict(),
@@ -2047,6 +2695,8 @@ export const NotificationSchema = NOTIFICATION;
 export type Notification = z.infer<typeof NOTIFICATION>;
 /** 命令交互请求事件（question/select/secret）；应答经 interaction.reply 单点回传。 */
 export type InteractionRequest = Extract<Notification, { type: 'interaction.requested' }>;
+/** `ask_question` 工具触发的结构化澄清请求通知载荷。 */
+export type PendingQuestion = Extract<Notification, { type: 'question.requested' }>;
 /** 内部请求只允许登记业务入口；来源和资源归属由 Main/Host 继续校验。 */
 export const RequestSchema = z
   .object({
@@ -2121,6 +2771,8 @@ export type DesktopAPI = {
     read(workspaceId?: string): Promise<Output<'settings.read'>>;
     /** 直接写入本地配置并回读结果；不经过预览令牌。 */
     saveProfile(params: Params<'settings.saveProfile'>): Promise<Output<'settings.saveProfile'>>;
+    /** 批量原子保存多模型并同步停用取消勾选的同端点已有模型。 */
+    saveProfiles(params: Params<'settings.saveProfiles'>): Promise<Output<'settings.saveProfiles'>>;
     /** 只读探测：按 Base URL 拉取模型目录，供自定义端点直接选模型。 */
     listModels(params: Params<'settings.listModels'>): Promise<Output<'settings.listModels'>>;
     setDefault(profileId: string): Promise<void>;
@@ -2202,10 +2854,18 @@ export type DesktopAPI = {
     pin(params: Params<'session.pin'>): Promise<void>;
     /** 会话看板只读聚合；面板与摘要 chip 消费同一份结果。 */
     evidence(params: Params<'session.evidence'>): Promise<Output<'session.evidence'>>;
+    /** 按需采样当前本地或外部会话的 8 维上下文构成、工具定义体积与编队账本。 */
+    contextInspect(
+      params: Params<'session.contextInspect'>,
+    ): Promise<Output<'session.contextInspect'>>;
     /** 在当前分支或指定记录处分叉并自动生成前序背景摘要。 */
     branchWithSummary(
       params: Params<'session.branchWithSummary'>,
     ): Promise<Output<'session.branchWithSummary'>>;
+    /** 提交或跳过 `ask_question` 结构化交互澄清卡答案。 */
+    answerQuestion(
+      params: Params<'session.answerQuestion'>,
+    ): Promise<Output<'session.answerQuestion'>>;
   };
   run: {
     start(params: Params<'run.start'>): Promise<RunReceipt>;
@@ -2262,6 +2922,8 @@ export type DesktopAPI = {
     ): Promise<Output<'external.toggleHarness'>>;
     deleteHarness(id: string): Promise<Output<'external.deleteHarness'>>;
     testHarness(params: Params<'external.testHarness'>): Promise<Output<'external.testHarness'>>;
+    /** 查询当前配置的账户，仅返回有界额度字段和安全状态。 */
+    quota(params: Params<'external.quota'>): Promise<Output<'external.quota'>>;
     list(workspaceId: string): Promise<Output<'external.list'>>;
     open(params: Params<'external.open'>): Promise<Output<'external.open'>>;
     snapshot(params: Params<'external.snapshot'>): Promise<Output<'external.snapshot'>>;
@@ -2273,6 +2935,40 @@ export type DesktopAPI = {
     cancel(params: Params<'external.cancel'>): Promise<void>;
     close(params: Params<'external.close'>): Promise<void>;
     delete(params: Params<'external.delete'>): Promise<Output<'external.delete'>>;
+  };
+  diagnostics: {
+    queryLogs(filter?: Params<'diagnostics.queryLogs'>): Promise<Output<'diagnostics.queryLogs'>>;
+    getLogStats(): Promise<Output<'diagnostics.getLogStats'>>;
+    openLogsDir(): Promise<Output<'diagnostics.openLogsDir'>>;
+    exportBundle(): Promise<Output<'diagnostics.exportBundle'>>;
+    reportClientError(params: Params<'diagnostics.reportClientError'>): Promise<void>;
+  };
+  permissions?: {
+    list(params?: Params<'permissions.list'>): Promise<Output<'permissions.list'>>;
+    upsert(params: Params<'permissions.upsert'>): Promise<Output<'permissions.upsert'>>;
+    remove(params: Params<'permissions.remove'>): Promise<Output<'permissions.remove'>>;
+    approveProject(
+      params: Params<'permissions.approveProject'>,
+    ): Promise<Output<'permissions.approveProject'>>;
+  };
+  hooks?: {
+    list(params?: Params<'hooks.list'>): Promise<Output<'hooks.list'>>;
+    toggle(params: Params<'hooks.toggle'>): Promise<Output<'hooks.toggle'>>;
+    approveProject(params: Params<'hooks.approveProject'>): Promise<Output<'hooks.approveProject'>>;
+  };
+  media?: {
+    stageBlob(params: {
+      readonly base64: string;
+      readonly name?: string;
+      readonly sourcePath?: string;
+    }): Promise<Output<'media.stageBlob'>>;
+    stageWorkspaceFile(
+      params: Params<'media.stageWorkspaceFile'>,
+    ): Promise<Output<'media.stageWorkspaceFile'>>;
+    readBlobDataUrl(params: {
+      readonly blobSha256: string;
+      readonly mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+    }): Promise<string | null>;
   };
   onEvent(listener: (event: Notification) => void | Promise<void>): () => void;
 };

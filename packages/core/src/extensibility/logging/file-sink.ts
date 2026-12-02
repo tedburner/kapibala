@@ -160,6 +160,7 @@ export async function recoverIncompleteAudit(directory: string): Promise<number>
       timestamp: new Date().toISOString(),
       channel: 'audit',
       level: 'warn',
+      domain: event.domain ?? 'core.tool',
       event: 'audit.outcome_unknown',
       sessionId: event.sessionId,
       runId: event.runId,

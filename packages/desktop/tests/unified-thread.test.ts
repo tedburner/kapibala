@@ -1065,6 +1065,7 @@ describe('Stage 2 Shell & Launchpad SSR 可访问名契约与 450 行体积防�
     expect(launchpadHtml).toContain('独立工作树');
     expect(launchpadHtml).toContain('aria-label="发送消息"');
     expect(launchpadHtml).toContain('aria-label="发送"');
+    expect(launchpadHtml).not.toContain('kpbl-starter-card');
   });
 
   it('adapters / stores / surfaces / shell.css 全量模块严格 <= 450 行、零硬编码色值且零越权依赖导入', () => {

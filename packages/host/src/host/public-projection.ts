@@ -41,9 +41,15 @@ export function redactViewMessage(
 
 /** 工具卡片与普通块走同一文字出口；结构化私有字段由上游白名单投影排除。 */
 export function redactViewBlock(block: ViewBlock, redact: PublicTextRedactor): ViewBlock {
+  const redactImage = (img: NonNullable<ViewBlock['image']>) => ({
+    ...img,
+    ...(img.name !== undefined ? { name: redact(img.name) } : {}),
+    ...(img.sourcePath !== undefined ? { sourcePath: redact(img.sourcePath) } : {}),
+  });
   return {
     ...block,
     text: redact(block.text),
+    ...(block.image ? { image: redactImage(block.image) } : {}),
     tool: block.tool && {
       ...block.tool,
       name: redact(block.tool.name),
@@ -51,6 +57,7 @@ export function redactViewBlock(block: ViewBlock, redact: PublicTextRedactor): V
       input: redact(block.tool.input),
       ...(block.tool.chip === undefined ? {} : { chip: redact(block.tool.chip) }),
       result: block.tool.result === undefined ? undefined : redact(block.tool.result),
+      ...(block.tool.attachments ? { attachments: block.tool.attachments.map(redactImage) } : {}),
     },
   };
 }

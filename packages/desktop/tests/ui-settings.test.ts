@@ -16,6 +16,7 @@ interface LoadedSettingsModule {
   readonly SettingsStage: FunctionComponent<Record<string, unknown>>;
   readonly GeneralPage: FunctionComponent<Record<string, unknown>>;
   readonly ProvidersPage: FunctionComponent<Record<string, unknown>>;
+  readonly ModelChipPicker: FunctionComponent<Record<string, unknown>>;
   readonly ProviderModelModal: FunctionComponent<Record<string, unknown>>;
   readonly RoutingPage: FunctionComponent<Record<string, unknown>>;
   readonly ExternalHarnessesPage: FunctionComponent<Record<string, unknown>>;
@@ -232,6 +233,23 @@ describe('八大设置分组页 SSR 语义与 E2E 可访问名契约', () => {
     expect(modalHtml).toContain('128k');
     expect(modalHtml).toContain('8k');
     expect(modalHtml).toContain('保存到本地');
+
+    const pickerHtml = renderToStaticMarkup(
+      createElement(settingsMod.ModelChipPicker, {
+        availableModels: ['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'hithink/glm-5.3'],
+        selectedModels: ['deepseek/deepseek-flash', 'hithink/glm-5.3'],
+        previouslyEnabledModels: new Set(['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro']),
+        onChangeSelected: () => {},
+        onAddManualModel: () => {},
+      }),
+    );
+    expect(pickerHtml).toContain('全部 (3)');
+    expect(pickerHtml).toContain('仅已选 (2)');
+    expect(pickerHtml).toContain('全选');
+    expect(pickerHtml).toContain('全不选');
+    expect(pickerHtml).toContain('deepseek/deepseek-flash');
+    expect(pickerHtml).toContain('将停用');
+    expect(pickerHtml).toContain('添加模型');
   });
 
   it('ExternalHarnessesPage 完整保留内置外部代理双行布局、MiddleTruncate 命令与自定义握手契约', () => {
@@ -713,7 +731,7 @@ describe('M6 设置与业务弹窗静态防线审计（<= 450 行 / 0 硬编码�
     }
   });
 
-  it('[M-5] 英文语言下 SettingsStage 与 LaunchpadView 起手卡标题及提示词完整切换为英文', async () => {
+  it('[M-5] 英文语言下 SettingsStage 与 LaunchpadView 问候及输入提示切换为英文', async () => {
     const settingsStorePath = '../src/renderer/stores/settings-store.js';
     const launchpadPath = '../src/renderer/surfaces/launchpad/index.js';
     const { useSettingsStore } = (await import(settingsStorePath)) as {
@@ -762,21 +780,15 @@ describe('M6 设置与业务弹窗静态防线审计（<= 450 行 / 0 硬编码�
       expect(stageEnHtml).toContain('Reset to Defaults');
       expect(stageEnHtml).toContain('Models &amp; Providers');
 
-      let capturedStarterPrompt = '';
       const launchpadEnHtml = renderToStaticMarkup(
         createElement(LaunchpadView, {
           spaces: [],
           draft: 'typing check',
-          onSelectStarter: (s: { readonly prompt: string }) => {
-            capturedStarterPrompt = s.prompt;
-          },
         }),
       );
       expect(launchpadEnHtml).toContain('What would you like to build today?');
-      expect(launchpadEnHtml).toContain('Map Architecture');
-      expect(launchpadEnHtml).toContain('Review Uncommitted Diff');
-      expect(launchpadEnHtml).toContain('Hunt Bug &amp; Add Tests');
-      expect(capturedStarterPrompt).toBe('');
+      expect(launchpadEnHtml).toContain('Describe a task');
+      expect(launchpadEnHtml).not.toContain('kpbl-starter-card');
     } finally {
       await useSettingsStore.getState().resetGeneralPreferences();
     }

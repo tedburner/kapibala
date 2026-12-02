@@ -2,6 +2,11 @@ import path from 'node:path';
 import type { ShellCommandClass } from '../shell/command-class.js';
 import type { ShellCommandSafety } from '../shell/command-safety.js';
 import type { Capability, Tool } from '../tools/index.js';
+import {
+  type ScopedPermissionRuleEntry,
+  classifyToolCallRiskClass,
+  evaluatePermissionRuleEntries,
+} from './rules.js';
 
 /** 本次会话的自动执行边界；FullAccess 只能由宿主为本次会话显式选择。 */
 export type SessionMode = 'Approval' | 'Plan' | 'Auto' | 'FullAccess';
@@ -69,13 +74,23 @@ export interface PermissionRequest {
   protectedTarget?: string;
   /** 规则表须先经 validatePermissionRules 校验；同动作规则按声明顺序取首个命中。 */
   rules?: readonly PermissionRule[];
+  /** 三级（会话/项目/全局）结构化权限规则集合；按最严优先（deny > ask > allow）与 `maxClass` 封顶求值。 */
+  scopedRules?: readonly ScopedPermissionRuleEntry[];
+  /** 本次调用的风险类别；未提供时基于 `commandClass` 与能力集自动推导。 */
+  riskClass?: ShellCommandClass;
+  /** 文件写工具（含 `apply_patch` 多文件）提取的工作区相对目标路径集合。 */
+  impactedPaths?: readonly string[];
+  /** `web_fetch` 等网络工具的目标 URL，用于站点前缀规则匹配。 */
+  resourceUrl?: string;
+  /** 其它非文件/非命令工具的资源匹配键。 */
+  resourceKey?: string;
   /** 会话缓存命中标志（来自 SessionApprovalCache）；仅在 deny / ask 规则都未命中时生效。 */
   cachedApproval?: boolean;
   /** 会话缓存拒绝标志；在 deny 规则之后、ask 规则之前生效。 */
   cachedDenial?: boolean;
 }
 
-/** 裁决结果及其来源；source 供审计区分硬限制、Plan、规则、缓存与模式默认。 */
+/** 裁决结果及其来源；source 供审计区分硬限制、硬禁区、Plan、规则（含项目/全局）、缓存与模式默认。 */
 export interface PermissionDecision {
   decision: PermissionAction;
   source:
@@ -83,10 +98,16 @@ export interface PermissionDecision {
     | 'protected_path'
     | 'plan'
     | 'explicit_rule'
+    | 'rule_project'
+    | 'rule_global'
     | 'session_cache'
     | 'mode_default';
   /** 命中规则在 rules 中的下标；仅 source 为 explicit_rule 时存在。 */
   ruleIndex?: number;
+  /** 命中结构化三级规则时的规则 ID。 */
+  ruleId?: string;
+  /** 命中结构化三级规则时的作用域来源。 */
+  ruleScope?: 'session' | 'project' | 'global';
 }
 
 const CAPABILITIES = new Set<Capability>([
@@ -155,8 +176,16 @@ export class PermissionPolicy {
     // shell 写硬禁区与 PathSandbox 同源：命中即拒绝，不产生审批请求，FullAccess 也不放行。
     if (request.protectedTarget !== undefined)
       return { decision: 'deny', source: 'protected_path' };
+    const isBuiltinClarification = request.toolName === 'ask_question' && !request.dangerous;
+    const isReadOnlyWebFetch =
+      request.toolName === 'web_fetch' &&
+      !request.dangerous &&
+      request.capabilities.length === 1 &&
+      request.capabilities[0] === 'net:outbound';
     if (
       request.mode === 'Plan' &&
+      !isBuiltinClarification &&
+      !isReadOnlyWebFetch &&
       (request.dangerous ||
         request.capabilities.length === 0 ||
         request.capabilities.some((capability) => capability !== 'fs:read'))
@@ -174,13 +203,50 @@ export class PermissionPolicy {
       );
     };
     const rules = request.rules ?? [];
+    const scopedRules = request.scopedRules ?? [];
+    const actualRiskClass =
+      request.riskClass ??
+      classifyToolCallRiskClass({
+        toolName: request.toolName,
+        capabilities: request.capabilities,
+        dangerous: request.dangerous,
+        commandClass: request.commandClass,
+      });
+    const scopedHit =
+      scopedRules.length > 0
+        ? evaluatePermissionRuleEntries(scopedRules, {
+            toolName: request.toolName,
+            riskClass: actualRiskClass,
+            shell: request.shell,
+            impactedPaths: request.impactedPaths,
+            url: request.resourceUrl,
+            resourceKey: request.resourceKey,
+          })
+        : undefined;
+
     for (const action of ['deny', 'ask'] as const) {
       const ruleIndex = rules.findIndex((rule) => rule.action === action && matches(rule));
       if (ruleIndex >= 0) return { decision: action, source: 'explicit_rule', ruleIndex };
+      if (action === 'deny' && scopedHit?.decision === 'deny') {
+        return {
+          decision: 'deny',
+          source: scopedHit.source,
+          ruleId: scopedHit.ruleId,
+          ruleScope: scopedHit.ruleScope,
+        };
+      }
       if (action === 'deny' && request.cachedDenial)
         return { decision: 'deny', source: 'session_cache' };
     }
     if (request.cachedApproval) return { decision: 'allow', source: 'session_cache' };
+    if (scopedHit?.decision === 'allow') {
+      return {
+        decision: 'allow',
+        source: scopedHit.source,
+        ruleId: scopedHit.ruleId,
+        ruleScope: scopedHit.ruleScope,
+      };
+    }
     const allowIndex = rules.findIndex(
       (rule) =>
         rule.action === 'allow' &&
@@ -189,6 +255,9 @@ export class PermissionPolicy {
     );
     if (allowIndex >= 0)
       return { decision: 'allow', source: 'explicit_rule', ruleIndex: allowIndex };
+    if (isBuiltinClarification) {
+      return { decision: 'allow', source: 'mode_default' };
+    }
     // FullAccess 是「不询问」档：能力表为空或不危险的未知工具也必须放行；
     // 硬限制与显式规则仍在上面优先，因此这不是无条件信任。
     if (request.mode === 'FullAccess') return { decision: 'allow', source: 'mode_default' };

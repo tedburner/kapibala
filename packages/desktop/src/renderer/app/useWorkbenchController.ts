@@ -13,22 +13,20 @@ import {
 } from '../stores/index.js';
 import type { DiffScopeMode, WorkbenchStageProps } from '../surfaces/workbench/index.js';
 import { failureMessage } from './desktop-helpers.js';
+import { useContextInspection } from './useContextInspection.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
 import { useSessionPreviewFiles } from './useSessionPreviewFiles.js';
 
-type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
+const LAUNCHPAD_TABS = ['preview', 'files'] as const;
 
-/**
- * 右侧五标签工程工作台（`变更` / `预览` / `文件` / `终端` / `详情与证据`）实时数据与动作控制器。
- */
+/** 会话工作台接入运行数据；可信工作区的首页只装配文件与预览能力。 */
 export function useWorkbenchController(
   api: DesktopAPI,
-  rt: RuntimeBag,
+  rt: ReturnType<typeof useDesktopRuntime>,
   onOpenDelegationConversation: (childSessionId: string, workspaceId: string) => void,
 ): WorkbenchStageProps | undefined {
   const sessionKey = rt.activeThread?.sessionKey ?? null;
-  const workbenchBySession = useShellStore((s) => s.workbenchBySession);
-  const wbState = selectSessionWorkbench({ workbenchBySession }, sessionKey);
+  const wbState = useShellStore((state) => selectSessionWorkbench(state, sessionKey));
 
   const [diffScope, setDiffScope] = useState<DiffScopeMode>('session');
   const [selectedCpOrdinal, setSelectedCpOrdinal] = useState<number | undefined>(undefined);
@@ -40,7 +38,9 @@ export function useWorkbenchController(
   const [selectedShellBySession, setSelectedShellBySession] = useState<Record<string, string>>({});
   const [terminalRestartGen, setTerminalRestartGen] = useState<Record<string, number>>({});
 
-  const workspaceId = rt.activeExternal?.workspaceId ?? rt.opened?.workspaceId ?? rt.workspace?.id;
+  const workspaceId = sessionKey
+    ? (rt.activeExternal?.workspaceId ?? rt.opened?.workspaceId ?? rt.workspace?.id)
+    : rt.workspace?.id;
   const activeWorktree = rt.activeThread?.worktree;
   const activeWorktreeId = activeWorktree?.id;
   /* 稳定工作台回调身份：防止流式增量/终端输出重渲染触发 PreviewTab 重复重载 iframe 或 FilesTab 反复读盘。 */
@@ -92,6 +92,13 @@ export function useWorkbenchController(
   const activeKind = activeTab?.kind ?? 'inspector';
   const hasTerminalTab =
     wbState.open && (activeKind === 'terminal' || wbState.tabs.some((t) => t.kind === 'terminal'));
+  const contextProps = useContextInspection(
+    api,
+    rt,
+    wbState.open && activeKind === 'context',
+    workspaceId,
+    onOpenDelegationConversation,
+  );
 
   // 切换会话时重置 Diff 局部范围游标。
   const [scopeOwner, setScopeOwner] = useState(sessionKey);
@@ -250,8 +257,30 @@ export function useWorkbenchController(
     [sessionKey, workspaceId],
   );
 
-  if (!sessionKey || !workspaceId) return undefined;
-
+  if (!workspaceId || (!sessionKey && !rt.workspace?.trusted)) return undefined;
+  const previewProps = {
+    files: sessionKey ? previewFiles : [],
+    workspaceRoot: executionRoot,
+    onCreatePreviewUrl,
+    onLoadPreviewFile,
+    onReadFile,
+    onOpenExternal,
+    onReport: rt.setError,
+  };
+  const filesProps = {
+    files: rt.fileList?.files ?? [],
+    filesTruncated: rt.fileList?.truncated ?? false,
+    onSearchFiles,
+    onReadFile,
+    onInsertFileReference: insertFileMention,
+  };
+  if (!sessionKey)
+    return {
+      sessionKey: buildDraftScopeKey(null, workspaceId),
+      tabOrder: LAUNCHPAD_TABS,
+      previewProps,
+      filesProps,
+    };
   const cpBaseParams = rt.activeExternal
     ? { workspaceId, externalSessionId: rt.activeExternal.sessionId }
     : rt.opened
@@ -321,22 +350,8 @@ export function useWorkbenchController(
         useSessionStore.getState().setDraft(key, prompt);
       },
     },
-    previewProps: {
-      files: previewFiles,
-      workspaceRoot: executionRoot,
-      onCreatePreviewUrl,
-      onLoadPreviewFile,
-      onReadFile,
-      onOpenExternal,
-      onReport: rt.setError,
-    },
-    filesProps: {
-      files: rt.fileList?.files ?? [],
-      filesTruncated: rt.fileList?.truncated ?? false,
-      onSearchFiles,
-      onReadFile,
-      onInsertFileReference: insertFileMention,
-    },
+    previewProps,
+    filesProps,
     terminalProps: {
       repoLabel: activeWorktree
         ? `${rt.workspace?.name ?? ''} (${activeWorktree.branch})`
@@ -429,5 +444,6 @@ export function useWorkbenchController(
         });
       },
     },
+    contextProps,
   };
 }

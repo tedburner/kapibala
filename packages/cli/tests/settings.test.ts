@@ -246,7 +246,7 @@ describe('contextWindow settings', () => {
     );
     const contextWindow = schema.definitions.modelProfile.properties.contextWindow;
 
-    expect(contextWindow.default).toBe('1M');
+    expect(contextWindow.default).toBe('256K');
     expect(contextWindow.oneOf).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: 'integer', minimum: 1 }),

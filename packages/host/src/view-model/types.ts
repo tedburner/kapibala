@@ -13,6 +13,23 @@ export type OperationPhase = 'idle' | 'running' | 'cancelling' | 'settling';
 /** 结果与解锁分别记录，completed 不保证之后的存储清理也成功。 */
 export type OperationResult = 'completed' | 'failed' | 'aborted';
 
+/** 浏览器安全的多模态图片 MIME 类型联合。 */
+export type ViewImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+/**
+ * 轻量图片附件展示元数据（零 Base64、零 Node 依赖）。
+ * 渲染层按 `blobSha256` + `mediaType` 向宿主按需拉取 data URL 以渲染缩略图与预览。
+ */
+export interface ViewImageAttachment {
+  readonly blobSha256: string;
+  readonly mediaType: ViewImageMediaType;
+  readonly byteLength: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly name?: string;
+  readonly sourcePath?: string;
+}
+
 /** 工具产物的只读投影；v1 只承载图片，路径由宿主按固定允许根确认存在且位于工作区或临时目录。 */
 export interface ViewArtifact {
   readonly kind: 'image';
@@ -72,17 +89,21 @@ export interface ViewTool {
   readonly outputBytes?: number;
   /** 本次可预览产物；缺省表示该工具不投影产物（失败终态、非图片扩展一律不出现；SVG 纳入图片）。 */
   readonly artifacts?: readonly ViewArtifact[];
+  /** 工具结果附带的内容寻址图片附件（如 `read_file` 读图）。 */
+  readonly attachments?: readonly ViewImageAttachment[];
 }
 
 /** 纯语义块；公开原文由宿主白名单投影，不保存协议私有载荷、布局或 ANSI。 */
 export interface ViewBlock {
   readonly id: string;
-  readonly kind: 'text' | 'thinking' | 'tool';
+  readonly kind: 'text' | 'thinking' | 'tool' | 'image';
   readonly text: string;
   readonly state: 'streaming' | 'completed' | 'interrupted';
   readonly revision: number;
   /** 仅工具块使用；不得装入原始入参对象或 Provider/传输层状态。 */
   readonly tool?: ViewTool;
+  /** 仅图片块使用；仅携带内容寻址元数据，不含原始 Base64 字节。 */
+  readonly image?: ViewImageAttachment;
   /**
    * 技能信封文本块的来源技能名：宿主把显式技能正文附在用户消息里（`<skill_content>`
    * 包络），渲染层据此折叠为技能徽章而不是整段元数据与正文；普通文本块缺省。

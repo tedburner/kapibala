@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_LIMITS, PROTOCOL_VERSION, validateSnapshotBody } from '../protocol/index.js';
 import type {
   ApprovalChoice,
@@ -11,11 +12,18 @@ import type {
   RequestResults,
   SnapshotPage,
   WireEvent,
+  WireImageAttachment,
+  WireImageMediaType,
   WireMethod,
   WireSnapshot,
 } from '../protocol/index.js';
 import { RpcPeer } from '../transport/rpc.js';
 import type { LocalTransport } from '../transport/types.js';
+
+/** 媒体分片传输的单帧安全上限（512 KiB 字符，留足 JSON 封装余量，严守 1 MiB `maxFrameBytes` 硬限）。 */
+const MEDIA_WIRE_CHUNK_CHARS = 512_000;
+/** 单张图片完整 Data URL 组装上限（覆盖 10 MiB 二进制的 Base64 与 MIME 前缀，防恶意服务端无限续页）。 */
+const MAX_READ_BLOB_DATA_URL_CHARS = 15_000_000;
 
 /** 客户端人工审批入口；缺省取消，不能从模型输出自动推导允许。 */
 export interface LocalClientOptions {
@@ -340,6 +348,197 @@ export class LocalClient {
     return () => {
       this.externalSubscribers.delete(listener);
     };
+  }
+
+  /** 按多维过滤条件倒序查询宿主运行与审计日志（需握手时声明 `'logs'` 能力）。 */
+  queryLogs(
+    filter: RequestParams['logs/query'] = {},
+    signal?: AbortSignal,
+  ): Promise<RequestResults['logs/query']> {
+    return this.call('logs/query', filter, signal);
+  }
+
+  /** 获取宿主日志与审计磁盘占用及今日告警/错误计数（需握手时声明 `'logs'` 能力）。 */
+  getLogStats(signal?: AbortSignal): Promise<RequestResults['logs/stats']> {
+    return this.call('logs/stats', {}, signal);
+  }
+
+  /** 按需查询本地已连接会话或外部代理会话的 8 维上下文构成与编队账本（需握手时声明 `'context-inspect'` 能力）。 */
+  inspectContext(
+    params: RequestParams['context/inspect'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['context/inspect']> {
+    return this.call('context/inspect', params, signal);
+  }
+
+  /** 提交结构化澄清提问的答案或跳过指令（需握手时声明 `'question'` 能力且持有当前控制权）。 */
+  answerQuestion(
+    params: RequestParams['run/answerQuestion'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['run/answerQuestion']> {
+    return this.call('run/answerQuestion', params, signal);
+  }
+
+  /**
+   * 暂存图片 Base64 到宿主内容寻址 Blob 库（需握手时声明 `'multimodal'` 能力）。
+   * 小于等于 `512 KiB` 字符时单次直传；超限时自动按 `512 KiB` 分片并在末尾块返回完整 `WireImageAttachment`，
+   * 确保在默认 `1 MiB` `maxFrameBytes` 下可无损上传最高 `10 MiB` 栅格图片。
+   */
+  async stageBlob(
+    params: { base64: string; name?: string; sourcePath?: string },
+    signal?: AbortSignal,
+  ): Promise<WireImageAttachment> {
+    if (params.base64.length <= MEDIA_WIRE_CHUNK_CHARS) {
+      const result = await this.call(
+        'media/stageBlob',
+        {
+          base64: params.base64,
+          ...(params.name !== undefined ? { name: params.name } : {}),
+          ...(params.sourcePath !== undefined ? { sourcePath: params.sourcePath } : {}),
+        },
+        signal,
+      );
+      if ('staged' in result) throw new Error('PROTOCOL_MISMATCH');
+      return result;
+    }
+    const uploadId = randomUUID();
+    const totalChunks = Math.ceil(params.base64.length / MEDIA_WIRE_CHUNK_CHARS);
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+      const start = chunkIndex * MEDIA_WIRE_CHUNK_CHARS;
+      const chunk = params.base64.slice(start, start + MEDIA_WIRE_CHUNK_CHARS);
+      const result = await this.call(
+        'media/stageBlob',
+        {
+          base64: chunk,
+          uploadId,
+          chunkIndex,
+          totalChunks,
+          ...(chunkIndex === 0 && params.name !== undefined ? { name: params.name } : {}),
+          ...(chunkIndex === 0 && params.sourcePath !== undefined
+            ? { sourcePath: params.sourcePath }
+            : {}),
+        },
+        signal,
+      );
+      if (chunkIndex === totalChunks - 1) {
+        if ('staged' in result) throw new Error('PROTOCOL_MISMATCH');
+        return result;
+      }
+      if (!('staged' in result) || result.uploadId !== uploadId) {
+        throw new Error('PROTOCOL_MISMATCH');
+      }
+    }
+    throw new Error('PROTOCOL_MISMATCH');
+  }
+
+  /**
+   * 按内容寻址哈希读取图片 `data:<mime>;base64,...` 预览串（需握手时声明 `'multimodal'` 能力）。
+   * 自动按 `512 KiB` 游标分片拉取并重组，兼容高达 `10 MiB` 图片而无需放大 `maxFrameBytes`。
+   */
+  async readBlob(
+    params: { blobSha256: string; mediaType: WireImageMediaType },
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const first = await this.call(
+      'media/readBlob',
+      {
+        blobSha256: params.blobSha256,
+        mediaType: params.mediaType,
+        offset: 0,
+        limit: MEDIA_WIRE_CHUNK_CHARS,
+      },
+      signal,
+    );
+    if (first.dataUrl === null) return null;
+    if (first.totalLength !== undefined && first.totalLength > MAX_READ_BLOB_DATA_URL_CHARS) {
+      throw new Error('RESOURCE_LIMIT');
+    }
+    const parts = [first.dataUrl];
+    let assembledChars = first.dataUrl.length;
+    let nextOffset = first.nextOffset ?? null;
+    while (nextOffset !== null) {
+      if (nextOffset < assembledChars || nextOffset > MAX_READ_BLOB_DATA_URL_CHARS) {
+        throw new Error('PROTOCOL_MISMATCH');
+      }
+      const page = await this.call(
+        'media/readBlob',
+        {
+          blobSha256: params.blobSha256,
+          mediaType: params.mediaType,
+          offset: nextOffset,
+          limit: MEDIA_WIRE_CHUNK_CHARS,
+        },
+        signal,
+      );
+      if (page.dataUrl === null) return null;
+      assembledChars += page.dataUrl.length;
+      if (assembledChars > MAX_READ_BLOB_DATA_URL_CHARS) {
+        throw new Error('RESOURCE_LIMIT');
+      }
+      parts.push(page.dataUrl);
+      const advanced = page.nextOffset ?? null;
+      if (advanced !== null && advanced <= nextOffset) {
+        throw new Error('PROTOCOL_MISMATCH');
+      }
+      nextOffset = advanced;
+    }
+    return parts.join('');
+  }
+
+  /** 查询当前全局、项目与会话三级权限规则快照（需握手时声明 `'permission-rules'` 能力）。 */
+  listPermissions(
+    params: RequestParams['permissions/list'] = {},
+    signal?: AbortSignal,
+  ): Promise<RequestResults['permissions/list']> {
+    return this.call('permissions/list', params, signal);
+  }
+
+  /** 新增或覆盖权限规则（需握手时声明 `'permission-rules'` 能力；带 `sessionId` 时须持有控制权）。 */
+  upsertPermission(
+    params: RequestParams['permissions/upsert'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['permissions/upsert']> {
+    return this.call('permissions/upsert', params, signal);
+  }
+
+  /** 按 ID 移除权限规则（需握手时声明 `'permission-rules'` 能力；带 `sessionId` 时须持有控制权）。 */
+  removePermission(
+    params: RequestParams['permissions/remove'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['permissions/remove']> {
+    return this.call('permissions/remove', params, signal);
+  }
+
+  /** 显式批准项目 `.kapibala/permissions.json` 当前 SHA-256 摘要（需握手时声明 `'permission-rules'` 能力）。 */
+  approveProjectPermissions(
+    params: RequestParams['permissions/approveProject'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['permissions/approveProject']> {
+    return this.call('permissions/approveProject', params, signal);
+  }
+
+  /** 查询全局与项目声明式生命周期钩子快照（需握手时声明 `'hooks'` 能力）。 */
+  listHooks(
+    params: RequestParams['hooks/list'] = {},
+    signal?: AbortSignal,
+  ): Promise<RequestResults['hooks/list']> {
+    return this.call('hooks/list', params, signal);
+  }
+
+  /** 启停指定声明式生命周期钩子（需握手时声明 `'hooks'` 能力；带 `sessionId` 时须持有控制权）。 */
+  toggleHook(
+    params: RequestParams['hooks/toggle'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['hooks/toggle']> {
+    return this.call('hooks/toggle', params, signal);
+  }
+
+  /** 显式批准项目 `.kapibala/hooks.json` 当前 SHA-256 摘要（需握手时声明 `'hooks'` 能力）。 */
+  approveProjectHooks(
+    params: RequestParams['hooks/approveProject'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['hooks/approveProject']> {
+    return this.call('hooks/approveProject', params, signal);
   }
 
   /** 关闭所有请求、审批回调与临时快照；底层读取回调通过 abort 发起关闭，避免等待自身。 */

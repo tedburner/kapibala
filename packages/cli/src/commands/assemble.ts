@@ -13,11 +13,12 @@ import { externalCommand } from './external.js';
 import { forkCommand } from './fork.js';
 import { helpCommand } from './help.js';
 import { historyCommand, newCommand, renameCommand, resumeCommand } from './history.js';
+import { hooksCommand } from './hooks.js';
 import { instructionsCommand } from './instructions.js';
 import { logsCommand } from './logs.js';
 import { mcpCommand } from './mcp.js';
-import { modeCommand } from './mode.js';
 import { modelCommand } from './model.js';
+import { permissionsCommand } from './permissions.js';
 import { pluginsCommand } from './plugins.js';
 import { promptCommand, promptsCommand } from './prompts.js';
 import { quoteCommand } from './quote.js';
@@ -49,7 +50,8 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     compact: compactCommand,
     model: modelCommand,
     settings: settingsCommand,
-    permissions: modeCommand,
+    permissions: permissionsCommand,
+    hooks: hooksCommand,
     status: statusCommand,
     logs: logsCommand,
     instructions: instructionsCommand,

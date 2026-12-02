@@ -13,8 +13,8 @@
  */
 
 import type { SubagentRole } from '../../capabilities/security/subagent-policy.js';
-import type { PrimaryModelRole } from '../../models/router.js';
-import type { SessionWorktreeBinding } from '../../types/index.js';
+import type { PricingCurrency, PrimaryModelRole } from '../../models/router.js';
+import type { SessionWorktreeBinding, Usage } from '../../types/index.js';
 
 /**
  * 子代理任务生命周期状态。
@@ -220,6 +220,12 @@ export interface AgentTaskRecord {
   error?: string;
   /** 实际使用的模型标识。 */
   modelId?: string;
+  /** 子代理累计真实 Token 用量（供父会话编队账本聚合，ephemeral 销毁前快照保存）。 */
+  usage?: Usage;
+  /** 子代理按币种累计精确费用（元 / 美元）。 */
+  costsByCurrency?: Partial<Record<PricingCurrency, number>>;
+  /** 子代理是否具备可信单价或网关实收账单。 */
+  costAvailable?: boolean;
   /** 工作区物理根路径（worktree 隔离分配后更新为受管工作树根）。 */
   workspaceRoot: string;
   /** 执行物理目录（worktree 隔离分配后更新为受管工作树内对应目录）。 */

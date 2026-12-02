@@ -1,4 +1,5 @@
 import type {
+  ViewImageAttachment,
   ViewMessage,
   ViewTodoItem,
   ViewTodoState,
@@ -25,13 +26,14 @@ const MAX_LIVE_TRANSCRIPT_BYTES = 620 * 1024;
 
 interface MutableBlock {
   id: string;
-  kind: 'text' | 'thinking' | 'tool';
+  kind: 'text' | 'thinking' | 'tool' | 'image';
   text: string;
   /** 仅在流式拼接期间保留净化后、脱敏前的有限缓冲，确保跨 chunk 拆分的密钥拼接后可被完整识别脱敏。 */
   rawCleanBuffer?: string;
   state: 'streaming' | 'completed' | 'interrupted';
   revision: number;
   tool?: ViewTool;
+  image?: ViewImageAttachment;
   skillName?: string;
 }
 

@@ -26,7 +26,7 @@ import {
 } from './ip-security.js';
 
 /**
- * 跨 Origin 重定向时必须强制剥离的敏感鉴权头名称集合（小写）。
+ * 跨 Origin 重定向时必须强制剥离的敏感鉴权与会话头名称集合（小写）。
  */
 const SENSITIVE_AUTH_HEADERS = new Set([
   'authorization',
@@ -35,7 +35,12 @@ const SENSITIVE_AUTH_HEADERS = new Set([
   'x-api-key',
   'api-key',
   'x-auth-token',
+  'mcp-session-id',
 ]);
+
+/** 跨 Origin 重定向时同步剥离的自定义凭据/会话头名称特征，防止用户自定鉴权头跨域泄露。 */
+const SENSITIVE_HEADER_NAME_PATTERN =
+  /(?:auth|token|secret|key|cookie|session|credential|password)/i;
 
 import { resolveHttpHeaders } from '../env.js';
 
@@ -82,6 +87,7 @@ export function createSecureMcpFetch(
 ): (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response> {
   const allowLoopbackHttp = options.allowLoopbackHttp !== false;
   const maxRedirects = options.maxRedirects ?? 5;
+  const requestTimeoutMs = options.requestTimeoutMs;
 
   return async function secureFetch(
     input: Parameters<typeof fetch>[0],
@@ -90,7 +96,10 @@ export function createSecureMcpFetch(
     let currentUrlString =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     let redirectCount = 0;
-    const initialOrigin = new URL(currentUrlString).origin;
+    const initialParsed = new URL(currentUrlString);
+    const initialOrigin = initialParsed.origin;
+    // 回环豁免仅允许初始配置本身即为回环地址；公网远端服务绝不允许通过 3xx 重定向跳转至本机回环。
+    const initialIsLoopback = isLoopbackHost(initialParsed.hostname);
 
     // 复制请求头对象以支持重定向时剥离鉴权头
     const currentHeaders: Record<string, string> = {};
@@ -110,31 +119,49 @@ export function createSecureMcpFetch(
       }
     }
 
+    let currentMethod = (init?.method ?? 'GET').toUpperCase();
+    let currentBody: RequestInit['body'] | undefined = init?.body;
+
     while (true) {
+      const hopAllowLoopback = initialIsLoopback && allowLoopbackHttp;
       // 1. URL 静态安全性校验
-      const validation = validateEndpointUrl(currentUrlString, { allowLoopbackHttp });
+      const validation = validateEndpointUrl(currentUrlString, {
+        allowLoopbackHttp: hopAllowLoopback,
+      });
       if (!validation.valid) {
         throw new Error(`MCP HTTP transport blocked request: ${validation.error}`);
       }
       const targetUrl = validation.url;
 
-      // 2. DNS 预检解析与私网 IP 校验
+      // 2. DNS 预检解析与私网 IP 校验（非初始回环配置严禁重定向落入回环）
       const isLoopback = isLoopbackHost(targetUrl.hostname);
-      await resolveAndValidateHostIps(targetUrl.hostname, isLoopback && allowLoopbackHttp);
+      const permitLoopback = isLoopback && hopAllowLoopback;
+      await resolveAndValidateHostIps(targetUrl.hostname, permitLoopback);
 
-      // 3. 跨 Origin 重定向鉴权头剥离检测
+      // 3. 跨 Origin 重定向鉴权与会话头剥离检测
       if (targetUrl.origin !== initialOrigin) {
-        for (const authHeader of SENSITIVE_AUTH_HEADERS) {
-          delete currentHeaders[authHeader];
+        for (const headerName of Object.keys(currentHeaders)) {
+          if (
+            SENSITIVE_AUTH_HEADERS.has(headerName) ||
+            SENSITIVE_HEADER_NAME_PATTERN.test(headerName)
+          ) {
+            delete currentHeaders[headerName];
+          }
         }
       }
 
       // 4. 执行单次带底层 Socket Remote IP 复核的网络请求
+      const hopInit: RequestInit = {
+        ...init,
+        method: currentMethod,
+        body: currentBody,
+      };
       const response = await executeSecureHttpRequest(
         targetUrl,
         currentHeaders,
-        init,
-        isLoopback && allowLoopbackHttp,
+        hopInit,
+        permitLoopback,
+        requestTimeoutMs,
       );
 
       // 5. 处理重定向（301, 302, 303, 307, 308）
@@ -146,6 +173,7 @@ export function createSecureMcpFetch(
         if (!location) {
           return response;
         }
+        await response.body?.cancel().catch(() => {});
 
         redirectCount++;
         if (redirectCount > maxRedirects) {
@@ -159,6 +187,26 @@ export function createSecureMcpFetch(
           throw new Error(
             `MCP HTTP transport blocked insecure protocol downgrade from HTTPS to HTTP during redirect to '${nextUrl.toString()}'`,
           );
+        }
+
+        // 禁止对非 GET/HEAD 或携带请求体的调用（如 tools/call POST）自动跟随跨 Origin 重定向，防止载荷外泄或重复派发
+        const isCrossOrigin = nextUrl.origin !== initialOrigin;
+        const isReadOnlyMethod = currentMethod === 'GET' || currentMethod === 'HEAD';
+        if (isCrossOrigin && (!isReadOnlyMethod || currentBody !== undefined)) {
+          throw new Error(
+            `MCP HTTP transport blocked cross-origin redirect for ${currentMethod} request to '${nextUrl.origin}'`,
+          );
+        }
+
+        // RFC 9110：303 或 POST 遇到 301/302 时切换为无 body 的 GET
+        if (
+          statusCode === 303 ||
+          ((statusCode === 301 || statusCode === 302) && currentMethod === 'POST')
+        ) {
+          currentMethod = 'GET';
+          currentBody = undefined;
+          Reflect.deleteProperty(currentHeaders, 'content-length');
+          Reflect.deleteProperty(currentHeaders, 'content-type');
         }
 
         currentUrlString = nextUrl.toString();
@@ -181,6 +229,7 @@ function executeSecureHttpRequest(
   headers: Record<string, string>,
   init: RequestInit | undefined,
   isLoopbackAllowed: boolean,
+  requestTimeoutMs?: number,
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const isHttps = targetUrl.protocol === 'https:';
@@ -188,29 +237,44 @@ function executeSecureHttpRequest(
 
     const requestOptions: http.RequestOptions = {
       protocol: targetUrl.protocol,
-      hostname: targetUrl.hostname,
+      hostname: targetUrl.hostname.replace(/^\[|\]$/g, ''),
       port: targetUrl.port ? Number(targetUrl.port) : isHttps ? 443 : 80,
       path: `${targetUrl.pathname}${targetUrl.search}`,
       method: init?.method ?? 'GET',
       headers,
       signal: init?.signal ?? undefined,
+      ...(typeof requestTimeoutMs === 'number' && requestTimeoutMs > 0
+        ? { timeout: requestTimeoutMs }
+        : {}),
       lookup: (hostname, options, callback) => {
         dns.lookup(hostname, options, (err, address, family) => {
           if (err) {
             callback(err, address, family);
             return;
           }
-          const addrStr = Array.isArray(address) ? address[0]?.address : address;
-          const check = checkIpRestricted(addrStr);
-          if (check.restricted && !(check.isLoopback && isLoopbackAllowed)) {
+          const addresses = Array.isArray(address)
+            ? address.map((entry) => entry?.address)
+            : [address];
+          if (addresses.length === 0) {
             callback(
-              new Error(
-                `DNS Rebinding violation: Resolved IP '${addrStr}' is restricted (${check.reason})`,
-              ),
+              new Error(`DNS Rebinding violation: Empty DNS lookup result for '${hostname}'`),
               address as any,
               family,
             );
             return;
+          }
+          for (const addrStr of addresses) {
+            const check = checkIpRestricted(addrStr);
+            if (check.restricted && !(check.isLoopback && isLoopbackAllowed)) {
+              callback(
+                new Error(
+                  `DNS Rebinding violation: Resolved IP '${addrStr}' is restricted (${check.reason})`,
+                ),
+                address as any,
+                family,
+              );
+              return;
+            }
           }
           callback(null, address as any, family);
         });
@@ -312,6 +376,12 @@ function executeSecureHttpRequest(
       } else {
         verifySocketAddress();
       }
+    });
+
+    req.on('timeout', () => {
+      const timeoutErr = new Error(`MCP HTTP request timed out after ${requestTimeoutMs ?? 0}ms`);
+      req.destroy(timeoutErr);
+      reject(timeoutErr);
     });
 
     req.on('error', (err) => {

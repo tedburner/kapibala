@@ -47,6 +47,62 @@ export {
   type ProviderMeta,
 } from './providers.js';
 
+export {
+  HOST_SUBSYSTEM_LOG_MANIFEST,
+  HostObservabilityHub,
+} from './observability.js';
+export type {
+  DiagnosticBundle,
+  HostObservabilityHubOptions,
+  HostSubsystemLogEntry,
+} from './observability.js';
+export {
+  ContextInspector,
+  inspectExternalSessionContext,
+} from './context/index.js';
+export type {
+  ContextInspectorOptions,
+  InspectManagedContextInput,
+  SubagentUsageSnapshot,
+} from './context/index.js';
+export { BlobStore, DEFAULT_BLOB_STORE_MAX_BYTES } from './media/index.js';
+export type { BlobStoreOptions, StageImageOptions } from './media/index.js';
+export {
+  PERMISSIONS_CONFIG_FILE,
+  PermissionsConfigService,
+  getGlobalPermissionsPath,
+  getProjectPermissionsPath,
+} from './resource/permissions-config.js';
+export type { PermissionsConfigServiceOptions } from './resource/permissions-config.js';
+export {
+  TRUST_DIGESTS_FILE,
+  TrustDigestsStore,
+  computeContentSha256,
+  computeFileSha256,
+  normalizeTrustProjectRoot,
+} from './resource/trust-digests.js';
+export type { TrustDigestKind, TrustDigestRecord } from './resource/trust-digests.js';
+export {
+  DEFAULT_HOOK_TIMEOUT_MS,
+  HOOKS_CONFIG_FILE,
+  HOOKS_STATE_FILE,
+  HooksConfigService,
+  MAX_HOOK_TIMEOUT_MS,
+  attachHooksToSession,
+  clampHookTimeoutMs,
+  executeHookCommand,
+  getGlobalHooksPath,
+  getHooksStatePath,
+  getProjectHooksPath,
+  matchesHookTool,
+} from './hooks/index.js';
+export type {
+  AttachHooksOptions,
+  HookExecutionResult,
+  HookStdinPayload,
+  HooksConfigServiceOptions,
+  ResolvedHookEntry,
+} from './hooks/index.js';
 export type { ManagedInspection } from './inspection.js';
 export type { ReferenceSelection } from './reference-blocks.js';
 export { CheckpointError, CheckpointService } from './checkpoint/index.js';

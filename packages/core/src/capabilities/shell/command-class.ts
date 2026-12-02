@@ -542,6 +542,18 @@ export function findProtectedShellTargets(shell: ShellScope, rootDir: string): r
       program === 'ren'
     ) {
       // GNU `-t DIR` 或 PowerShell `-Destination` 的取值优先为写入目标；否则取末位位置参数。
+      // `mv`/`move`/`rename` 还会移除/改名源文件，因此源路径同样须受硬禁区守卫。
+      const isMoveOp =
+        program === 'mv' ||
+        program === 'move-item' ||
+        program === 'mi' ||
+        program === 'move' ||
+        program === 'rename-item' ||
+        program === 'rni' ||
+        program === 'ren';
+      if (isMoveOp) {
+        candidates.push(...args);
+      }
       const psDestination = isPowerShell
         ? extractPowerShellNamedTargets(cmdWords.slice(1), ['-destination', '-newname'])
         : [];
@@ -559,15 +571,21 @@ export function findProtectedShellTargets(shell: ShellScope, rootDir: string): r
     if (program === 'git') {
       for (const out of extractGitOutputTargets(cmdWords.slice(1)).values) candidates.push(out);
     }
-    // `-i` 必须按前缀匹配：GNU/BSD 的后缀形态 `-i.bak`（甚至 BSD 的独立 `-i ''`）同样是原地改写。
+    // `-i` 必须按前缀匹配：GNU/BSD 的后缀形态 `-i.bak`（甚至 BSD 的独立 `-i ''`）同样是原地改写；
+    // 多文件 `sed -i 's/a/b/' .env safe.txt` 必须检查全部位置文件参数，不能只看末参。
     if (
       program === 'sed' &&
       cmdWords.some((word) => word.startsWith('-i') || word.startsWith('--in-place'))
     ) {
-      const file = args[args.length - 1];
-      if (file !== undefined) candidates.push(file);
+      candidates.push(...args);
     }
-    if (program === 'find' && cmdWords.includes('-delete')) candidates.push(...args);
+    if (program === 'sort') {
+      for (const out of extractSortOutputTargets(cmdWords.slice(1))) candidates.push(out);
+    }
+    if (program === 'find') {
+      if (cmdWords.includes('-delete')) candidates.push(...args);
+      for (const out of extractFindOutputTargets(cmdWords.slice(1))) candidates.push(out);
+    }
     if (
       program === 'set-content' ||
       program === 'sc' ||
@@ -630,7 +648,13 @@ function resolveCommandPath(cwd: string, target: string, powershell = false): st
 /** 工作区包含判定；`path.relative` 在 win32 上按大小写不敏感比较，越界一律拒绝。 */
 function isWithinRoot(candidate: string, rootDir: string): boolean {
   const relative = path.relative(path.resolve(rootDir), path.resolve(candidate));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith('../') &&
+      !relative.startsWith('..\\') &&
+      !path.isAbsolute(relative))
+  );
 }
 
 /** 解析后的绝对路径转 workspace 相对 POSIX 路径，供硬禁区与 escape 清单匹配。 */
@@ -654,13 +678,14 @@ interface TargetDirectoryOption {
 }
 
 /**
- * 解析 GNU `cp` / `mv` / `install` 的目标目录选项：`-t 值`、`--target-directory 值`、
- * `--target-directory=值` 三态；重复出现取最后一次（与 GNU 语义一致）。
+ * 解析 GNU `cp` / `mv` / `install` 的目标目录选项：`-t 值`、`-t值`（短选项连写）、
+ * `--target-directory 值`、`--target-directory=值` 四态；重复出现取最后一次（与 GNU 语义一致）。
  */
 function gnuTargetDirectory(words: readonly string[]): TargetDirectoryOption {
   let result: TargetDirectoryOption = { present: false };
   for (let index = 0; index < words.length; index++) {
     const word = words[index]!;
+    if (word === '--') break;
     if (word === '-t' || word === '--target-directory') {
       const value = words[index + 1];
       result =
@@ -671,9 +696,86 @@ function gnuTargetDirectory(words: readonly string[]): TargetDirectoryOption {
     } else if (word.startsWith('--target-directory=')) {
       const value = word.slice('--target-directory='.length);
       result = value === '' ? { present: true } : { present: true, value };
+    } else if (word.length > 2 && word.startsWith('-t') && !word.startsWith('--')) {
+      const value = word.slice(2);
+      result = value === '' ? { present: true } : { present: true, value };
     }
   }
   return result;
+}
+
+/** 提取 `sort -o <file>` / `-o<file>` / `--output=<file>` 写入目标路径。 */
+function extractSortOutputTargets(args: readonly string[]): string[] {
+  const targets: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === '--') break;
+    if (word === '-o' || word === '--output') {
+      const next = args[i + 1];
+      if (next) {
+        targets.push(next);
+        i++;
+      }
+    } else if (word.startsWith('--output=')) {
+      const val = word.slice('--output='.length);
+      if (val) targets.push(val);
+    } else if (word.length > 2 && word.startsWith('-o') && !word.startsWith('--')) {
+      targets.push(word.slice(2));
+    }
+  }
+  return targets;
+}
+
+/** 提取 `find -fprint` / `-fprint0` / `-fprintf` / `-fls` 写入目标路径。 */
+function extractFindOutputTargets(args: readonly string[]): string[] {
+  const targets: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === '-fprint' || word === '-fprint0' || word === '-fprintf' || word === '-fls') {
+      const next = args[i + 1];
+      if (next) {
+        targets.push(next);
+        i++;
+      }
+    }
+  }
+  return targets;
+}
+
+/** 检查 `sed` 脚本是否包含 GNU 写文件（`w`/`W`）或执行外部命令（`e`）动作。 */
+function sedHasWriteOrExecAction(args: readonly string[]): boolean {
+  let sawExpression = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === '--') break;
+    if (
+      word === '-f' ||
+      word === '--file' ||
+      word.startsWith('--file=') ||
+      (word.startsWith('-f') && word.length > 2)
+    ) {
+      // 外部脚本文件内容未知，保守视为不可判读
+      return true;
+    }
+    let expr: string | undefined;
+    if (word === '-e' || word === '--expression') {
+      expr = args[i + 1];
+      i++;
+      sawExpression = true;
+    } else if (word.startsWith('--expression=')) {
+      expr = word.slice('--expression='.length);
+      sawExpression = true;
+    } else if (!word.startsWith('-') && !sawExpression) {
+      expr = word;
+      sawExpression = true;
+    }
+    if (expr !== undefined) {
+      // 检查 sed 命令中可能触发文件写入（w/W 或 s///w）或 shell 执行（e 或 s///e）的模式
+      if (/(?:^|[;\n\s0-9$,/!])(?:[wW]\s+\S|e(?:\s|$|;))/.test(expr)) return true;
+      if (/\/[a-zA-Z0-9]*[wWe][a-zA-Z0-9]*(?:\s|$|;)/.test(expr)) return true;
+    }
+  }
+  return false;
 }
 
 /** 取最后一个非选项词（GNU cp/mv 目标参数惯例；`-t` 存在时不适用）。 */
@@ -685,14 +787,26 @@ function lastNonOptionWord(words: readonly string[]): string | undefined {
   return undefined;
 }
 
-type Segment = { text: string; hadSubstitution: boolean; hadDollar: boolean; hadSubshell: boolean };
+/** 引号与转义感知分段后的单个命令片段元数据。 */
+export type ShellCommandSegment = {
+  text: string;
+  hadSubstitution: boolean;
+  hadDollar: boolean;
+  hadSubshell: boolean;
+};
+
+type Segment = ShellCommandSegment;
 
 /**
  * 引号与转义感知分段：按引号外的 `&&` `||` `;` `|` `&` 拆分，并检测命令替换、子 shell 与变量展开。
  * POSIX 处理 `\` 转义（`'` 内不转义），PowerShell 处理反引号 `` ` `` 与双写引号转义，防止 `\"'` 类失步绕过。
+ * 遇到未闭合引号、悬挂转义或命令/进程替换时返回 `undefined`（fail-closed）。
  */
-function splitSegments(command: string, powershell = false): Segment[] | undefined {
-  const segments: Segment[] = [];
+export function splitSegments(
+  command: string,
+  powershell = false,
+): ShellCommandSegment[] | undefined {
+  const segments: ShellCommandSegment[] = [];
   let current = '';
   let hadDollar = false;
   let hadSubshell = false;
@@ -1132,10 +1246,42 @@ function classifyPosixWords(
   if (program === 'git') return classifyGit(rest, cwd, rootDir);
   if (program === 'find') return classifyFind(rest, cwd, rootDir);
   if (program === 'sed') {
-    // `-i.bak` 这类带后缀的原地改写同样不可判读，必须按前缀识别；纯读模式仍须做文件参数越界检查。
-    return rest.some((word) => word.startsWith('-i') || word.startsWith('--in-place'))
-      ? 'unknown'
-      : classifyReadArguments(rest, cwd, rootDir);
+    // `-i.bak` 这类带后缀的原地改写、`-f` 外部脚本及 GNU `e`/`w`/`W` 写/执行动作均不可判读为只读。
+    if (
+      rest.some((word) => word.startsWith('-i') || word.startsWith('--in-place')) ||
+      sedHasWriteOrExecAction(rest)
+    ) {
+      return 'unknown';
+    }
+    return classifyReadArguments(rest, cwd, rootDir);
+  }
+  if (program === 'sort') {
+    if (
+      rest.some((word) => word === '--compress-program' || word.startsWith('--compress-program='))
+    ) {
+      return 'unknown';
+    }
+    const hasOutputFlag = rest.some(
+      (word) =>
+        word === '-o' ||
+        word === '--output' ||
+        word.startsWith('--output=') ||
+        (word.length > 2 && word.startsWith('-o') && !word.startsWith('--')),
+    );
+    if (hasOutputFlag) {
+      const targets = extractSortOutputTargets(rest);
+      if (targets.length === 0) return 'unknown';
+      const writeClass = classifyWriteTargets(targets, cwd, rootDir);
+      const readClass = classifyReadArguments(rest, cwd, rootDir);
+      return aggregate([writeClass, readClass]);
+    }
+    return classifyReadArguments(rest, cwd, rootDir);
+  }
+  if (program === 'rg') {
+    if (rest.some((word) => word === '--pre' || word.startsWith('--pre='))) {
+      return 'unknown';
+    }
+    return classifyReadArguments(rest, cwd, rootDir);
   }
   if (program === 'tee') return classifyWriteTargets(rest, cwd, rootDir);
   if (program === 'cp') return classifyCopy(rest, cwd, rootDir);
@@ -1328,10 +1474,18 @@ function classifyCopy(
   return 'workspace-write';
 }
 
-/** `find`：删除与执行参数按高危处理；位置参数越界按 `escape`。 */
+/** `find`：删除与执行参数按高危处理；`-fprint*`/`-fls` 按写目标校验；位置参数越界按 `escape`。 */
 function classifyFind(words: readonly string[], cwd: string, rootDir: string): ShellCommandClass {
   if (words.some((word) => word === '-delete')) return 'destructive';
   if (words.some((word) => /^(-exec|-execdir|-ok|-okdir)$/.test(word))) return 'unknown';
+  const hasFilePrint = words.some((word) => /^(-fprint|-fprint0|-fprintf|-fls)$/.test(word));
+  if (hasFilePrint) {
+    const targets = extractFindOutputTargets(words);
+    if (targets.length === 0) return 'unknown';
+    const writeClass = classifyWriteTargets(targets, cwd, rootDir);
+    const readClass = classifyReadArguments(words, cwd, rootDir);
+    return aggregate([writeClass, readClass]);
+  }
   for (const word of words) {
     if (!looksLikePath(word)) continue;
     if (word.includes('$') || word.includes('`') || word.startsWith('~')) return 'unknown';
@@ -1571,6 +1725,18 @@ function classifyGit(rest: readonly string[], cwd: string, rootDir: string): She
   if (subcommand === undefined) return 'unknown';
   const args = rest.slice(1);
   if (GIT_READ_SUBCOMMANDS.has(subcommand)) {
+    if (
+      subcommand === 'grep' &&
+      args.some(
+        (word) =>
+          word === '-O' ||
+          word.startsWith('-O') ||
+          word === '--open-files-in-pager' ||
+          word.startsWith('--open-files-in-pager='),
+      )
+    ) {
+      return 'unknown';
+    }
     const outputs = extractGitOutputTargets(args);
     if (outputs.present) {
       if (outputs.missingValue || outputs.values.length === 0) return 'unknown';
@@ -1618,7 +1784,7 @@ function classifyGit(rest: readonly string[], cwd: string, rootDir: string): She
  * 引号与转义感知分词；引号不闭合或尾随孤立转义返回 undefined。
  * 相邻引号与非引号片段拼接为同一单词（如 `"."env` → `.env`），仅在引号外空白处切词。
  */
-function splitWords(text: string, powershell = false): string[] | undefined {
+export function splitWords(text: string, powershell = false): string[] | undefined {
   const words: string[] = [];
   let current = '';
   let quote: '"' | "'" | undefined;

@@ -1,3 +1,4 @@
+import type { EventLogger } from '@kiturone/kapibala';
 import {
   type McpImportCandidate,
   McpServerApprovalStore,
@@ -25,7 +26,10 @@ import type { Workspaces } from './workspaces.js';
  * - MCP 导入只向页面返回脱敏投影，候选携带的完整配置（含 env / headers 值）留在宿主进程。
  */
 export class ResourceService {
-  constructor(private readonly workspaces: Workspaces) {}
+  constructor(
+    private readonly workspaces: Workspaces,
+    private readonly eventLogger?: EventLogger,
+  ) {}
 
   private context(workspaceId: string): {
     root: string;
@@ -186,6 +190,7 @@ export class ResourceService {
     new McpServerApprovalStore({
       homeDir: context.home,
       projectRoot: context.root,
+      eventLogger: this.eventLogger,
     }).approve({ name: params.name, ...entry });
     return this.readMcp(params.workspaceId);
   }
@@ -196,6 +201,7 @@ export class ResourceService {
     const store = new McpServerApprovalStore({
       homeDir: context.home,
       projectRoot: context.root,
+      eventLogger: this.eventLogger,
     });
     const entry = readMcpApprovalEntries({
       homeDir: context.home,

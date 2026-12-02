@@ -30,25 +30,27 @@ export type SettingsTabId =
   | 'archives'
   | 'diagnostics';
 
-/** 右侧并排多标签工作台的五类标准标签（017 §6.5 & `⌘1..5` 顺序契约）。 */
-export type WorkbenchTabKind = 'diff' | 'preview' | 'files' | 'terminal' | 'inspector';
+/** 右侧并排多标签工作台的六类标准标签（`⌘1..5` 原五类保持原序，第 6 槽 `context` 对应 `⌘6` / `Ctrl+6`）。 */
+export type WorkbenchTabKind = 'diff' | 'preview' | 'files' | 'terminal' | 'inspector' | 'context';
 
-/** `⌘1..5` 快捷键映射的固定标签槽位顺序。 */
+/** `⌘1..6` / `Ctrl+1..6` 快捷键映射的固定标签槽位顺序。 */
 export const WORKBENCH_TAB_ORDER: readonly WorkbenchTabKind[] = [
   'diff',
   'preview',
   'files',
   'terminal',
   'inspector',
+  'context',
 ];
 
-/** 各工作台标签的默认中文无障碍名称（对齐 017 §7 E2E 契约）。 */
+/** 各工作台标签的默认中文无障碍名称（对齐 017 §7 与 019 §3.4 E2E 契约）。 */
 export const WORKBENCH_TAB_LABELS: Readonly<Record<WorkbenchTabKind, string>> = {
   diff: '变更',
   preview: '预览',
   files: '文件',
   terminal: '终端',
   inspector: '详情与证据',
+  context: '上下文',
 };
 
 /** 单个右侧工作台标签页描述：`targetKey` 用于同类型同目标标签去重复用。 */
@@ -323,8 +325,7 @@ export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOp
     activateTabByIndex: (sessionKey, index) => {
       if (!sessionKey || index < 0 || index >= WORKBENCH_TAB_ORDER.length) return;
       const state = get();
-      const current = state.workbenchBySession[sessionKey];
-      if (!current?.open) return;
+      const current = state.workbenchBySession[sessionKey] ?? DEFAULT_SESSION_WORKBENCH_STATE;
       const targetKind = WORKBENCH_TAB_ORDER[index]!;
       const existing = current.tabs.find((tab) => tab.kind === targetKind);
       if (existing) {

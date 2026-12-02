@@ -1,3 +1,4 @@
+import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
 import type { DesktopAPI, Workspace } from '../../shared/contracts.js';
 import { buildExternalSessionKey, buildNativeSessionKey } from '../adapters/index.js';
 import { buildSessionHandoffPayload } from '../handoff-context.js';
@@ -25,6 +26,7 @@ export async function executeExternalOrHandoffSend(params: {
   readonly rt: RuntimeBag;
   readonly rawInput: string;
   readonly finalInput: string;
+  readonly attachments?: readonly ViewImageAttachment[];
   readonly snapshotChips: readonly ReferenceChip[];
   readonly references: readonly {
     readonly sessionId: string;
@@ -51,6 +53,7 @@ export async function executeExternalOrHandoffSend(params: {
     rt,
     rawInput,
     finalInput,
+    attachments,
     snapshotChips,
     references,
     activeExtStaged,
@@ -100,20 +103,26 @@ export async function executeExternalOrHandoffSend(params: {
             created.workspaceId,
           );
           sessStore.recordSubmittedPrompt(newKey, finalInput);
+          const hasAttachments = Boolean(attachments && attachments.length > 0);
           await rt.client.start(
             { workspaceId: created.workspaceId, sessionId: created.sessionId },
             finalInput,
-            handoff || references.length > 0
+            handoff || references.length > 0 || hasAttachments
               ? {
                   ...(handoff ? { handoff } : {}),
                   ...(references.length > 0 ? { references } : {}),
+                  ...(hasAttachments ? { attachments } : {}),
                 }
               : undefined,
           );
           sent = true;
           await rt.refreshHistory(space);
         } catch (err) {
-          restoreDraftAndChips(newKey ?? extKey, rawInput, snapshotChips);
+          const fallbackScope = newKey ?? extKey;
+          restoreDraftAndChips(fallbackScope, rawInput, snapshotChips);
+          for (const attachment of attachments ?? []) {
+            sessStore.addImageAttachment(fallbackScope, { attachment });
+          }
           throw err;
         }
       });

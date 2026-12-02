@@ -96,7 +96,12 @@ export function createModelBinding(
       },
     };
   }
-  const common = { baseURL: actual.baseURL, apiKey: resolved.key, modelName: actual.modelName };
+  const common = {
+    baseURL: actual.baseURL,
+    apiKey: resolved.key,
+    modelName: actual.modelName,
+    supportsVision: actual.supportsVision === true,
+  };
   let provider: ModelProvider;
   switch (actual.provider) {
     case 'anthropic':

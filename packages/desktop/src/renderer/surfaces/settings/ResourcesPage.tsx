@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Inspection } from '../../../shared/observations.js';
 import { EmptyState } from '../../ui/index.js';
+import { HooksSection } from './HooksSection.js';
 import { type McpFormDraft, McpServerModal } from './McpServerModal.js';
 import { McpServerSection, SkillsSection } from './McpServerSection.js';
 import {
@@ -21,6 +22,7 @@ import { type McpCatalog, type SkillsCatalog, withSettingsWatchdog } from './set
 export interface ResourcesPageProps {
   readonly active?: boolean;
   readonly workspaceId?: string;
+  readonly hooksWorkspaceId?: string;
   readonly inspection?: Inspection;
   readonly hostDown?: boolean;
   readonly report?: (message: string) => void;
@@ -34,6 +36,7 @@ export interface ResourcesPageProps {
 export function ResourcesPage({
   active = true,
   workspaceId,
+  hooksWorkspaceId,
   inspection,
   hostDown = false,
   report,
@@ -377,6 +380,12 @@ export function ResourcesPage({
             }),
           )
         }
+      />
+
+      <HooksSection
+        workspaceId={hooksWorkspaceId ?? workspaceId}
+        hostDown={hostDown}
+        report={report}
       />
 
       <McpServerModal

@@ -17,6 +17,10 @@ export {
   type DiagnosticsPageProps,
 } from './DiagnosticsPage.js';
 export {
+  SystemLogsSection,
+  type SystemLogsSectionProps,
+} from './SystemLogsSection.js';
+export {
   ExternalBuiltinSection,
   type ExternalBuiltinSectionProps,
 } from './ExternalBuiltinSection.js';
@@ -74,9 +78,17 @@ export {
   type SkillsSectionProps,
 } from './McpServerSection.js';
 export {
+  PermissionRulesSection,
+  type PermissionRulesSectionProps,
+} from './PermissionRulesSection.js';
+export {
   PermissionsPage,
   type PermissionsPageProps,
 } from './PermissionsPage.js';
+export {
+  ModelChipPicker,
+  type ModelChipPickerProps,
+} from './ModelChipPicker.js';
 export {
   CONTEXT_WINDOW_PRESETS,
   OUTPUT_TOKEN_PRESETS,

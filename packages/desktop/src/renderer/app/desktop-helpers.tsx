@@ -1,6 +1,12 @@
 import type { PresentationState, ViewMessage } from '@kiturone/kapibala-host/view-model';
 import { useRef, useState } from 'react';
-import type { Approval, InteractionRequest, Output, Workspace } from '../../shared/contracts.js';
+import type {
+  Approval,
+  InteractionRequest,
+  Output,
+  PendingQuestion,
+  Workspace,
+} from '../../shared/contracts.js';
 import type { RuntimeSnapshot } from '../../shared/observations.js';
 import {
   type UnifiedThreadViewModel,
@@ -220,6 +226,7 @@ export function buildActiveThreadModel(params: {
   readonly presentation?: PresentationState;
   readonly runPhase?: 'running' | 'cancelling' | 'settling' | 'idle';
   readonly approvals: readonly Approval[];
+  readonly questions?: readonly PendingQuestion[];
   readonly activeWatchesCount: number;
   readonly evidence?: Output<'session.evidence'>;
   readonly checkpoints?: Output<'checkpoint.list'>['items'];
@@ -237,6 +244,7 @@ export function buildActiveThreadModel(params: {
     presentation,
     runPhase,
     approvals,
+    questions,
     activeWatchesCount,
     evidence,
     checkpoints,
@@ -278,6 +286,11 @@ export function buildActiveThreadModel(params: {
         (a) => a.sessionId === opened.sessionId || a.conversationId === opened.conversationId,
       )
     : [];
+  const pendingQuestion = opened
+    ? (questions ?? []).find(
+        (q) => q.sessionId === opened.sessionId || q.conversationId === opened.conversationId,
+      )
+    : undefined;
 
   return projectNativeThread({
     workspaceId: wsId,
@@ -288,6 +301,17 @@ export function buildActiveThreadModel(params: {
     title,
     presentation: effectiveState,
     approvals: sessionApprovals,
+    ...(pendingQuestion
+      ? {
+          pendingQuestion: {
+            requestId: pendingQuestion.requestId,
+            sessionId: pendingQuestion.sessionId,
+            runId: pendingQuestion.runId,
+            ...(pendingQuestion.toolCallId ? { toolCallId: pendingQuestion.toolCallId } : {}),
+            questions: pendingQuestion.questions,
+          },
+        }
+      : {}),
     activeWatchesCount,
     evidence,
     checkpoints,
@@ -404,6 +428,7 @@ export function InteractionPromptDialog({
           value={value}
           onValueChange={setValue}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               onReply(value);

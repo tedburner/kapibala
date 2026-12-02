@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,11 +10,21 @@ import {
 } from '../../context/managed-results.js';
 import { isPathInside, toNativePhysicalPath } from '../../context/workspace.js';
 import { KapibalaError } from '../../errors/index.js';
-import { commandAuditSummary, executionFingerprint } from '../../extensibility/logging/index.js';
+import { executionFingerprint } from '../../extensibility/logging/index.js';
 import type { ShellScope } from '../security/permissions.js';
 import { defineTool } from '../tools/index.js';
 import type { Tool } from '../tools/index.js';
 import type { ShellEnvironment } from './detect.js';
+import {
+  buildShellInterpreterArgs,
+  confirmProcessTreeStopped,
+  createNativeBashGroup,
+  forceProcessTree,
+  limitedShellEnvironment,
+  stopProcessTree,
+  utf8Prefix,
+  waitForClose,
+} from './process-tree.js';
 import { assessScriptTrust, computeScriptTargetDigest } from './script-trust.js';
 
 const INLINE_LIMIT = 64 * 1024;
@@ -29,11 +39,13 @@ export interface RunCommandInput {
   command: string;
   cwd?: string;
   timeout_ms?: number;
+  /** 为 `true` 时以后台受管句柄方式启动并立即返回 `{ handleId, status: 'running', logPath }`，不阻塞等待退出。 */
+  run_in_background?: boolean;
 }
 
-/** 命令执行结果；output 只是内联前缀，完整输出超过内联上限的部分落盘为受管结果文件。 */
+/** 命令执行结果；output 只是内联前缀，完整输出超过内联上限的部分落盘为受管结果文件。后台模式额外携带 `handleId` / `status: 'running'` / `logPath`。 */
 export interface CommandResult {
-  /** 进程正常退出时的退出码；被信号终止时为 null。 */
+  /** 进程正常退出时的退出码；被信号终止或后台运行尚未退出时为 null。 */
   exitCode: number | null;
   /** stdout 与 stderr 交错合并的文本，最多前 64 KiB（按 UTF-8 字符边界截断）。 */
   output: string;
@@ -46,48 +58,12 @@ export interface CommandResult {
   /** 两个流产生的原始字节总数（不受截断影响），供进度与审计使用。 */
   outputBytes: number;
   shell: ShellEnvironment['kind'];
-}
-
-/**
- * 仅继承执行所需宿主变量；PATHEXT 使 PowerShell 将 exe 作为原生命令等待并收集输出。
- * 不继承任意业务变量或凭据；WSL 输出编码和该环境快照均参与审批指纹。
- */
-function limitedEnvironment(kind: ShellEnvironment['kind']): NodeJS.ProcessEnv {
-  const allowed = [
-    'PATH',
-    'Path',
-    'PATHEXT',
-    'SystemRoot',
-    'ComSpec',
-    'TEMP',
-    'TMP',
-    'HOME',
-    'USERPROFILE',
-    'APPDATA',
-    'LOCALAPPDATA',
-    'LANG',
-    'LC_ALL',
-    'TERM',
-  ];
-  const environment = Object.fromEntries(
-    allowed.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]),
-  );
-  // WSL launcher 的诊断默认是 UTF-16LE，强制 UTF-8 后才可与 Linux 命令输出合并。
-  if (kind === 'wsl') environment.WSL_UTF8 = '1';
-  return environment;
-}
-
-/** 在 UTF-8 字符边界截断，避免截断字符变成替换符并突破编码后的字节上限。 */
-function utf8Prefix(bytes: Buffer, limit: number): Buffer {
-  let end = Math.min(bytes.length, limit);
-  let start = end - 1;
-  while (start >= 0 && (bytes[start]! & 0xc0) === 0x80) start--;
-  if (start >= 0) {
-    const lead = bytes[start]!;
-    const length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
-    if (start + length > end) end = start;
-  }
-  return bytes.subarray(0, end);
+  /** 仅 `run_in_background: true` 启动时存在：当前会话内唯一不透明后台进程句柄（`proc_<8hex>`）。 */
+  handleId?: string;
+  /** 仅 `run_in_background: true` 启动时存在：后台进程启动瞬时状态。 */
+  status?: 'running';
+  /** 仅 `run_in_background: true` 启动时存在：后台进程流式输出日志路径。 */
+  logPath?: string;
 }
 
 function effectiveCwd(
@@ -157,222 +133,7 @@ function directScriptDigest(
   }
 }
 
-function interpreterArgs(environment: ShellEnvironment, command: string): string[] {
-  if (environment.kind === 'wsl') {
-    const base = path.basename(environment.executable).toLowerCase();
-    if (base === 'wsl' || base === 'wsl.exe') {
-      return ['--exec', 'bash', '--noprofile', '--norc', '-c', command];
-    }
-    // 显式指定旧版 System32\bash.exe 时，该启动器会把参数拼进外层 Linux shell 二次求值；
-    // 用单引号包裹内层 bash -c 载荷，防止 $var / $(...) / '$0' 在进入目标 bash 前被提前展开吞空。
-    const escaped = command.replaceAll("'", "'\\''");
-    return ['-c', `exec bash --noprofile --norc -c '${escaped}'`];
-  }
-  if (environment.kind === 'bash') {
-    return ['--noprofile', '--norc', '-c', command];
-  }
-  const utf8 =
-    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ';
-  return ['-NoProfile', '-NonInteractive', '-Command', utf8 + command];
-}
-
-function getTaskkillPath(): string {
-  if (process.platform !== 'win32') return 'taskkill';
-  const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
-  const candidate = path.join(systemRoot, 'System32', 'taskkill.exe');
-  try {
-    if (fs.existsSync(candidate)) return candidate;
-  } catch {
-    /* Fall back to PATH */
-  }
-  return 'taskkill.exe';
-}
-
-interface NativeBashGroup {
-  environment: ShellEnvironment;
-  token: string;
-  pid?: number;
-  ready: Promise<void>;
-  accept: (text: string) => string;
-}
-
-/** 从解释器启动时的私有 stderr 握手取得 MSYS 进程组；不把握手内容回填模型。 */
-function createNativeBashGroup(environment: ShellEnvironment): NativeBashGroup | undefined {
-  if (process.platform !== 'win32' || environment.kind !== 'bash') return undefined;
-  let resolveReady: () => void = () => {};
-  let pending = '';
-  let accepted = false;
-  const group: NativeBashGroup = {
-    environment,
-    token: randomUUID(),
-    ready: new Promise<void>((resolve) => {
-      resolveReady = resolve;
-    }),
-    accept(text) {
-      if (accepted) return text;
-      pending += text;
-      const newline = pending.indexOf('\n');
-      if (newline < 0) return '';
-      accepted = true;
-      const prefix = `${group.token}:`;
-      const line = pending.slice(0, newline).trimEnd();
-      const pid = line.startsWith(prefix) ? Number(line.slice(prefix.length)) : Number.NaN;
-      if (Number.isSafeInteger(pid) && pid > 0) group.pid = pid;
-      resolveReady();
-      return group.pid ? pending.slice(newline + 1) : pending;
-    },
-  };
-  return group;
-}
-
-/** 只向本次解释器报告的 MSYS 进程组发信号；失败不得作为退出证明。 */
-function signalNativeBashGroup(group: NativeBashGroup, signal: 'TERM' | 'KILL'): boolean {
-  if (!group.pid) return false;
-  const result = spawnSync(
-    group.environment.executable,
-    ['--noprofile', '--norc', '-c', `kill -${signal} -- -${group.pid}`],
-    { windowsHide: true, timeout: 3000, env: limitedEnvironment('bash') },
-  );
-  return result.status === 0;
-}
-
-/** Windows taskkill 无法覆盖已重挂父进程的 MSYS 后代，须同时核对 MSYS 进程组。 */
-function nativeBashGroupStopped(group: NativeBashGroup): boolean {
-  if (!group.pid) return false;
-  const result = spawnSync(group.environment.executable, ['--noprofile', '--norc', '-c', 'ps -l'], {
-    windowsHide: true,
-    timeout: 3000,
-    encoding: 'utf8',
-    env: limitedEnvironment('bash'),
-  });
-  if (result.status !== 0 || !result.stdout.includes('PGID')) return false;
-  return !result.stdout.split('\n').some((line) => {
-    const columns = line.trim().split(/\s+/);
-    return /^\d+$/.test(columns[0] ?? '') && Number(columns[2]) === group.pid;
-  });
-}
-
-function stopProcessTree(child: ChildProcess, nativeGroup?: NativeBashGroup): boolean {
-  if (!child.pid) return false;
-  if (process.platform === 'win32') {
-    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'TERM');
-    const result = spawnSync(getTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
-      windowsHide: true,
-      timeout: 3000,
-    });
-    // MSYS 组信号可能先让 Windows launcher 退出，taskkill 此时找不到 PID；
-    // 调用方仍须等待 close 并核对进程组消失，不能只凭此返回值宣称已回收。
-    return groupStopped && (result.status === 0 || Boolean(nativeGroup));
-  }
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-    return true;
-  } catch (error: unknown) {
-    // 组可能先于本次信号消失（良性竞态）：此时已无进程可终止，交由 confirm 的 ESRCH 探活
-    // 收口为已停止；不能把 ESRCH 当终止失败，否则正常中止会被误报成 OUTCOME_UNKNOWN。
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      /* Already gone. */
-    }
-    return false;
-  }
-}
-
-function forceProcessTree(child: ChildProcess, nativeGroup?: NativeBashGroup): boolean {
-  if (!child.pid) return false;
-  if (process.platform === 'win32') {
-    const groupStopped = !nativeGroup || signalNativeBashGroup(nativeGroup, 'KILL');
-    const result = spawnSync(getTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
-      windowsHide: true,
-      timeout: 3000,
-    });
-    return groupStopped && (result.status === 0 || Boolean(nativeGroup));
-  }
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-    return true;
-  } catch (error: unknown) {
-    // 与 TERM 路径同理：ESRCH 只说明组已消失，属于已停止而非无法确认。
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      /* Already gone. */
-    }
-    return false;
-  }
-}
-
-async function confirmProcessTreeStopped(
-  child: ChildProcess,
-  terminationSucceeded: boolean,
-  nativeGroup?: NativeBashGroup,
-): Promise<boolean> {
-  if (!terminationSucceeded || !child.pid) return false;
-  if (nativeGroup) {
-    const deadline = Date.now() + 1000;
-    while (Date.now() < deadline) {
-      if (nativeBashGroupStopped(nativeGroup)) return true;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    return false;
-  }
-  if (process.platform === 'win32') return true; // taskkill /T /F reported successful termination.
-  const deadline = Date.now() + 1_000;
-  while (Date.now() < deadline) {
-    let exists: boolean;
-    try {
-      process.kill(-child.pid, 0);
-      exists = true;
-    } catch (error: unknown) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ESRCH') return true;
-      if (code !== 'EPERM') return false;
-      // EPERM 说明组存在但本次探活不可信号；成员是否存活仍交由 ps 判定。
-      exists = true;
-    }
-    // kill(0) 对僵尸同样报存在：僵尸已终止、不会再产生副作用，仅剩僵尸的组按已停止处理；
-    // 仍有活成员时保持原轮询节奏等待其退出，ps 不可用时沿用原判直至窗口结束。
-    if (groupHasLiveProcess(child.pid)) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
-/** 判断进程组内是否仍有非僵尸成员；ps 执行失败时保守视为有活进程，ps 成功但无成员即已停止。 */
-function groupHasLiveProcess(pgid: number): boolean {
-  const result = spawnSync('ps', ['-axo', 'pgid=', 'stat='], { timeout: 2000, encoding: 'utf8' });
-  if (result.status !== 0 || result.error) return true;
-  for (const row of result.stdout.split('\n')) {
-    const columns = row.trim().split(/\s+/);
-    if (columns.length < 2 || Number(columns[0]) !== pgid) continue;
-    if (!columns[1]!.startsWith('Z')) return true;
-  }
-  return false;
-}
-
-function waitForClose(promise: Promise<unknown>, milliseconds: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), milliseconds);
-    void promise.then(
-      () => {
-        clearTimeout(timer);
-        resolve(true);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(true);
-      },
-    );
-  });
-}
-
-/** 使用固定解释器执行命令；超时和中止必须先处理进程树再返回。 */
+/** 使用固定解释器执行命令；超时和中止必须先处理进程树再返回。支持 `run_in_background` 异步句柄模式。 */
 export function createRunCommandTool(
   environment: ShellEnvironment,
 ): Tool<RunCommandInput, CommandResult> {
@@ -380,7 +141,7 @@ export function createRunCommandTool(
     name: 'run_command',
     description: `Run a ${
       environment.kind === 'wsl' ? 'bash (WSL)' : environment.kind
-    } command as the current OS user. The file tool PathSandbox does not isolate this process or its network access.`,
+    } command as the current OS user. Pass run_in_background: true to start a long-running process under a session-scoped opaque handle (proc_<8hex>) without blocking; inspect logs with process_output, terminate with process_kill, or arm a process_exit watch. The file tool PathSandbox does not isolate this process or its network access.`,
     metadata: {
       source: 'builtin',
       permissions: ['fs:read', 'fs:write', 'exec', 'net:outbound', 'env:read'],
@@ -398,6 +159,11 @@ export function createRunCommandTool(
         },
         cwd: { type: 'string', description: 'Working directory; defaults to workspace root.' },
         timeout_ms: { type: 'integer', description: 'Timeout in milliseconds, maximum 600000.' },
+        run_in_background: {
+          type: 'boolean',
+          description:
+            'If true, launch in background under a session-owned opaque handle (proc_<8hex>) and return immediately without blocking.',
+        },
       },
       required: ['command'],
     },
@@ -419,7 +185,7 @@ export function createRunCommandTool(
         .update(JSON.stringify([executablePath, stat.size, stat.mtimeMs]))
         .digest('hex');
       const environmentDigest = createHash('sha256')
-        .update(JSON.stringify(limitedEnvironment(environment.kind)))
+        .update(JSON.stringify(limitedShellEnvironment(environment.kind)))
         .digest('hex');
       return {
         command: input.command,
@@ -463,9 +229,50 @@ export function createRunCommandTool(
       const command = nativeGroup
         ? `printf '${nativeGroup.token}:%s\\n' "$$" >&2\n${input.command}`
         : input.command;
-      const child = spawn(environment.executable, interpreterArgs(environment, command), {
+
+      if (input.run_in_background === true) {
+        if (!ctx.processRegistry) {
+          throw new KapibalaError('Background process registry unavailable', {
+            code: 'PROCESS_REGISTRY_UNAVAILABLE',
+            retryPolicy: 'never',
+            safeMessage: '当前上下文未启用后台子进程登记表，无法使用 run_in_background。',
+          });
+        }
+        const handle = ctx.processRegistry.spawn({
+          command: input.command,
+          cwd,
+          executable: environment.executable,
+          args: buildShellInterpreterArgs(environment, command),
+          env: limitedShellEnvironment(environment.kind),
+          nativeGroup,
+          logDir: resultsDirectory,
+        });
+        try {
+          await ctx.onProcessSpawned?.();
+        } catch {
+          await ctx.processRegistry.kill(handle.handleId).catch(() => {});
+          throw new KapibalaError('Process started but spawn audit failed', {
+            code: 'OUTCOME_UNKNOWN',
+            retryPolicy: 'after_user_action',
+            safeMessage: 'Command started but audit failed; outcome is unknown',
+          });
+        }
+        return {
+          exitCode: null,
+          output: '',
+          outputTruncated: false,
+          outputFileTruncated: false,
+          outputBytes: 0,
+          handleId: handle.handleId,
+          status: 'running',
+          logPath: handle.logPath,
+          shell: environment.kind,
+        };
+      }
+
+      const child = spawn(environment.executable, buildShellInterpreterArgs(environment, command), {
         cwd,
-        env: limitedEnvironment(environment.kind),
+        env: limitedShellEnvironment(environment.kind),
         windowsHide: true,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],

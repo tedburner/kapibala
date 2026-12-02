@@ -62,7 +62,10 @@ export function useDesktopCatalogs(params: {
 
   const [commandList, setCommandList] = useState<Output<'run.commandList'>>();
   const [skillList, setSkillList] = useState<Output<'run.skillCatalog'>>();
-  const [fileList, setFileList] = useState<Output<'workspace.listFiles'>>();
+  const [fileIndex, setFileIndex] = useState<{
+    scope: string;
+    result: Output<'workspace.listFiles'>;
+  }>();
   const fileListGen = useRef(0);
 
   const reloadHarnessCatalog = useCallback(
@@ -74,13 +77,23 @@ export function useDesktopCatalogs(params: {
           workspaceId: targetWorkspaceId,
           choices: harnesses
             .filter((item) => item.enabled)
-            .map(({ id, name, transport, cachedConfigOptions, cachedConfigUpdatedAt }) => ({
-              id,
-              name,
-              transport,
-              ...(cachedConfigOptions ? { cachedConfigOptions } : {}),
-              ...(cachedConfigUpdatedAt !== undefined ? { cachedConfigUpdatedAt } : {}),
-            })),
+            .map(
+              ({
+                id,
+                name,
+                transport,
+                quotaSupported,
+                cachedConfigOptions,
+                cachedConfigUpdatedAt,
+              }) => ({
+                id,
+                name,
+                transport,
+                ...(quotaSupported ? { quotaSupported } : {}),
+                ...(cachedConfigOptions ? { cachedConfigOptions } : {}),
+                ...(cachedConfigUpdatedAt !== undefined ? { cachedConfigUpdatedAt } : {}),
+              }),
+            ),
         });
       } catch {
         setHarnessCatalog({ workspaceId: targetWorkspaceId, choices: [], failed: true });
@@ -206,13 +219,15 @@ export function useDesktopCatalogs(params: {
 
   const activeWorktreeId =
     projection?.worktree?.id ?? opened?.worktree?.id ?? activeExternal?.snapshot.worktree?.id;
+  const fileWorkspaceId = opened?.workspaceId ?? trustedWorkspaceId;
+  const fileIndexScope = JSON.stringify([fileWorkspaceId, activeWorktreeId]);
   useEffect(() => {
     void api.run
       .commandList()
       .then(setCommandList)
       .catch(() => {});
     const gen = ++fileListGen.current;
-    const wsId = opened?.workspaceId ?? trustedWorkspaceId;
+    const wsId = fileWorkspaceId;
     if (!opened?.workspaceId || !opened.sessionId) {
       if (!wsId) setSkillList(undefined);
       else {
@@ -249,7 +264,7 @@ export function useDesktopCatalogs(params: {
         });
     }
     if (!wsId) {
-      setFileList(undefined);
+      setFileIndex(undefined);
       return;
     }
     void api.workspace
@@ -258,12 +273,19 @@ export function useDesktopCatalogs(params: {
         ...(activeWorktreeId ? { worktreeId: activeWorktreeId } : {}),
       })
       .then((res) => {
-        if (gen === fileListGen.current) setFileList(res);
+        if (gen === fileListGen.current) setFileIndex({ scope: fileIndexScope, result: res });
       })
       .catch(() => {
-        if (gen === fileListGen.current) setFileList(undefined);
+        if (gen === fileListGen.current) setFileIndex(undefined);
       });
-  }, [api, activeWorktreeId, opened?.sessionId, opened?.workspaceId, trustedWorkspaceId]);
+  }, [
+    api,
+    activeWorktreeId,
+    opened?.sessionId,
+    opened?.workspaceId,
+    fileWorkspaceId,
+    fileIndexScope,
+  ]);
 
   const searchSessionsAcrossSpaces = useCallback(
     async (query: string): Promise<readonly WorkspaceHierarchyNode[]> => {
@@ -314,7 +336,8 @@ export function useDesktopCatalogs(params: {
     reloadCheckpoints: () => setCheckpointReloadTick((v) => v + 1),
     commandList,
     skillList,
-    fileList,
+    activeWorktreeId,
+    fileList: fileIndex?.scope === fileIndexScope ? fileIndex.result : undefined,
     searchSessionsAcrossSpaces,
   };
 }

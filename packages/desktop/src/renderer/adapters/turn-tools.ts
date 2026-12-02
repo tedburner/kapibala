@@ -20,10 +20,14 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
   read_file: '读取',
   write_file: '写入',
   edit_file: '编辑',
+  multi_edit: '批量编辑',
+  apply_patch: '补丁',
   delete_file: '删除',
   run_command: '运行',
   glob: '搜索路径',
   grep: '搜索内容',
+  web_fetch: '抓取网页',
+  ask_question: '澄清提问',
   spawn_agent: '委派子代理',
   send_agent: '消息子代理',
 };
@@ -91,7 +95,13 @@ function resolveToolTarget(
     }
   }
   const change = changeMap.get(tool.callId);
-  if (change || tool.name === 'edit_file' || tool.name === 'write_file') {
+  if (
+    change ||
+    tool.name === 'edit_file' ||
+    tool.name === 'write_file' ||
+    tool.name === 'multi_edit' ||
+    tool.name === 'apply_patch'
+  ) {
     return {
       kind: 'diff',
       callId: tool.callId,

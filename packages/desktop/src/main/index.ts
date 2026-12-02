@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,6 +33,15 @@ import { RpcEndpoint, safeError } from '../shared/rpc.js';
 import { readBuildInfo, testPaths } from './build-info.js';
 import { ControlLifetime } from './control-lifetime.js';
 import { HostGuard } from './guard.js';
+import {
+  type MainFallbackLogInput,
+  appendMainFallbackLog,
+  buildDiagnosticBundleFromMainDisk,
+  digestMainValue,
+  getLogStatsFromMainDisk,
+  queryLogsFromMainDisk,
+  sanitizeMainFields,
+} from './main-logger.js';
 import { NativeNotices } from './native-notices.js';
 import { type DesktopPersistedState, Preferences } from './preferences.js';
 import { PreviewDocuments } from './preview-documents.js';
@@ -57,6 +67,10 @@ app.setName('Kapibala');
 // 预览协议必须在 ready 前声明特权，否则拿不到独立来源，沙箱 iframe 会被页面 CSP 拦住。
 registerPreviewScheme();
 const previews = new PreviewDocuments();
+// 离线降级期渲染进程异常上报与在线期保持一致的 20 条/分钟滑动窗口限流，防异常风暴打满磁盘日志。
+const offlineClientErrorTimestamps: number[] = [];
+const OFFLINE_CLIENT_ERROR_WINDOW_MS = 60_000;
+const OFFLINE_CLIENT_ERROR_MAX_PER_WINDOW = 20;
 // 品牌图标由构建期从 assets/icon.png 拷到 main 产物同目录（唯一真源仍在 assets/）；
 // 开发态 Electron 默认用自身图标，必须在 ready 后显式覆盖 Dock，否则窗口和托盘一眼是「原生 Electron」。
 const brandIconFile = path.join(directory, 'icon.png');
@@ -83,6 +97,44 @@ const windowsAppId = resolveWindowsAppId({
 });
 if (process.platform === 'win32') app.setAppUserModelId(windowsAppId);
 const homeDirectory = isolated?.home ?? os.homedir();
+
+function recordMainEvent(entry: MainFallbackLogInput): void {
+  const sanitizedFields = sanitizeMainFields(entry.fields);
+  if (backend && !blocked) {
+    void backend
+      .call('diagnostics.recordMainEvent', {
+        level: entry.level,
+        event: entry.event,
+        ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        fields: sanitizedFields,
+      })
+      .catch(() => {
+        appendMainFallbackLog(homeDirectory, entry);
+      });
+    return;
+  }
+  appendMainFallbackLog(homeDirectory, entry);
+}
+
+process.on('uncaughtExceptionMonitor', (err) => {
+  appendMainFallbackLog(homeDirectory, {
+    level: 'error',
+    event: 'main.uncaught_exception',
+    fields: {
+      errorName: err instanceof Error ? err.name : 'UncaughtException',
+    },
+  });
+});
+
+process.on('unhandledRejection', (reason) => {
+  recordMainEvent({
+    level: 'error',
+    event: 'main.unhandled_rejection',
+    fields: {
+      errorName: reason instanceof Error ? reason.name : 'UnhandledRejection',
+    },
+  });
+});
 const rendererFile = path.resolve(directory, '../renderer/index.html');
 const developmentURL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined;
 if (developmentURL && !/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/.test(developmentURL))
@@ -94,7 +146,7 @@ let tray: Tray | undefined;
 let preferences: Preferences;
 const currentResolvedLocale = () => {
   const pref = preferences?.read().locale ?? 'system';
-  if (process.env.KPBL_DESKTOP_E2E === '1' && pref === 'system') {
+  if (Boolean(isolated) && pref === 'system') {
     return 'zh-CN' as const;
   }
   return resolveDesktopLocale(pref, app.getLocale());
@@ -328,6 +380,11 @@ async function handle(
         result.status === 'update-available' && result.installer && result.checksum
           ? { installer: result.installer, checksum: result.checksum }
           : undefined;
+      recordMainEvent({
+        level: result.status === 'unknown' ? 'warn' : 'info',
+        event: 'main.update_checked',
+        fields: { status: result.status },
+      });
       return result;
     }
     // 下载入口不带参数：URL 只来自主进程登记的检查结果，渲染层无法指定下载地址。
@@ -440,9 +497,95 @@ async function handle(
       }
       return {};
     }
+    case 'diagnostics.buildBundle':
+    case 'diagnostics.recordMainEvent':
+      throw new Error('FORBIDDEN');
+    case 'diagnostics.openLogsDir': {
+      PARAMS[method].parse(params);
+      const logsDir = path.join(homeDirectory, '.kapibala', 'logs');
+      fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+      if (isolated) {
+        return { opened: true };
+      }
+      const openErr = await shell.openPath(logsDir);
+      return { opened: openErr === '' };
+    }
+    case 'diagnostics.exportBundle': {
+      PARAMS[method].parse(params);
+      const meta = {
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+      };
+      const bundle =
+        backend && !blocked
+          ? await backend
+              .call('diagnostics.buildBundle', meta)
+              .catch(() => buildDiagnosticBundleFromMainDisk(homeDirectory, meta))
+          : buildDiagnosticBundleFromMainDisk(homeDirectory, meta);
+      const e2eTarget = isolated ? process.env.KPBL_DESKTOP_E2E_EXPORT_PATH : undefined;
+      if (e2eTarget) {
+        fs.mkdirSync(path.dirname(e2eTarget), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`, {
+          encoding: 'utf8',
+          mode: 0o600,
+        });
+        return { saved: true, bundle };
+      }
+      if (!window || window.isDestroyed()) return { saved: false, bundle };
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const picked = await dialog.showSaveDialog(window, {
+        title:
+          currentResolvedLocale() === 'en'
+            ? 'Export Sanitized Diagnostic Bundle'
+            : '导出脱敏诊断包',
+        defaultPath: path.join(app.getPath('downloads'), `kapibala-diagnostics-${stamp}.json`),
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (picked.canceled || !picked.filePath) {
+        return { saved: false, bundle };
+      }
+      fs.writeFileSync(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      return { saved: true, bundle };
+    }
   }
-  if (!backend || blocked)
+  if (!backend || blocked) {
+    if (method === 'diagnostics.queryLogs') {
+      return queryLogsFromMainDisk(homeDirectory, PARAMS[method].parse(params));
+    }
+    if (method === 'diagnostics.getLogStats') {
+      PARAMS[method].parse(params);
+      return getLogStatsFromMainDisk(homeDirectory);
+    }
+    if (method === 'diagnostics.reportClientError') {
+      const p = PARAMS[method].parse(params);
+      const now = Date.now();
+      while (
+        offlineClientErrorTimestamps.length > 0 &&
+        now - (offlineClientErrorTimestamps[0] ?? 0) >= OFFLINE_CLIENT_ERROR_WINDOW_MS
+      ) {
+        offlineClientErrorTimestamps.shift();
+      }
+      if (offlineClientErrorTimestamps.length >= OFFLINE_CLIENT_ERROR_MAX_PER_WINDOW) {
+        return {};
+      }
+      offlineClientErrorTimestamps.push(now);
+      appendMainFallbackLog(homeDirectory, {
+        level: 'error',
+        domain: 'desktop.renderer',
+        process: 'renderer',
+        event: 'renderer.offline_error',
+        fields: {
+          errorName: p.errorName.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 64) || 'ClientError',
+        },
+      });
+      return {};
+    }
     throw new Error(blocked && !supervisor ? 'RECOVERY_REQUIRED' : 'HOST_UNAVAILABLE');
+  }
   const targetBackend = backend;
   let selection: string | undefined;
   if (method === 'workspace.pick') {
@@ -567,6 +710,15 @@ async function connect(): Promise<void> {
           // 渲染层通道断开或接收拥塞只关闭当前页面连接，不得冒泡给 supervisor 误触发 Host INVALID_PAYLOAD 熔断。
           rpc.peer.close('OUTPUT_CONGESTED');
         }
+      });
+      recordMainEvent({
+        level: 'info',
+        event: 'main.epoch_connected',
+        fields: {
+          epoch,
+          status: 'connected',
+          hostDigest: digestMainValue(hostInstanceId),
+        },
       });
     } catch {
       // attach 失败（握手超时、Host 退出）不能吞掉连接投递：不发 kpbl:connected，renderer 的
@@ -711,7 +863,15 @@ function createWindow(): void {
         !url.startsWith('data:'),
     });
   });
-  win.webContents.on('render-process-gone', () => {
+  win.webContents.on('render-process-gone', (_event, details) => {
+    recordMainEvent({
+      level: 'error',
+      event: 'main.renderer_gone',
+      fields: {
+        reason: details.reason,
+        exitCode: details.exitCode,
+      },
+    });
     renderer?.peer.close('RENDERER_GONE');
   });
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {

@@ -10,6 +10,7 @@ import {
   StatusDot,
 } from '../../ui/index.js';
 import { FullAccessConfirmDialog, WorkspaceTrustDialog } from '../dialogs/index.js';
+import { PermissionRulesSection } from './PermissionRulesSection.js';
 import { type SettingsCatalog, withSettingsWatchdog } from './settings-helpers.js';
 
 const DEFAULT_MODES = [
@@ -38,17 +39,25 @@ const PROTECTED_BOUNDARIES = [
     badge: '强制写保护',
   },
   {
-    pattern: '.env*',
-    title: '本地环境变量与凭证文件（.env*）',
+    pattern: '.env* / .envrc',
+    title: '本地环境变量与自动执行文件（.env* / .envrc）',
     description:
-      '读写 .env、.env.local、.env.production 等敏感文件始终触发人工审批并执行输出脱敏。',
-    badge: '强制审批',
+      '强制禁止写入 .env、.env.local、.envrc 等凭证与 direnv 脚本（豁免 .env.example / .env.sample / .env.template）。',
+    badge: '强制写保护',
   },
   {
     pattern: '.kapibala/**',
     title: 'Kapibala 宿主受控配置目录（.kapibala/**）',
-    description: '保护 settings.json、mcp.json、信任账本与会话证据不被代理自行篡改。',
+    description:
+      '保护 settings.json、permissions.json、hooks.json、mcp.json 与会话证据不被代理篡改。',
     badge: '宿主独占',
+  },
+  {
+    pattern: '.agents/**',
+    title: '跨工具技能与指令目录（.agents/**）',
+    description:
+      '强制禁止写入工作区内 .agents/** 防止跨工具持久化注入，只读读取与技能加载保持正常。',
+    badge: '强制写保护',
   },
 ] as const;
 
@@ -59,6 +68,7 @@ const PROTECTED_BOUNDARIES = [
 export interface PermissionsPageProps {
   readonly catalog?: SettingsCatalog;
   readonly spaces?: readonly Workspace[];
+  readonly workspaceId?: string;
   readonly activeSessionScope?: { readonly workspaceId: string; readonly sessionId: string };
   readonly currentSessionMode?: 'Approval' | 'Plan' | 'Auto' | 'FullAccess';
   readonly hostDown?: boolean;
@@ -74,6 +84,7 @@ export interface PermissionsPageProps {
 export function PermissionsPage({
   catalog,
   spaces: propSpaces,
+  workspaceId,
   activeSessionScope,
   currentSessionMode,
   hostDown = false,
@@ -93,6 +104,10 @@ export function PermissionsPage({
   const [notice, setNotice] = useState('');
 
   const activeDefaultMode = catalog?.permissionMode ?? 'Approval';
+  const activeRulesWorkspaceId = activeSessionScope?.workspaceId ?? workspaceId;
+  const activeWorkspaceTrusted = activeRulesWorkspaceId
+    ? resolvedSpaces.find((space) => space.id === activeRulesWorkspaceId)?.trusted
+    : undefined;
 
   async function selectDefaultMode(mode: 'Plan' | 'Approval' | 'Auto'): Promise<void> {
     if (savingMode || hostDown || typeof window === 'undefined' || !window.kapibala) return;
@@ -225,6 +240,14 @@ export function PermissionsPage({
           }
         />
       </SettingSection>
+
+      <PermissionRulesSection
+        workspaceId={activeRulesWorkspaceId}
+        workspaceTrusted={activeWorkspaceTrusted}
+        sessionId={activeSessionScope?.sessionId}
+        hostDown={hostDown}
+        report={report}
+      />
 
       <SettingSection
         title="工作区目录信任"

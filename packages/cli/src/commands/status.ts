@@ -1,4 +1,5 @@
-import { createDefaultLogSinks } from '@kiturone/kapibala';
+import path from 'node:path';
+import { createDefaultLogSinks, formatCurrencyLedger } from '@kiturone/kapibala';
 import { resolveCommandOutput } from '../command-output.js';
 import { formatContextUsage } from '../ui/metrics.js';
 import type { CommandHandler } from './dispatcher.js';
@@ -22,13 +23,20 @@ export const statusCommand: CommandHandler = (_args, ctx) => {
   resolveCommandOutput(ctx).log(
     `命令环境: ${ctx.session.tools.get('run_command')?.description ?? '已关闭或不可用'}`,
   );
-  const sinks = createDefaultLogSinks();
+  const sinks = createDefaultLogSinks(
+    ctx.homeDir ? path.join(ctx.homeDir, '.kapibala') : undefined,
+  );
   resolveCommandOutput(ctx).log(`运行日志: ${sinks.operationSink.directory}`);
   resolveCommandOutput(ctx).log(
     `审批审计: ${sinks.auditSink.directory} (${sinks.auditSink.getUsageBytes()} bytes)`,
   );
+  const cachedHit =
+    stats.totalTokens.promptTokens > 0 && stats.totalTokens.cachedPromptTokens !== undefined
+      ? ` | 缓存命中 ${Math.round((stats.totalTokens.cachedPromptTokens / stats.totalTokens.promptTokens) * 100)}%`
+      : '';
+  const ledgerText = formatCurrencyLedger(stats.costsByCurrency, Boolean(stats.costAvailable));
   resolveCommandOutput(ctx).log(
-    `主任务消耗: prompt ${stats.totalTokens.promptTokens} / completion ${stats.totalTokens.completionTokens} / total ${stats.totalTokens.totalTokens}${stats.usageKnown === false ? '（历史消耗不完整，未知部分未计入）' : ''}`,
+    `主任务消耗: prompt ${stats.totalTokens.promptTokens} / completion ${stats.totalTokens.completionTokens} / total ${stats.totalTokens.totalTokens}${cachedHit} | 累计费用: ${ledgerText}${stats.usageKnown === false ? '（历史消耗不完整，未知部分未计入）' : ''}`,
   );
   const summary = stats.summaryUsage;
   resolveCommandOutput(ctx).log(
@@ -43,8 +51,12 @@ export const statusCommand: CommandHandler = (_args, ctx) => {
   );
   if (stats.lastRunMetrics) {
     const metric = stats.lastRunMetrics;
+    const speed =
+      metric.outputTokensPerSecond !== undefined
+        ? ` | ${Math.round(metric.outputTokensPerSecond)} tok/s`
+        : '';
     resolveCommandOutput(ctx).log(
-      `最近任务: ${metric.status} | ${metric.totalDurationMs}ms | TTFT ${metric.ttftMs ?? '未知'} | ${metric.turns} 步 / ${metric.toolCalls} 次工具`,
+      `最近任务: ${metric.status} | ${metric.totalDurationMs}ms | TTFT ${metric.ttftMs ?? '未知'}${speed} | ${metric.turns} 步 / ${metric.toolCalls} 次工具`,
     );
   }
 };

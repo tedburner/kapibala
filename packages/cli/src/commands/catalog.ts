@@ -4,7 +4,10 @@ import { validateBranchCommandArgs } from './branch.js';
 import { validateCheckpointsCommandArgs } from './checkpoints.js';
 import { parseDelegateInput } from './delegate.js';
 import { validateExternalCommandArgs } from './external.js';
+import { isHooksCommandMutating, validateHooksCommandArgs } from './hooks.js';
+import { validateLogsCommandArgs } from './logs.js';
 import { parseMcpConfigArgs, parseMcpImportArgs } from './mcp.js';
+import { isPermissionsCommandMutating, validatePermissionsCommandArgs } from './permissions.js';
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
 import { isWorktreesCommandMutating, validateWorktreesCommandArgs } from './worktrees.js';
 
@@ -494,15 +497,22 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     name: 'permissions',
     interactionLevel: 'none',
     aliases: ['mode'],
-    usage: '/permissions [approval|plan|auto|full-access]',
-    description: '查看或切换权限；FullAccess 需显式确认',
+    rawTail: true,
+    usage:
+      '/permissions [approval|plan|auto|full-access | list | allow <tool> <pattern> [--project|--global|--session] [--max-class <class>] | deny <tool> <pattern> [--project|--global|--session] | remove <id> | approve-project [sha256前缀]]',
+    description: '查看或切换权限模式，以及管理全局/项目/会话三级权限规则与项目摘要确认',
     group: 'permissions',
-    mutates: (args) => args.length > 0,
-    validate: (args) =>
-      one(args) ??
-      (args[0] && !['approval', 'plan', 'auto', 'full-access'].includes(args[0].toLowerCase())
-        ? '未知权限模式'
-        : undefined),
+    mutates: isPermissionsCommandMutating,
+    validate: validatePermissionsCommandArgs,
+  },
+  {
+    name: 'hooks',
+    interactionLevel: 'none',
+    usage: '/hooks [list | approve-project [sha256前缀] | enable <id> | disable <id>]',
+    description: '查看、启停或批准全局与项目 .kapibala/hooks.json 声明式生命周期钩子',
+    group: 'permissions',
+    mutates: isHooksCommandMutating,
+    validate: validateHooksCommandArgs,
   },
   {
     name: 'status',
@@ -516,11 +526,12 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
   {
     name: 'logs',
     interactionLevel: 'none',
-    usage: '/logs [count]',
-    description: '查看最近 1–100 条运行和审批日志',
+    usage:
+      '/logs [count] [--level trace|debug|info|warn|error] [--domain <prefix>] [--session <id>] [--audit]',
+    description: '按级别、领域、会话或审计通道筛选查看最近 1–200 条运行和审计日志',
     group: 'diagnostic',
     mutates: () => false,
-    validate: (args) => integer(args, 100),
+    validate: validateLogsCommandArgs,
   },
   {
     name: 'instructions',

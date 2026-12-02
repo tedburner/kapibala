@@ -104,6 +104,10 @@ export interface CommandContext {
   onCheckpointRestored?: () => void | Promise<void>;
   /** 移除受管工作树前由宿主关闭绑定于该路径的空闲会话与终端句柄。 */
   onBeforeRemoveWorktree?: (record: WorktreeRecord) => void | Promise<void>;
+  /** 可选结构化运行日志与安全审计记录器；权限规则与钩子命令优先复用宿主统一中枢。 */
+  eventLogger?: import('@kiturone/kapibala').EventLogger;
+  /** 清理宿主与当前会话的审批记忆缓存（含 SessionApprovalHub 共享树缓存），防止已撤销权限被缓存继续放行。 */
+  clearApprovalCache?: () => void;
 }
 
 /** 命令处理器：args 已按定义切分（rawTail 命令为单元素）；抛错由 dispatcher 统一捕获输出。 */

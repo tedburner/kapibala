@@ -9,7 +9,7 @@
  * - 统一采用三层未跟踪文件硬预算与 Patch 字节上限，防止构建产物目录或大体积二进制引发 I/O 风暴。
  */
 
-import { KapibalaError } from '@kiturone/kapibala';
+import { type EventLogger, KapibalaError } from '@kiturone/kapibala';
 
 /** 单个未跟踪文件允许入库的最大字节数（10 MiB）；超出后记入跳过清单，避免大体积产物拖慢轮次。 */
 export const MAX_UNTRACKED_FILE_BYTES = 10 * 1024 * 1024;
@@ -313,4 +313,6 @@ export interface CheckpointServiceOptions {
   readonly homeDir?: string;
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => number;
+  /** 可选宿主日志记录器；注入后在 `'host.checkpoint'` 域记录快照创建、归因回滚及前置 5s 慢盘熔断事件。 */
+  readonly eventLogger?: EventLogger;
 }

@@ -83,7 +83,16 @@ export interface RequestResults {
   'session/detach': { detached: true };
   'session/close': { closed: true };
   'run/start': { runId: string; accepted: true };
+  'media/stageBlob':
+    | import('./types.js').WireImageAttachment
+    | import('./types.js').WireStageBlobProgress;
+  'media/readBlob': {
+    dataUrl: string | null;
+    totalLength?: number;
+    nextOffset?: number | null;
+  };
   'run/cancel': { cancellationRequested: true };
+  'run/answerQuestion': { resolved: true };
   'approval/request': { choice: import('./types.js').ApprovalChoice };
   'reference/candidates': { items: import('./types.js').WireReferenceCandidateItem[] };
   'reference/search': { hits: import('./types.js').WireReferenceSearchHit[] };
@@ -136,6 +145,7 @@ export interface RequestResults {
   'watch/list': { items: import('./types.js').WatchWireItem[] };
   'watch/cancel': { cancelled: true };
   'evidence/read': import('./types.js').EvidenceWire;
+  'context/inspect': import('./types.js').WireContextInspection;
   'external/harnesses': {
     harnesses: import('./types.js').ExternalHarnessWireItem[];
     templates: import('./types.js').ExternalTemplateWireItem[];
@@ -155,6 +165,15 @@ export interface RequestResults {
   'external/cancel': { cancellationRequested: true };
   'external/close': { closed: true };
   'external/delete': { deleted: boolean };
+  'logs/query': { items: import('./types.js').WireLogEvent[] };
+  'logs/stats': import('./types.js').WireLogStats;
+  'permissions/list': import('./types.js').WirePermissionRulesSnapshot;
+  'permissions/upsert': import('./types.js').WirePermissionRulesSnapshot;
+  'permissions/remove': import('./types.js').WirePermissionRulesSnapshot;
+  'permissions/approveProject': import('./types.js').WirePermissionRulesSnapshot;
+  'hooks/list': import('./types.js').WireHooksSnapshot;
+  'hooks/toggle': import('./types.js').WireHooksSnapshot;
+  'hooks/approveProject': import('./types.js').WireHooksSnapshot;
   'host/shutdown': { stopped: true };
 }
 /** 根据原请求参数区分首块与续块，不能只凭方法或响应形状判断。 */
@@ -223,8 +242,7 @@ const page = { chunk: text, cursor: nullable(id) } as const;
 /** 监视项与 wire 类型逐字段对齐：可选事实统一用 null 表达，避免 optional 与 Schema 结构不一致。 */
 const watchItem = object({
   watchId: id,
-  // process_exit 自 v0.1.4 起摘除，wire 枚举同步收窄，遗留值由客户端按未知类型拒绝。
-  kind: { type: 'string', enum: ['file_change', 'port_ready'] },
+  kind: { type: 'string', enum: ['file_change', 'port_ready', 'process_exit'] },
   target: text,
   state: {
     type: 'string',
@@ -595,7 +613,41 @@ export const RESULT_SCHEMAS = {
   'session/detach': object({ detached: yes }),
   'session/close': object({ closed: yes }),
   'run/start': object({ runId: id, accepted: yes }),
+  'media/stageBlob': {
+    anyOf: [
+      object(
+        {
+          blobSha256: { type: 'string', minLength: 64, maxLength: 64 },
+          mediaType: {
+            type: 'string',
+            enum: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+          },
+          byteLength: positive,
+          width: positive,
+          height: positive,
+          name: text,
+          sourcePath: text,
+        },
+        ['width', 'height', 'name', 'sourcePath'],
+      ),
+      object({
+        staged: { type: 'boolean', enum: [false] },
+        uploadId: id,
+        receivedChunks: positive,
+        totalChunks: positive,
+      }),
+    ],
+  },
+  'media/readBlob': object(
+    {
+      dataUrl: nullable(text),
+      totalLength: integer,
+      nextOffset: nullable(integer),
+    },
+    ['totalLength', 'nextOffset'],
+  ),
   'run/cancel': object({ cancellationRequested: yes }),
+  'run/answerQuestion': object({ resolved: yes }),
   'approval/request': APPROVAL_RESPONSE_SCHEMA,
   'reference/candidates': object({ items: array(referenceCandidateItem) }),
   'reference/search': object({ hits: array(referenceSearchHit) }),
@@ -667,6 +719,290 @@ export const RESULT_SCHEMAS = {
   'external/cancel': object({ cancellationRequested: yes }),
   'external/close': object({ closed: yes }),
   'external/delete': object({ deleted: bool }),
+  'logs/query': object({
+    items: array(
+      object(
+        {
+          schemaVersion: { type: 'integer', enum: [1] },
+          timestamp: text,
+          level: { type: 'string', enum: ['trace', 'debug', 'info', 'warn', 'error'] },
+          channel: { type: 'string', enum: ['operation', 'audit'] },
+          event: text,
+          sessionId: text,
+          domain: id,
+          process: {
+            type: 'string',
+            enum: ['cli', 'daemon', 'sdk', 'main', 'agent-host', 'renderer'],
+          },
+          conversationId: id,
+          runId: id,
+          operationId: id,
+          toolUseId: id,
+          fields: {
+            type: 'object',
+            additionalProperties: {
+              anyOf: [text, { type: 'number' }, bool, nil],
+            },
+          },
+        },
+        ['domain', 'process', 'conversationId', 'runId', 'operationId', 'toolUseId'],
+      ),
+    ),
+  }),
+  'logs/stats': object({
+    logsBytes: integer,
+    auditBytes: integer,
+    logsFileCount: integer,
+    auditFileCount: integer,
+    todayWarnCount: integer,
+    todayErrorCount: integer,
+    auditEventCount: integer,
+  }),
+  'context/inspect': (() => {
+    const num = { type: 'number' } as const;
+    const signedInt = {
+      type: 'integer',
+      minimum: Number.MIN_SAFE_INTEGER,
+      maximum: Number.MAX_SAFE_INTEGER,
+    } as const;
+    const catKey = {
+      type: 'string',
+      enum: [
+        'system',
+        'tools',
+        'injections',
+        'skills',
+        'user',
+        'thinking',
+        'assistant',
+        'toolResults',
+      ],
+    } as const;
+    const currencyLedger = object({ CNY: num, USD: num }, ['CNY', 'USD']);
+    const trendPoint = object({
+      index: integer,
+      kind: { type: 'string', enum: ['step', 'turn'] },
+      label: text,
+      totalTokens: integer,
+      deltaTokens: signedInt,
+      promptTokens: integer,
+      completionTokens: integer,
+      cachedTokens: integer,
+      flags: array({
+        type: 'string',
+        enum: ['injection', 'compaction', 'prune', 'modelSwitch'],
+      }),
+    });
+    return object(
+      {
+        sessionId: id,
+        isExternal: bool,
+        externalNote: text,
+        modelId: text,
+        modelLabel: text,
+        providerFamily: text,
+        supportsVision: bool,
+        contextWindowTokens: integer,
+        compactionThresholdTokens: integer,
+        usedTokens: integer,
+        usageRatio: num,
+        turnCount: integer,
+        stepCount: integer,
+        skillLoadCount: integer,
+        modelReplyCount: integer,
+        eventsSummary: object({
+          injections: integer,
+          compactions: integer,
+          prunes: integer,
+          modelSwitches: integer,
+        }),
+        ioSummary: object({
+          userPrompts: integer,
+          fileReads: integer,
+          fileWrites: integer,
+          shellCommands: integer,
+          toolCalls: integer,
+        }),
+        fleet: object(
+          {
+            currentAgent: object(
+              {
+                tokens: integer,
+                promptTokens: integer,
+                completionTokens: integer,
+                cachedTokens: integer,
+                cacheCreationTokens: integer,
+                cachedRatio: num,
+                costFormatted: text,
+                costsByCurrency: currencyLedger,
+                costAvailable: bool,
+              },
+              ['costsByCurrency'],
+            ),
+            subagents: array(
+              object(
+                {
+                  agentId: text,
+                  sessionId: id,
+                  label: text,
+                  role: text,
+                  kind: { type: 'string', enum: ['ephemeral', 'detached'] },
+                  status: text,
+                  tokens: integer,
+                  costFormatted: text,
+                  costsByCurrency: currencyLedger,
+                },
+                ['sessionId', 'costsByCurrency'],
+              ),
+            ),
+            totalTokens: integer,
+            totalCostFormatted: text,
+            totalCostsByCurrency: currencyLedger,
+            costAvailable: bool,
+          },
+          ['totalCostsByCurrency'],
+        ),
+        categories: array(
+          object({
+            key: catKey,
+            tokens: integer,
+            ratio: num,
+            itemCount: integer,
+          }),
+        ),
+        toolSchemas: array(
+          object({
+            name: text,
+            source: text,
+            tokens: integer,
+            descriptionPreview: text,
+          }),
+        ),
+        timing: object({
+          waitDurationMs: num,
+          thinkingDurationMs: num,
+          generationDurationMs: num,
+          toolDurationMs: num,
+          totalDurationMs: num,
+          throughputTokPerSec: nullable(num),
+        }),
+        stepTrends: array(trendPoint),
+        turnTrends: array(trendPoint),
+        browserItems: array(
+          object(
+            {
+              id: text,
+              sequence: integer,
+              category: catKey,
+              title: text,
+              subtitle: text,
+              sourceTag: text,
+              tokens: integer,
+              shareRatio: num,
+              pruned: bool,
+              isNewInLatestTurn: bool,
+              preview: text,
+              attachment: object(
+                {
+                  blobSha256: { type: 'string', minLength: 64, maxLength: 64 },
+                  mediaType: {
+                    type: 'string',
+                    enum: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                  },
+                  byteLength: positive,
+                  width: positive,
+                  height: positive,
+                  name: text,
+                  sourcePath: text,
+                },
+                ['width', 'height', 'name', 'sourcePath'],
+              ),
+            },
+            ['subtitle', 'sourceTag', 'pruned', 'isNewInLatestTurn', 'attachment'],
+          ),
+        ),
+      },
+      ['externalNote'],
+    );
+  })(),
+  'permissions/snapshot': (() => {
+    const scope = { type: 'string', enum: ['session', 'project', 'global'] } as const;
+    const effect = { type: 'string', enum: ['allow', 'deny'] } as const;
+    const riskClass = {
+      type: 'string',
+      enum: ['read', 'workspace-write', 'vcs-write', 'network', 'destructive', 'escape', 'unknown'],
+    } as const;
+    const bool = { type: 'boolean' } as const;
+    const rule = object(
+      {
+        id,
+        scope,
+        action: id,
+        resource: text,
+        effect,
+        maxClass: riskClass,
+        createdAt: integer,
+        note: text,
+      },
+      ['createdAt', 'note'],
+    );
+    return object({
+      globalRules: array(rule),
+      projectRules: array(rule),
+      sessionRules: array(rule),
+      projectStatus: object(
+        {
+          exists: bool,
+          trusted: bool,
+          approved: bool,
+          currentSha256: text,
+          approvedSha256: text,
+          strippedHighRiskCount: integer,
+          rules: array(rule),
+        },
+        ['currentSha256', 'approvedSha256'],
+      ),
+    });
+  })(),
+  'hooks/snapshot': (() => {
+    const scope = { type: 'string', enum: ['global', 'project'] } as const;
+    const event = {
+      type: 'string',
+      enum: ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'],
+    } as const;
+    const bool = { type: 'boolean' } as const;
+    const entry = object(
+      {
+        id,
+        scope,
+        event,
+        command: text,
+        matcher: text,
+        timeoutMs: positive,
+        enabled: bool,
+        active: bool,
+        description: text,
+      },
+      ['matcher', 'description'],
+    );
+    return object({
+      globalHooks: array(entry),
+      projectHooks: array(entry),
+      projectStatus: object(
+        {
+          exists: bool,
+          trusted: bool,
+          approved: bool,
+          pendingApproval: bool,
+          currentSha256: text,
+          approvedSha256: text,
+          invalidCount: integer,
+          hooks: array(entry),
+        },
+        ['currentSha256', 'approvedSha256'],
+      ),
+    });
+  })(),
   'host/shutdown': object({ stopped: yes }),
 } as const satisfies Record<string, WireSchema>;
 const fixed =
@@ -686,7 +1022,10 @@ export const RESULT_SELECTORS = {
   'session/detach': fixed('session/detach'),
   'session/close': fixed('session/close'),
   'run/start': fixed('run/start'),
+  'media/stageBlob': fixed('media/stageBlob'),
+  'media/readBlob': fixed('media/readBlob'),
   'run/cancel': fixed('run/cancel'),
+  'run/answerQuestion': fixed('run/answerQuestion'),
   'approval/request': fixed('approval/request'),
   'reference/candidates': fixed('reference/candidates'),
   'reference/search': fixed('reference/search'),
@@ -704,6 +1043,7 @@ export const RESULT_SELECTORS = {
   'watch/list': fixed('watch/list'),
   'watch/cancel': fixed('watch/cancel'),
   'evidence/read': fixed('evidence/read'),
+  'context/inspect': fixed('context/inspect'),
   'external/harnesses': fixed('external/harnesses'),
   'external/harnessSave': fixed('external/harnessList'),
   'external/harnessReset': fixed('external/harnessList'),
@@ -720,6 +1060,15 @@ export const RESULT_SELECTORS = {
   'external/cancel': fixed('external/cancel'),
   'external/close': fixed('external/close'),
   'external/delete': fixed('external/delete'),
+  'logs/query': fixed('logs/query'),
+  'logs/stats': fixed('logs/stats'),
+  'permissions/list': fixed('permissions/snapshot'),
+  'permissions/upsert': fixed('permissions/snapshot'),
+  'permissions/remove': fixed('permissions/snapshot'),
+  'permissions/approveProject': fixed('permissions/snapshot'),
+  'hooks/list': fixed('hooks/snapshot'),
+  'hooks/toggle': fixed('hooks/snapshot'),
+  'hooks/approveProject': fixed('hooks/snapshot'),
   'host/shutdown': fixed('host/shutdown'),
 } satisfies { [M in WireMethod]: (params: RequestParams[M]) => keyof typeof RESULT_SCHEMAS };
 
@@ -732,17 +1081,25 @@ export type InferWireSchema<S> = S extends { anyOf: readonly (infer V)[] }
       ? string
       : S extends { type: 'integer' }
         ? number
-        : S extends { type: 'boolean' }
-          ? boolean
-          : S extends { type: 'null' }
-            ? null
-            : S extends { type: 'array'; items: infer I }
-              ? InferWireSchema<I>[]
-              : S extends { type: 'object'; properties: infer P; required: readonly (infer R)[] }
-                ? { [K in keyof P as K extends R ? K : never]: InferWireSchema<P[K]> } & {
-                    [K in keyof P as K extends R ? never : K]?: InferWireSchema<P[K]>;
-                  }
-                : never;
+        : S extends { type: 'number' }
+          ? number
+          : S extends { type: 'boolean' }
+            ? boolean
+            : S extends { type: 'null' }
+              ? null
+              : S extends { type: 'array'; items: infer I }
+                ? InferWireSchema<I>[]
+                : S extends { type: 'object'; additionalProperties: infer V extends WireSchema }
+                  ? Record<string, InferWireSchema<V>>
+                  : S extends {
+                        type: 'object';
+                        properties: infer P;
+                        required: readonly (infer R)[];
+                      }
+                    ? { [K in keyof P as K extends R ? K : never]: InferWireSchema<P[K]> } & {
+                        [K in keyof P as K extends R ? never : K]?: InferWireSchema<P[K]>;
+                      }
+                    : never;
 type Equivalent<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type RequireTrue<T extends true> = T;
 type _ResultEquivalence = RequireTrue<

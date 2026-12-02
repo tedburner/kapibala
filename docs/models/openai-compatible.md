@@ -38,11 +38,11 @@ const provider = new OpenAICompatibleProvider({
 
 所有工具参数必须是完整 JSON 对象；空字符串表示无参数对象 `{}`。坏 JSON、数组、`null` 和其他原始值都报 `MODEL_INVALID_RESPONSE`。先校验整批调用，再发送任何 `tool_call_finish`，防止前面的合法工具在后续调用无效时被执行。仅收到合法终态后产生 `message_stop`，不会把坏参数降级成 `_raw`。
 
-响应读取支持完整 SSE 帧、UTF-8 分片、CRLF、多行 data 和心跳注释。终态 choice 后、DONE 前到达的 usage 仍被保留，包括 OpenAI `prompt_tokens_details.cached_tokens` 和 DeepSeek `prompt_cache_hit_tokens`。
+响应读取支持完整 SSE 帧、UTF-8 分片、CRLF、多行 data 和心跳注释。终态 choice 后、DONE 前到达的 usage 仍被保留，包括 OpenAI `prompt_tokens_details.cached_tokens` / `cache_creation_tokens`、DeepSeek `prompt_cache_hit_tokens`、`completion_tokens_details.reasoning_tokens` 及可信 `usage.cost` / `usage.total_cost`（`reportedCostUsd`）。
 
-## 历史与失败
+## 历史、多模态与失败
 
-所有工具结果保持 canonical `tool` 消息，发请求时转换成 Chat `tool_call_id`。DeepSeek 续答按既有策略回传完整可见 `reasoning_content`；普通 Chat 不发送思考扩展、签名、脱敏思考或 Responses 加密私有 Item。
+所有工具结果保持 canonical `tool` 消息，发请求时转换成 Chat `tool_call_id`。启用 `supportsVision` 时，用户消息中的 `ImageBlock` 投影为 `image_url` data URL，含图工具结果（`tool_result.attachments`）在整批纯文本 `role: 'tool'` 闭合后追加合成 `role: 'user'` 承载 `image_url`；非视觉模型或缺少 Blob 缓存时自动降级为纯文本占位符。DeepSeek 续答按既有策略回传完整可见 `reasoning_content`；普通 Chat 不发送思考扩展、签名、脱敏思考或 Responses 加密私有 Item。
 
 建连超时只限制收到响应头前的等待，调用者取消在读取阶段仍联动；提前结束迭代会等待 reader 取消并释放锁。HTTP 错误和流中错误保留既有诊断分类；连接中断、无效响应和执行前校验失败均不自动重放请求、工具或切换协议。
 

@@ -4,15 +4,20 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   CrossProjectSessionCatalog,
+  type QuestionResolution,
   SessionManager,
   SessionReferenceReader,
   computeProjectKey,
   isSamePath,
 } from '@kiturone/kapibala';
 import {
+  BlobStore,
   CheckpointService,
   ExecutionRootCoordinator,
   ExternalSessionService,
+  HooksConfigService,
+  HostObservabilityHub,
+  PermissionsConfigService,
   WorktreeError,
   WorktreeService,
   detectProjectRoot,
@@ -31,6 +36,7 @@ import type { LocalTransport } from '@kiturone/kapibala-host/transport';
 import { describeApproval } from './approval-description.js';
 import { RpcApprovalChannel } from './approval.js';
 import { LocalHostError } from './errors.js';
+import { projectLiveEventsForClient } from './events.js';
 import {
   toExternalHarnessWire,
   toExternalProbeWire,
@@ -39,7 +45,7 @@ import {
   toExternalTemplateWire,
 } from './external-wire.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
-import { SessionRegistry } from './registry.js';
+import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
 import { SnapshotPager } from './snapshots.js';
 import type { ResourceFactory } from './types.js';
@@ -48,6 +54,7 @@ import type { ResourceFactory } from './types.js';
 export interface LocalHostOptions extends ResourceFactory {
   token?: string;
   homeDir?: string;
+  observability?: HostObservabilityHub;
   external?: ExternalSessionService;
   checkpoints?: CheckpointService;
   worktrees?: WorktreeService;
@@ -57,6 +64,37 @@ export interface LocalHostOptions extends ResourceFactory {
 /** 相对工作区会隐式依赖宿主 cwd，直接按参数错误拒绝，避免身份漂移。 */
 function requireAbsolute(value: string): void {
   if (!path.isAbsolute(value)) throw new Error('INVALID_PARAMS');
+}
+
+/** 将客户端传入的任意子目录或工作区路径统一解析为物理 Git 主仓根路径（Windows 8.3 短名经 native realpath 归一）。 */
+function resolveCanonicalProjectRoot(rawRoot: string | undefined): string | undefined {
+  if (!rawRoot) return undefined;
+  try {
+    return detectProjectRoot(fs.realpathSync.native(rawRoot));
+  } catch {
+    return detectProjectRoot(rawRoot);
+  }
+}
+
+/** 单连接并发分片上传 `media/stageBlob` 的最大在途条目数（防内存耗尽）。 */
+const MAX_PENDING_MEDIA_UPLOADS_PER_CLIENT = 8;
+/** 单次分片上传会话最大保留时间（60s），超期自动清理。 */
+const MEDIA_UPLOAD_TTL_MS = 60_000;
+/** 单次分片重组 Base64 字符硬上限（覆盖 10 MiB 栅格图 + data URL 头）。 */
+const MAX_MEDIA_UPLOAD_BASE64_CHARS = 14_000_000;
+/** `media/readBlob` 未指定 `limit` 时的默认分片字符上限（512 KiB，严守 1 MiB 帧限）。 */
+const DEFAULT_READ_BLOB_CHUNK_CHARS = 512_000;
+/** `media/readBlob` 未指定 `offset` 时允许单帧直返的 Data URL 最大字符长度。 */
+const SINGLE_FRAME_DATA_URL_MAX_CHARS = 700_000;
+
+interface PendingMediaUpload {
+  readonly chunks: Array<string | undefined>;
+  readonly totalChunks: number;
+  receivedCount: number;
+  totalChars: number;
+  name?: string;
+  sourcePath?: string;
+  readonly createdAt: number;
 }
 
 /** 判定客户端是否声明了任一 v0.1.6 协议能力（用于对 v0.1.4/v0.1.5 客户端隐藏新增结构属性）。 */
@@ -69,12 +107,19 @@ function hasV016Capability(caps: ReadonlySet<string>): boolean {
 /** 双向服务入口；同一注册表服务多个连接，所有业务调用均先完成初始化。 */
 export class LocalHostServer {
   readonly registry: SessionRegistry;
+  readonly observability: HostObservabilityHub;
   readonly external: ExternalSessionService;
   readonly checkpoints: CheckpointService;
   readonly worktrees: WorktreeService;
+  readonly blobStore: BlobStore;
   private readonly peers = new Map<string, RpcPeer>();
   private readonly peerCapabilities = new Map<string, ReadonlySet<string>>();
   private readonly approvals = new Map<string, RpcApprovalChannel>();
+  /** 挂起中的结构化提问（sessionId -> requestId -> 待决处理器）；仅声明 `'question'` 的活跃控制连接可挂起与应答。 */
+  private readonly pendingQuestions = new Map<
+    string,
+    Map<string, { clientId: string; resolve: (res: QuestionResolution) => void }>
+  >();
   /** 外部会话单控制者登记（sessionId -> clientId），防止非控制连接抢答审批或越权关闭。 */
   private readonly externalControllers = new Map<string, string>();
   private stopping = false;
@@ -83,10 +128,26 @@ export class LocalHostServer {
   private shutdownTask?: Promise<void>;
 
   constructor(private readonly options: LocalHostOptions) {
+    this.observability =
+      options.observability ??
+      new HostObservabilityHub({
+        homeDir: options.homeDir,
+        process: 'daemon',
+      });
     const coordinator = options.worktrees?.coordinator ?? new ExecutionRootCoordinator();
-    this.checkpoints = options.checkpoints ?? new CheckpointService({ homeDir: options.homeDir });
+    this.checkpoints =
+      options.checkpoints ??
+      new CheckpointService({
+        homeDir: options.homeDir,
+        eventLogger: this.observability.forDomain('host.checkpoint'),
+      });
     this.worktrees =
-      options.worktrees ?? new WorktreeService({ homeDir: options.homeDir, coordinator });
+      options.worktrees ??
+      new WorktreeService({
+        homeDir: options.homeDir,
+        coordinator,
+        eventLogger: this.observability.forDomain('host.worktree'),
+      });
     this.external =
       options.external ??
       new ExternalSessionService({
@@ -94,7 +155,12 @@ export class LocalHostServer {
         checkpoints: this.checkpoints,
         worktrees: this.worktrees,
         executionCoordinator: coordinator,
+        eventLogger: this.observability.forDomain('host.external'),
       });
+    this.blobStore = new BlobStore({
+      homeDir: options.homeDir,
+      eventLogger: this.observability.forDomain('core.media'),
+    });
     this.registry = new SessionRegistry({
       create: options.create,
       approval: (entry) => {
@@ -111,10 +177,16 @@ export class LocalHostServer {
                   }
                 : undefined,
             describe: (request) => describeApproval(request, entry.resources.redact),
+            redact: entry.resources.redact,
             includeSubagentOrigin: () => {
               const controllerId = entry.controller?.clientId;
               const caps = controllerId ? this.peerCapabilities.get(controllerId) : undefined;
               return Boolean(caps && hasV016Capability(caps));
+            },
+            includePermissionRules: () => {
+              const controllerId = entry.controller?.clientId;
+              const caps = controllerId ? this.peerCapabilities.get(controllerId) : undefined;
+              return Boolean(caps?.has('permission-rules'));
             },
             closed: (approvalId) =>
               entry.feed.publish({
@@ -132,6 +204,41 @@ export class LocalHostServer {
         }
         return channel;
       },
+      question: (entry) => (request, signal) => {
+        const controllerId = entry.controller?.clientId;
+        const caps = controllerId ? this.peerCapabilities.get(controllerId) : undefined;
+        if (!controllerId || !caps?.has('question') || !this.peers.has(controllerId)) {
+          return Promise.resolve({ status: 'unavailable', answers: {} });
+        }
+        if (signal?.aborted) {
+          return Promise.resolve({ status: 'skipped', answers: {} });
+        }
+        return new Promise<QuestionResolution>((resolve) => {
+          let sessionMap = this.pendingQuestions.get(entry.sessionId);
+          if (!sessionMap) {
+            sessionMap = new Map();
+            this.pendingQuestions.set(entry.sessionId, sessionMap);
+          }
+          const finish = (resolution: QuestionResolution) => {
+            sessionMap?.delete(request.requestId);
+            if (sessionMap && sessionMap.size === 0) {
+              this.pendingQuestions.delete(entry.sessionId);
+            }
+            if (onAbort && signal) {
+              signal.removeEventListener('abort', onAbort);
+            }
+            resolve(resolution);
+          };
+          const onAbort = signal ? () => finish({ status: 'skipped', answers: {} }) : undefined;
+          if (onAbort && signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+          sessionMap.set(request.requestId, {
+            clientId: controllerId,
+            resolve: finish,
+          });
+        });
+      },
     });
   }
 
@@ -146,7 +253,53 @@ export class LocalHostServer {
     const negotiatedCapabilities = new Set<string>();
     const subscriptions = new Map<string, () => void>();
     const externalSubscriptions = new Map<string, () => void>();
+    const stagedUploads = new Map<string, PendingMediaUpload>();
     const pager = new SnapshotPager();
+    const pruneExpiredUploads = (): void => {
+      const now = Date.now();
+      for (const [key, item] of stagedUploads) {
+        if (now - item.createdAt > MEDIA_UPLOAD_TTL_MS) {
+          stagedUploads.delete(key);
+        }
+      }
+    };
+    const requireSubscribedSession = (sessionId: string): RegisteredSession => {
+      const entry = this.registry.get(sessionId);
+      if (!subscriptions.has(sessionId)) {
+        throw new LocalHostError('CONTROL_REQUIRED');
+      }
+      return entry;
+    };
+    const requireControlledSession = (params: {
+      sessionId: string;
+      streamEpoch?: string;
+      controlEpoch?: string;
+    }): RegisteredSession => {
+      const entry = this.registry.get(params.sessionId);
+      if (params.streamEpoch !== undefined && params.controlEpoch !== undefined) {
+        const controlled = this.registry.control(params.sessionId, clientId, {
+          sessionId: params.sessionId,
+          streamEpoch: params.streamEpoch,
+          controlEpoch: params.controlEpoch,
+        });
+        if (!subscriptions.has(controlled.sessionId)) {
+          throw new LocalHostError('STALE_CONTROL');
+        }
+        return controlled;
+      }
+      if (!entry.controller || entry.controller.clientId !== clientId) {
+        throw new LocalHostError('CONTROL_REQUIRED');
+      }
+      if (
+        entry.closing ||
+        !subscriptions.has(entry.sessionId) ||
+        (params.streamEpoch !== undefined && params.streamEpoch !== entry.streamEpoch) ||
+        (params.controlEpoch !== undefined && params.controlEpoch !== entry.controller.epoch)
+      ) {
+        throw new LocalHostError('STALE_CONTROL');
+      }
+      return entry;
+    };
     const requireExternalCapability = (): void => {
       if (!negotiatedCapabilities.has('external-session')) {
         throw new Error('PROTOCOL_MISMATCH');
@@ -164,6 +317,21 @@ export class LocalHostServer {
     };
     const requireWorktreeCapability = (): void => {
       if (!negotiatedCapabilities.has('worktree')) {
+        throw new Error('PROTOCOL_MISMATCH');
+      }
+    };
+    const requireContextInspectCapability = (): void => {
+      if (!negotiatedCapabilities.has('context-inspect')) {
+        throw new Error('PROTOCOL_MISMATCH');
+      }
+    };
+    const requireQuestionCapability = (): void => {
+      if (!negotiatedCapabilities.has('question')) {
+        throw new Error('PROTOCOL_MISMATCH');
+      }
+    };
+    const requireMultimodalCapability = (): void => {
+      if (!negotiatedCapabilities.has('multimodal')) {
         throw new Error('PROTOCOL_MISMATCH');
       }
     };
@@ -300,11 +468,19 @@ export class LocalHostServer {
           const entry = this.registry.get(request.params.sessionId);
           if (entry.active && !entry.live?.complete) throw new Error('RESYNC_REQUIRED');
           const includeRetry = negotiatedCapabilities.has('retry');
+          const includeQuestion = negotiatedCapabilities.has('question');
           // 先捕获唯一可能失败的快照，再授予控制权；任何失败都不能让会话被本次连接占住。
           const page = pager.capture(entry.sessionId, {
             history: entry.resources.history(),
             live: entry.active
-              ? ((includeRetry ? entry.live?.events : entry.live?.baseEvents) ?? [])
+              ? projectLiveEventsForClient(
+                  entry.live?.rawEvents ?? [],
+                  {
+                    includeRetry,
+                    includeQuestion,
+                  },
+                  entry.live?.baseSeqByMask,
+                )
               : [],
           });
           const newlyGranted = request.params.mode === 'control' && !entry.controller;
@@ -314,12 +490,15 @@ export class LocalHostServer {
               clientId,
               request.params.mode,
               this.pendingApprovals(entry.sessionId),
-              { includeRetry, capabilities: negotiatedCapabilities },
+              { includeRetry, includeQuestion, capabilities: negotiatedCapabilities },
             );
             subscriptions.get(entry.sessionId)?.();
             subscriptions.set(
               entry.sessionId,
-              entry.feed.subscribe((event) => peer.notify(event), { includeRetry }),
+              entry.feed.subscribe((event) => peer.notify(event), {
+                includeRetry,
+                includeQuestion,
+              }),
             );
             return { ...snapshot, ...page };
           } catch (error) {
@@ -336,15 +515,24 @@ export class LocalHostServer {
           const entry = this.registry.get(request.params.sessionId);
           if (entry.active && !entry.live?.complete) throw new Error('RESYNC_REQUIRED');
           const includeRetry = negotiatedCapabilities.has('retry');
+          const includeQuestion = negotiatedCapabilities.has('question');
           const page = pager.capture(entry.sessionId, {
             history: entry.resources.history(),
             live: entry.active
-              ? ((includeRetry ? entry.live?.events : entry.live?.baseEvents) ?? [])
+              ? projectLiveEventsForClient(
+                  entry.live?.rawEvents ?? [],
+                  {
+                    includeRetry,
+                    includeQuestion,
+                  },
+                  entry.live?.baseSeqByMask,
+                )
               : [],
           });
           return {
             ...this.registry.snapshot(entry, clientId, this.pendingApprovals(entry.sessionId), {
               includeRetry,
+              includeQuestion,
             }),
             ...page,
           };
@@ -353,12 +541,15 @@ export class LocalHostServer {
           subscriptions.get(request.params.sessionId)?.();
           subscriptions.delete(request.params.sessionId);
           pager.forget(request.params.sessionId);
+          this.clearPendingQuestionsForSession(request.params.sessionId, clientId);
           // detach 控制者不能保留无人观察的写任务。
           await this.registry.disconnect(clientId, request.params.sessionId);
           return { detached: true };
         }
         case 'session/close': {
+          // 先通过控制权与 idle 校验并完成关闭，再清理待答问题与订阅，避免关闭失败（如 SESSION_BUSY）误取消原轮次待答问题。
           await this.registry.close(request.params, clientId);
+          this.clearPendingQuestionsForSession(request.params.sessionId);
           subscriptions.get(request.params.sessionId)?.();
           subscriptions.delete(request.params.sessionId);
           pager.forget(request.params.sessionId);
@@ -370,16 +561,147 @@ export class LocalHostServer {
           if (request.params.references && request.params.references.length > 0) {
             requireReferencesCapability();
           }
+          if (request.params.attachments && request.params.attachments.length > 0) {
+            requireMultimodalCapability();
+          }
           return this.registry.start(
             request.params,
             clientId,
             request.params.clientOperationId,
             request.params.input,
             request.params.references,
+            request.params.attachments,
           );
+        case 'media/stageBlob': {
+          requireMultimodalCapability();
+          const { base64, name, sourcePath, uploadId, chunkIndex, totalChunks } = request.params;
+          const hasAnyChunkField =
+            uploadId !== undefined || chunkIndex !== undefined || totalChunks !== undefined;
+          let fullBase64 = base64;
+          let finalName = name;
+          let finalSourcePath = sourcePath;
+
+          if (hasAnyChunkField) {
+            if (
+              uploadId === undefined ||
+              chunkIndex === undefined ||
+              totalChunks === undefined ||
+              chunkIndex < 0 ||
+              chunkIndex >= totalChunks ||
+              totalChunks < 1 ||
+              totalChunks > 64
+            ) {
+              throw new LocalHostError('INVALID_PARAMS');
+            }
+            pruneExpiredUploads();
+            let pending = stagedUploads.get(uploadId);
+            if (!pending) {
+              if (stagedUploads.size >= MAX_PENDING_MEDIA_UPLOADS_PER_CLIENT) {
+                throw new LocalHostError('RESOURCE_LIMIT');
+              }
+              pending = {
+                chunks: new Array<string | undefined>(totalChunks),
+                totalChunks,
+                receivedCount: 0,
+                totalChars: 0,
+                name,
+                sourcePath,
+                createdAt: Date.now(),
+              };
+              stagedUploads.set(uploadId, pending);
+            } else {
+              if (pending.totalChunks !== totalChunks || pending.chunks[chunkIndex] !== undefined) {
+                throw new LocalHostError('INVALID_PARAMS');
+              }
+              if (name !== undefined && pending.name === undefined) pending.name = name;
+              if (sourcePath !== undefined && pending.sourcePath === undefined) {
+                pending.sourcePath = sourcePath;
+              }
+            }
+            if (pending.totalChars + base64.length > MAX_MEDIA_UPLOAD_BASE64_CHARS) {
+              stagedUploads.delete(uploadId);
+              throw new LocalHostError('RESOURCE_LIMIT');
+            }
+            pending.chunks[chunkIndex] = base64;
+            pending.receivedCount += 1;
+            pending.totalChars += base64.length;
+            if (pending.receivedCount < pending.totalChunks) {
+              return {
+                staged: false,
+                uploadId,
+                receivedChunks: pending.receivedCount,
+                totalChunks: pending.totalChunks,
+              } as unknown as JsonValue;
+            }
+            stagedUploads.delete(uploadId);
+            fullBase64 = pending.chunks.join('');
+            finalName = pending.name;
+            finalSourcePath = pending.sourcePath;
+          }
+
+          const staged = await this.blobStore.stageBase64(fullBase64, {
+            name: finalName,
+            sourcePath: finalSourcePath,
+          });
+          return {
+            blobSha256: staged.blobSha256!,
+            mediaType: staged.mediaType,
+            byteLength: staged.byteLength,
+            ...(staged.width !== undefined ? { width: staged.width } : {}),
+            ...(staged.height !== undefined ? { height: staged.height } : {}),
+            ...(staged.name !== undefined ? { name: staged.name } : {}),
+            ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
+          } as unknown as JsonValue;
+        }
+        case 'media/readBlob': {
+          requireMultimodalCapability();
+          const dataUrl = await this.blobStore.readDataUrl(
+            request.params.blobSha256,
+            request.params.mediaType,
+          );
+          if (!dataUrl) {
+            return { dataUrl: null } as unknown as JsonValue;
+          }
+          const { offset, limit } = request.params;
+          if (offset !== undefined) {
+            if (offset > dataUrl.length) {
+              throw new LocalHostError('INVALID_PARAMS');
+            }
+            const chunkLimit = limit ?? DEFAULT_READ_BLOB_CHUNK_CHARS;
+            const slice = dataUrl.slice(offset, offset + chunkLimit);
+            const end = offset + slice.length;
+            return {
+              dataUrl: slice,
+              totalLength: dataUrl.length,
+              nextOffset: end < dataUrl.length ? end : null,
+            } as unknown as JsonValue;
+          }
+          if (dataUrl.length <= SINGLE_FRAME_DATA_URL_MAX_CHARS) {
+            return { dataUrl } as unknown as JsonValue;
+          }
+          const chunkLimit = limit ?? DEFAULT_READ_BLOB_CHUNK_CHARS;
+          const slice = dataUrl.slice(0, chunkLimit);
+          return {
+            dataUrl: slice,
+            totalLength: dataUrl.length,
+            nextOffset: slice.length < dataUrl.length ? slice.length : null,
+          } as unknown as JsonValue;
+        }
         case 'run/cancel':
           await this.registry.cancel(request.params, clientId, request.params.runId);
           return { cancellationRequested: true };
+        case 'run/answerQuestion': {
+          requireQuestionCapability();
+          this.registry.control(request.params.sessionId, clientId, request.params);
+          const pending = this.pendingQuestions
+            .get(request.params.sessionId)
+            ?.get(request.params.requestId);
+          if (!pending || pending.clientId !== clientId) {
+            throw new LocalHostError('INVALID_REQUEST');
+          }
+          pending.resolve(request.params.resolution);
+          return { resolved: true };
+        }
         case 'reference/candidates': {
           requireReferencesCapability();
           const { root, home, secrets } = this.resolveTrustedWorkspace(
@@ -818,17 +1140,24 @@ export class LocalHostServer {
           // 与 session/snapshot 同门禁：先 attach 才允许读取该会话的观察面。
           if (!subscriptions.has(request.params.sessionId)) throw new Error('CONTROL_REQUIRED');
           const entry = this.registry.get(request.params.sessionId);
+          // 兼容 v0.1.6 等未协商 process-watch/hooks/permission-rules 能力的 Wire v2 客户端：过滤掉旧版校验器不认识的 process_exit 监视项。
+          const includeProcessExit =
+            negotiatedCapabilities.has('process-watch') ||
+            negotiatedCapabilities.has('hooks') ||
+            negotiatedCapabilities.has('permission-rules');
           return {
-            items: (entry.resources.watches?.list() ?? []).map((item) => ({
-              watchId: item.watchId,
-              kind: item.kind,
-              target: item.target,
-              state: item.state,
-              armedAt: item.armedAt,
-              deadlineAt: item.deadlineAt,
-              closedAt: item.closedAt ?? null,
-              detail: item.detail ?? null,
-            })),
+            items: (entry.resources.watches?.list() ?? [])
+              .filter((item) => includeProcessExit || item.kind !== 'process_exit')
+              .map((item) => ({
+                watchId: item.watchId,
+                kind: item.kind,
+                target: item.target,
+                state: item.state,
+                armedAt: item.armedAt,
+                deadlineAt: item.deadlineAt,
+                closedAt: item.closedAt ?? null,
+                detail: item.detail ?? null,
+              })),
           };
         }
         case 'watch/cancel': {
@@ -846,6 +1175,17 @@ export class LocalHostServer {
           if (!entry.resources.evidence) throw new LocalHostError('INVALID_REQUEST');
           // ViewEvidence 全部由 JSON 原生值组成；readonly 只是编译期约束，不改变 wire 形状。
           return (await entry.resources.evidence()) as unknown as JsonValue;
+        }
+        case 'context/inspect': {
+          requireContextInspectCapability();
+          if (request.params.external) {
+            requireExternalCapability();
+            return this.external.inspectContext(request.params.sessionId) as unknown as JsonValue;
+          }
+          if (!subscriptions.has(request.params.sessionId)) throw new Error('CONTROL_REQUIRED');
+          const entry = this.registry.get(request.params.sessionId);
+          if (!entry.resources.inspectContext) throw new LocalHostError('INVALID_REQUEST');
+          return (await entry.resources.inspectContext()) as unknown as JsonValue;
         }
         case 'external/harnesses': {
           requireExternalCapability();
@@ -1072,6 +1412,255 @@ export class LocalHostServer {
           this.externalControllers.delete(resolvedId);
           return { deleted };
         }
+        case 'logs/query': {
+          if (!negotiatedCapabilities.has('logs')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          const items = await this.observability.query(request.params);
+          return { items } as unknown as JsonValue;
+        }
+        case 'logs/stats': {
+          if (!negotiatedCapabilities.has('logs')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          return (await this.observability.stats()) as unknown as JsonValue;
+        }
+        case 'permissions/list': {
+          if (!negotiatedCapabilities.has('permission-rules')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          if (entry?.resources.permissions) {
+            return entry.resources.permissions.list() as unknown as JsonValue;
+          }
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new PermissionsConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.permission',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          return service.getSnapshot() as unknown as JsonValue;
+        }
+        case 'permissions/upsert': {
+          if (!negotiatedCapabilities.has('permission-rules')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          if (entry?.resources.permissions) {
+            return (await entry.resources.permissions.upsert(
+              request.params.scope,
+              request.params.rule,
+            )) as unknown as JsonValue;
+          }
+          if (request.params.scope === 'session') {
+            throw new LocalHostError('SESSION_NOT_FOUND', '写入会话级规则必须提供 sessionId');
+          }
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new PermissionsConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.permission',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          await service.upsertRule(request.params.scope, request.params.rule);
+          if (request.params.rule.effect === 'deny') {
+            this.registry.clearAllApprovalCaches();
+          }
+          return service.getSnapshot() as unknown as JsonValue;
+        }
+        case 'permissions/remove': {
+          if (!negotiatedCapabilities.has('permission-rules')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          if (entry?.resources.permissions) {
+            return (await entry.resources.permissions.remove(
+              request.params.scope,
+              request.params.ruleId,
+            )) as unknown as JsonValue;
+          }
+          if (request.params.scope === 'session') {
+            throw new LocalHostError('SESSION_NOT_FOUND', '移除会话级规则必须提供 sessionId');
+          }
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new PermissionsConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.permission',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          await service.removeRule(request.params.scope, request.params.ruleId);
+          this.registry.clearAllApprovalCaches();
+          return service.getSnapshot() as unknown as JsonValue;
+        }
+        case 'permissions/approveProject': {
+          if (!negotiatedCapabilities.has('permission-rules')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          if (request.params.projectRoot !== undefined) {
+            requireAbsolute(request.params.projectRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          if (entry?.resources.permissions) {
+            return (await entry.resources.permissions.approveProject(
+              request.params.sha256,
+            )) as unknown as JsonValue;
+          }
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.projectRoot ??
+              request.params.workspaceRoot ??
+              entry?.projectRoot ??
+              entry?.workspaceRoot,
+          );
+          const service = new PermissionsConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.permission',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          return (await service.approveProject(request.params.sha256)) as unknown as JsonValue;
+        }
+        case 'hooks/list': {
+          if (!negotiatedCapabilities.has('hooks')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new HooksConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.hook',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          return service.getSnapshot() as unknown as JsonValue;
+        }
+        case 'hooks/toggle': {
+          if (!negotiatedCapabilities.has('hooks')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new HooksConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.hook',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          return (await service.setHookEnabled(
+            request.params.hookId,
+            request.params.enabled,
+            request.params.scope,
+          )) as unknown as JsonValue;
+        }
+        case 'hooks/approveProject': {
+          if (!negotiatedCapabilities.has('hooks')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          if (request.params.projectRoot !== undefined) {
+            requireAbsolute(request.params.projectRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.projectRoot ??
+              request.params.workspaceRoot ??
+              entry?.projectRoot ??
+              entry?.workspaceRoot,
+          );
+          const service = new HooksConfigService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.hook',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          return (await service.approveProject(request.params.sha256)) as unknown as JsonValue;
+        }
         case 'host/shutdown':
           await this.stopRegistry();
           return { stopped: true };
@@ -1087,6 +1676,7 @@ export class LocalHostServer {
       },
       closed: async () => {
         clearTimeout(timer);
+        stagedUploads.clear();
         for (const unsubscribe of subscriptions.values()) unsubscribe();
         subscriptions.clear();
         for (const unsubscribe of externalSubscriptions.values()) unsubscribe();
@@ -1100,6 +1690,7 @@ export class LocalHostServer {
         }
         this.peers.delete(clientId);
         this.peerCapabilities.delete(clientId);
+        this.clearPendingQuestionsForClient(clientId);
         await Promise.all([
           this.registry.disconnect(clientId),
           ...ownedExternalIds.map((extId) => this.external.cancelSession(extId).catch(() => {})),
@@ -1176,6 +1767,9 @@ export class LocalHostServer {
     this.stopping = true;
     this.shutdownTask ??= (async () => {
       for (const approval of this.approvals.values()) approval.dispose();
+      for (const sessionId of [...this.pendingQuestions.keys()]) {
+        this.clearPendingQuestionsForSession(sessionId);
+      }
       await Promise.all([this.registry.shutdown(), this.external.dispose()]);
       this.stopped = true;
     })().catch((error) => {
@@ -1188,6 +1782,25 @@ export class LocalHostServer {
   /** 审批通道按会话惰性创建；通道不存在即表示没有待审批。 */
   private pendingApprovals(sessionId: string): PendingApproval[] {
     return this.approvals.get(sessionId)?.pendingApprovals() ?? [];
+  }
+
+  private clearPendingQuestionsForSession(sessionId: string, onlyClientId?: string): void {
+    const map = this.pendingQuestions.get(sessionId);
+    if (!map) return;
+    for (const [reqId, entry] of [...map.entries()]) {
+      if (onlyClientId !== undefined && entry.clientId !== onlyClientId) continue;
+      map.delete(reqId);
+      entry.resolve({ status: 'unavailable', answers: {} });
+    }
+    if (map.size === 0) {
+      this.pendingQuestions.delete(sessionId);
+    }
+  }
+
+  private clearPendingQuestionsForClient(clientId: string): void {
+    for (const sessionId of [...this.pendingQuestions.keys()]) {
+      this.clearPendingQuestionsForSession(sessionId, clientId);
+    }
   }
 
   /** 仅在资源清理成功后通知一次；响应未送达时由连接关闭路径补发。 */

@@ -1,5 +1,5 @@
 import type { ViewExternalHarness } from '@kiturone/kapibala-host/view-model';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
   type InboxItem,
@@ -8,12 +8,13 @@ import {
   type WorkspaceHierarchyView,
   type WorkspaceHistoryPage,
   type WorkspaceSpace,
+  buildDraftScopeKey,
   selectSessionWorkbench,
   useConfirmStore,
   useSessionStore,
   useShellStore,
 } from '../../stores/index.js';
-import { SplitPane, type ToastItem, ToastViewport } from '../../ui/index.js';
+import { IconButton, SplitPane, type ToastItem, ToastViewport } from '../../ui/index.js';
 import { CommandPalette } from './CommandPalette.js';
 import { NavigationRail } from './NavigationRail.js';
 import {
@@ -123,7 +124,23 @@ export function AppShell({
   const activeThread = useSessionStore((s) => s.activeThread);
   const replyApproval = useSessionStore((s) => s.replyApproval);
 
-  const workbench = selectSessionWorkbench({ workbenchBySession }, activeSessionKey);
+  const launchpadWorkbenchKey =
+    !activeSessionKey && activeWorkspaceId && workbenchStage
+      ? buildDraftScopeKey(null, activeWorkspaceId)
+      : null;
+  const workbenchKey = activeSessionKey ?? launchpadWorkbenchKey;
+  const workbench = selectSessionWorkbench({ workbenchBySession }, workbenchKey);
+  const toggleWorkbench = useCallback(
+    (key: string) => {
+      const shell = useShellStore.getState();
+      if (key === launchpadWorkbenchKey && selectSessionWorkbench(shell, key).tabs.length === 0) {
+        shell.openWorkbenchTab(key, { kind: 'files' });
+        return;
+      }
+      shell.toggleWorkbench(key);
+    },
+    [launchpadWorkbenchKey],
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -169,11 +186,12 @@ export function AppShell({
           viewportWidth,
           activeSurface,
           activeSessionKey,
+          workbenchKey,
           topApproval: activeThread?.approvals[0],
           onToggleCommandPalette: () => useShellStore.getState().toggleCommandPalette(),
           onToggleSettings: () => useShellStore.getState().toggleSettings(),
           onToggleRail: (w) => useShellStore.getState().toggleRail(w),
-          onToggleWorkbench: (key) => useShellStore.getState().toggleWorkbench(key),
+          onToggleWorkbench: toggleWorkbench,
           onNewConversation: () => {
             useShellStore.getState().returnToWorkspace();
             onNewConversation();
@@ -185,7 +203,7 @@ export function AppShell({
           },
           onEscapeLayer: () =>
             useShellStore.getState().closeTopmostLayerOnEscape({
-              sessionKey: activeSessionKey,
+              sessionKey: workbenchKey,
               viewportWidth,
             }),
         },
@@ -199,7 +217,9 @@ export function AppShell({
     activeThread,
     onNewConversation,
     replyApproval,
+    toggleWorkbench,
     viewportWidth,
+    workbenchKey,
   ]);
 
   const recentSessions = useMemo(
@@ -213,7 +233,7 @@ export function AppShell({
   const inlineCollapsed = tier === 'minimal' ? true : !railOpen;
   const isWorkspace = activeSurface === 'workspace';
   const rightOpen =
-    isWorkspace && Boolean(activeSessionKey) && workbench.open && Boolean(workbenchStage);
+    isWorkspace && Boolean(workbenchKey) && workbench.open && Boolean(workbenchStage);
 
   const leftStage =
     activeSurface === 'settings'
@@ -305,16 +325,32 @@ export function AppShell({
         ) : null}
         {isWorkspace ? topBanner : null}
         <SplitPane
+          className={launchpadWorkbenchKey && isWorkspace ? 'kpbl-launchpad-split' : undefined}
           rightOpen={rightOpen}
           ratio={workbench.widthRatio}
           onRatioChange={(ratio) => {
-            if (activeSessionKey) {
-              useShellStore
-                .getState()
-                .setWorkbenchWidthRatio(activeSessionKey, ratio, viewportWidth);
+            if (workbenchKey) {
+              useShellStore.getState().setWorkbenchWidthRatio(workbenchKey, ratio, viewportWidth);
             }
           }}
-          left={leftStage}
+          left={
+            isWorkspace && launchpadWorkbenchKey ? (
+              <>
+                <IconButton
+                  icon="split-horizontal"
+                  active={rightOpen}
+                  aria-label={t('header.toggleWorkbenchAria')}
+                  aria-expanded={rightOpen}
+                  title={`${t('header.toggleWorkbenchAria')}（${platform === 'darwin' ? '⌘J' : 'Ctrl+J'}）`}
+                  className="kpbl-launchpad-workbench-toggle"
+                  onClick={() => toggleWorkbench(launchpadWorkbenchKey)}
+                />
+                {leftStage}
+              </>
+            ) : (
+              leftStage
+            )
+          }
           right={workbenchStage ?? null}
         />
       </main>
@@ -325,7 +361,7 @@ export function AppShell({
         platform={platform}
         recentSessions={recentSessions}
         enabledHarnesses={enabledHarnesses}
-        canToggleWorkbench={Boolean(activeSessionKey && isWorkspace)}
+        canToggleWorkbench={Boolean(workbenchKey && isWorkspace)}
         onSearchSessions={onSearchSessions}
         onSelectSession={(node) => {
           useShellStore.getState().returnToWorkspace();
@@ -340,7 +376,7 @@ export function AppShell({
           isWorkspace ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
         }
         onToggleWorkbench={() => {
-          if (activeSessionKey) useShellStore.getState().toggleWorkbench(activeSessionKey);
+          if (workbenchKey) toggleWorkbench(workbenchKey);
         }}
         onOpenSettingsTab={(tab) => openSettingsTab(tab)}
       />

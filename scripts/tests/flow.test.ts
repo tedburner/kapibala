@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   bumpCliVersionSource,
@@ -9,12 +11,15 @@ import {
   developmentBranchName,
   isGreaterVersion,
   parseTargetVersion,
+  planMainSync,
   prepareVersionBump,
   releaseNotesSkeleton,
+  resolveTargetBranchName,
   restoreVersionBump,
   sanitizeBranchName,
   sanitizeTopic,
 } from '../flow.js';
+import { toolchainEnv } from '../process-env.mjs';
 import { validateReleaseNotes } from '../release.js';
 
 const temporaryRoots: string[] = [];
@@ -171,11 +176,195 @@ it('版本事务同步桌面版本但不扩大 npm 发布包集合', () => {
 });
 
 describe('release notes scaffold', () => {
-  it('generates two-tier release notes with compare link and blocks until placeholders are filled', () => {
-    const skeleton = releaseNotesSkeleton('v0.1.5', 'v0.1.4');
-    expect(skeleton).toContain('## 接下来');
-    expect(skeleton).toContain('## 详细变更');
-    expect(skeleton).toContain('https://github.com/tedburner/kapibala/compare/v0.1.4...v0.1.5');
+  it('generates bilingual Added/Changed/Fixed release notes with logo header and blocks until placeholders are filled', () => {
+    const skeleton = releaseNotesSkeleton('v0.1.7', 'v0.1.6');
+    expect(skeleton).toContain(
+      '<img src="../../assets/icon.png" alt="Kapibala Logo" width="96" height="96" />',
+    );
+    expect(skeleton).toContain('<h1>Kapibala v0.1.7</h1>');
+    expect(skeleton).toContain('心如止水，稳定如初 —— AI Agent Harness');
+    expect(skeleton.indexOf('## English')).toBeGreaterThan(0);
+    expect(skeleton.indexOf('## 简体中文')).toBeGreaterThan(skeleton.indexOf('## English'));
+    expect(skeleton).toContain('### ✨ Added');
+    expect(skeleton).toContain('### 🔄 Changed');
+    expect(skeleton).toContain('### 🐛 Fixed');
+    expect(skeleton).toContain('### ✨ 新增');
+    expect(skeleton).toContain('### 🔄 变更');
+    expect(skeleton).toContain('### 🐛 修复');
+    expect(skeleton).not.toContain('## 接下来');
+    expect(skeleton).not.toContain('## 详细变更');
+    expect(skeleton).toContain('<summary>📦 Install & Verification / 安装与校验</summary>');
+    expect(skeleton).toContain(
+      '**Full Changelog**: https://github.com/tedburner/kapibala/compare/v0.1.6...v0.1.7',
+    );
     expect(() => validateReleaseNotes(skeleton)).toThrow(/占位/);
+  });
+});
+
+describe('main sync planning and version branch workflow', () => {
+  it('fast-forwards local main when behind origin/main and preserves ahead local main', () => {
+    expect(
+      planMainSync({
+        fetched: true,
+        hasLocalMain: true,
+        hasOriginMain: true,
+        currentBranch: 'main',
+        ahead: 0,
+        behind: 2,
+      }),
+    ).toEqual({ action: 'ff_merge', base: 'main' });
+
+    expect(
+      planMainSync({
+        fetched: true,
+        hasLocalMain: true,
+        hasOriginMain: true,
+        currentBranch: 'v0.1.6',
+        ahead: 0,
+        behind: 1,
+      }),
+    ).toEqual({ action: 'ff_ref', base: 'main' });
+
+    expect(
+      planMainSync({
+        fetched: true,
+        hasLocalMain: true,
+        hasOriginMain: true,
+        currentBranch: 'main',
+        ahead: 1,
+        behind: 0,
+      }),
+    ).toEqual({ action: 'none', base: 'main', warning: 'ahead' });
+
+    expect(
+      planMainSync({
+        fetched: false,
+        hasLocalMain: true,
+        hasOriginMain: true,
+        currentBranch: 'main',
+        ahead: 0,
+        behind: 3,
+      }),
+    ).toEqual({ action: 'none', base: 'main', warning: 'offline' });
+
+    expect(() =>
+      planMainSync({
+        fetched: true,
+        hasLocalMain: true,
+        hasOriginMain: true,
+        currentBranch: 'main',
+        ahead: 1,
+        behind: 1,
+      }),
+    ).toThrow(/分叉/);
+  });
+
+  it('auto-infers next version branch and guards against stale or malformed version names', () => {
+    expect(resolveTargetBranchName(undefined, '0.1.6')).toBe('v0.1.7');
+    expect(resolveTargetBranchName(undefined, '0.1.19')).toBe('v0.1.20');
+    expect(resolveTargetBranchName(undefined, '0.1.20')).toBe('v0.2.0');
+    expect(resolveTargetBranchName('0.1.7', '0.1.6')).toBe('v0.1.7');
+    expect(resolveTargetBranchName('v0.2.0', '0.1.6')).toBe('v0.2.0');
+    expect(resolveTargetBranchName('hotfix/urgent-fix', '0.1.6')).toBe('hotfix/urgent-fix');
+    expect(() => resolveTargetBranchName('v0.1.6', '0.1.6')).toThrow(/greater/i);
+    expect(() => resolveTargetBranchName('0.1.5', '0.1.6')).toThrow(/greater/i);
+    expect(() => resolveTargetBranchName('v0.01.7', '0.1.6')).toThrow(/version/i);
+  });
+
+  it('updates stale local main from origin/main before cutting a no-track version branch', () => {
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-flow-git-'));
+    temporaryRoots.push(sandbox);
+    const remoteDir = path.join(sandbox, 'origin.git');
+    const upstreamDir = path.join(sandbox, 'upstream');
+    const localDir = path.join(sandbox, 'local');
+
+    const runGit = (cwd: string, args: string[]): string => {
+      const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (res.status !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      }
+      return res.stdout.trim();
+    };
+
+    runGit(sandbox, ['init', '--bare', '--initial-branch=main', remoteDir]);
+    runGit(sandbox, ['clone', remoteDir, upstreamDir]);
+    runGit(upstreamDir, ['config', 'user.email', 'test@example.com']);
+    runGit(upstreamDir, ['config', 'user.name', 'Test']);
+
+    for (const file of [
+      'package.json',
+      'packages/core/package.json',
+      'packages/mcp/package.json',
+      'packages/cli/package.json',
+      'packages/host/package.json',
+    ]) {
+      fs.mkdirSync(path.dirname(path.join(upstreamDir, file)), { recursive: true });
+      fs.writeFileSync(path.join(upstreamDir, file), '{"version":"0.1.6"}\n');
+    }
+    fs.mkdirSync(path.join(upstreamDir, 'packages/cli/src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(upstreamDir, 'packages/cli/src/version.ts'),
+      "export const CLI_VERSION = '0.1.6';\n",
+    );
+    runGit(upstreamDir, ['add', '.']);
+    runGit(upstreamDir, ['commit', '-m', 'release 0.1.6']);
+    runGit(upstreamDir, ['tag', 'v0.1.6']);
+    runGit(upstreamDir, ['push', 'origin', 'main', '--tags']);
+
+    // Clone local workspace, then advance origin/main in upstream so local main becomes behind by 1 commit.
+    runGit(sandbox, ['clone', remoteDir, localDir]);
+    runGit(localDir, ['config', 'user.email', 'test@example.com']);
+    runGit(localDir, ['config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(upstreamDir, 'README.md'), '# Updated on origin/main\n');
+    runGit(upstreamDir, ['add', 'README.md']);
+    runGit(upstreamDir, ['commit', '-m', 'docs update on main']);
+    const latestOriginSha = runGit(upstreamDir, ['rev-parse', 'HEAD']);
+    runGit(upstreamDir, ['push', 'origin', 'main']);
+
+    const flowScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../flow.ts');
+    const tsxBin = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../node_modules/tsx/dist/cli.mjs',
+    );
+    const execFlow = (args: string[]) =>
+      spawnSync(process.execPath, [tsxBin, flowScript, ...args], {
+        cwd: localDir,
+        encoding: 'utf8',
+        env: toolchainEnv(process.env, localDir),
+      });
+
+    // Rejects cutting a branch for an already-tagged version.
+    const dupTag = execFlow(['branch', 'v0.1.6']);
+    expect(dupTag.status).not.toBe(0);
+
+    // Zero-arg `flow branch` fast-forwards local main AND cuts v0.1.7 with no upstream tracking.
+    const ok = execFlow(['branch']);
+    expect(ok.status, ok.stderr || ok.stdout).toBe(0);
+    expect(runGit(localDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('v0.1.7');
+    expect(runGit(localDir, ['rev-parse', 'main'])).toBe(latestOriginSha);
+    expect(runGit(localDir, ['rev-parse', 'v0.1.7'])).toBe(latestOriginSha);
+    const tracking = spawnSync('git', ['config', '--get', 'branch.v0.1.7.merge'], {
+      cwd: localDir,
+      encoding: 'utf8',
+    });
+    expect(tracking.status).not.toBe(0);
+
+    // Regression: running `flow branch` while checked out on an older branch whose working tree
+    // has a stale package.json (0.1.5) must still derive the next version from synced `main` (0.1.6 -> v0.1.8 after tag v0.1.7).
+    runGit(upstreamDir, ['checkout', 'main']);
+    fs.writeFileSync(path.join(upstreamDir, 'package.json'), '{"version":"0.1.7"}\n');
+    runGit(upstreamDir, ['add', 'package.json']);
+    runGit(upstreamDir, ['commit', '-m', 'release 0.1.7']);
+    runGit(upstreamDir, ['tag', 'v0.1.7']);
+    runGit(upstreamDir, ['push', 'origin', 'main', '--tags']);
+
+    runGit(localDir, ['checkout', '-b', 'legacy-work']);
+    fs.writeFileSync(path.join(localDir, 'package.json'), '{"version":"0.1.5"}\n');
+    runGit(localDir, ['add', 'package.json']);
+    runGit(localDir, ['commit', '-m', 'stale version in old branch']);
+
+    const fromStaleBranch = execFlow(['branch']);
+    expect(fromStaleBranch.status, fromStaleBranch.stderr || fromStaleBranch.stdout).toBe(0);
+    expect(runGit(localDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('v0.1.8');
   });
 });

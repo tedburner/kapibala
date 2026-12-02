@@ -9,7 +9,7 @@
  * 5. 每次重连单调递增 generation，彻底防范旧代次的迟到关闭或异步回调污染新连接状态。
  */
 
-import type { Tool, ToolRegistry } from '@kiturone/kapibala';
+import type { EventLogger, LogLevel, Tool, ToolRegistry } from '@kiturone/kapibala';
 import {
   type ServerStartAuthorizationResult,
   type ServerStartAuthorizer,
@@ -140,6 +140,20 @@ export class McpServerManager {
   }
 
   private toolRegistry?: ToolRegistry;
+
+  private logMcp(level: LogLevel, event: string, fields: Record<string, unknown>): void {
+    const logger = this.options.eventLogger;
+    if (!logger) return;
+    void logger
+      .record({
+        level,
+        domain: 'host.mcp',
+        event,
+        sessionId: this.options.sessionId ?? 'mcp',
+        fields,
+      })
+      .catch(() => {});
+  }
 
   /**
    * 绑定宿主会话的 ToolRegistry，供服务发布与注销工具使用。
@@ -476,6 +490,11 @@ export class McpServerManager {
       if (!auth.permitted) {
         entry.connectionState = 'blocked';
         entry.errorMessage = auth.reason ?? 'Startup unauthorized';
+        this.logMcp('warn', 'mcp.connect_blocked', {
+          mcpServer: name,
+          transport: descriptor.type,
+          status: 'blocked',
+        });
         if (config.required) {
           throw new Error(`Required MCP Server '${name}' was blocked: ${entry.errorMessage}`);
         }
@@ -535,6 +554,11 @@ export class McpServerManager {
         entry.connectionState = status.connectionState;
         entry.toolsState = status.toolsState;
         entry.promptsState = status.promptsState;
+        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
+          mcpServer: name,
+          transport: 'stdio',
+          status: status.connectionState,
+        });
         // 若连接成功且 tools 能力就绪，发布 Tools 目录
         if (success && entry.toolsState === 'ready' && this.toolRegistry) {
           try {
@@ -614,6 +638,11 @@ export class McpServerManager {
         entry.connectionState = status.connectionState;
         entry.toolsState = status.toolsState;
         entry.promptsState = status.promptsState;
+        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
+          mcpServer: name,
+          transport: 'http',
+          status: status.connectionState,
+        });
         // 若连接成功且 tools 能力就绪，发布 Tools 目录
         if (success && entry.toolsState === 'ready' && this.toolRegistry) {
           try {
@@ -656,6 +685,10 @@ export class McpServerManager {
       entry.toolsState = 'unavailable';
       entry.promptsState = 'unavailable';
       entry.errorMessage = (err as Error).message;
+      this.logMcp('error', 'mcp.transport_failed', {
+        mcpServer: name,
+        status: 'failed',
+      });
 
       // 释放已创建的资源
       if (entry.managedTransport) {
@@ -777,6 +810,11 @@ export class McpServerManager {
     if (!auth.permitted) {
       entry.connectionState = 'blocked';
       entry.errorMessage = auth.reason ?? 'Startup unauthorized';
+      this.logMcp('warn', 'mcp.connect_blocked', {
+        mcpServer: serverName,
+        transport: descriptor.type,
+        status: 'blocked',
+      });
       return;
     }
 
@@ -800,7 +838,7 @@ export class McpServerManager {
       );
       entry.session = session;
 
-      await session.connect();
+      const success = await session.connect();
       const status = session.getStatus();
 
       // 复核 generation
@@ -809,6 +847,11 @@ export class McpServerManager {
         entry.toolsState = status.toolsState;
         entry.promptsState = status.promptsState;
         entry.errorMessage = status.errorMessage;
+        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
+          mcpServer: serverName,
+          transport: 'stdio',
+          status: status.connectionState,
+        });
 
         if (status.toolsState === 'ready' && this.toolRegistry) {
           try {
@@ -856,7 +899,7 @@ export class McpServerManager {
       );
       entry.session = session;
 
-      await session.connect();
+      const success = await session.connect();
       const status = session.getStatus();
 
       // 复核 generation
@@ -865,6 +908,11 @@ export class McpServerManager {
         entry.toolsState = status.toolsState;
         entry.promptsState = status.promptsState;
         entry.errorMessage = status.errorMessage;
+        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
+          mcpServer: serverName,
+          transport: 'http',
+          status: status.connectionState,
+        });
 
         if (status.toolsState === 'ready' && this.toolRegistry) {
           try {
@@ -947,6 +995,10 @@ export class McpServerManager {
 
     this.promptRegistry.removeServerPrompts(serverName);
     this.toolRegistry?.unregisterSource(`mcp:${serverName}`);
+    this.logMcp('info', 'mcp.disconnected', {
+      mcpServer: serverName,
+      status: 'disabled',
+    });
   }
 
   /**
@@ -1036,11 +1088,18 @@ export class McpServerManager {
       const cleanupPromises: Promise<any>[] = [];
 
       for (const entry of this.servers.values()) {
+        const hadActiveSession = Boolean(entry.session);
         if (!entry.enabled) {
           entry.connectionState = 'disabled';
         } else {
           const wasFailed = entry.connectionState === 'failed';
           entry.connectionState = wasFailed ? 'failed' : 'disconnected';
+        }
+        if (hadActiveSession) {
+          this.logMcp('info', 'mcp.disconnected', {
+            mcpServer: entry.name,
+            status: entry.connectionState,
+          });
         }
         if (entry.session) {
           cleanupPromises.push(entry.session.close());

@@ -28,6 +28,8 @@ export interface ShortcutDispatchContext {
   readonly viewportWidth: number;
   readonly activeSurface: 'workspace' | 'settings';
   readonly activeSessionKey: string | null;
+  /** 首页可传工作区作用域给工作台开关，其余会话捷径仍用真实会话。 */
+  readonly workbenchKey?: string | null;
   readonly topApproval?: UnifiedApprovalItem;
   readonly onToggleCommandPalette: () => void;
   readonly onToggleSettings: () => void;
@@ -41,7 +43,7 @@ export interface ShortcutDispatchContext {
 
 /**
  * 纯函数分发全局键盘快捷键（017 §2.3）：
- * - `⌘/Ctrl + K | , | B | J | N | 1..5`；
+ * - `⌘/Ctrl + K | , | B | J | N | 1..6`；
  * - 设置独占主舞台时忽略 `⌘/Ctrl + B`，保留工作区侧栏偏好；
  * - 焦点不在可编辑控件且无顶层模态框时，`Y / S / N` 触发当前会话栈顶内联审批单对应动作；
  * - `Esc` 按「Popover/Modal -> 命令面板 -> 窄屏覆盖抽屉/工作台 -> 壳内设置回退会话」顺序逐层收起。
@@ -71,9 +73,10 @@ export function dispatchAppShellShortcut(
       return true;
     }
     if (lower === 'j') {
-      if (ctx.activeSurface === 'workspace' && ctx.activeSessionKey) {
+      const workbenchKey = ctx.workbenchKey ?? ctx.activeSessionKey;
+      if (ctx.activeSurface === 'workspace' && workbenchKey) {
         event.preventDefault?.();
-        ctx.onToggleWorkbench(ctx.activeSessionKey);
+        ctx.onToggleWorkbench(workbenchKey);
         return true;
       }
       return false;
@@ -83,7 +86,7 @@ export function dispatchAppShellShortcut(
       ctx.onNewConversation();
       return true;
     }
-    if (event.key >= '1' && event.key <= '5') {
+    if (event.key >= '1' && event.key <= '6') {
       if (ctx.activeSurface === 'workspace' && ctx.activeSessionKey) {
         event.preventDefault?.();
         ctx.onActivateWorkbenchTab(ctx.activeSessionKey, Number(event.key) - 1);

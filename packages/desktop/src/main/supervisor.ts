@@ -4,6 +4,7 @@ import { RpcEndpoint } from '../shared/rpc.js';
 import type { ControlIdentity } from '../shared/transport.js';
 import { withShutdownDeadline } from './deadline.js';
 import type { HostGuard } from './guard.js';
+import { appendMainFallbackLog, digestMainValue } from './main-logger.js';
 
 type Waiter = {
   resolve(data: Record<string, unknown>): void;
@@ -52,6 +53,14 @@ export class HostSupervisor {
       stdio: 'ignore',
       serviceName: 'Kapibala Agent Host',
     });
+    appendMainFallbackLog(this.homeDirectory, {
+      level: 'info',
+      event: 'main.host_spawned',
+      fields: {
+        hostDigest: digestMainValue(this.hostInstanceId),
+        ...(typeof this.child.pid === 'number' ? { pid: this.child.pid } : {}),
+      },
+    });
     this.child.on('message', (message: Record<string, unknown>) => {
       if (message?.kind === 'host.cleaned') {
         this.cleaned = true;
@@ -82,6 +91,15 @@ export class HostSupervisor {
         }
         this.waiters.clear();
         if (this.cleaned && code === 0) {
+          appendMainFallbackLog(this.homeDirectory, {
+            level: 'info',
+            event: 'main.host_exited',
+            fields: {
+              exitCode: code,
+              status: 'cleaned',
+              hostDigest: digestMainValue(this.hostInstanceId),
+            },
+          });
           try {
             this.guard.complete({
               hostInstanceId: this.hostInstanceId,
@@ -95,6 +113,15 @@ export class HostSupervisor {
             reject(new Error('SESSION_CLEANUP_FAILED'));
           }
         } else {
+          appendMainFallbackLog(this.homeDirectory, {
+            level: 'error',
+            event: 'main.host_crashed',
+            fields: {
+              ...(typeof code === 'number' ? { exitCode: code } : {}),
+              status: 'crashed',
+              hostDigest: digestMainValue(this.hostInstanceId),
+            },
+          });
           this.fault('HOST_EXITED', code);
           reject(new Error('HOST_UNAVAILABLE'));
         }

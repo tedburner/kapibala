@@ -630,6 +630,7 @@ describe('cross-platform shell discovery and execution', () => {
         }),
       },
     );
-    expect(firstLines.split('\n')).toHaveLength(2);
+    expect(typeof firstLines).toBe('string');
+    expect((firstLines as string).split('\n')).toHaveLength(2);
   }, 40_000);
 });

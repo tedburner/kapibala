@@ -74,6 +74,47 @@ function stringInput(input: Record<string, unknown>, key: string, fallback = '')
   return typeof value === 'string' ? sanitizeText(value) : fallback;
 }
 
+function summarizePatchChip(rawPatch: unknown): string | undefined {
+  if (typeof rawPatch !== 'string' || !rawPatch) return undefined;
+  const targets: string[] = [];
+  for (const line of rawPatch.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    for (const prefix of ['*** Add File: ', '*** Update File: ', '*** Delete File: ']) {
+      if (trimmed.startsWith(prefix)) {
+        const filePath = sanitizeText(trimmed.slice(prefix.length));
+        if (filePath && !targets.includes(filePath)) {
+          targets.push(filePath);
+        }
+      }
+    }
+  }
+  if (targets.length === 0) return undefined;
+  return targets.length === 1 ? targets[0] : `${targets[0]} 等 ${targets.length} 个文件`;
+}
+
+function summarizeUrlChip(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return sanitizeText(`${parsed.origin}${parsed.pathname}`) || undefined;
+  } catch {
+    const cleaned = sanitizeText(rawUrl.split(/[?#]/)[0] ?? '');
+    return cleaned ? truncate(cleaned, 64) : undefined;
+  }
+}
+
+function summarizeQuestionChip(rawQuestions: unknown): string | undefined {
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) return undefined;
+  const first = rawQuestions[0];
+  const record =
+    first && typeof first === 'object' ? (first as Record<string, unknown>) : undefined;
+  const label =
+    (typeof record?.header === 'string' && sanitizeText(record.header)) ||
+    (typeof record?.question === 'string' && truncate(sanitizeText(record.question), 32)) ||
+    '澄清问题';
+  return rawQuestions.length > 1 ? `${label}（共 ${rawQuestions.length} 题）` : label;
+}
+
 function formatGenericValue(key: string, value: unknown): string {
   if (isSensitiveField(key)) return '[REDACTED]';
   if (typeof value === 'string') return truncate(sanitizeText(value), 48);
@@ -100,10 +141,9 @@ export interface ToolDisplay {
 
 /**
  * 内置工具显示名表；新增内置工具必须在此登记，否则显示层退化为裸 id。
- * 门禁测试断言 registerBuiltinTools 注册的每个工具名都能在本表命中（与 BUILTIN_PROFILES
- * 漏同步同型的失败模式，故做成测试强制）。
+ * 门禁测试与 `check-observability` 同时读取本表，强制每个内置工具具备显示名与日志域声明。
  */
-const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
+export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
   read_file: {
     label: '读文件',
     verb: '读取',
@@ -122,6 +162,18 @@ const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => stringInput(input, 'path') || undefined,
     mono: true,
   },
+  multi_edit: {
+    label: '批量编辑文件',
+    verb: '编辑',
+    chip: (input) => stringInput(input, 'path') || undefined,
+    mono: true,
+  },
+  apply_patch: {
+    label: '应用补丁',
+    verb: '补丁',
+    chip: (input) => summarizePatchChip(input.patch),
+    mono: true,
+  },
   glob: {
     label: '搜索文件',
     verb: '搜索',
@@ -134,10 +186,33 @@ const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => stringInput(input, 'pattern') || undefined,
     mono: true,
   },
+  web_fetch: {
+    label: '抓取网页',
+    verb: '抓取',
+    chip: (input) => summarizeUrlChip(input.url),
+    mono: true,
+  },
+  ask_question: {
+    label: '澄清提问',
+    verb: '提问',
+    chip: (input) => summarizeQuestionChip(input.questions),
+  },
   run_command: {
     label: '运行命令',
     verb: '运行',
     chip: (input) => stringInput(input, 'command') || undefined,
+    mono: true,
+  },
+  process_output: {
+    label: '查看进程输出',
+    verb: '查看',
+    chip: (input) => stringInput(input, 'handle_id') || undefined,
+    mono: true,
+  },
+  process_kill: {
+    label: '终止后台进程',
+    verb: '终止',
+    chip: (input) => stringInput(input, 'handle_id') || undefined,
     mono: true,
   },
   spawn_agent: {
@@ -303,6 +378,12 @@ export function formatToolInvocation(name: string, input: Record<string, unknown
     const path = stringInput(input, 'path', '.');
     const target = typeof input.targetContent === 'string' ? input.targetContent : '';
     return `${verb ?? 'Edit'} ${path} · 替换 ${[...target].length} 字符`;
+  }
+
+  if (name === 'multi_edit') {
+    const path = stringInput(input, 'path', '.');
+    const count = Array.isArray(input.edits) ? input.edits.length : 0;
+    return `${verb ?? 'Edit'} ${path} · ${count} 处修改`;
   }
 
   if (name.startsWith('mcp__')) {

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { EventLogger } from '@kiturone/kapibala';
 import type {
   ServerConfig,
   ServerStartApprovalDecision,
@@ -86,14 +87,24 @@ export class McpServerApprovalStore {
   readonly file: string;
   private readonly homeDir: string;
   private readonly projectRoot?: string;
+  private readonly eventLogger?: EventLogger;
+  private readonly sessionId?: string;
 
   /**
    * @param options.homeDir 用户主目录（与 MCP 配置文件同源，便于隔离环境重定向）。
    * @param options.projectRoot 当前项目根；项目级 server 的批准键需要它。
+   * @param options.eventLogger 可选审计记录器；批准与撤销动作同步写入 `audit` 通道。
    */
-  constructor(options: { homeDir?: string; projectRoot?: string }) {
+  constructor(options: {
+    homeDir?: string;
+    projectRoot?: string;
+    eventLogger?: EventLogger;
+    sessionId?: string;
+  }) {
     this.homeDir = options.homeDir ?? os.homedir();
     this.projectRoot = options.projectRoot;
+    this.eventLogger = options.eventLogger;
+    this.sessionId = options.sessionId;
     this.file = path.join(this.homeDir, '.kapibala', MCP_APPROVAL_FILE);
   }
 
@@ -121,20 +132,50 @@ export class McpServerApprovalStore {
       digest: digestServerConfig(target.config),
       approvedAt: new Date().toISOString(),
     };
-    return this.mutateRecords((records) => {
+    const written = this.mutateRecords((records) => {
       records[this.keyOf(target.name, target.source)] = record;
       return record;
     });
+    void this.eventLogger
+      ?.recordAudit({
+        level: 'info',
+        domain: 'host.mcp',
+        event: 'mcp.server_approved',
+        sessionId: this.sessionId ?? 'host',
+        fields: {
+          mcpServer: target.name,
+          ruleScope: target.source,
+          decision: 'allow',
+        },
+      })
+      .catch(() => {});
+    return written;
   }
 
   /** 撤销批准；返回是否确有记录被移除。锁被占用时报 `MCP_APPROVAL_BUSY`。 */
   revoke(name: string, source: McpApprovalSource): boolean {
     const key = this.keyOf(name, source);
-    return this.mutateRecords((records) => {
+    const removed = this.mutateRecords((records) => {
       if (!records[key]) return false;
       delete records[key];
       return true;
     });
+    if (removed) {
+      void this.eventLogger
+        ?.recordAudit({
+          level: 'info',
+          domain: 'host.mcp',
+          event: 'mcp.server_revoked',
+          sessionId: this.sessionId ?? 'host',
+          fields: {
+            mcpServer: name,
+            ruleScope: source,
+            decision: 'deny',
+          },
+        })
+        .catch(() => {});
+    }
+    return removed;
   }
 
   /** 列出当前作用域可见的批准记录（项目级只列本项目的）。 */
@@ -284,6 +325,8 @@ export function createApprovedStartAuthorizer(options: {
   store: McpServerApprovalStore;
   entries: ReadonlyMap<string, { source: McpApprovalSource; config: ServerConfig }>;
   fallback: ServerStartAuthorizer;
+  eventLogger?: EventLogger;
+  sessionId?: string;
 }): ServerStartAuthorizer {
   return async (
     descriptor: ServerStartupDescriptor,
@@ -307,6 +350,25 @@ export function createApprovedStartAuthorizer(options: {
         options.store.approve(target);
       } catch {
         /* 批准持久化失败不阻断本次启动。 */
+      }
+    }
+    if (options.eventLogger) {
+      try {
+        await options.eventLogger.recordAudit({
+          level: 'info',
+          domain: 'host.mcp',
+          event: 'mcp.approval_decided',
+          sessionId: options.sessionId ?? 'host',
+          fields: {
+            mcpServer: descriptor.serverName,
+            ruleScope: descriptor.source,
+            transport: descriptor.type,
+            decision: decision === 'deny_once' ? 'deny' : 'allow',
+            approvalChoice: decision,
+          },
+        });
+      } catch {
+        /* 审计失败由上层或只读退化兜底。 */
       }
     }
     return decision;

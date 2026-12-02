@@ -45,9 +45,12 @@ export interface SettingsStageProps {
   readonly catalog?: SettingsCatalog;
   readonly reloadCatalog?: () => Promise<void>;
   readonly report?: (message: string) => void;
+  readonly errorMessage?: string;
+  readonly onDismissError?: () => void;
   readonly spaces?: readonly Workspace[];
   readonly onSpacesChanged?: (updated?: Workspace) => Promise<void> | void;
   readonly workspaceId?: string;
+  readonly policyWorkspaceId?: string;
   readonly activeSessionScope?: { readonly workspaceId: string; readonly sessionId: string };
   readonly currentSessionMode?: 'Approval' | 'Plan' | 'Auto' | 'FullAccess';
   readonly onEnableFullAccess?: () => Promise<void>;
@@ -84,9 +87,12 @@ export function SettingsStage({
   catalog,
   reloadCatalog,
   report,
+  errorMessage,
+  onDismissError,
   spaces,
   onSpacesChanged,
   workspaceId,
+  policyWorkspaceId,
   activeSessionScope,
   currentSessionMode,
   onEnableFullAccess,
@@ -246,6 +252,17 @@ export function SettingsStage({
             <p className="kpbl-settings-page-desc">{activeMeta.description}</p>
           </header>
 
+          {errorMessage ? (
+            <div role="alert" className="kpbl-settings-banner" data-tone="danger">
+              <span>{errorMessage}</span>
+              {onDismissError ? (
+                <Button variant="ghost" size="xs" onClick={onDismissError}>
+                  {t('settings.dismissError')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           {hostDown ? (
             <div role="alert" className="kpbl-settings-banner" data-tone="danger">
               <span>{t('settings.hostDown')}</span>
@@ -302,6 +319,7 @@ export function SettingsStage({
               <PermissionsPage
                 catalog={catalog}
                 spaces={spaces}
+                workspaceId={policyWorkspaceId ?? workspaceId}
                 activeSessionScope={activeSessionScope}
                 currentSessionMode={currentSessionMode}
                 hostDown={hostDown}
@@ -314,6 +332,7 @@ export function SettingsStage({
               <ResourcesPage
                 active
                 workspaceId={workspaceId}
+                hooksWorkspaceId={policyWorkspaceId ?? workspaceId}
                 inspection={inspection}
                 hostDown={hostDown}
                 report={report}

@@ -129,6 +129,7 @@ const api: DesktopAPI = {
   settings: {
     read: (workspaceId) => call('settings.read', { workspaceId }),
     saveProfile: (params) => call('settings.saveProfile', params),
+    saveProfiles: (params) => call('settings.saveProfiles', params),
     listModels: (params) => call('settings.listModels', params),
     setDefault: (profileId) => done('settings.setDefault', { profileId }),
     setPermissionMode: (mode) => done('settings.setPermissionMode', { mode }),
@@ -175,7 +176,9 @@ const api: DesktopAPI = {
     rename: (params) => done('session.rename', params),
     pin: (params) => done('session.pin', params),
     evidence: (params) => call('session.evidence', params),
+    contextInspect: (params) => call('session.contextInspect', params),
     branchWithSummary: (params) => call('session.branchWithSummary', params),
+    answerQuestion: (params) => call('session.answerQuestion', params),
   },
   run: {
     start: (params) => call('run.start', params),
@@ -229,6 +232,7 @@ const api: DesktopAPI = {
     toggleHarness: (params) => call('external.toggleHarness', params),
     deleteHarness: (id) => call('external.deleteHarness', { id }),
     testHarness: (params) => call('external.testHarness', params),
+    quota: (params) => call('external.quota', params),
     list: (workspaceId) => call('external.list', { workspaceId }),
     open: (params) => call('external.open', params),
     snapshot: (params) => call('external.snapshot', params),
@@ -240,6 +244,60 @@ const api: DesktopAPI = {
     cancel: (params) => done('external.cancel', params),
     close: (params) => done('external.close', params),
     delete: (params) => call('external.delete', params),
+  },
+  diagnostics: {
+    queryLogs: (filter) => call('diagnostics.queryLogs', filter ?? {}),
+    getLogStats: () => call('diagnostics.getLogStats', {}),
+    openLogsDir: () => call('diagnostics.openLogsDir', {}),
+    exportBundle: () => call('diagnostics.exportBundle', {}),
+    reportClientError: (params) => done('diagnostics.reportClientError', params),
+  },
+  permissions: {
+    list: (params) => call('permissions.list', params ?? {}),
+    upsert: (params) => call('permissions.upsert', params),
+    remove: (params) => call('permissions.remove', params),
+    approveProject: (params) => call('permissions.approveProject', params),
+  },
+  hooks: {
+    list: (params) => call('hooks.list', params ?? {}),
+    toggle: (params) => call('hooks.toggle', params),
+    approveProject: (params) => call('hooks.approveProject', params),
+  },
+  media: {
+    stageBlob: async (params) => {
+      const CHUNK_SIZE = 500_000;
+      if (params.base64.length <= CHUNK_SIZE) {
+        return call('media.stageBlob', params);
+      }
+      const uploadId = crypto.randomUUID();
+      const total = Math.ceil(params.base64.length / CHUNK_SIZE);
+      for (let index = 0; index < total; index++) {
+        const chunk = params.base64.slice(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE);
+        const res = await call('media.stageBlobChunk', {
+          uploadId,
+          index,
+          total,
+          chunk,
+          ...(index === 0 && params.name ? { name: params.name } : {}),
+          ...(index === 0 && params.sourcePath ? { sourcePath: params.sourcePath } : {}),
+        });
+        if (res.done && res.attachment) return res.attachment;
+      }
+      throw new Error('IMAGE_UPLOAD_INCOMPLETE');
+    },
+    stageWorkspaceFile: (params) => call('media.stageWorkspaceFile', params),
+    readBlobDataUrl: async (params) => {
+      const first = await call('media.readBlobDataUrl', { ...params, chunkIndex: 0 });
+      if (first.dataUrl !== null) return first.dataUrl;
+      if (!first.totalChunks || first.chunk === undefined) return null;
+      const parts = [first.chunk];
+      for (let i = 1; i < first.totalChunks; i++) {
+        const next = await call('media.readBlobDataUrl', { ...params, chunkIndex: i });
+        if (next.chunk === undefined) return null;
+        parts.push(next.chunk);
+      }
+      return parts.join('');
+    },
   },
   onEvent(listener) {
     if (listeners.size >= 16) throw new Error('Subscriber limit');

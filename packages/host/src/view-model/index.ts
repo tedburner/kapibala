@@ -33,6 +33,8 @@ export type {
   ViewArtifact,
   ViewBlock,
   ViewIdentity,
+  ViewImageAttachment,
+  ViewImageMediaType,
   ViewMessage,
   ViewNotice,
   ViewOperation,
@@ -64,3 +66,52 @@ export type {
   ViewExternalTemplate,
   ViewExternalTransport,
 } from './external.js';
+export { VIEW_LOG_DOMAINS } from './logs.js';
+export type {
+  ViewDiagnosticBundle,
+  ViewLogChannel,
+  ViewLogEvent,
+  ViewLogFieldValue,
+  ViewLogLevel,
+  ViewLogProcess,
+  ViewLogQueryFilter,
+  ViewLogStats,
+} from './logs.js';
+export { VIEW_CONTEXT_CATEGORY_ORDER } from './context.js';
+export type {
+  ViewContextBrowserItem,
+  ViewContextCategoryKey,
+  ViewContextCategorySummary,
+  ViewContextInspection,
+  ViewContextTimingStats,
+  ViewContextToolSchemaItem,
+  ViewContextTrendPoint,
+  ViewFleetSubagentItem,
+  ViewFleetUsage,
+} from './context.js';
+export type {
+  ViewQuestionAnswer,
+  ViewQuestionItem,
+  ViewQuestionOption,
+  ViewQuestionRequest,
+  ViewQuestionResolution,
+} from './question.js';
+export type {
+  ViewApprovalBatchItem,
+  ViewApprovalImpact,
+  ViewApprovalRequest,
+  ViewPermissionProjectStatus,
+  ViewPermissionRiskClass,
+  ViewPermissionRule,
+  ViewPermissionRuleEffect,
+  ViewPermissionRuleScope,
+  ViewPermissionRulesSnapshot,
+  ViewSuggestedPermissionRule,
+} from './permissions.js';
+export type {
+  ViewHookEntry,
+  ViewHookEvent,
+  ViewHookScope,
+  ViewHooksProjectStatus,
+  ViewHooksSnapshot,
+} from './hooks.js';

@@ -30,6 +30,14 @@ export function projectStatusFacts(
       completionTokens: input.runUsage.completionTokens,
       totalTokens: input.runUsage.totalTokens,
     },
+    ...(input.turnCount !== undefined ? { turnCount: input.turnCount } : {}),
+    ...(input.stepCount !== undefined ? { stepCount: input.stepCount } : {}),
+    ...(input.throughputTokPerSec !== undefined
+      ? { throughputTokPerSec: input.throughputTokPerSec }
+      : {}),
+    ...(input.cacheHitRatio !== undefined ? { cacheHitRatio: input.cacheHitRatio } : {}),
+    ...(input.sessionTokens !== undefined ? { sessionTokens: input.sessionTokens } : {}),
+    ...(input.costSummary !== undefined ? { costSummary: clean(input.costSummary) } : {}),
     tasks: input.tasks?.map((task) => ({
       agentId: clean(task.agentId)!,
       description: clean(task.description)!,

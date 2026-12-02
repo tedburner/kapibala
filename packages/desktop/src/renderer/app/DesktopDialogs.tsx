@@ -34,11 +34,19 @@ export function ConnectedSettingsStage({
       catalog={rt.catalog}
       reloadCatalog={rt.reloadCatalog}
       report={rt.setError}
+      errorMessage={rt.error}
+      onDismissError={() => rt.setError('')}
       spaces={rt.spaces}
       workspaceId={
         rt.activeExternal?.workspaceId ??
         rt.opened?.workspaceId ??
         (rt.workspace?.trusted ? rt.workspace.id : undefined) ??
+        rt.spaces.find((s) => s.trusted)?.id
+      }
+      policyWorkspaceId={
+        rt.activeExternal?.workspaceId ??
+        rt.opened?.workspaceId ??
+        rt.workspace?.id ??
         rt.spaces.find((s) => s.trusted)?.id
       }
       activeSessionScope={

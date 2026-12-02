@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentSession } from '@kiturone/kapibala';
+import type { AgentSession, EventLogger } from '@kiturone/kapibala';
 import {
   type McpConfigDiagnostic,
   type McpConfigFile,
@@ -281,6 +281,7 @@ export async function attachMcpToSession(
   hostOptions: CliMcpHostOptions,
   inputCoordinator: McpServerStartInputPort,
   interactive: boolean,
+  eventLogger?: EventLogger,
 ): Promise<McpPluginInstance | undefined> {
   if (!hostOptions.enabled || hostOptions.servers.size === 0) {
     return undefined;
@@ -297,6 +298,8 @@ export async function attachMcpToSession(
     projectRoot: hostOptions.projectConfigPath
       ? path.dirname(path.dirname(hostOptions.projectConfigPath))
       : undefined,
+    eventLogger,
+    sessionId: session.conversationId,
   });
   const authorizer = createApprovedStartAuthorizer({
     store: approvalStore,
@@ -307,6 +310,8 @@ export async function attachMcpToSession(
       ]),
     ),
     fallback: createCliServerStartAuthorizer(inputCoordinator, interactive),
+    eventLogger,
+    sessionId: session.conversationId,
   });
 
   // 3. 组装 Manager 配置格式
@@ -319,6 +324,8 @@ export async function attachMcpToSession(
   const plugin = createMcpPlugin(serversConfig, {
     authorizer,
     startupCache,
+    eventLogger,
+    sessionId: session.conversationId,
   });
 
   // 5. 挂载到 AgentSession 并执行 setup

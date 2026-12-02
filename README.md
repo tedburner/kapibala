@@ -36,29 +36,55 @@
 
 外部代理直接复用你本机已有的订阅和登录态（比如 `claude auth login`、`codex login`、`agy acp --login`），不转售 Token，也不在应用内重复保管第三方明文密钥。你熟悉哪个代理就用哪个，需要切模型或换代理时不用离开当前工作区。
 
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workbench-dark.png" />
+    <img src="assets/screenshots/workbench-light.png" width="100%" alt="卡皮巴拉桌面工作台与实时变更 Diff 预览" />
+  </picture>
+  <p><sub>UI 2.0「墨工坊」桌面工作台：流式思考、工具调用、实时变更 Diff 与检查点回滚（自动随深浅主题切换）</sub></p>
+</div>
+
 ## 客户端核心体验
 
 ### 一个窗口统管所有本地代理
 
 宿主层内置 `claude-cli`、`codex-app-server`、`pi-rpc` 与通用 `acp` 四套零外部 SDK 的原生管道。新建对话与本地、外部历史会话共用统一三栏选择器，可按代理浏览或搜索模型、按具体模型联动筛选推理强度（Effort）与运行模式（切换在下一轮发送时生效，不打断在途生成；跨代理切换自动携带当前对话上下文接力新建会话）。设置页提供全图形化的「外部代理」中心，支持一键握手探测、手动刷新本地模型缓存、从官方 ACP 模板填充参数、按变量名透传环境变量（`envFrom`），并在子进程空闲回收或重启后保留有界脱敏只读快照，打开历史会话不会白屏。
 
-### 五标签工程工作台、工作树隔离与检查点回滚
+桌面端自 `v0.1.7` 支持通过默认接入的 Antigravity 预设查询额度。选中该代理后点击发送按钮左侧的圆环，即可查看模型组的 5 小时与周额度及重置时间。首次打开会查询本机 CLI 当前登录账号，浮层内可手动刷新。详见[外部代理额度](docs/design/017-ui-v2-workbench.md#外部代理额度)。
 
-桌面端采用 UI 2.0「墨工坊」架构。检视代码变更、产物或命令时，右侧打开可调宽的五标签工作台（**变更** / **预览** / **文件** / **终端** / **详情与证据**）。HTML、SVG、图片和 Markdown 共用「预览」，可点击对话里的文件引用打开，也可在右侧按文件名切换。终端在切换标签时保持运行。
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/external-agents-dark.png" />
+    <img src="assets/screenshots/external-agents-light.png" width="100%" alt="卡皮巴拉外部代理管理中心" />
+  </picture>
+  <p><sub>外部代理管理中心：一键启停、连接探测、模型缓存拉取与自定义 ACP 模板接入</sub></p>
+</div>
+
+### 六标签工程工作台、工作树隔离与检查点回滚
+
+桌面端采用 UI 2.0「墨工坊」架构。检视代码变更、产物、命令或上下文构成时，右侧打开可调宽的六标签工作台（**变更** / **预览** / **文件** / **终端** / **详情与证据** / **上下文**，`Ctrl+6` / `⌘6`）。HTML、SVG、图片和 Markdown 共用「预览」，可点击对话里的文件引用打开，也可在右侧按文件名切换；终端在切换标签时保持运行；「上下文」面板实时呈现 8 维 Token 构成、耗时与吞吐率、Prompt Cache 命中率、父子编队分币种费用与 DNA/分类内容浏览器。
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/context-dark.png" />
+    <img src="assets/screenshots/context-light.png" width="100%" alt="卡皮巴拉上下文解剖与成本账本面板" />
+  </picture>
+  <p><sub>右侧「上下文」标签：8 维 Token 构成、Prompt Cache 命中率、执行耗时分布与分币种成本账本</sub></p>
+</div>
 
 新建本地会话、`/delegate` 与外部代理均支持创建受管 **Git Worktree**，在同一仓库中隔离多 Agent 的改动，并先在工作树内处理合并冲突。**Shadow Git 检查点**提供本地与外部代理的整轮文件 Diff，也支持按归因路径回滚。
 
 ### 委派审批冒泡、`@` 跨会话引用、条件监视与断流自愈
 
-除了后台子代理任务树（`spawn_agent`）与可续聊委派会话（`/delegate`），嵌套子代理触发人工审批时会自动携最内层身份向父会话内联审批叠卡冒泡并暂停超时计时。输入框 `@` 支持同面板双模检索工作区文件与同空间历史会话/消息快照胶囊，配合 `/branch --summary` 跨分支摘要与压缩溯源索引，长会话切换上下文不断档。内置会话级条件监视（`watch_start` / `/watches`）支持文件变化与本地端口就绪自动唤醒续跑；模型调用内置有限指数退避、`Retry-After` 解析、配额耗尽快速失败与流中瞬时断连 `stream_reset` 无痕自愈（已完成工具结果不重复执行）。
+除了后台子代理任务树（`spawn_agent`）与可续聊委派会话（`/delegate`），嵌套子代理触发人工审批时会自动携最内层身份向父会话内联审批叠卡冒泡并暂停超时计时。输入框 `@` 支持同面板双模检索工作区文件（含光栅图片挂载）与同空间历史会话/消息快照胶囊，配合 `/branch --summary` 跨分支摘要与压缩溯源索引，长会话切换上下文不断档。内置会话级条件监视（`watch_start` / `/watches`）支持文件变化、本地端口就绪与后台子进程退出（`process_exit`）自动唤醒续跑；模型调用内置有限指数退避、`Retry-After` 解析、配额耗尽快速失败与流中瞬时断连 `stream_reset` 无痕自愈（已完成工具结果不重复执行）。
 
 ### 桌面、终端与本地守护进程同源
 
 Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl daemon` 共享同一套私有宿主层与 `~/.kapibala/` 配置。每个内置会话保存为独立的 Schema v2 JSONL 因果树，支持回答级无损重试、任意历史节点分叉（`/branch` / `/fork`）、`↑/↓` 历史问句召回与跨项目全文检索，千条长会话通过虚拟列表保持顺滑滚动。
 
-### 风险分级权限与跨信任域审批隔离
+### 风险分级权限、声明式钩子与跨信任域隔离
 
-内置引擎提供 `Approval`、`Plan`、`Auto`、`FullAccess` 四档权限，Shell 命令经词法分析划分为 7 类风险（干净工作区内的构建测试在 `Auto` 下直接放行，未跟踪或已改动的本地脚本绑定内容摘要重审），`.git/hooks`、`.git/config`、`.env*` 与 `.kapibala/**` 设为硬禁区直接拒绝写入。外部代理发起敏感操作时，消息流底部会弹出带倒计时的内联审批卡，本地的 `Auto` 与 `FullAccess` 绝不跨信任域自动放行外部代理请求。
+内置引擎提供 `Approval`、`Plan`、`Auto`、`FullAccess` 四档权限与 `session / project / global` 三级持久化规则（`maxClass` 防跨类越权、项目规则 SHA-256 摘要确认与低危同类并发合并），Shell 命令经词法分析划分为 7 类风险（干净工作区内的构建测试在 `Auto` 下直接放行，未跟踪或已改动的本地脚本绑定内容摘要重审），`.git/**`、`.env*`、`.envrc`、`.kapibala/**` 与 `.agents/**` 设为硬禁区直接拒绝写入；支持独立 `~/.kapibala/hooks.json` 与项目 `.kapibala/hooks.json` 四事件声明式生命周期钩子。外部代理发起敏感操作时，消息流底部会弹出带倒计时的内联审批卡，本地的 `Auto` 与 `FullAccess` 绝不跨信任域自动放行外部代理请求。
 
 ### 受控 MCP 与跨工具技能导入
 
@@ -66,9 +92,11 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 
 **开箱即用的细节：**
 
-- **原生多协议与场景路由**：内置 **8 家厂商 / 20 款模型**，原生实现 Anthropic Messages、OpenAI Responses 与 Chat Completions 兼容层，支持按 `default / planning / execution / fast / summary` 角色路由不同模型，同厂商自动共用单份密钥。
+- **原生多协议、缓存计费与多模态视觉**：内置 **8 家厂商 / 20 款模型**（目录 v6 含官方定价与视觉能力位），原生实现 Anthropic Messages（含自动 `cache_control` 断点）、OpenAI Responses 与 Chat Completions 兼容层，支持角色路由、同厂商共用单份密钥、分币种缓存计费，以及 `png/jpeg/gif/webp` 剪贴板粘贴/拖拽/`@图片`/`read_file` 看图闭环（非视觉模型自动降级占位不报错）。
+- **高频编码与澄清工具**：按模型族自动路由暴露共享原子编辑底座的 `apply_patch`（V4A 模糊补丁）或 `edit_file` + `multi_edit`，内置零依赖 SSRF 防护只读 `web_fetch`、全模式可用的内联结构化提问卡 `ask_question`（`QuestionDeck`），以及后台受管进程句柄（`run_command(run_in_background)` / `process_output` / `process_kill`）。
+- **全栈系统日志与诊断监控台**：覆盖 Core、Host、MCP、CLI 与桌面三进程的脱敏结构化运行日志与 `fsync` 永久审计日志，支持 CLI `/logs` 多维过滤与桌面「设置 → 诊断」实时检索和脱敏诊断包导出。
 - **输入框 `@` 文件补全、`/` 技能直发与逐轮元信息尾栏**：在桌面与终端输入 `@` 即时检索沙箱内文件，输入 `/skill <名称>` 回车即可运行技能；已完成任务清单在新轮次自动收起，每轮回答正文尾部常驻显示当轮实际使用的代理、模型、推理强度与 Token 消耗。
-- **确定性事务闭合与两级上下文压缩**：`tool_use` 与 `tool_result` 强制成对落盘，崩溃重启只补写 `OUTCOME_UNKNOWN` 占位而不重放写操作；长对话先剪裁旧读取结果，再做增量滚动摘要。
+- **确定性事务闭合与两级上下文压缩**：`tool_use` 与 `tool_result` 强制成对落盘，崩溃重启只补写 `OUTCOME_UNKNOWN` 占位而不重放写操作；长对话先剪裁旧读取结果（含图像附件），再做增量滚动摘要。
 - **Windows 无 Shell 安全解包与进程树回收**：全程 `shell: false`，自动探测 GUI 受限 `PATH` 常见目录并静态解包 `.cmd` 垫片；关闭或超时取消时先走 `stdin.end()` 优雅收尾，超时自动升级进程树强杀，不留孤儿进程。
 - **失焦通知与校验更新**：后台会话完成、失败或待审批时自动发送系统通知，设置页支持检查 GitHub Releases 新版本并校验 `SHA256SUMS.txt` 后下载。
 
@@ -138,7 +166,7 @@ kpbl -m claude-sonnet-5 --role planning      # 指定模型与场景角色启动
 kpbl daemon start                            # 启动本地受控守护进程（支持 kpbl connect 接入）
 ```
 
-在交互终端内可直接管理外部代理、委派任务与条件监视（完整 40+ 条命令见 [CLI 使用指南](docs/cli.md)）：
+在交互终端内可直接管理外部代理、委派任务、权限规则、钩子与条件监视（完整 Slash 命令见 [CLI 使用指南](docs/cli.md)）：
 
 ```text
 /external harnesses                          # 查看内置与自定义外部代理状态
@@ -147,7 +175,10 @@ kpbl daemon start                            # 启动本地受控守护进程（
 /external config <sessionId> mode plan       # 空闲态切换外部代理模式或模型
 /delegate 巡检 docs/ 链接完整性 --name 文档巡检
 /quote --search "权限裁决"                    # 检索并跨会话挂载脱敏历史片段
-/watches                                     # 查看文件变化与本地端口就绪监视
+/watches                                     # 查看文件变化、本地端口就绪与后台进程退出监视
+/permissions list                            # 查看三级权限规则与项目摘要审核状态
+/hooks list                                  # 查看全局/项目生命周期钩子与摘要审核状态
+/logs 50 --level warn --audit                # 多维检索系统运行与永久安全审计日志
 ```
 
 ### 3. 登录外部代理或配置模型密钥
@@ -212,12 +243,12 @@ try {
 
 ## 架构与本地开发
 
-仓库采用 pnpm workspace 管理，包边界与进程隔离由门禁脚本（`check-architecture`、`check-desktop`、`check-protocol-contract`、`check-public-api`）静态强制：
+仓库采用 pnpm workspace 管理，包边界、可观测性与进程隔离由门禁脚本（`check-architecture`、`check-desktop`、`check-observability`、`check-protocol-contract`、`check-public-api`）静态强制：
 
 | 路径 | 包名 | 发布形态 | 职责边界 |
 |---|---|---|---|
 | `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron 桌面工作台：Main / Preload / `utilityProcess` Agent Host / 沙箱 Renderer 四层隔离 |
-| `packages/cli` | [`@kiturone/kapibala-cli`](https://www.npmjs.com/package/@kiturone/kapibala-cli) | npm 公共包 | 命令行工具 `kpbl`：交互式 REPL、40+ Slash 命令、本地守护进程与客户端子路径出口 |
+| `packages/cli` | [`@kiturone/kapibala-cli`](https://www.npmjs.com/package/@kiturone/kapibala-cli) | npm 公共包 | 命令行工具 `kpbl`：交互式 REPL、完整 Slash 命令集、本地守护进程与客户端子路径出口 |
 | `packages/host` | `@kiturone/kapibala-host` | 私有共享层 | 跨端宿主真源：Wire v2 协议、0 Node 依赖纯 `ViewModel`、受管会话装配、外部代理编排与监视 |
 | `packages/core` | [`@kiturone/kapibala`](https://www.npmjs.com/package/@kiturone/kapibala) | npm 公共包 | Headless 核心：Agent 循环、工具与风险权限裁决、JSONL 因果会话、两级压缩与多协议 Provider（0 依赖） |
 | `packages/mcp` | [`@kiturone/kapibala-mcp`](https://www.npmjs.com/package/@kiturone/kapibala-mcp) | npm 公共包 | MCP 客户端插件：Stdio / Streamable HTTP 传输、进程树回收与受控 Prompt |
@@ -231,8 +262,8 @@ cd kapibala
 pnpm dev:desktop     # 启动桌面客户端开发模式（热重载）
 pnpm try:desktop     # 打包测试版桌面应用并以隔离临时目录启动（不触碰个人 ~/.kapibala）
 pnpm dev             # 依赖自愈 → 全包构建 → 门禁校验 → 启动 CLI 交互终端
-pnpm verify          # 全仓门禁：typecheck → build + vitest → 架构/协议/密钥/Biome 检查
-pnpm verify:desktop  # 桌面完整门禁：生产构建 → 产物边界检查 → 桌面单测 → Playwright 真 Electron E2E
+pnpm verify          # 全仓门禁：typecheck → build + vitest → 架构/协议/可观测性/密钥/Biome 检查
+pnpm verify:desktop  # 桌面完整门禁：生产构建 → 类型与产物边界检查 → 桌面单测 → Playwright 真 Electron E2E
 ```
 
 ---
@@ -243,7 +274,7 @@ pnpm verify:desktop  # 桌面完整门禁：生产构建 → 产物边界检查 
 
 | 文档 | 内容 |
 |---|---|
-| [版本发布与路线图](docs/RELEASES.md) | 历次版本交付明细与后续规划（`v0.1.6` Git Worktree 并行隔离、文件检查点回滚与 UI 2.0 多标签工作台） |
+| [版本发布与路线图](docs/RELEASES.md) | 历次版本交付明细与后续规划（`v0.1.7` 全栈日志/上下文看板/多模态/权限 P1/Hooks 及 `v0.1.8–v0.1.9` 路线图） |
 | [桌面开发指南](docs/desktop-development.md) | 桌面四进程边界、开发调试与 [桌面发布流程](docs/desktop-release.md) |
 | [CLI 使用指南](docs/cli.md) | 命令行参数、全量 Slash 命令与终端快捷键 |
 | [配置系统](docs/configuration.md) | 配置文件层级、`$schema` 补全、内置模型目录与自动迁移 |

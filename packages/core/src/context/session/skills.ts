@@ -35,6 +35,7 @@ export function createSkillResourceAuditor(
     try {
       await eventLogger.recordAudit({
         level: 'info',
+        domain: 'core.skill',
         event: 'skill.resource_read',
         sessionId,
         runId: source.runId,
@@ -84,6 +85,7 @@ export async function commitSkillEvents(deps: SkillCommitDeps): Promise<SessionE
     try {
       await eventLogger.recordAudit({
         level: 'info',
+        domain: 'core.skill',
         event: 'skill.loaded',
         sessionId,
         runId,
@@ -173,6 +175,7 @@ export async function authorizeExplicitSkill(deps: SkillAuthorizeDeps): Promise<
   }
   await eventLogger.recordAudit({
     level: 'info',
+    domain: 'core.skill',
     event: 'skill.decided',
     sessionId,
     runId,

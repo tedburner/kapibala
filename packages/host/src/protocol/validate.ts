@@ -82,6 +82,13 @@ export function matchesSchema(value: unknown, schema: WireSchema): boolean {
         value >= (schema.minimum ?? 0) &&
         value <= (schema.maximum ?? Number.MAX_SAFE_INTEGER)
       );
+    case 'number':
+      return (
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        (schema.minimum === undefined || value >= schema.minimum) &&
+        (schema.maximum === undefined || value <= schema.maximum)
+      );
     case 'boolean':
       return typeof value === 'boolean';
     case 'array':
@@ -93,10 +100,16 @@ export function matchesSchema(value: unknown, schema: WireSchema): boolean {
     case 'object': {
       if (!record(value)) return false;
       const properties = schema.properties ?? {};
+      const extraSchema =
+        schema.additionalProperties && typeof schema.additionalProperties === 'object'
+          ? schema.additionalProperties
+          : undefined;
       return (
         (schema.required ?? []).every((key) => has(value, key)) &&
-        Object.keys(value).every(
-          (key) => has(properties, key) && matchesSchema(value[key], properties[key]),
+        Object.keys(value).every((key) =>
+          has(properties, key)
+            ? matchesSchema(value[key], properties[key])
+            : extraSchema !== undefined && matchesSchema(value[key], extraSchema),
         )
       );
     }

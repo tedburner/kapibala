@@ -3,13 +3,15 @@ import {
   type AgentSession,
   type ApprovalChoice,
   type ApprovalRequest,
+  type QuestionRequest,
+  type QuestionResolution,
   type SessionEvent,
 } from '@kiturone/kapibala';
 import type { ActiveSessionController } from './active-session.js';
 import { resolveCommandOutput } from './command-output.js';
 import type { CommandContext, CommandDispatcher } from './commands/dispatcher.js';
 import { QuoteDraft, prepareReferenceTask } from './quote-draft.js';
-import type { CliApprovalChannel } from './ui/approval.js';
+import type { CliApprovalChannel, CliQuestionChannel } from './ui/approval.js';
 import type { EventRenderer } from './ui/events.js';
 import type { SelectConfig } from './ui/select.js';
 
@@ -32,6 +34,10 @@ export interface HostInputPort {
   confirm(prompt: string): Promise<boolean>;
   select<T>(config: SelectConfig<T>): Promise<T | null>;
   approve(request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalChoice>;
+  askStructuredQuestion?(
+    request: QuestionRequest,
+    signal?: AbortSignal,
+  ): Promise<QuestionResolution>;
   cancel(): void;
   close(): void;
   prompt(value: string): void;
@@ -76,6 +82,7 @@ export interface InteractiveHostOptions {
   readonly context: CommandContext;
   readonly rendererFactory: (context: InteractiveRendererContext) => EventRenderer;
   readonly approvalChannel?: CliApprovalChannel;
+  readonly questionChannel?: CliQuestionChannel;
   readonly promptText?: (session: AgentSession) => string;
   readonly onAction?: (action: InteractiveAction) => void;
   /** 初始绑定以及命令切换/重载后重新发布活动引用，不缓存已经销毁的 Session。 */
@@ -170,6 +177,11 @@ export async function runInteractiveHost(options: InteractiveHostOptions): Promi
   context.confirm = (value) => input.confirm(value);
   context.select = (config) => input.select(config);
   options.approvalChannel?.bind((request, signal) => input.approve(request, signal));
+  options.questionChannel?.bind(
+    input.interactive && input.askStructuredQuestion
+      ? (request, signal) => input.askStructuredQuestion!(request, signal)
+      : undefined,
+  );
 
   const runTask = async (
     kind: InteractiveOperation['kind'],
@@ -335,6 +347,7 @@ export async function runInteractiveHost(options: InteractiveHostOptions): Promi
   } finally {
     unbindInterrupt();
     options.approvalChannel?.bind(async () => 'deny_once');
+    options.questionChannel?.bind(undefined);
     input.close();
   }
 }

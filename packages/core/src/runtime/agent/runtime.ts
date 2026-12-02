@@ -27,7 +27,9 @@ import {
   deriveChildPolicy,
 } from '../../capabilities/security/subagent-policy.js';
 import { KapibalaError, createDelegationError } from '../../errors/index.js';
+import type { PricingCurrency } from '../../models/router.js';
 import { createMessageId } from '../../types/identity.js';
+import type { Usage } from '../../types/index.js';
 import { SubagentOutbox } from './outbox.js';
 import {
   type AgentTaskLimits,
@@ -54,7 +56,15 @@ export type SubagentSessionRunner = (
   record: AgentTaskRecord,
   signal: AbortSignal,
   context: SubagentRunnerContext,
-) => Promise<{ summary: string; modelId?: string; sessionId?: string; title?: string }>;
+) => Promise<{
+  summary: string;
+  modelId?: string;
+  sessionId?: string;
+  title?: string;
+  usage?: Usage;
+  costsByCurrency?: Partial<Record<PricingCurrency, number>>;
+  costAvailable?: boolean;
+}>;
 
 /**
  * 委派会话续聊执行器：打开已保留的子会话并追加一轮用户输入。
@@ -69,7 +79,13 @@ export type SubagentSessionResumer = (
   prompt: string,
   signal: AbortSignal,
   context: SubagentRunnerContext,
-) => Promise<{ summary: string; modelId?: string }>;
+) => Promise<{
+  summary: string;
+  modelId?: string;
+  usage?: Usage;
+  costsByCurrency?: Partial<Record<PricingCurrency, number>>;
+  costAvailable?: boolean;
+}>;
 
 /** 子任务仅在内存中接收父协调器；runner 创建子会话时必须注入，不可序列化到任务记录。 */
 export interface SubagentRunnerContext {
@@ -962,7 +978,15 @@ export class AgentRuntime {
       }
 
       // 续聊只接受 summary/modelId；会话身份在首次派发时已确定，不允许被改写。
-      let result: { summary: string; modelId?: string; sessionId?: string; title?: string };
+      let result: {
+        summary: string;
+        modelId?: string;
+        sessionId?: string;
+        title?: string;
+        usage?: Usage;
+        costsByCurrency?: Partial<Record<PricingCurrency, number>>;
+        costAvailable?: boolean;
+      };
       if (resumePrompt === undefined) {
         result = await this.runner(task, controller.signal, context);
       } else {
@@ -982,6 +1006,9 @@ export class AgentRuntime {
 
       task.summary = result.summary;
       task.modelId = result.modelId;
+      if (result.usage) task.usage = { ...result.usage };
+      if (result.costsByCurrency) task.costsByCurrency = { ...result.costsByCurrency };
+      if (result.costAvailable !== undefined) task.costAvailable = result.costAvailable;
       // 只有 detached 任务回填对外身份与展示名；ephemeral 保持历史行为，不留可见会话。
       if (task.mode === 'detached' && result.sessionId) {
         task.sessionId = result.sessionId;

@@ -4,11 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { saveHarnessConfigCache } from '../../host/src/host/external/config-cache.js';
+import {
+  computeHarnessConfigDigest,
+  listResolvedExternalHarnesses,
+} from '../../host/src/host/external/config.js';
 import { desktopExternalLaunchEnv, desktopLaunchEnv } from '../scripts/launch-env.mjs';
 
 const entry = path.resolve('.');
 const fakeAcpScript = path.resolve('../host/tests/fixtures/fake-acp-agent.mjs');
 const fakeCodexScript = path.resolve('../host/tests/fixtures/fake-codex-app-server.mjs');
+const fakeAgyQuota = path.resolve('../host/tests/fixtures/fake-agy-quota.mjs');
 
 function environment(home: string, userData: string): Record<string, string> {
   return desktopLaunchEnv(process.env, {
@@ -131,6 +137,66 @@ test.describe
         timeout: 15_000,
       });
       await expect(page.getByText(/模型缓存：已缓存 \d+ 个模型/)).toBeVisible();
+    });
+
+    test('Antigravity 额度在输入框右端按需查询，支持刷新和 Esc 关闭', async () => {
+      const extDir = path.join(home, '.kapibala/external');
+      fs.mkdirSync(extDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(extDir, 'harnesses.json'),
+        JSON.stringify({
+          version: 1,
+          overrides: { antigravity: { command: fakeAgyQuota, enabled: true } },
+        }),
+      );
+      const antigravity = listResolvedExternalHarnesses({ homeDir: home }).find(
+        ({ definition }) => definition.id === 'antigravity',
+      )!.definition;
+      saveHarnessConfigCache(home, antigravity.id, computeHarnessConfigDigest(antigravity), [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'gemini-demo',
+          options: [{ value: 'gemini-demo', name: 'Gemini Demo' }],
+        },
+      ]);
+      await stop(app);
+      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      page = await firstWindow(app);
+
+      const quota = page.getByRole('button', { name: /^模型额度/ });
+      await expect(quota).toHaveCount(0);
+      const picker = page.getByRole('button', { name: /新对话模型或代理/ });
+      await picker.click();
+      await page
+        .getByRole('navigation', { name: '按代理浏览' })
+        .getByRole('button', { name: 'Antigravity', exact: true })
+        .click();
+      await page.getByRole('option', { name: /^使用默认模型(?:\s|$)/ }).click();
+      const track = quota.locator('.kpbl-quota-ring-track');
+      const arc = quota.locator('.kpbl-quota-ring-progress');
+      await expect(track).toBeVisible();
+      await expect(arc).toHaveCount(0);
+      await quota.click();
+      const geminiGroup = page.getByRole('heading', { name: /^Gemini Models/ });
+      await expect(geminiGroup).toBeVisible();
+      await expect(page.getByText('剩余 47%', { exact: true })).toBeVisible();
+      await expect(quota).toHaveAccessibleName('模型额度，剩余 47%');
+      await expect(arc).toHaveAttribute('stroke-dasharray', '47 100');
+      const windowRing = page
+        .getByRole('region', { name: 'Antigravity 额度' })
+        .locator('.kpbl-quota-ring[data-compact="true"]');
+      await expect(windowRing.locator('.kpbl-quota-ring-progress')).toHaveAttribute(
+        'stroke-dasharray',
+        '47 100',
+      );
+      const refresh = page.getByRole('button', { name: '刷新额度' });
+      await refresh.click();
+      await expect(refresh).toBeEnabled();
+      await expect(page.getByText('剩余 47%', { exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(geminiGroup).toBeHidden();
     });
 
     test('输入框选择外部代理并发送首轮，侧栏保留会话，审批与只读归档可用', async () => {

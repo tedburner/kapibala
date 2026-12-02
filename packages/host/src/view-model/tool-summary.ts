@@ -12,6 +12,8 @@ const FILE_VERBS: Readonly<Record<string, string>> = {
   read_file: '已读取',
   write_file: '已写入',
   edit_file: '已编辑',
+  multi_edit: '已编辑',
+  apply_patch: '已应用补丁',
 };
 const SEARCH_VERBS: Readonly<Record<string, string>> = {
   glob: '已搜索',

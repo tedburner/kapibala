@@ -10,7 +10,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { computeProjectKey, toNativePhysicalPath } from '@kiturone/kapibala';
+import {
+  type EventLogger,
+  type LogLevel,
+  computeProjectKey,
+  digestLogPath,
+  toNativePhysicalPath,
+} from '@kiturone/kapibala';
 import {
   computeChangedFilesBetweenTrees,
   computeGroupedStructuredDiff,
@@ -65,6 +71,7 @@ export class CheckpointService {
   private readonly homeDirOverride?: string;
   private readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   private readonly now: () => number;
+  private readonly eventLogger?: EventLogger;
   private readonly mutex = new CheckpointBucketMutex();
   private readonly consecutiveTimeouts = new Map<string, number>();
   private gitAvailableCache?: boolean;
@@ -73,6 +80,27 @@ export class CheckpointService {
     this.homeDirOverride = options.homeDir;
     this.hostEnv = options.hostEnv;
     this.now = options.now ?? Date.now;
+    this.eventLogger = options.eventLogger;
+  }
+
+  private async logCheckpoint(
+    level: LogLevel,
+    event: string,
+    sessionId: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.eventLogger) return;
+    try {
+      await this.eventLogger.record({
+        level,
+        domain: 'host.checkpoint',
+        event,
+        sessionId,
+        fields,
+      });
+    } catch {
+      /* 运行日志异常不中断工作区检查点操作。 */
+    }
   }
 
   private getHomeDir(): string {
@@ -201,10 +229,23 @@ export class CheckpointService {
         const prev = this.consecutiveTimeouts.get(input.sessionId) ?? 0;
         const next = prev + 1;
         this.consecutiveTimeouts.set(input.sessionId, next);
+        const tripped = next >= PRE_TURN_TIMEOUT_CIRCUIT_THRESHOLD;
+        await this.logCheckpoint(
+          'warn',
+          tripped ? 'checkpoint.slow_disk_tripped' : 'checkpoint.pre_turn_timeout',
+          input.sessionId,
+          {
+            checkpointOrdinal: input.ordinal,
+            probeMs: Math.max(0, this.now() - startedAt),
+            attempt: next,
+            cwdDigest: digestLogPath(availability.canonicalExecutionRoot),
+            status: tripped ? 'timeout_circuit_open' : 'timeout',
+          },
+        );
         return {
           captured: false,
           skipped: true,
-          reason: next >= PRE_TURN_TIMEOUT_CIRCUIT_THRESHOLD ? 'timeout_circuit_open' : 'timeout',
+          reason: tripped ? 'timeout_circuit_open' : 'timeout',
         };
       }
       throw err;
@@ -323,6 +364,12 @@ export class CheckpointService {
         };
 
         this.appendManifestLine(availability.bucketDir, record);
+        await this.logCheckpoint('info', 'checkpoint.captured', input.sessionId, {
+          checkpointOrdinal: input.ordinal,
+          count: changedFiles.length,
+          cwdDigest: digestLogPath(availability.canonicalExecutionRoot),
+          status: 'captured',
+        });
         return record;
       },
       { signal: input.signal },
@@ -539,6 +586,12 @@ export class CheckpointService {
           createdAt: this.now(),
         };
         this.appendManifestLine(availability.bucketDir, rewindEntry);
+        await this.logCheckpoint('info', 'checkpoint.restored', input.sessionId, {
+          checkpointOrdinal: input.targetOrdinal,
+          count: outcome.restoredFiles.length + outcome.deletedFiles.length,
+          cwdDigest: digestLogPath(availability.canonicalExecutionRoot),
+          status: 'restored',
+        });
 
         return outcome;
       },

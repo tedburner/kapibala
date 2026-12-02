@@ -1,7 +1,13 @@
 import readline from 'node:readline';
 import { type Readable, Writable } from 'node:stream';
-import type { ApprovalChoice, ApprovalRequest } from '@kiturone/kapibala';
-import { escapeApprovalText } from './ui/approval.js';
+import type {
+  ApprovalChoice,
+  ApprovalRequest,
+  QuestionAnswer,
+  QuestionRequest,
+  QuestionResolution,
+} from '@kiturone/kapibala';
+import { escapeApprovalText, formatApprovalPrompt, parseApprovalChoice } from './ui/approval.js';
 import type { SelectConfig } from './ui/select.js';
 
 /**
@@ -350,27 +356,168 @@ export class CliInputCoordinator {
         cursor: Math.max(0, Math.min(rlState.cursor ?? 0, (rlState.line ?? '').length)),
       };
     }
-    const originHeader = request.subagentOrigin
-      ? `[子代理: ${escapeApprovalText(request.subagentOrigin.description)}]\n`
-      : '';
-    const target = request.formattedTarget
-      ? `工具: ${escapeApprovalText(request.toolName)}\n${escapeApprovalText(request.formattedTarget)}`
-      : request.shell
-        ? `解释器: ${escapeApprovalText(request.shell.executablePath ?? request.shell.interpreter)}\n工作目录: ${escapeApprovalText(request.shell.cwd)}\n完整命令: ${escapeApprovalText(request.shell.command)}`
-        : `工具: ${escapeApprovalText(request.toolName)}\n参数: ${escapeApprovalText(JSON.stringify(request.input))}`;
+    const promptText = formatApprovalPrompt(request);
     try {
-      const answer = (
-        await this.question(
-          `\n${originHeader}${target}\n[1] 本次允许 ${request.sessionAllowed ? '[2] 本会话允许 ' : ''}[3] 拒绝 [4] 本会话拒绝\n选择: `,
-          { signal },
-        )
-      ).trim();
-      if (answer === '1') return 'allow_once';
-      if (answer === '2' && request.sessionAllowed) return 'allow_session';
-      if (answer === '4') return 'deny_session';
-      return 'deny_once';
+      const answer = await this.question(promptText, { signal });
+      return parseApprovalChoice(answer, request);
     } catch {
       return 'cancel';
+    } finally {
+      if (
+        this.savedIdleDraft &&
+        !this.closed &&
+        !this.pending &&
+        this.approvalWaiters.length === 0
+      ) {
+        const draft = this.savedIdleDraft;
+        this.savedIdleDraft = undefined;
+        rlState.line = draft.line;
+        rlState.cursor = Math.max(0, Math.min(draft.cursor, draft.line.length));
+      }
+    }
+  }
+
+  /**
+   * 渲染紧凑终端编号菜单收集 `ask_question` 结构化澄清答案。
+   *
+   * 约束与边界：
+   * - 非 TTY 终端立即返回 `{ status: 'unavailable', answers: {} }`，绝不阻塞管道；
+   * - 多题连续问答期间持有 `withCommandSession` 锁，防止后台子代理审批穿插打乱题目顺序；
+   * - 每题固定追加 `[N+1] 其他（自由输入）` 与 `[0] 跳过，由 AI 自行决定`，支持多选逗号编号及直接输入自由文本。
+   */
+  async askStructuredQuestion(
+    request: QuestionRequest,
+    signal?: AbortSignal,
+  ): Promise<QuestionResolution> {
+    if (!this.interactive) return { status: 'unavailable', answers: {} };
+    if (signal?.aborted || this.closed) return { status: 'skipped', answers: {} };
+    while ((this.pending || this.commandSessionDepth > 0) && !this.closed) {
+      if (signal?.aborted) return { status: 'skipped', answers: {} };
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          signal?.removeEventListener('abort', onAbort);
+          const idx = this.approvalWaiters.indexOf(wake);
+          if (idx >= 0) this.approvalWaiters.splice(idx, 1);
+          resolve();
+        };
+        const onAbort = () => wake();
+        this.approvalWaiters.push(wake);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    if (signal?.aborted || this.closed) return { status: 'skipped', answers: {} };
+
+    const rlState = this.rl as unknown as { line: string; cursor: number };
+    if (!this.savedIdleDraft && !this.pending && this.commandSessionDepth === 0) {
+      this.savedIdleDraft = {
+        line: rlState.line ?? '',
+        cursor: Math.max(0, Math.min(rlState.cursor ?? 0, (rlState.line ?? '').length)),
+      };
+    }
+
+    try {
+      return await this.withCommandSession(async () => {
+        const answers: Record<string, QuestionAnswer> = {};
+        const total = request.questions.length;
+
+        for (let index = 0; index < total; index++) {
+          const item = request.questions[index]!;
+          const otherIdx = item.options.length + 1;
+          const headerPart = item.header ? ` · ${escapeApprovalText(item.header)}` : '';
+          const stepPart = total > 1 ? ` ${index + 1}/${total}` : '';
+          const lines: string[] = [
+            `\n[澄清问题${stepPart}${headerPart}] ${escapeApprovalText(item.question)}`,
+          ];
+          item.options.forEach((opt, optIdx) => {
+            const desc = opt.description ? ` — ${escapeApprovalText(opt.description)}` : '';
+            lines.push(`  [${optIdx + 1}] ${escapeApprovalText(opt.label)}${desc}`);
+          });
+          lines.push(`  [${otherIdx}] 其他（自由输入）`);
+          lines.push('  [0] 跳过，由 AI 自行决定');
+
+          const promptHint = item.multiSelect
+            ? `可多选（如 1,2；选 ${otherIdx} 补充文本；0 跳过）: `
+            : `选择 1–${otherIdx}（0 跳过）: `;
+
+          let firstPrompt = true;
+          while (true) {
+            const rawInput = (
+              await this.question(firstPrompt ? `${lines.join('\n')}\n${promptHint}` : promptHint, {
+                signal,
+              })
+            ).trim();
+            firstPrompt = false;
+
+            if (!rawInput || rawInput === '0') {
+              return { status: 'skipped', answers: {} };
+            }
+
+            const tokens = rawInput
+              .split(/[,，\s]+/)
+              .map((tok) => tok.trim())
+              .filter(Boolean);
+            const allNumeric = tokens.length > 0 && tokens.every((tok) => /^\d+$/.test(tok));
+
+            if (!allNumeric) {
+              answers[item.id] = { selectedLabels: [], customText: rawInput };
+              break;
+            }
+
+            const numbers = tokens.map((tok) => Number(tok));
+            if (numbers.includes(0)) {
+              return { status: 'skipped', answers: {} };
+            }
+
+            const hasOutOfRange = numbers.some((num) => num < 1 || num > otherIdx);
+            if (hasOutOfRange) {
+              this.output.write(
+                `  选项编号超出范围（有效范围 1–${otherIdx}，或 0 跳过），请重新输入。\n`,
+              );
+              continue;
+            }
+
+            const selectedLabels: string[] = [];
+            let wantsCustom = false;
+            for (const num of numbers) {
+              if (num >= 1 && num <= item.options.length) {
+                const label = item.options[num - 1]!.label;
+                if (!selectedLabels.includes(label)) {
+                  selectedLabels.push(label);
+                  if (!item.multiSelect) break;
+                }
+              } else if (num === otherIdx) {
+                wantsCustom = true;
+              }
+            }
+
+            let customText: string | undefined;
+            if (wantsCustom) {
+              const extra = (
+                await this.question('  请输入补充说明（直接回车跳过本题补充）: ', { signal })
+              ).trim();
+              if (extra) {
+                customText = extra;
+              }
+            }
+            if (selectedLabels.length === 0 && !customText) {
+              this.output.write(
+                '  请至少选择一个选项或填写非空补充说明（或输入 0 / 直接回车跳过）。\n',
+              );
+              continue;
+            }
+
+            answers[item.id] = {
+              selectedLabels,
+              ...(customText ? { customText } : {}),
+            };
+            break;
+          }
+        }
+
+        return { status: 'answered', answers };
+      });
+    } catch {
+      return { status: 'skipped', answers: {} };
     } finally {
       if (
         this.savedIdleDraft &&

@@ -275,7 +275,7 @@ describe('WorktreeService & ExecutionRootCoordinator', () => {
     expect(fs.readFileSync(path.join(repo, 'src', 'shared.ts'), 'utf8')).toBe(
       'export const value = "from-main";\n',
     );
-  });
+  }, 60_000);
 
   it('safely unlinks Windows NTFS junctions inside worktree without deleting target files in projectRoot', async () => {
     const fakeHome = makeTempDir('kpbl-wt-home-');

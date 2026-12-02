@@ -3,6 +3,10 @@
  * 采用显式命名重导出（禁用 `export *`），供应用壳顶层装配与测试模块按需消费。
  */
 export {
+  ContextTab,
+  type ContextTabProps,
+} from './context/ContextTab.js';
+export {
   type DiffScopeMode,
   DiffTab,
   type DiffTabProps,

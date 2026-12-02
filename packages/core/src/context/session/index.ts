@@ -1,12 +1,26 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   type InstructionSnapshot,
+  type InstructionSource,
+  PROJECT_INSTRUCTION_FILENAMES,
+  discoverNestedInstructions,
+  formatNestedInstructionsBlock,
   loadInstructions,
+  normalizeInstructionPathKey,
 } from '../../capabilities/instructions/index.js';
+import {
+  MAX_IMAGES_PER_MESSAGE,
+  estimateImageTokens,
+  isValidImageBlock,
+} from '../../capabilities/media/image.js';
 import { PromptAssembler } from '../../capabilities/prompt/index.js';
 import {
   type ApprovalChannel,
+  type ApprovalRequest,
   SessionApprovalCache,
 } from '../../capabilities/security/approval.js';
+import { extractFileWriteTargetPaths } from '../../capabilities/security/escape-paths.js';
 import { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
 import {
   type PermissionRule,
@@ -14,6 +28,10 @@ import {
   validatePermissionRules,
   visibleTools,
 } from '../../capabilities/security/permissions.js';
+import type {
+  PermissionRuleEntry,
+  ScopedPermissionRuleEntry,
+} from '../../capabilities/security/rules.js';
 import { PathSandbox } from '../../capabilities/security/sandbox.js';
 import { estimateSkillTokens } from '../../capabilities/skills/catalog.js';
 import { inspectSkillContent } from '../../capabilities/skills/content.js';
@@ -22,6 +40,7 @@ import { SkillRegistry } from '../../capabilities/skills/registry.js';
 import { skillFailure } from '../../capabilities/skills/scanner.js';
 import type { SkillOptions } from '../../capabilities/skills/types.js';
 import type { Tool } from '../../capabilities/tools/index.js';
+import { filterToolsForModel } from '../../capabilities/tools/model-visibility.js';
 import { ToolRegistry, type ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import {
   AbortError,
@@ -32,6 +51,7 @@ import {
   SessionBusyError,
   describeModelError,
 } from '../../errors/index.js';
+import { clampHookAdditionalContext } from '../../extensibility/hooks/index.js';
 import { HookRegistry } from '../../extensibility/hooks/registry.js';
 import {
   createDefaultLogSinks,
@@ -41,34 +61,43 @@ import {
   type EventLogger,
   StructuredLogger,
   createLogId,
+  digestLogPath,
 } from '../../extensibility/logging/index.js';
 import type { AgentPlugin } from '../../extensibility/plugin/index.js';
 import type {
+  ModelPricing,
   ModelProfile,
   ModelProvider,
   ModelRole,
+  PricingCurrency,
   PrimaryModelRole,
 } from '../../models/index.js';
 import { projectProtocolHistory } from '../../models/protocol-state.js';
 import { SimpleModelRouter, resolveContextWindow } from '../../models/router.js';
 import { ToolExecutor } from '../../runtime/executor/index.js';
 import { AgentLoop } from '../../runtime/loop/index.js';
+import { ChildProcessRegistry } from '../../runtime/process/index.js';
 import { cancellableGenerator } from '../../types/cancellation.js';
 import {
   type CanonicalMessage,
   type ContentBlock,
   type ContextUsage,
+  type ImageBlobResolver,
+  type ImageBlobStager,
+  type ImageBlock,
   type ModelRequest,
   type ModelRetryOptions,
+  type QuestionHandler,
   type RunMetrics,
   type SessionEvent,
+  type ToolResultBlock,
   type TurnMetrics,
   type Usage,
   isTextBlock,
 } from '../../types/index.js';
 import { type TokenEstimator, UnicodeTokenEstimator, createContextBudget } from '../budget.js';
 import { createMessageId, identifyHistory } from '../history.js';
-import { sessionToolResultsDirectory } from '../managed-results.js';
+import { recordManagedResult, sessionToolResultsDirectory } from '../managed-results.js';
 import { ContextManager, type ContextSnapshot } from '../manager.js';
 import { resolveSessionProject } from '../session-manager.js';
 import {
@@ -76,6 +105,7 @@ import {
   type SessionRecord,
   type StatefulMessageStore,
   assertClosedToolTransaction,
+  isGlobalControlRecordType,
   supportsSessionState,
 } from '../session-store.js';
 import type { MessageStore } from '../store/index.js';
@@ -94,9 +124,15 @@ import type {
   PreparedTaskContext,
   PreparedTaskResult,
   SessionConfig,
+  SessionContextAnatomy,
   SessionStats,
 } from './types.js';
-import { computeContextUsage, recordSummaryUsage, recordUsage } from './usage.js';
+import {
+  calculateUsageCost,
+  computeContextUsage,
+  recordSummaryUsage,
+  recordUsage,
+} from './usage.js';
 
 /**
  * 会话公共类型（SessionOptions/SessionConfig/SessionStats 等）定义在 ./types.js，
@@ -164,6 +200,8 @@ export class AgentSession {
   readonly rootDir: string;
   readonly tools: ToolRegistry;
   readonly hooks: HookRegistry;
+  /** 会话级后台子进程登记表；销毁会话时自动回收全部存活进程树。 */
+  readonly processRegistry: ChildProcessRegistry;
   /** 会话持有的独占路径沙箱实例。 */
   readonly sandbox: PathSandbox;
   private readonly leaseCoordinator: WorkspaceLeaseCoordinator;
@@ -176,18 +214,30 @@ export class AgentSession {
   private readonly sessionId = createLogId();
   private mode: SessionMode;
   private readonly permissionRules: readonly PermissionRule[];
+  private readonly resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
+  private readonly onPersistApprovalRule?: (
+    scope: 'project' | 'global',
+    rule: PermissionRuleEntry,
+    request: ApprovalRequest,
+  ) => Promise<void> | void;
   private readonly approvalChannel?: ApprovalChannel;
+  private questionHandler?: QuestionHandler;
   private readonly approvalCache = new SessionApprovalCache();
   private readonly projectRoot: string;
   private readonly cwd: string;
   private readonly userInstructionsPath?: string;
+  private readonly userInstructionsPaths?: readonly string[];
   private instructionSnapshot?: InstructionSnapshot;
+  private readonly dynamicInstructionPaths = new Map<string, string>();
   private readonly auditRecoveryDirectory?: string;
   private readonly rootTaskId?: string;
   private readonly depth: number;
   private readonly agentId?: string;
   private readonly managedResultsRoot?: string;
   private retryOptions?: ModelRetryOptions;
+  private readonly resolveModelPricing?: (modelId: string) => ModelPricing | undefined;
+  private readonly resolveImageBlob?: ImageBlobResolver;
+  private readonly stageImageBlob?: ImageBlobStager;
 
   /** 本会话专属的受管结果目录；conversationId 在恢复中可能被改写，因此按当前值即时计算。 */
   private get managedResultsDir(): string | undefined {
@@ -214,6 +264,9 @@ export class AgentSession {
   private readonly activeRunUsages = new Map<string, Usage>();
   private totalTurns = 0;
   private usageStats: Usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  private costMicrosByCurrency: Partial<Record<PricingCurrency, number>> = {};
+  private costAvailable = false;
+  private unpricedUsageSeen = false;
   private lastMetrics?: TurnMetrics;
   private lastRunMetrics?: RunMetrics;
   private initialized = false;
@@ -266,6 +319,7 @@ export class AgentSession {
       });
     this.leaseCoordinator = config.leaseCoordinator ?? new WorkspaceLeaseCoordinator();
     this.userInstructionsPath = config.userInstructionsPath;
+    this.userInstructionsPaths = config.userInstructionsPaths;
     // 事件日志先于技能运行时创建：SkillRuntime 的资源读取审计回调在构造期注入，
     // 依赖已包装的 eventLogger（自动附带 conversationId）。
     // 未显式注入 eventLogger 且未指定 loggingDirectory 时使用内存静默 Sink，防止 SDK/单元测试污染宿主机 ~/.kapibala。
@@ -280,6 +334,7 @@ export class AgentSession {
         operationSink: sinks?.operationSink ?? noopSink,
         auditSink: sinks?.auditSink ?? noopSink,
         debug: config.logger !== undefined,
+        process: 'sdk',
         onDiagnostic: config.onDiagnostic ?? config.logger,
       });
     this.eventLogger = {
@@ -298,19 +353,31 @@ export class AgentSession {
       );
     }
     this.hooks = new HookRegistry();
+    this.processRegistry = new ChildProcessRegistry({
+      logDir: () => this.managedResultsDir,
+      eventLogger: this.eventLogger,
+      sessionId: this.sessionId,
+      onLogFileCreated: (dir, file, fd) => recordManagedResult(dir, file, fd),
+    });
     this.router = new SimpleModelRouter(config.defaultProfile, config.defaultProvider);
     this.store = config.store;
     this.customSystemPrompt = config.systemPrompt;
     this.maxSteps = config.maxSteps ?? 60;
+    this.resolveImageBlob = config.resolveImageBlob;
+    this.stageImageBlob = config.stageImageBlob;
     this.logger = config.logger;
     validatePermissionRules(config.permissionRules ?? []);
     this.mode = config.mode ?? 'Approval';
     this.permissionRules = config.permissionRules ?? [];
+    this.resolvePermissionRuleEntries = config.resolvePermissionRuleEntries;
+    this.onPersistApprovalRule = config.onPersistApprovalRule;
     this.approvalChannel = config.approvalChannel;
+    this.questionHandler = config.questionHandler;
     this.rootTaskId = config.rootTaskId;
     this.depth = config.depth ?? 0;
     this.agentId = config.agentId;
     this.retryOptions = config.retry;
+    this.resolveModelPricing = config.resolveModelPricing;
     this.context = this.createContextManager();
   }
 
@@ -323,11 +390,7 @@ export class AgentSession {
       ? recoverIncompleteAudit(this.auditRecoveryDirectory)
       : Promise.resolve(0);
     recovery.catch(() => {});
-    this.instructionSnapshot = loadInstructions({
-      projectRoot: this.instructionProjectRoot,
-      cwd: this.cwd,
-      userFile: this.userInstructionsPath,
-    });
+    this.instructionSnapshot = this.loadStartupInstructions();
     if (this.store) {
       this.history = identifyHistory(await this.store.load(), 'legacy-sdk');
       if (supportsSessionState(this.store)) {
@@ -355,6 +418,7 @@ export class AgentSession {
     if (recovered > 0)
       await this.eventLogger.record({
         level: 'warn',
+        domain: 'core.session',
         event: 'audit.recovered_unknown',
         sessionId: this.sessionId,
         fields: { count: recovered },
@@ -367,6 +431,7 @@ export class AgentSession {
     await this.hooks.emit('session:start', { logger: this.logger });
     await this.eventLogger.record({
       level: 'info',
+      domain: 'core.session',
       event: 'session.started',
       sessionId: this.sessionId,
       fields: { modelId: this.router.getProfile('default').id },
@@ -417,6 +482,13 @@ export class AgentSession {
    */
   getLeaseCoordinator(): WorkspaceLeaseCoordinator {
     return this.leaseCoordinator;
+  }
+
+  /**
+   * 绑定或更新结构化提问挂起通道；传入 `undefined` 时回退为非交互即时响应。
+   */
+  setQuestionHandler(handler: QuestionHandler | undefined): void {
+    this.questionHandler = handler;
   }
 
   /**
@@ -513,9 +585,223 @@ export class AgentSession {
     return this.permissionRules;
   }
 
-  /** 返回最近一次成功装载的来源路径，不暴露指令正文。 */
+  /** 读取当前会话内存中的结构化权限规则快照（含通过 `allow_session` 或设置页写入的条目）。 */
+  getSessionPermissionRules(): PermissionRuleEntry[] {
+    return this.approvalCache.listRules();
+  }
+
+  /** 在当前会话内存中新增或幂等更新一条结构化权限规则（不落盘，仅作用于本会话）。 */
+  upsertSessionPermissionRule(
+    entry: Omit<PermissionRuleEntry, 'id'> & { id?: string },
+  ): PermissionRuleEntry {
+    return this.approvalCache.upsertRule(entry);
+  }
+
+  /** 按 ID 移除当前会话内存中的结构化权限规则。 */
+  removeSessionPermissionRule(ruleId: string): boolean {
+    return this.approvalCache.removeRule(ruleId);
+  }
+
+  /** 清空当前会话的精确审批指纹缓存，供宿主在权限规则变更或撤销后统一失效旧记忆。 */
+  clearApprovalCache(): void {
+    this.approvalCache.clearChoices();
+  }
+
+  /** 返回当前会话已生效的全部指令来源物理路径（含启动目录链与运行期按需注入的子目录指令），不暴露指令正文。 */
   getInstructionSources(): string[] {
-    return this.instructionSnapshot?.sources.map((source) => source.path) ?? [];
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    const pushUnique = (filePath: string) => {
+      const key = normalizeInstructionPathKey(filePath);
+      if (!seen.has(key)) {
+        seen.add(key);
+        ordered.push(filePath);
+      }
+    };
+    for (const source of this.instructionSnapshot?.sources ?? []) {
+      pushUnique(source.path);
+    }
+    this.syncDynamicInstructionsFromProjectedHistory();
+    for (const filePath of this.dynamicInstructionPaths.values()) {
+      pushUnique(filePath);
+    }
+    return ordered;
+  }
+
+  private loadStartupInstructions(): InstructionSnapshot {
+    return loadInstructions({
+      projectRoot: this.instructionProjectRoot,
+      cwd: this.cwd,
+      ...(this.userInstructionsPaths
+        ? { userFiles: this.userInstructionsPaths }
+        : this.userInstructionsPath !== undefined
+          ? { userFile: this.userInstructionsPath }
+          : {}),
+    });
+  }
+
+  /** 从当前有效投影历史重建已注入的子目录指令集合，兼顾重开会话去重与压缩淘汰后按需重注。 */
+  private syncDynamicInstructionsFromProjectedHistory(): {
+    coveredDirs: Set<string>;
+    activeBytes: number;
+  } {
+    const coveredDirs = new Set<string>();
+    let activeBytes = 0;
+    try {
+      const root = fs.realpathSync.native(this.instructionProjectRoot);
+      const cwd = fs.realpathSync.native(this.cwd);
+      coveredDirs.add(normalizeInstructionPathKey(root));
+      const relCwd = path.relative(root, cwd);
+      if (relCwd && !relCwd.startsWith('..') && !path.isAbsolute(relCwd)) {
+        let dir = root;
+        for (const seg of relCwd.split(path.sep).filter(Boolean)) {
+          dir = path.join(dir, seg);
+          try {
+            coveredDirs.add(normalizeInstructionPathKey(fs.realpathSync.native(dir)));
+          } catch {
+            coveredDirs.add(normalizeInstructionPathKey(dir));
+          }
+        }
+      }
+
+      const validFilenames = new Set<string>(PROJECT_INSTRUCTION_FILENAMES);
+      const activeNestedMap = new Map<string, string>();
+      const countedPaths = new Set<string>();
+      for (const msg of this.context.project(this.history)) {
+        if (msg.role !== 'tool') continue;
+        for (const block of msg.content) {
+          if (block.type !== 'tool_result' || block.isError) continue;
+          // 仅信任宿主写入的结构化 nestedInstructions 元数据，不解析普通工具文本输出，防止文档内容伪造标记跳过真实指令。
+          if (!block.nestedInstructions || block.nestedInstructions.length === 0) continue;
+          for (const item of block.nestedInstructions) {
+            const relPath = item.relativePath?.trim();
+            if (!relPath || path.isAbsolute(relPath)) continue;
+            const candidate = path.resolve(root, relPath);
+            if (!isPathInside(root, candidate)) continue;
+            let canonical = candidate;
+            try {
+              canonical = fs.realpathSync.native(candidate);
+            } catch {
+              /* 文件事后被删仍按工作区相对路径保留目录去重语义 */
+            }
+            if (!isPathInside(root, canonical)) continue;
+            if (!validFilenames.has(path.basename(canonical))) continue;
+            const dirKey = normalizeInstructionPathKey(path.dirname(canonical));
+            const fileKey = normalizeInstructionPathKey(canonical);
+            coveredDirs.add(dirKey);
+            activeNestedMap.set(dirKey, canonical);
+            if (!countedPaths.has(fileKey)) {
+              countedPaths.add(fileKey);
+              activeBytes += Math.max(0, item.bytes);
+            }
+          }
+        }
+      }
+      this.dynamicInstructionPaths.clear();
+      for (const [k, v] of activeNestedMap) {
+        this.dynamicInstructionPaths.set(k, v);
+      }
+    } catch {
+      /* 路径异常时降级为空集合，不阻断主流程 */
+    }
+    return { coveredDirs, activeBytes };
+  }
+
+  private async appendNestedInstructionsForToolResult(
+    tool: Tool,
+    input: Record<string, unknown>,
+    result: ToolResultBlock,
+    runId: string,
+    inFlightDirs: Set<string>,
+    inFlightBytes: { value: number },
+  ): Promise<void> {
+    if (result.isError) return;
+    if (
+      tool.name !== 'read_file' &&
+      tool.name !== 'write_file' &&
+      tool.name !== 'edit_file' &&
+      tool.name !== 'multi_edit' &&
+      tool.name !== 'apply_patch'
+    ) {
+      return;
+    }
+    try {
+      const targetPaths =
+        tool.name === 'read_file'
+          ? typeof input.path === 'string' && input.path.trim()
+            ? [input.path]
+            : []
+          : extractFileWriteTargetPaths(tool.name, input);
+      if (targetPaths.length === 0) return;
+
+      const { coveredDirs, activeBytes } = this.syncDynamicInstructionsFromProjectedHistory();
+      for (const d of inFlightDirs) {
+        coveredDirs.add(d);
+      }
+      const beforeDirs = new Set(coveredDirs);
+
+      const baseBytes =
+        (this.instructionSnapshot?.totalBytes ?? 0) + activeBytes + inFlightBytes.value;
+      const isFullRead =
+        tool.name === 'read_file' && input.startLine === undefined && input.endLine === undefined;
+      const discovery = discoverNestedInstructions({
+        projectRoot: this.instructionProjectRoot,
+        workspaceRoot: this.workspaceRoot,
+        targetPaths,
+        ...(isFullRead ? { selfReadPaths: targetPaths } : {}),
+        coveredDirectories: coveredDirs,
+        currentTotalBytes: baseBytes,
+      });
+      // 仅记录本批尚未落盘的新发现目录，绝不把历史 coveredDirs 灌回 inFlightDirs，
+      // 避免轮内触发 L1 剪枝或 L2 压缩后永久抑制已淘汰子目录指令的重新补注。
+      for (const d of coveredDirs) {
+        if (!beforeDirs.has(d)) inFlightDirs.add(d);
+      }
+      inFlightBytes.value += Math.max(0, discovery.nextTotalBytes - baseBytes);
+
+      if (discovery.loaded.length > 0) {
+        const blockText = formatNestedInstructionsBlock(discovery.loaded);
+        result.content = result.content ? `${result.content}\n\n${blockText}` : blockText;
+        result.nestedInstructions = discovery.loaded.map((item) => ({
+          relativePath: item.relativePath,
+          bytes: Buffer.byteLength(item.content, 'utf8'),
+        }));
+        for (const item of discovery.loaded) {
+          this.dynamicInstructionPaths.set(
+            normalizeInstructionPathKey(path.dirname(item.path)),
+            item.path,
+          );
+          await this.eventLogger.record({
+            level: 'info',
+            domain: 'core.context',
+            event: 'instructions.nested_loaded',
+            sessionId: this.sessionId,
+            runId,
+            fields: {
+              byteLength: Buffer.byteLength(item.content, 'utf8'),
+              pathDigest: digestLogPath(item.path),
+              count: discovery.loaded.length,
+            },
+          });
+        }
+      }
+
+      for (const skipped of discovery.skipped) {
+        await this.eventLogger.record({
+          level: 'warn',
+          domain: 'core.context',
+          event: 'instructions.nested_skipped',
+          sessionId: this.sessionId,
+          runId,
+          fields: {
+            reason: skipped.reason,
+            pathDigest: digestLogPath(skipped.path),
+          },
+        });
+      }
+    } catch {
+      /* 子目录指令按需补充为最佳努力增强，任何异常绝不污染已成功的工具调用结果 */
+    }
   }
 
   /** 稳定会话身份，独立于当前进程日志实例和每次用户交互。 */
@@ -566,7 +852,10 @@ export class AgentSession {
       {
         systemPrompt: assembler.assemble(),
         messages: provider.binding ? projectProtocolHistory(history, provider.binding) : history,
-        tools: visibleTools(this.tools.list(), this.mode, this.permissionRules).map((t) => ({
+        tools: filterToolsForModel(
+          visibleTools(this.tools.list(), this.mode, this.permissionRules),
+          profile,
+        ).map((t) => ({
           name: t.name,
           description: t.description,
           parameters: t.parameters,
@@ -583,6 +872,19 @@ export class AgentSession {
 
   /** 返回独立统计快照，宿主修改嵌套指标不会改变会话状态或预算展示。 */
   getStats(): SessionStats {
+    const activeProfile = this.lastPrimaryProfile ?? this.getActiveProfile();
+    const costsByCurrency: Partial<Record<PricingCurrency, number>> = {};
+    if (this.costMicrosByCurrency.CNY !== undefined) {
+      costsByCurrency.CNY = this.costMicrosByCurrency.CNY / 1_000_000;
+    }
+    if (this.costMicrosByCurrency.USD !== undefined) {
+      costsByCurrency.USD = this.costMicrosByCurrency.USD / 1_000_000;
+    }
+    const hasCosts = Object.keys(costsByCurrency).length > 0;
+    // 只要会话内出现过未配置单价的用量，即视为账本不完整（costAvailable = false），防止把已知小计误当全量合计。
+    const costAvailable =
+      !this.unpricedUsageSeen &&
+      (this.costAvailable || (this.accountedAttempts.size === 0 && Boolean(activeProfile.pricing)));
     return structuredClone({
       conversationId: this.persistentId,
       usageKnown: this.usageKnown,
@@ -591,7 +893,9 @@ export class AgentSession {
       contextSnapshot: this.getContextSnapshot(),
       totalTurns: this.totalTurns,
       totalTokens: { ...this.usageStats },
-      activeModel: (this.lastPrimaryProfile ?? this.getActiveProfile()).name,
+      ...(hasCosts ? { costsByCurrency } : {}),
+      costAvailable,
+      activeModel: activeProfile.name,
       loadedToolsCount: this.tools.list().length,
       lastMetrics: this.lastMetrics,
       lastRunMetrics: this.lastRunMetrics,
@@ -599,6 +903,50 @@ export class AgentSession {
         ? (this.lastRunMetrics?.contextUsage ?? this.createContextUsage())
         : this.createContextUsage(),
     });
+  }
+
+  /**
+   * 导出当前会话的只读上下文解剖快照（8 维构成、可见工具源、剪枝映射与持久化控制记录）。
+   *
+   * 约束：只读无副作用，可在运行中或空闲时由宿主 `ContextInspector` 调用。
+   */
+  async inspectContextAnatomy(): Promise<SessionContextAnatomy> {
+    if (!this.initialized && !this.activeRun && !this.destroyed) {
+      await this.init();
+    }
+    const profile = this.lastPrimaryProfile ?? this.getActiveProfile();
+    const projectedHistory = this.context.project(this.history);
+    const assembler = this.createPromptAssembler(profile, projectedHistory);
+    const sections = assembler.inspectSections();
+    const visible = filterToolsForModel(
+      visibleTools(this.tools.list(), this.mode, this.permissionRules),
+      profile,
+    ).map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: structuredClone(tool.parameters),
+      source: this.tools.sourceOf(tool.name) ?? tool.metadata?.source ?? 'builtin',
+    }));
+    let records: readonly SessionRecord[] = [];
+    if (this.store && supportsSessionState(this.store)) {
+      const state = await this.store.loadState();
+      records = this.filterActiveBranchRecords(state.records, state.activeLeafId);
+    }
+    return {
+      conversationId: this.persistentId,
+      profile: structuredClone(profile),
+      rawHistory: structuredClone(this.history),
+      projectedHistory: structuredClone(projectedHistory),
+      baseSystemPrompt: sections.baseSystem,
+      skillCatalogText: sections.skillCatalog,
+      instructionSources: structuredClone([...sections.instructionSources]),
+      visibleTools: visible,
+      prunedToolCalls: this.context.getPrunedToolCalls(),
+      checkpoint: this.context.getCheckpoint(),
+      contextSnapshot: this.getContextSnapshot(),
+      messageUsages: new Map(this.messageUsages),
+      records,
+    };
   }
 
   /** 返回最近请求指标的独立副本；尚无完成请求时返回 undefined。 */
@@ -950,6 +1298,9 @@ export class AgentSession {
     this.totalTurns = 0;
     this.pendingResume = false;
     this.usageStats = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    this.costMicrosByCurrency = {};
+    this.costAvailable = false;
+    this.unpricedUsageSeen = false;
     this.messageUsages.clear();
     this.activeRunUsages.clear();
     this.lastMetrics = undefined;
@@ -979,11 +1330,21 @@ export class AgentSession {
    */
   run(
     userInput: string,
-    options?: { signal?: AbortSignal; role?: PrimaryModelRole; retry?: Partial<ModelRetryOptions> },
+    options?: {
+      signal?: AbortSignal;
+      role?: PrimaryModelRole;
+      retry?: Partial<ModelRetryOptions>;
+      attachments?: readonly ImageBlock[];
+    },
   ): AsyncIterable<SessionEvent> {
     return cancellableGenerator(
       (signal) =>
-        this.runOperation(userInput, { signal, role: options?.role, retry: options?.retry }),
+        this.runOperation(userInput, {
+          signal,
+          role: options?.role,
+          retry: options?.retry,
+          attachments: options?.attachments,
+        }),
       options?.signal,
     );
   }
@@ -1006,20 +1367,30 @@ export class AgentSession {
    *
    * @param task 用户显式任务正文（或命令描述）。
    * @param prepare 异步任务准备函数；在锁内执行，若准备失败或取消则释放锁且零 append。
-   * @param options 可选中止信号、显式主任务角色与单轮重试覆盖参数。
+   * @param options 可选中止信号、显式主任务角色、单轮重试覆盖与图片附件列表。
    * @returns 结构化事件的异步流。
    * @throws {SessionBusyError} 当前会话忙碌时抛出。
    */
   runPreparedTask(
     task: string,
     prepare: (context: PreparedTaskContext) => Promise<PreparedTaskResult>,
-    options?: { signal?: AbortSignal; role?: PrimaryModelRole; retry?: Partial<ModelRetryOptions> },
+    options?: {
+      signal?: AbortSignal;
+      role?: PrimaryModelRole;
+      retry?: Partial<ModelRetryOptions>;
+      attachments?: readonly ImageBlock[];
+    },
   ): AsyncIterable<SessionEvent> {
     return cancellableGenerator(
       (signal) =>
         this.runOperation(
           task,
-          { signal, role: options?.role, retry: options?.retry },
+          {
+            signal,
+            role: options?.role,
+            retry: options?.retry,
+            attachments: options?.attachments,
+          },
           undefined,
           prepare,
         ),
@@ -1030,7 +1401,12 @@ export class AgentSession {
   /** 单次任务执行主体；调用方 return 的中止与 finally 清理由外层统一协调。 */
   private async *runOperation(
     userInput: string,
-    options?: { signal?: AbortSignal; role?: PrimaryModelRole; retry?: Partial<ModelRetryOptions> },
+    options?: {
+      signal?: AbortSignal;
+      role?: PrimaryModelRole;
+      retry?: Partial<ModelRetryOptions>;
+      attachments?: readonly ImageBlock[];
+    },
     skillName?: string,
     prepare?: (context: PreparedTaskContext) => Promise<PreparedTaskResult>,
   ): AsyncGenerator<SessionEvent> {
@@ -1044,14 +1420,22 @@ export class AgentSession {
     const runStartTime = Date.now();
     const aggregate = {
       modelDurationMs: 0,
+      thinkingDurationMs: 0,
+      generationDurationMs: 0,
       toolDurationMs: 0,
       promptTokens: 0,
       completionTokens: 0,
       totalTokens: 0,
+      cachedPromptTokens: undefined as number | undefined,
+      cacheCreationTokens: undefined as number | undefined,
+      reasoningTokens: undefined as number | undefined,
       turns: 0,
       toolCalls: 0,
       ttftMs: undefined as number | undefined,
     };
+    const runCostMicros: Partial<Record<PricingCurrency, number>> = {};
+    let runCostAvailable = false;
+    let runUnpricedSeen = false;
     let lastPromptTokens: number | undefined;
     let lastEstimatedPromptTokens: number | undefined;
     let runStatus: RunMetrics['status'] = 'completed';
@@ -1068,11 +1452,31 @@ export class AgentSession {
       const endTime = Date.now();
       if (lastEstimatedPromptTokens !== undefined && lastPromptTokens === undefined)
         this.usageKnown = false;
+      const activeOutputMs = aggregate.thinkingDurationMs + aggregate.generationDurationMs;
+      const fallbackOutputMs = Math.max(0, aggregate.modelDurationMs - (aggregate.ttftMs ?? 0));
+      const effectiveOutputMs =
+        activeOutputMs > 0
+          ? activeOutputMs
+          : fallbackOutputMs > 0
+            ? fallbackOutputMs
+            : aggregate.completionTokens > 0 && aggregate.modelDurationMs > 0
+              ? aggregate.modelDurationMs
+              : 0;
+      const outputTokensPerSecond =
+        aggregate.completionTokens > 0 && effectiveOutputMs > 0
+          ? Number(((aggregate.completionTokens / effectiveOutputMs) * 1000).toFixed(2))
+          : undefined;
+      const costsByCurrency: Partial<Record<PricingCurrency, number>> = {};
+      if (runCostMicros.CNY !== undefined) costsByCurrency.CNY = runCostMicros.CNY / 1_000_000;
+      if (runCostMicros.USD !== undefined) costsByCurrency.USD = runCostMicros.USD / 1_000_000;
       return {
         startTime: runStartTime,
         endTime,
         totalDurationMs: endTime - runStartTime,
         ...aggregate,
+        ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
+        ...(Object.keys(costsByCurrency).length > 0 ? { costsByCurrency } : {}),
+        costAvailable: !runUnpricedSeen && (runCostAvailable || Boolean(profile.pricing)),
         status,
         ...(modelFailure ? { failure: modelFailure } : {}),
         contextUsage: this.createContextUsage(
@@ -1100,6 +1504,7 @@ export class AgentSession {
 
       await this.eventLogger.record({
         level: 'info',
+        domain: 'core.session',
         event: 'run.started',
         sessionId: this.sessionId,
         runId,
@@ -1107,14 +1512,11 @@ export class AgentSession {
       });
 
       try {
-        this.instructionSnapshot = loadInstructions({
-          projectRoot: this.instructionProjectRoot,
-          cwd: this.cwd,
-          userFile: this.userInstructionsPath,
-        });
+        this.instructionSnapshot = this.loadStartupInstructions();
       } catch (error: unknown) {
         await this.eventLogger.record({
           level: 'warn',
+          domain: 'core.session',
           event: 'instructions.refresh_failed',
           sessionId: this.sessionId,
           runId,
@@ -1137,13 +1539,49 @@ export class AgentSession {
       await this.skillRegistry?.refresh(options?.signal);
       this.skillRuntime?.syncTools();
 
-      const extraPreparedTokens = prepared?.content
-        ? typeof prepared.content === 'string'
-          ? estimateSkillTokens(prepared.content)
-          : prepared.content
-              .filter(isTextBlock)
-              .reduce((sum, b) => sum + estimateSkillTokens(b.text), 0)
-        : 0;
+      // 触发 prompt:submit（UserPromptSubmit）钩子：可硬阻断本轮发送，或注入 <= 8 KiB 的附加上下文。
+      const promptHookContexts: string[] = [];
+      const promptHookCtx = { signal: options?.signal, logger: this.logger };
+      for (const hook of this.hooks.get('prompt:submit')) {
+        if (options?.signal?.aborted) throw new AbortError();
+        const decision = await hook(promptHookCtx, {
+          prompt: userInput,
+          runId,
+          sessionId: this.persistentId,
+        });
+        if (!decision) continue;
+        if (decision.action === 'block') {
+          const reason = decision.reason.trim() || 'Blocked by UserPromptSubmit hook';
+          throw new KapibalaError(reason, {
+            code: 'HOOK_BLOCKED',
+            retryPolicy: 'after_user_action',
+            safeMessage: reason,
+          });
+        }
+        if (decision.additionalContext?.trim()) {
+          promptHookContexts.push(decision.additionalContext.trim());
+        }
+      }
+      if (options?.signal?.aborted) throw new AbortError();
+      const promptHookAdditionalContext =
+        promptHookContexts.length > 0
+          ? clampHookAdditionalContext(promptHookContexts.join('\n\n'))
+          : undefined;
+
+      const attachmentTokens = (options?.attachments ?? []).reduce(
+        (sum, img) => sum + estimateImageTokens(img),
+        0,
+      );
+      const extraPreparedTokens =
+        attachmentTokens +
+        (promptHookAdditionalContext ? estimateSkillTokens(promptHookAdditionalContext) : 0) +
+        (prepared?.content
+          ? typeof prepared.content === 'string'
+            ? estimateSkillTokens(prepared.content)
+            : prepared.content
+                .filter(isTextBlock)
+                .reduce((sum, b) => sum + estimateSkillTokens(b.text), 0)
+          : 0);
 
       // 在途预算与真实请求共用同一装配器：目录按实际窗口预算生成，估算不再低估目录成本。
       const promptAssembler = this.createPromptAssembler(
@@ -1162,7 +1600,10 @@ export class AgentSession {
             messages: [...this.context.project(this.history), ...budgetToolMessages],
             tools:
               previousRequest?.tools ??
-              visibleTools(toolSnapshot.list(), this.mode, this.permissionRules).map((tool) => ({
+              filterToolsForModel(
+                visibleTools(toolSnapshot.list(), this.mode, this.permissionRules),
+                profile,
+              ).map((tool) => ({
                 name: tool.name,
                 description: tool.description,
                 parameters: tool.parameters,
@@ -1197,7 +1638,28 @@ export class AgentSession {
       }
 
       // 1. 组装并校验 User 消息
-      const userContent: ContentBlock[] = [{ type: 'text', text: userInput }];
+      const attachments = options?.attachments ?? [];
+      if (attachments.length > MAX_IMAGES_PER_MESSAGE) {
+        throw new KapibalaError(
+          `At most ${MAX_IMAGES_PER_MESSAGE} image attachments are allowed per message`,
+          { code: 'IMAGE_LIMIT_EXCEEDED', retryPolicy: 'never' },
+        );
+      }
+      for (const att of attachments) {
+        if (!isValidImageBlock(att)) {
+          throw new KapibalaError('Invalid image attachment metadata', {
+            code: 'IMAGE_INVALID',
+            retryPolicy: 'never',
+          });
+        }
+      }
+      const userContent: ContentBlock[] = [];
+      if (userInput.length > 0 || attachments.length === 0) {
+        userContent.push({ type: 'text', text: userInput });
+      }
+      for (const att of attachments) {
+        userContent.push(structuredClone(att));
+      }
       if (preparedSkill)
         userContent.push({
           type: 'text',
@@ -1214,6 +1676,12 @@ export class AgentSession {
         } else {
           userContent.push(...prepared.content);
         }
+      }
+      if (promptHookAdditionalContext) {
+        userContent.push({
+          type: 'text',
+          text: promptHookAdditionalContext,
+        });
       }
       const userMessage: CanonicalMessage = {
         id: createMessageId(),
@@ -1268,6 +1736,7 @@ export class AgentSession {
         try {
           await this.eventLogger.recordAudit({
             level: 'info',
+            domain: 'host.mcp',
             event: 'mcp.prompt_loaded',
             sessionId: this.sessionId,
             runId,
@@ -1296,9 +1765,21 @@ export class AgentSession {
       let environmentAnchorId = userMessage.id;
 
       // 3. 构建执行器与 Loop
+      const inFlightNestedDirs = new Set<string>();
+      const inFlightNestedBytes = { value: 0 };
       const executor = new ToolExecutor({
         hardDenial: (tool) => this.skillRuntime?.denial(tool),
-        onToolResult: (tool, _input, result) => this.skillRuntime?.acceptResult(tool, result),
+        onToolResult: async (tool, input, result) => {
+          this.skillRuntime?.acceptResult(tool, result);
+          await this.appendNestedInstructionsForToolResult(
+            tool,
+            input,
+            result,
+            runId,
+            inFlightNestedDirs,
+            inFlightNestedBytes,
+          );
+        },
         tools: toolSnapshot,
         hooks: this.hooks,
         workspaceRoot: this.workspaceRoot,
@@ -1323,11 +1804,23 @@ export class AgentSession {
         agentId: this.agentId,
         mode: () => this.mode,
         permissionRules: this.permissionRules,
+        resolvePermissionRuleEntries: this.resolvePermissionRuleEntries,
+        onPersistApprovalRule: this.onPersistApprovalRule,
         approvalChannel: this.approvalChannel,
+        questionHandler: this.questionHandler,
+        supportsVision: profile.supportsVision === true,
+        ...(this.stageImageBlob ? { stageImageBlob: this.stageImageBlob } : {}),
         approvalCache: this.approvalCache,
+        processRegistry: this.processRegistry,
       });
 
       const loop = new AgentLoop({
+        onFeedbackMessage: async (message) => {
+          if (this.store) {
+            await this.store.append(message);
+          }
+          persistedHistoryLength = this.history.length;
+        },
         onToolBatchUpdate: this.skillRuntime
           ? (messages) => {
               // 成功技能正文已由 SkillRuntime.reservedTokens 预留，不能在临时视图重复计费。
@@ -1345,8 +1838,14 @@ export class AgentSession {
         interactionId: runId,
         modelId: profile.id,
         modelRole: role,
+        modelProfile: profile,
+        ...(this.resolveImageBlob ? { resolveImageBlob: this.resolveImageBlob } : {}),
+        pricing: profile.pricing,
         projectHistory: (history) => this.context.project(history),
         prepareRequest: (request, history, reason) => {
+          // 上一步工具批次均已落盘进入 history，清空本批在途嵌套指令暂存集合。
+          inFlightNestedDirs.clear();
+          inFlightNestedBytes.value = 0;
           // 首次请求固定 user 投影身份；失败历史可能合并连续 user 并保留旧 ID，
           // 此时以最后一条 user 为锚点。续答复用该身份，不随新增工具消息移到链尾。
           const dynamicId = `environment-${runId}`;
@@ -1402,7 +1901,11 @@ export class AgentSession {
           return (async function* () {
             const prepared = yield* preparation;
             skills?.assertProjection(prepared.messages);
-            previousRequest = structuredClone({ ...prepared, signal: undefined });
+            previousRequest = structuredClone({
+              ...prepared,
+              signal: undefined,
+              resolveImageBlob: undefined,
+            });
             // 每个请求独立统计；不能将前一步实测 usage 冒充失败请求的当前上下文。
             lastPromptTokens = undefined;
             lastEstimatedPromptTokens = context.getSnapshot()?.estimate.total;
@@ -1412,6 +1915,7 @@ export class AgentSession {
         onUsage: async (request, usage, attemptId) => {
           lastPromptTokens = usage.promptTokens;
           if (this.accountedAttempts.has(attemptId)) return;
+          const stepCost = calculateUsageCost(usage, profile.pricing);
           if (this.store && supportsSessionState(this.store))
             await this.store.appendRecord('usage', {
               attemptId,
@@ -1419,8 +1923,11 @@ export class AgentSession {
               modelId: profile.id,
               modelRole: role,
               usage: { ...usage },
+              ...(stepCost.available
+                ? { costMicros: stepCost.costMicros, currency: stepCost.currency }
+                : {}),
             });
-          this.accountUsage(attemptId, usage);
+          this.accountUsage(attemptId, usage, profile.pricing);
           this.context.observe(request, usage, profile);
         },
         provider: provider,
@@ -1464,6 +1971,7 @@ export class AgentSession {
             this.logger?.(`[Turn ${event.log.turn} | ${event.log.stage}] ${event.log.message}`);
             await this.eventLogger.record({
               level: 'debug',
+              domain: 'core.session',
               event: 'diagnostic.step',
               sessionId: this.sessionId,
               runId,
@@ -1477,10 +1985,35 @@ export class AgentSession {
           if (event.type === 'turn_finish') {
             this.lastMetrics = event.metrics;
             aggregate.modelDurationMs += event.metrics.modelDurationMs;
+            aggregate.thinkingDurationMs += event.metrics.thinkingDurationMs ?? 0;
+            aggregate.generationDurationMs += event.metrics.generationDurationMs ?? 0;
             aggregate.toolDurationMs += event.metrics.toolDurationMs;
             aggregate.promptTokens += event.metrics.promptTokens;
             aggregate.completionTokens += event.metrics.completionTokens;
             aggregate.totalTokens += event.metrics.totalTokens;
+            if (event.metrics.cachedPromptTokens !== undefined) {
+              aggregate.cachedPromptTokens =
+                (aggregate.cachedPromptTokens ?? 0) + event.metrics.cachedPromptTokens;
+            }
+            if (event.metrics.cacheCreationTokens !== undefined) {
+              aggregate.cacheCreationTokens =
+                (aggregate.cacheCreationTokens ?? 0) + event.metrics.cacheCreationTokens;
+            }
+            if (event.metrics.reasoningTokens !== undefined) {
+              aggregate.reasoningTokens =
+                (aggregate.reasoningTokens ?? 0) + event.metrics.reasoningTokens;
+            }
+            if (event.metrics.costMicros !== undefined && event.metrics.currency) {
+              runCostMicros[event.metrics.currency] =
+                (runCostMicros[event.metrics.currency] ?? 0) + event.metrics.costMicros;
+              runCostAvailable = true;
+            } else if (
+              event.metrics.totalTokens > 0 ||
+              event.metrics.promptTokens > 0 ||
+              event.metrics.completionTokens > 0
+            ) {
+              runUnpricedSeen = true;
+            }
             aggregate.turns++;
             aggregate.toolCalls += event.metrics.toolCallsCount;
             aggregate.ttftMs ??= event.metrics.ttftMs;
@@ -1589,6 +2122,7 @@ export class AgentSession {
       runFinalized = true;
       await this.eventLogger.record({
         level: 'info',
+        domain: 'core.session',
         event: 'run.finished',
         sessionId: this.sessionId,
         runId,
@@ -1610,6 +2144,7 @@ export class AgentSession {
       runFinalized = true;
       await this.eventLogger.record({
         level: 'error',
+        domain: 'core.session',
         event: 'run.finished',
         sessionId: this.sessionId,
         runId,
@@ -1657,7 +2192,7 @@ export class AgentSession {
     }
   }
 
-  /** 幂等销毁：卸载插件后发出 session:end；运行中拒绝，teardown 失败聚合抛出且不完成销毁。 */
+  /** 幂等销毁：卸载插件并无条件清理后台子进程后发出 session:end；运行中拒绝，teardown 或进程清理失败聚合抛出且不完成销毁。 */
   async destroy(): Promise<void> {
     if (this.destroyed) return;
     if (this.activeRun) throw new SessionBusyError('destroy session');
@@ -1672,6 +2207,11 @@ export class AgentSession {
         } catch (error) {
           failures.push(error);
         }
+      }
+      try {
+        await this.processRegistry.destroyAll();
+      } catch (error) {
+        failures.push(error);
       }
       if (failures.length) throw new AggregateError(failures, 'Plugin teardown failed');
       if (!this.sessionEndFinished) {
@@ -1702,7 +2242,10 @@ export class AgentSession {
     toolRegistry?: ToolRegistry | ToolRegistrySnapshot,
   ): PromptAssembler {
     const registry = toolRegistry ?? this.tools;
-    const tools = visibleTools(toolList ?? registry.list(), this.mode, this.permissionRules);
+    const tools = filterToolsForModel(
+      visibleTools(toolList ?? registry.list(), this.mode, this.permissionRules),
+      profile,
+    );
     const options = {
       skills: this.skillRegistry,
       tools: registry,
@@ -1838,7 +2381,10 @@ export class AgentSession {
           systemPrompt: assembler.assemble(),
           messages,
           signal: options?.signal,
-          tools: visibleTools(this.tools.list(), this.mode, this.permissionRules).map((t) => ({
+          tools: filterToolsForModel(
+            visibleTools(this.tools.list(), this.mode, this.permissionRules),
+            profile,
+          ).map((t) => ({
             name: t.name,
             description: t.description,
             parameters: t.parameters,
@@ -1867,6 +2413,7 @@ export class AgentSession {
       return;
     await this.eventLogger.record({
       level: event.type === 'compaction_failed' ? 'warn' : 'info',
+      domain: 'core.context',
       event: event.type.replaceAll('_', '.'),
       sessionId: this.sessionId,
       runId,
@@ -1906,6 +2453,55 @@ export class AgentSession {
   }
 
   /**
+   * 将持久化记录收敛到当前活动分支因果链（防御自定义 Store 返回多分支记录，并剔除已废弃分支的 `usage` 控制记录）。
+   */
+  private filterActiveBranchRecords(
+    records: readonly SessionRecord[],
+    activeLeafId: string | null,
+  ): SessionRecord[] {
+    let branchScoped: readonly SessionRecord[] = records;
+    if (activeLeafId) {
+      const recordMap = new Map<string, SessionRecord>();
+      for (const r of records) {
+        recordMap.set(r.recordId, r);
+      }
+      if (recordMap.has(activeLeafId)) {
+        const chainIds = new Set<string>();
+        let currId: string | null = activeLeafId;
+        while (currId) {
+          chainIds.add(currId);
+          const rec = recordMap.get(currId);
+          if (!rec) break;
+          currId = rec.parentId;
+        }
+        branchScoped = records.filter(
+          (r) =>
+            r.type !== 'header' && (chainIds.has(r.recordId) || isGlobalControlRecordType(r.type)),
+        );
+      }
+    }
+
+    const activeRunIds = new Set(
+      branchScoped
+        .filter((record) => record.type === 'run_started')
+        .map((record) => String(record.payload.runId ?? record.payload.interactionId ?? ''))
+        .filter(Boolean),
+    );
+    const hasRunLineage =
+      activeRunIds.size > 0 ||
+      branchScoped.some((r) => r.type === 'branch_created') ||
+      !branchScoped.some((r) => r.type === 'legacy_import');
+
+    return branchScoped.filter((record) => {
+      if (record.type !== 'usage' || record.payload.role !== 'primary') return true;
+      const attemptId = String(record.payload.attemptId ?? '');
+      if (!hasRunLineage || !attemptId.includes(':')) return true;
+      const runPrefix = attemptId.split(':')[0] ?? '';
+      return activeRunIds.has(runPrefix);
+    });
+  }
+
+  /**
    * 按当前活动分支的会话记录重建主任务消耗与逐消息消耗。
    *
    * 约束：
@@ -1935,15 +2531,35 @@ export class AgentSession {
     };
 
     this.usageStats = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    this.costMicrosByCurrency = {};
+    this.costAvailable = false;
+    this.unpricedUsageSeen = false;
     this.accountedAttempts.clear();
     this.messageUsages.clear();
     this.usageKnown = true;
+    const defaultProfile = this.router.getProfile('default');
     for (const record of records) {
       if (record.type !== 'usage' || record.payload.role !== 'primary') continue;
       if (record.payload.importedFromFork) continue;
       const attemptId = String(record.payload.attemptId);
       if (!isUsageOnActiveBranch(attemptId)) continue;
-      this.accountUsage(attemptId, record.payload.usage as unknown as Usage);
+      const modelId = typeof record.payload.modelId === 'string' ? record.payload.modelId : '';
+      const persistedMicros = record.payload.costMicros;
+      const persistedCurrency = record.payload.currency;
+      const fallbackPricing =
+        (modelId ? this.resolveModelPricing?.(modelId) : undefined) ??
+        (modelId === defaultProfile.id ? defaultProfile.pricing : undefined);
+      this.accountUsage(
+        attemptId,
+        record.payload.usage as unknown as Usage,
+        fallbackPricing,
+        typeof persistedMicros === 'number' &&
+          Number.isFinite(persistedMicros) &&
+          persistedMicros >= 0 &&
+          (persistedCurrency === 'CNY' || persistedCurrency === 'USD')
+          ? { costMicros: persistedMicros, currency: persistedCurrency }
+          : undefined,
+      );
     }
     for (const record of records) {
       if (record.type !== 'run_finished') continue;
@@ -1968,10 +2584,33 @@ export class AgentSession {
         !records.some((r) => r.type === 'run_finished' && r.payload.usageKnown === false));
   }
 
-  /** 以模型 attempt 身份幂等累加真实消耗；非法或缺失 usage 保持未知。 */
-  private accountUsage(attemptId: string, usage: Usage): void {
+  /** 以模型 attempt 身份幂等累加真实消耗与分币种成本；非法或缺失 usage 保持未知。 */
+  private accountUsage(
+    attemptId: string,
+    usage: Usage,
+    pricing?: ModelPricing,
+    persistedCost?: { costMicros: number; currency: PricingCurrency },
+  ): void {
     const outcome = recordUsage(attemptId, usage, this.accountedAttempts, this.usageStats);
-    if (outcome === 'unknown') this.usageKnown = false;
+    if (outcome === 'unknown') {
+      this.usageKnown = false;
+      return;
+    }
+    if (outcome !== 'recorded') return;
+    if (persistedCost) {
+      this.costMicrosByCurrency[persistedCost.currency] =
+        (this.costMicrosByCurrency[persistedCost.currency] ?? 0) + persistedCost.costMicros;
+      this.costAvailable = true;
+      return;
+    }
+    const computed = calculateUsageCost(usage, pricing);
+    if (computed.available) {
+      this.costMicrosByCurrency[computed.currency] =
+        (this.costMicrosByCurrency[computed.currency] ?? 0) + computed.costMicros;
+      this.costAvailable = true;
+    } else {
+      this.unpricedUsageSeen = true;
+    }
   }
 
   private async persistToolMessages(messages: CanonicalMessage[]): Promise<void> {

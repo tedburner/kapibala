@@ -60,7 +60,10 @@ describe('unified slash command contract', () => {
         '/agents unexpected_sub',
         `用法: /agents [show <id> | cancel <id> | collect <id>]。用法: ${COMMAND_CATALOG.find((c) => c.name === 'agents')!.usage}`,
       ],
-      ['/logs 101', '参数必须为范围内的正整数。用法: /logs [count]'],
+      [
+        '/logs 201',
+        `参数必须为范围内的正整数。用法: ${COMMAND_CATALOG.find((c) => c.name === 'logs')!.usage}`,
+      ],
       [
         '/settings unexpected',
         '使用 setup 或 default <id>。用法: /settings [setup | default <id>]',
@@ -69,7 +72,10 @@ describe('unified slash command contract', () => {
         '/model key a b',
         `模型参数或子命令不正确。用法: ${COMMAND_CATALOG.find((command) => command.name === 'model')!.usage}`,
       ],
-      ['/permissions strange', '未知权限模式。用法: /permissions [approval|plan|auto|full-access]'],
+      [
+        '/permissions strange',
+        `未知权限模式或子命令。用法: ${COMMAND_CATALOG.find((command) => command.name === 'permissions')!.usage}`,
+      ],
       ['/new extra', '不接受参数。用法: /new'],
     ];
     for (const [input, error] of invalidInputs) {

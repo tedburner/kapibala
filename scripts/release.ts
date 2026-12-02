@@ -87,11 +87,29 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
   return version;
 }
 
-/** 默认只增加补丁段，不向次版本或主版本进位；大整数递增不经过浮点数转换。 */
+/** 补丁段与次版本段的自动进位上限：达到 20 后下一次递增自动向高位进一并清零低位。 */
+export const VERSION_SEGMENT_MAX = 20n;
+
+/**
+ * 推演下一稳定版本号：按「满 20 升一级」进位（如 `0.1.19 → 0.1.20 → 0.2.0`、`0.20.20 → 1.0.0`）。
+ *
+ * 前置约束与边界：
+ * - 输入必须通过 `STABLE_VERSION_PATTERN` 校验（禁 `v` 前缀与前导零），非法输入立即抛错；
+ * - 全程使用 `BigInt` 运算避免大整数精度丢失；需要提前跨越次/主版本时由调用方显式传入目标版本号。
+ */
 export function nextVersion(current: string): string {
   if (!STABLE_VERSION_PATTERN.test(current)) throw new Error(`Invalid current version: ${current}`);
-  const [major, minor, patch] = current.split('.');
-  return `${major}.${minor}.${BigInt(patch) + 1n}`;
+  const [majorRaw, minorRaw, patchRaw] = current.split('.');
+  const major = BigInt(majorRaw);
+  const minor = BigInt(minorRaw);
+  const patch = BigInt(patchRaw);
+  if (patch < VERSION_SEGMENT_MAX) {
+    return `${major}.${minor}.${patch + 1n}`;
+  }
+  if (minor < VERSION_SEGMENT_MAX) {
+    return `${major}.${minor + 1n}.0`;
+  }
+  return `${major + 1n}.0.0`;
 }
 
 /** 工作区版本唯一真源：全部现役清单与 CLI 展示版本必须完全一致，否则拒绝继续。 */
@@ -108,11 +126,17 @@ export function readWorkspaceVersion(root: string): string {
   return version;
 }
 
-/** 拒绝未补全的发布说明骨架，供本地流程与 CI 发布检查共用。 */
+/**
+ * 拒绝未补全的发布说明骨架，供本地发版预检与 CI 发布门禁共用。
+ *
+ * 前置约束与失败边界：
+ * - 同时拦截现役中英双语骨架占位符与历史模板遗留占位符，防止带模板引导语的半成品进入正式 GitHub Release；
+ * - 空文件或纯空白直接抛错中止。
+ */
 export function validateReleaseNotes(markdown: string): void {
   if (
     !markdown.trim() ||
-    /<发布主题，发布前替换>|<发布前补全：一段话概述>|<发布日期>|<!-- 交付要点：能力、边界、已知限制，逐条列出 -->|待正式打标替换/.test(
+    /<发布主题，发布前替换>|<发布前补全：一段话概述>|<发布日期>|<!-- 交付要点：能力、边界、已知限制，逐条列出 -->|待正式打标替换|<!-- 发布前请补全双语条目并删除本注释及无变更的空小节|\*\*<scope>\*\*|<User-facing (?:addition|change|fix) in one sentence>|\*\*<模块>\*\*|<一句话说明面向用户的(?:新增能力|行为变更|缺陷修复)>|<上一版本标签>/.test(
       markdown,
     )
   ) {
@@ -188,13 +212,26 @@ export async function readRegistry(
   return metadata;
 }
 
-/** GitHub Release 中的文档链接固定到发布标签，避免相对链接或后续 main 变更改变含义。 */
+/**
+ * 将源仓库发布说明中的相对链接与相对图片地址固定到发布标签，供 GitHub Release 正文直接使用。
+ *
+ * 设计取舍与边界：
+ * - Markdown 文档链接重写至 `blob/<tag>` 以便读者浏览对应版本的迁移/发布文档；
+ * - HTML `src` / `srcset` 相对资源路径重写至 `raw.githubusercontent.com/.../<tag>`，保证源文档保留本地离线预览能力的同时，GitHub Release 页面不会因相对路径解析到 `/releases/` 下而 404；
+ * - 绝对 URL 原样保留。
+ */
 export function createReleaseNotes(markdown: string, tag: string): string {
-  const base = `https://github.com/tedburner/kapibala/blob/${tag}/docs/releases/`;
-  return markdown.replace(
-    /\]\((\.\.?\/[^\s)]+)\)/g,
-    (_match, target: string) => `](${new URL(target, base).href})`,
-  );
+  const blobBase = `https://github.com/tedburner/kapibala/blob/${tag}/docs/releases/`;
+  const rawBase = `https://raw.githubusercontent.com/tedburner/kapibala/${tag}/docs/releases/`;
+  return markdown
+    .replace(
+      /\]\((\.\.?\/[^\s)]+)\)/g,
+      (_match, target: string) => `](${new URL(target, blobBase).href})`,
+    )
+    .replace(
+      /\b(src|srcset)="(\.\.?\/[^"]+)"/g,
+      (_match, attr: string, target: string) => `${attr}="${new URL(target, rawBase).href}"`,
+    );
 }
 
 function readJson(file: string): Manifest {

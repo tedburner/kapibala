@@ -1,4 +1,8 @@
-import type { ViewMessage } from '@kiturone/kapibala-host/view-model';
+import type {
+  ViewImageAttachment,
+  ViewMessage,
+  ViewQuestionResolution,
+} from '@kiturone/kapibala-host/view-model';
 import { create } from 'zustand';
 import type { UnifiedThreadViewModel } from '../adapters/unified-thread.js';
 import {
@@ -27,6 +31,12 @@ export interface ReferenceChip {
   readonly preview?: string;
 }
 
+/** 输入坞暂存的已入库图片胶囊（仅在渲染内存缓存可选即时缩略图 URL，发送只传 `attachment`）。 */
+export interface StagedImageAttachment {
+  readonly attachment: ViewImageAttachment;
+  readonly previewUrl?: string;
+}
+
 /** 下一轮发送暂存的模型、外部代理、角色、权限档位与推理强度覆盖配置。 */
 export interface StagedNextTurnSelection {
   readonly targetKind: 'native' | 'external';
@@ -39,13 +49,18 @@ export interface StagedNextTurnSelection {
   readonly effort?: string;
 }
 
-/** 可注入的会话控制桥接接口：支持在无 Electron 环境单测单键审批（`Y / S / N`）与发送编排。 */
+/** 可注入的会话控制桥接接口：支持在无 Electron 环境单测单键审批与结构化提问回传。 */
 export interface SessionStoreBridge {
   readonly replyApproval?: (params: {
     readonly sessionKey: string;
     readonly approvalId: string;
     readonly actionId: string;
     readonly source: 'native' | 'delegation' | 'external';
+  }) => Promise<void>;
+  readonly answerQuestion?: (params: {
+    readonly sessionKey: string;
+    readonly requestId: string;
+    readonly resolution: ViewQuestionResolution;
   }) => Promise<void>;
 }
 
@@ -56,11 +71,13 @@ export interface SessionStoreState {
   readonly activeThread: UnifiedThreadViewModel | null;
   readonly draftsByKey: Readonly<Record<string, string>>;
   readonly referencesByKey: Readonly<Record<string, readonly ReferenceChip[]>>;
+  readonly attachmentsByKey: Readonly<Record<string, readonly StagedImageAttachment[]>>;
   readonly promptHistoryByKey: Readonly<Record<string, PromptHistoryState>>;
   readonly stagedSelectionsByKey: Readonly<Record<string, StagedNextTurnSelection>>;
   readonly worktreeEnabled: boolean;
   readonly worktreeBranchDraft: string;
   readonly replyingApprovalIds: Readonly<Record<string, boolean>>;
+  readonly answeringQuestionIds: Readonly<Record<string, boolean>>;
   setBridge: (bridge: SessionStoreBridge) => void;
   openLaunchpad: () => void;
   setActiveSession: (sessionKey: string | null, thread?: UnifiedThreadViewModel | null) => void;
@@ -75,14 +92,19 @@ export interface SessionStoreState {
   addReferenceChip: (scopeKey: string, chip: ReferenceChip) => void;
   removeReferenceChip: (scopeKey: string, chipId: string) => void;
   clearReferenceChips: (scopeKey: string) => void;
+  addImageAttachment: (scopeKey: string, item: StagedImageAttachment) => void;
+  removeImageAttachment: (scopeKey: string, blobSha256: string) => void;
+  clearImageAttachments: (scopeKey: string) => void;
   setWorktreeEnabled: (enabled: boolean) => void;
   setWorktreeBranchDraft: (branch: string) => void;
   stageNextTurnSelection: (scopeKey: string, selection: StagedNextTurnSelection) => void;
   clearStagedSelection: (scopeKey: string) => void;
   replyApproval: (approvalId: string, actionId: string) => Promise<boolean>;
+  answerQuestion: (requestId: string, resolution: ViewQuestionResolution) => Promise<boolean>;
 }
 
 const EMPTY_CHIPS: readonly ReferenceChip[] = Object.freeze([]);
+const EMPTY_IMAGES: readonly StagedImageAttachment[] = Object.freeze([]);
 
 /** 读取指定作用域的引用胶囊列表（缺省返回冻结空数组）。 */
 export function selectReferenceChips(
@@ -90,6 +112,14 @@ export function selectReferenceChips(
   scopeKey: string,
 ): readonly ReferenceChip[] {
   return state.referencesByKey[scopeKey] ?? EMPTY_CHIPS;
+}
+
+/** 读取指定作用域的图片附件胶囊列表（缺省返回冻结空数组）。 */
+export function selectImageAttachments(
+  state: Pick<SessionStoreState, 'attachmentsByKey'>,
+  scopeKey: string,
+): readonly StagedImageAttachment[] {
+  return state.attachmentsByKey[scopeKey] ?? EMPTY_IMAGES;
 }
 
 function cloneHistoryState(
@@ -112,11 +142,13 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
     activeThread: null,
     draftsByKey: {},
     referencesByKey: {},
+    attachmentsByKey: {},
     promptHistoryByKey: {},
     stagedSelectionsByKey: {},
     worktreeEnabled: false,
     worktreeBranchDraft: '',
     replyingApprovalIds: {},
+    answeringQuestionIds: {},
 
     setBridge: (nextBridge) => {
       bridge = nextBridge;
@@ -217,6 +249,35 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         referencesByKey: { ...state.referencesByKey, [scopeKey]: EMPTY_CHIPS },
       })),
 
+    addImageAttachment: (scopeKey, item) =>
+      set((state) => {
+        const current = state.attachmentsByKey[scopeKey] ?? EMPTY_IMAGES;
+        if (current.length >= 5) return state;
+        if (current.some((entry) => entry.attachment.blobSha256 === item.attachment.blobSha256)) {
+          return state;
+        }
+        return {
+          attachmentsByKey: { ...state.attachmentsByKey, [scopeKey]: [...current, item] },
+        };
+      }),
+
+    removeImageAttachment: (scopeKey, blobSha256) =>
+      set((state) => {
+        const current = state.attachmentsByKey[scopeKey];
+        if (!current) return state;
+        return {
+          attachmentsByKey: {
+            ...state.attachmentsByKey,
+            [scopeKey]: current.filter((entry) => entry.attachment.blobSha256 !== blobSha256),
+          },
+        };
+      }),
+
+    clearImageAttachments: (scopeKey) =>
+      set((state) => ({
+        attachmentsByKey: { ...state.attachmentsByKey, [scopeKey]: EMPTY_IMAGES },
+      })),
+
     setWorktreeEnabled: (enabled) => set({ worktreeEnabled: enabled }),
 
     setWorktreeBranchDraft: (branch) => set({ worktreeBranchDraft: branch }),
@@ -256,6 +317,34 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
           const next = { ...prev.replyingApprovalIds };
           delete next[approvalId];
           return { replyingApprovalIds: next };
+        });
+      }
+    },
+
+    answerQuestion: async (requestId, resolution) => {
+      const state = get();
+      const thread = state.activeThread;
+      if (!thread || state.answeringQuestionIds[requestId] || !bridge.answerQuestion) {
+        return false;
+      }
+      if (thread.pendingQuestion && thread.pendingQuestion.requestId !== requestId) {
+        return false;
+      }
+      set((prev) => ({
+        answeringQuestionIds: { ...prev.answeringQuestionIds, [requestId]: true },
+      }));
+      try {
+        await bridge.answerQuestion({
+          sessionKey: thread.sessionKey,
+          requestId,
+          resolution,
+        });
+        return true;
+      } finally {
+        set((prev) => {
+          const next = { ...prev.answeringQuestionIds };
+          delete next[requestId];
+          return { answeringQuestionIds: next };
         });
       }
     },

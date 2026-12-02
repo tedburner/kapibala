@@ -2,9 +2,15 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SessionWorktreeBinding } from '@kiturone/kapibala';
+import {
+  type EventLogger,
+  type LogLevel,
+  type SessionWorktreeBinding,
+  digestLogPath,
+} from '@kiturone/kapibala';
 import type {
   ViewCheckpointItem,
+  ViewContextInspection,
   ViewDiffSummary,
   ViewExternalApproval,
   ViewExternalConfigCategory,
@@ -20,11 +26,13 @@ import type {
   ViewTurnMeta,
   ViewWorktreeSummary,
 } from '../../view-model/index.js';
+import type { ViewQuotaResult } from '../../view-model/quota.js';
 import type {
   CheckpointRecord,
   CheckpointService,
   RestoreCheckpointResult,
 } from '../checkpoint/index.js';
+import { inspectExternalSessionContext } from '../context/index.js';
 import { loadCredentialSecrets } from '../managed-session.js';
 import { redactViewMessage } from '../public-projection.js';
 import { redactText, sanitizeDisplayText } from '../redaction.js';
@@ -61,6 +69,7 @@ import { CodexAppServerDriver } from './drivers/codex-app-server.js';
 import { PiRpcDriver } from './drivers/pi-rpc.js';
 import { resolveForwardedEnvSecrets } from './env.js';
 import { ACP_REGISTRY_TEMPLATES } from './presets.js';
+import { findExternalQuotaAdapter } from './quota.js';
 import { type ExternalSessionRecord, ExternalSessionRegistry } from './registry.js';
 import {
   type ExternalApprovalDecision,
@@ -151,6 +160,8 @@ export interface ExternalSessionServiceOptions {
     readonly kind: 'approval_requested' | 'turn_completed' | 'turn_failed';
     readonly session: ViewExternalSession;
   }) => void;
+  /** 可选宿主日志与审计记录器；在 `'host.external'` 域记录外部会话生命周期，并将人工审批决断写入 `audit` 通道。 */
+  readonly eventLogger?: EventLogger;
 }
 
 /**
@@ -167,6 +178,7 @@ export class ExternalSessionService {
   private readonly registry: ExternalSessionRegistry;
   private readonly drivers: Partial<Record<ExternalTransportKind, ExternalHarnessDriver>>;
   private readonly probeCache = new Map<string, ViewExternalHarnessProbe>();
+  private readonly quotaQueries = new Map<string, Promise<ViewQuotaResult>>();
   private readonly liveSlots = new Map<string, LiveSessionSlot>();
   private readonly openingSessions = new Map<string, OpeningReservation>();
   private readonly activeProbes = new Set<{
@@ -228,6 +240,41 @@ export class ExternalSessionService {
     return pids;
   }
 
+  private async logExternal(
+    level: LogLevel,
+    event: string,
+    sessionId: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.options.eventLogger) return;
+    try {
+      await this.options.eventLogger.record({
+        level,
+        domain: 'host.external',
+        event,
+        sessionId,
+        fields,
+      });
+    } catch {
+      /* 运行日志异常不中断外部代理会话。 */
+    }
+  }
+
+  private async auditExternal(
+    event: string,
+    sessionId: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.options.eventLogger) return;
+    await this.options.eventLogger.recordAudit({
+      level: 'info',
+      domain: 'host.external',
+      event,
+      sessionId,
+      fields,
+    });
+  }
+
   /** 注册或替换指定传输类型的驱动（供注入自定义驱动或单测替身）。 */
   registerDriver(driver: ExternalHarnessDriver): void {
     this.drivers[driver.transport] = driver;
@@ -235,7 +282,7 @@ export class ExternalSessionService {
 
   /** 列出合并后的全部外部代理定义（按宿主环境自动评估未覆写内置预设的本机安装默认启用态）及官方 ACP Registry 模板。 */
   listHarnesses(): {
-    readonly harnesses: ViewExternalHarness[];
+    readonly harnesses: (ViewExternalHarness & { readonly quotaSupported?: boolean })[];
     readonly templates: readonly ViewExternalTemplate[];
   } {
     const resolved = listResolvedExternalHarnesses({
@@ -243,7 +290,7 @@ export class ExternalSessionService {
       hostEnv: this.options.hostEnv,
     });
     const configCache = readHarnessConfigCache(this.homeDir);
-    const harnesses: ViewExternalHarness[] = resolved.map(({ definition, hasOverride }) => {
+    const harnesses = resolved.map(({ definition, hasOverride }) => {
       const probe = this.probeCache.get(definition.id);
       const digest = computeHarnessConfigDigest(definition);
       const cachedEntry = Object.hasOwn(configCache, definition.id)
@@ -264,6 +311,7 @@ export class ExternalSessionService {
         ...(definition.registryId ? { registryId: definition.registryId } : {}),
         hasOverride,
         enabled: definition.enabled,
+        ...(findExternalQuotaAdapter(definition) ? { quotaSupported: true } : {}),
         ...(probe ? { probe } : {}),
         ...(cachedConfigOptions
           ? { cachedConfigOptions, cachedConfigUpdatedAt: cachedEntry!.updatedAt }
@@ -274,6 +322,59 @@ export class ExternalSessionService {
       harnesses,
       templates: ACP_REGISTRY_TEMPLATES,
     };
+  }
+
+  /**
+   * 在宿主管理的探测目录查询当前登录范围的额度。同一配置只合并在途查询，账户切换后的数据不从持久缓存回放。
+   */
+  async queryQuota(harnessId: string): Promise<ViewQuotaResult> {
+    if (this.disposed) return { status: 'failed' };
+    const definition = this.requireHarnessDefinition(harnessId);
+    const adapter = findExternalQuotaAdapter(definition);
+    if (!definition.enabled || !adapter) return { status: 'unsupported' };
+
+    const key = computeHarnessConfigDigest(definition);
+    const pending = this.quotaQueries.get(key);
+    if (pending) return pending;
+
+    const abort = new AbortController();
+    const startedAt = Date.now();
+    const promise = (async (): Promise<ViewQuotaResult> => {
+      const cwd = path.join(getExternalStateDirPath(this.homeDir), 'probe-cwd');
+      let result: ViewQuotaResult;
+      try {
+        fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+        result = await adapter.query({
+          definition,
+          cwd,
+          homeDir: this.homeDir,
+          hostEnv: this.options.hostEnv,
+          signal: abort.signal,
+        });
+      } catch {
+        result = { status: 'failed' };
+      }
+      await this.logExternal(
+        result.status === 'failed' ? 'warn' : 'info',
+        'external.quota_query',
+        `quota:${definition.id}`,
+        {
+          harnessId: definition.id,
+          quotaStatus: result.status,
+          durationMs: Date.now() - startedAt,
+        },
+      );
+      return result;
+    })();
+    const tracker = { abort, promise };
+    this.quotaQueries.set(key, promise);
+    this.activeProbes.add(tracker);
+    try {
+      return await promise;
+    } finally {
+      this.quotaQueries.delete(key);
+      this.activeProbes.delete(tracker);
+    }
   }
 
   /** 保存内置代理的增量覆写并使旧探测缓存失效；配置指纹变更后自动回收不匹配的存量会话并降级为只读归档。 */
@@ -624,6 +725,13 @@ export class ExternalSessionService {
     ]);
     if (!slot.closing) this.armIdleTimer(slot);
     this.flushSlotImmediate(slot);
+    await this.logExternal('info', 'external.session_opened', slot.record.id, {
+      harnessId: slot.record.harnessId,
+      driverKind: slot.record.transport,
+      cwdDigest: digestLogPath(nativeExecutionRoot),
+      pid: slot.handle.pid ?? null,
+      status: slot.record.status,
+    });
     return this.buildLiveSnapshot(slot);
   }
 
@@ -1276,20 +1384,50 @@ export class ExternalSessionService {
     clearTimeout(entry.timer);
     slot.approvals.delete(input.approvalId);
 
-    if (input.cancel || !input.optionId) {
+    const finalizeSlot = () => {
+      if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
+        const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
+        this.updateSlotRecord(slot, { status: nextStatus });
+        if (nextStatus === 'idle') {
+          this.armIdleTimer(slot);
+        }
+      }
+      this.flushSlotImmediate(slot);
+    };
+
+    try {
+      if (input.cancel || !input.optionId) {
+        await this.auditExternal('external.approval_decided', slot.record.id, {
+          harnessId: slot.record.harnessId,
+          driverKind: slot.record.transport,
+          decision: 'deny',
+          decisionSource: 'human',
+          approvalChoice: 'cancel',
+        });
+        entry.respond({ outcome: 'cancelled' });
+      } else {
+        const chosen = entry.view.options.find((o) => o.optionId === input.optionId);
+        const isDeny =
+          chosen?.kind === 'reject_once' ||
+          chosen?.kind === 'reject_always' ||
+          Boolean(chosen?.kind?.startsWith('reject'));
+        await this.auditExternal('external.approval_decided', slot.record.id, {
+          harnessId: slot.record.harnessId,
+          driverKind: slot.record.transport,
+          decision: isDeny ? 'deny' : 'allow',
+          decisionSource: 'human',
+          approvalChoice: input.optionId,
+        });
+        entry.respond({ outcome: 'selected', optionId: input.optionId });
+      }
+    } catch (error) {
+      // 审计落盘异常时仍须释放底层驱动审批等待并退出 waiting_approval，维持 fail-closed 且不挂死子进程。
       entry.respond({ outcome: 'cancelled' });
-    } else {
-      entry.respond({ outcome: 'selected', optionId: input.optionId });
+      finalizeSlot();
+      throw error;
     }
 
-    if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
-      const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
-      this.updateSlotRecord(slot, { status: nextStatus });
-      if (nextStatus === 'idle') {
-        this.armIdleTimer(slot);
-      }
-    }
-    this.flushSlotImmediate(slot);
+    finalizeSlot();
   }
 
   /** 取消当前外部会话正在执行的轮次或握手启动。 */
@@ -1352,6 +1490,11 @@ export class ExternalSessionService {
         slot.projector.interruptTurn();
         slot.operation = undefined;
         this.finishSlot(slot, { status: 'ended', lastError: undefined });
+        await this.logExternal('info', 'external.session_closed', slot.record.id, {
+          harnessId: slot.record.harnessId,
+          driverKind: slot.record.transport,
+          status: 'ended',
+        });
       })
       .catch((err) => {
         slot.closing = undefined;
@@ -1904,6 +2047,13 @@ export class ExternalSessionService {
         const timer = setTimeout(() => {
           if (!slot.approvals.has(approvalId)) return;
           slot.approvals.delete(approvalId);
+          void this.auditExternal('external.approval_decided', slot.record.id, {
+            harnessId: slot.record.harnessId,
+            driverKind: slot.record.transport,
+            decision: 'deny',
+            decisionSource: 'timeout',
+            approvalChoice: 'cancel',
+          }).catch(() => {});
           event.respond({ outcome: 'cancelled' });
           this.pushSlotNotice(slot, {
             id: `notice-${randomUUID().slice(0, 8)}`,
@@ -1963,6 +2113,18 @@ export class ExternalSessionService {
           status: crashed ? 'failed' : 'ended',
           lastError: crashed ? (errTail ?? fallbackCrashMsg) : undefined,
         });
+        void this.logExternal(
+          crashed ? 'error' : 'info',
+          crashed ? 'external.session_failed' : 'external.session_closed',
+          slot.record.id,
+          {
+            harnessId: slot.record.harnessId,
+            driverKind: slot.record.transport,
+            exitCode: event.code,
+            signal: event.signal ?? null,
+            status: crashed ? 'failed' : 'ended',
+          },
+        );
         if (running)
           this.options.onAttentionEvent?.({
             kind: 'turn_failed',
@@ -2652,5 +2814,25 @@ export class ExternalSessionService {
         );
       }
     }
+  }
+
+  /**
+   * 为外部代理会话生成优雅降级的只读上下文探针视图（不伪造外部未公开的系统提示词与工具 Schema）。
+   */
+  inspectContext(sessionId: string): ViewContextInspection {
+    const snap = this.getSnapshot(sessionId);
+    const record =
+      this.liveSlots.get(snap.session.id)?.record ?? this.registry.getRecord(snap.session.id);
+    const projectRoot = record
+      ? this.recordProjectRootOf(record)
+      : (snap.session.worktree?.projectRoot ?? snap.session.workspaceRoot);
+    const secrets = loadCredentialSecrets(projectRoot, this.homeDir);
+    return inspectExternalSessionContext({
+      sessionId: snap.session.id,
+      harnessName: snap.session.harnessName,
+      modelLabel: snap.session.modelLabel,
+      messages: snap.messages,
+      redact: (text) => redactText(text, secrets),
+    });
   }
 }

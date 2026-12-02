@@ -1,22 +1,37 @@
-import type { ApprovalChannel } from '../../capabilities/security/approval.js';
+import type { InstructionSource } from '../../capabilities/instructions/index.js';
+import type { ApprovalChannel, ApprovalRequest } from '../../capabilities/security/approval.js';
 import type { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
 import type { PermissionRule, SessionMode } from '../../capabilities/security/permissions.js';
+import type {
+  PermissionRuleEntry,
+  ScopedPermissionRuleEntry,
+} from '../../capabilities/security/rules.js';
 import type { PathSandbox } from '../../capabilities/security/sandbox.js';
 import type { SkillOptions } from '../../capabilities/skills/types.js';
 import type { ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
-import type { ModelProfile, ModelProvider } from '../../models/index.js';
 import type {
+  ModelPricing,
+  ModelProfile,
+  ModelProvider,
+  PricingCurrency,
+} from '../../models/index.js';
+import type {
+  CanonicalMessage,
   ContentBlock,
   ContextUsage,
+  ImageBlobResolver,
+  ImageBlobStager,
   ModelRetryOptions,
   PromptContentSource,
+  QuestionHandler,
   RunMetrics,
   TurnMetrics,
   Usage,
 } from '../../types/index.js';
 import type { TokenEstimator } from '../budget.js';
-import type { ContextSnapshot } from '../manager.js';
+import type { Checkpoint, ContextSnapshot } from '../manager.js';
+import type { SessionRecord } from '../session-store.js';
 import type { MessageStore } from '../store/index.js';
 
 /**
@@ -67,12 +82,24 @@ export interface SessionOptions {
   /** 初始权限模式，缺省 Approval；仅空闲时可切换。 */
   mode?: SessionMode;
   permissionRules?: readonly PermissionRule[];
+  /** 动态解析宿主级结构化权限规则（全局 + 已确认项目规则），支持修改后热重载。 */
+  resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
+  /** 用户在审批卡选择 `allow_project` / `allow_global` 时的持久化回调。 */
+  onPersistApprovalRule?: (
+    scope: 'project' | 'global',
+    rule: PermissionRuleEntry,
+    request: ApprovalRequest,
+  ) => Promise<void> | void;
   approvalChannel?: ApprovalChannel;
+  /** 结构化交互提问挂起入口；缺省时 `ask_question` 立即回退 `unavailable`，绝不挂死非交互调用。 */
+  questionHandler?: QuestionHandler;
   /** 项目根路径；缺省为 workspaceRoot。 */
   projectRoot?: string;
   /** 兼容别名：执行目录。 */
   cwd?: string;
   userInstructionsPath?: string;
+  /** 用户全局指令回退候选列表（取首个存在文件）；优先于 `userInstructionsPath`，宿主传入显式 `homeDirectory` 时使用。 */
+  userInstructionsPaths?: readonly string[];
   /** 未提供时使用默认日志 sink 的审计目录；init 时恢复不完整审计。 */
   auditRecoveryDirectory?: string;
   /** 接收普通运行日志失败的脱敏诊断；诊断失败也不得中断问答或替代审计。 */
@@ -91,11 +118,43 @@ export interface SessionOptions {
   agentId?: string;
   /** 模型单步请求自动退避重试与断流恢复配置；缺省允许最多 2 次退避重试且禁用半截流式输出回滚。 */
   retry?: ModelRetryOptions;
+  /** 可选按历史 `modelId` 回查模型单价的钩子；用于在重开旧会话时回算未固化 `costMicros` 的历史步成本。 */
+  resolveModelPricing?: (modelId: string) => ModelPricing | undefined;
+  /** 可选按需图片 Blob 解析器；由宿主注入以按 `blobSha256` 读取图片字节，不污染会话 JSONL。 */
+  resolveImageBlob?: ImageBlobResolver;
+  /** 可选图片 Blob 暂存器；由宿主注入以供 `read_file` 读图时写入内容寻址库。 */
+  stageImageBlob?: ImageBlobStager;
 }
 
 /** 显式工作区根至少提供其一；保留 rootDir-only 兼容输入，双字段物理冲突在构造时拒绝。 */
 export type SessionConfig = SessionOptions &
   ({ workspaceRoot: string; rootDir?: string } | { workspaceRoot?: never; rootDir: string });
+
+/**
+ * 供宿主按需探针（`ContextInspector`）消费的会话上下文静态解剖快照。
+ *
+ * 约束：全部对象均为只读拷贝，不触发网络调用或改变会话运行态。
+ */
+export interface SessionContextAnatomy {
+  readonly conversationId: string;
+  readonly profile: ModelProfile;
+  readonly rawHistory: CanonicalMessage[];
+  readonly projectedHistory: CanonicalMessage[];
+  readonly baseSystemPrompt: string;
+  readonly skillCatalogText: string;
+  readonly instructionSources: readonly InstructionSource[];
+  readonly visibleTools: ReadonlyArray<{
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Record<string, unknown>;
+    readonly source: string;
+  }>;
+  readonly prunedToolCalls: ReadonlyMap<string, string>;
+  readonly checkpoint?: Checkpoint;
+  readonly contextSnapshot?: ContextSnapshot;
+  readonly messageUsages: ReadonlyMap<string, Usage>;
+  readonly records: readonly SessionRecord[];
+}
 
 /** getStats 返回的统计快照；全部字段为独立副本，宿主修改不影响会话内部状态。 */
 export interface SessionStats {
@@ -110,6 +169,10 @@ export interface SessionStats {
   totalTurns: number;
   /** 主任务累计消耗；摘要消耗在 summaryUsage 单独统计。 */
   totalTokens: Usage;
+  /** 会话级分币种累计精确费用（元 / 美元）；跨模型切换时分别保留 CNY 与 USD。 */
+  costsByCurrency?: Partial<Record<PricingCurrency, number>>;
+  /** 当前会话是否存在可信的成本记录或已配置单价。 */
+  costAvailable?: boolean;
   activeModel: string;
   loadedToolsCount: number;
   lastMetrics?: TurnMetrics;

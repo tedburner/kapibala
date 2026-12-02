@@ -33,6 +33,9 @@ it('工具链环境只摘钩子，其余变量与额外注入原样保留', () =
       PATH: '/usr/bin',
       HOME: '/Users/example',
       CI: 'true',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.hooksPath',
+      GIT_CONFIG_VALUE_0: '',
       NODE_OPTIONS: `--require="${externalShim}"`,
       ELECTRON_RUN_AS_NODE: '1',
     },
@@ -41,6 +44,9 @@ it('工具链环境只摘钩子，其余变量与额外注入原样保留', () =
   );
   expect(env.CI).toBe('true');
   expect(env.HOME).toBe('/Users/example');
+  expect(env.GIT_CONFIG_COUNT).toBe('1');
+  expect(env.GIT_CONFIG_KEY_0).toBe('core.hooksPath');
+  expect(env.GIT_CONFIG_VALUE_0).toBe('');
   expect(env.GITHUB_OUTPUT).toBe('/tmp/pack-output.txt');
   expect(env.NODE_OPTIONS).toBeUndefined();
   expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();

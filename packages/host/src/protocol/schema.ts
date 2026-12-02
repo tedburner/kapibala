@@ -1,10 +1,10 @@
 /** 支持的 JSON Schema 子集；纯数据，可供外部客户端生成文档和边界校验。 */
 export interface WireSchema {
-  type?: 'object' | 'array' | 'string' | 'integer' | 'boolean' | 'null';
+  type?: 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
   anyOf?: readonly WireSchema[];
   properties?: Readonly<Record<string, WireSchema>>;
   required?: readonly string[];
-  additionalProperties?: false;
+  additionalProperties?: false | WireSchema;
   items?: WireSchema;
   enum?: readonly (string | number | boolean | null)[];
   minimum?: number;
@@ -75,6 +75,24 @@ const referenceSelections = {
   items: referenceSelectionItem,
   maxItems: 8,
 } as const;
+const imageMediaType = enumeration('image/png', 'image/jpeg', 'image/gif', 'image/webp');
+const imageAttachmentItem = object(
+  {
+    blobSha256: { type: 'string', minLength: 64, maxLength: 64 },
+    mediaType: imageMediaType,
+    byteLength: { ...integer, minimum: 1, maximum: 10_485_760 },
+    width: { ...integer, minimum: 1, maximum: 65_535 },
+    height: { ...integer, minimum: 1, maximum: 65_535 },
+    name: { type: 'string', maxLength: 256 },
+    sourcePath: { type: 'string', maxLength: 1_024 },
+  },
+  ['width', 'height', 'name', 'sourcePath'],
+);
+const imageAttachments = {
+  type: 'array',
+  items: imageAttachmentItem,
+  maxItems: 5,
+} as const;
 const referenceRecordIds = { type: 'array', items: id, maxItems: 8 } as const;
 const checkpointOrdinal = {
   type: 'integer',
@@ -82,6 +100,78 @@ const checkpointOrdinal = {
   maximum: Number.MAX_SAFE_INTEGER,
 } as const;
 const worktreeOption = object({ enabled: boolean, branch: id, baseRef: id }, ['branch', 'baseRef']);
+const questionOptionSchema = object(
+  {
+    label: { type: 'string', minLength: 1, maxLength: 256 },
+    description: { type: 'string', maxLength: 1_024 },
+  },
+  ['description'],
+);
+const questionItemSchema = object(
+  {
+    id,
+    header: { type: 'string', maxLength: 128 },
+    question: { type: 'string', minLength: 1, maxLength: 2_048 },
+    multiSelect: boolean,
+    options: { type: 'array', items: questionOptionSchema, maxItems: 8 },
+  },
+  ['header', 'multiSelect'],
+);
+const questionAnswerSchema = object(
+  {
+    selectedLabels: {
+      type: 'array',
+      items: { type: 'string', minLength: 1, maxLength: 256 },
+      maxItems: 16,
+    },
+    customText: { type: 'string', maxLength: 4_096 },
+  },
+  ['customText'],
+);
+const permissionScope = enumeration('session', 'project', 'global');
+const permissionEffect = enumeration('allow', 'deny');
+const permissionRiskClass = enumeration(
+  'read',
+  'workspace-write',
+  'vcs-write',
+  'network',
+  'destructive',
+  'escape',
+  'unknown',
+);
+const suggestedPermissionRuleSchema = object({
+  action: id,
+  resource: { type: 'string', minLength: 1, maxLength: 512 },
+  maxClass: permissionRiskClass,
+});
+const approvalImpactSchema = object({
+  writes: { type: 'array', items: { type: 'string', maxLength: 1_024 }, maxItems: 64 },
+  network: boolean,
+});
+const approvalBatchItemSchema = object({
+  id,
+  toolName: id,
+  summary: { type: 'string', maxLength: 1_024 },
+  impact: approvalImpactSchema,
+});
+const permissionRuleInputSchema = object(
+  {
+    id,
+    action: id,
+    resource: { type: 'string', minLength: 1, maxLength: 512 },
+    effect: permissionEffect,
+    maxClass: permissionRiskClass,
+    note: { type: 'string', maxLength: 512 },
+  },
+  ['id', 'note'],
+);
+const questionResolutionSchema = object({
+  status: enumeration('answered', 'skipped', 'unavailable'),
+  answers: {
+    type: 'object' as const,
+    additionalProperties: questionAnswerSchema,
+  },
+});
 
 /** 初始化和方法参数 Schema 为协议单一白名单；额外参数不作隐式忽略。 */
 export const REQUEST_SCHEMAS = {
@@ -101,10 +191,41 @@ export const REQUEST_SCHEMAS = {
   'session/close': object(control),
   'session/snapshot': object({ sessionId: id, cursor: id }, ['cursor']),
   'run/start': object(
-    { ...control, clientOperationId: id, input: string, references: referenceSelections },
-    ['references'],
+    {
+      ...control,
+      clientOperationId: id,
+      input: { type: 'string', maxLength: 1_048_576 },
+      references: referenceSelections,
+      attachments: imageAttachments,
+    },
+    ['references', 'attachments'],
+  ),
+  'media/stageBlob': object(
+    {
+      base64: { type: 'string', minLength: 1, maxLength: 1_048_576 },
+      name: { type: 'string', maxLength: 256 },
+      sourcePath: { type: 'string', maxLength: 1_024 },
+      uploadId: id,
+      chunkIndex: { ...integer, minimum: 0, maximum: 63 },
+      totalChunks: { ...integer, minimum: 1, maximum: 64 },
+    },
+    ['name', 'sourcePath', 'uploadId', 'chunkIndex', 'totalChunks'],
+  ),
+  'media/readBlob': object(
+    {
+      blobSha256: { type: 'string', minLength: 64, maxLength: 64 },
+      mediaType: imageMediaType,
+      offset: integer,
+      limit: { ...integer, minimum: 1, maximum: 524_288 },
+    },
+    ['offset', 'limit'],
   ),
   'run/cancel': object({ ...control, runId: id }),
+  'run/answerQuestion': object({
+    ...control,
+    requestId: id,
+    resolution: questionResolutionSchema,
+  }),
   'approval/request': object(
     {
       ...control,
@@ -113,10 +234,15 @@ export const REQUEST_SCHEMAS = {
       toolName: id,
       target: string,
       sessionAllowed: boolean,
+      projectRuleAllowed: boolean,
+      riskClass: permissionRiskClass,
+      suggestedRule: suggestedPermissionRuleSchema,
+      impact: approvalImpactSchema,
+      batchItems: { type: 'array', items: approvalBatchItemSchema, maxItems: 32 },
       expiresAt: integer,
       subagentOrigin,
     },
-    ['subagentOrigin'],
+    ['projectRuleAllowed', 'riskClass', 'suggestedRule', 'impact', 'batchItems', 'subagentOrigin'],
   ),
   'reference/candidates': object(
     { workspaceRoot: string, limit: { ...integer, minimum: 1, maximum: 100 } },
@@ -185,6 +311,7 @@ export const REQUEST_SCHEMAS = {
   'watch/list': object({ sessionId: id }),
   'watch/cancel': object({ ...control, watchId: id }),
   'evidence/read': object({ sessionId: id }),
+  'context/inspect': object({ sessionId: id, external: boolean }, ['external']),
   'external/harnesses': empty,
   'external/harnessSave': object(
     {
@@ -219,12 +346,93 @@ export const REQUEST_SCHEMAS = {
   'external/cancel': object({ sessionId: id }),
   'external/close': object({ sessionId: id }),
   'external/delete': object({ sessionId: id }),
+  'logs/query': object(
+    {
+      channel: enumeration('all', 'operation', 'audit'),
+      minLevel: enumeration('trace', 'debug', 'info', 'warn', 'error'),
+      domain: id,
+      sessionId: id,
+      keyword: { type: 'string', minLength: 1, maxLength: 512 },
+      limit: { ...integer, minimum: 1, maximum: 200 },
+    },
+    ['channel', 'minLevel', 'domain', 'sessionId', 'keyword', 'limit'],
+  ),
+  'logs/stats': empty,
+  'permissions/list': object({ sessionId: id, workspaceRoot: string }, [
+    'sessionId',
+    'workspaceRoot',
+  ]),
+  'permissions/upsert': object(
+    {
+      scope: permissionScope,
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      rule: permissionRuleInputSchema,
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot'],
+  ),
+  'permissions/remove': object(
+    {
+      scope: permissionScope,
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      ruleId: id,
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot'],
+  ),
+  'permissions/approveProject': object(
+    {
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      projectRoot: string,
+      sha256: { type: 'string', minLength: 64, maxLength: 64 },
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot', 'projectRoot'],
+  ),
+  'hooks/list': object({ sessionId: id, workspaceRoot: string }, ['sessionId', 'workspaceRoot']),
+  'hooks/toggle': object(
+    {
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      hookId: id,
+      enabled: boolean,
+      scope: enumeration('global', 'project'),
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot', 'scope'],
+  ),
+  'hooks/approveProject': object(
+    {
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      projectRoot: string,
+      sha256: { type: 'string', minLength: 64, maxLength: 64 },
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot', 'projectRoot'],
+  ),
   'host/shutdown': empty,
 } as const satisfies Record<string, WireSchema>;
 
 /** 审批响应拒绝额外字段，阻止客户端借回复改写实际工具参数。 */
 export const APPROVAL_RESPONSE_SCHEMA = object({
-  choice: enumeration('allow_once', 'allow_session', 'deny_once', 'deny_session', 'cancel'),
+  choice: enumeration(
+    'allow_once',
+    'allow_session',
+    'allow_project',
+    'allow_global',
+    'deny_once',
+    'deny_session',
+    'cancel',
+  ),
 });
 
 /** 只有公开、稳定的事件数据允许跨进程，Provider signature 等私有字段不在目录。 */
@@ -259,5 +467,19 @@ export const EVENT_PAYLOAD_SCHEMAS = {
     message: { type: 'string', maxLength: 16_384 },
   }),
   approval_closed: object({ approvalId: id }),
+  question_requested: object(
+    {
+      requestId: id,
+      questions: { type: 'array', items: questionItemSchema, maxItems: 8 },
+      sessionId: id,
+      runId: id,
+      toolCallId: id,
+    },
+    ['sessionId', 'runId', 'toolCallId'],
+  ),
+  question_resolved: object({
+    requestId: id,
+    resolution: questionResolutionSchema,
+  }),
   diagnostic: object({ code: id, message: string }),
 } as const satisfies Record<string, WireSchema>;

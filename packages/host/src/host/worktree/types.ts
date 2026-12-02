@@ -8,6 +8,7 @@
  */
 
 import {
+  type EventLogger,
   KapibalaError,
   type SessionWorktreeBinding,
   type SubagentWorktreeProvider,
@@ -261,4 +262,6 @@ export interface WorktreeServiceOptions {
   readonly coordinator?: ExecutionRootCoordinator;
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => number;
+  /** 可选宿主日志记录器；注入后在 `'host.worktree'` 域记录创建、合并、摘除与修剪事件。 */
+  readonly eventLogger?: EventLogger;
 }

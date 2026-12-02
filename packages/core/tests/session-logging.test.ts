@@ -150,6 +150,13 @@ describe('normal-mode structured logging', () => {
     const ids = new Set(audit.events.map((event) => event.operationId));
     expect(ids.size).toBe(1);
     expect(audit.events.every((event) => event.toolUseId === 'call_secret')).toBe(true);
+    expect(audit.events.every((event) => event.domain === 'core.tool')).toBe(true);
+    expect(operation.events.find((event) => event.event === 'session.started')?.domain).toBe(
+      'core.session',
+    );
+    expect(operation.events.find((event) => event.event === 'model.finished')?.domain).toBe(
+      'core.model',
+    );
     expect(audit.events.every((event) => event.runId === audit.events[0]?.runId)).toBe(true);
     expect(JSON.stringify([...operation.events, ...audit.events])).not.toMatch(
       /private prompt|private input|private answer/,

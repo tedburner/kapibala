@@ -50,6 +50,20 @@ describe('release validation', () => {
     expect(() => validateReleaseNotes('<!-- 交付要点：能力、边界、已知限制，逐条列出 -->')).toThrow(
       /占位/,
     );
+    expect(() =>
+      validateReleaseNotes('<!-- 发布前请补全双语条目并删除本注释及无变更的空小节 -->'),
+    ).toThrow(/占位/);
+    expect(() =>
+      validateReleaseNotes('- **<scope>** <User-facing addition in one sentence>'),
+    ).toThrow(/占位/);
+    expect(() => validateReleaseNotes('- **<模块>** <一句话说明面向用户的新增能力>')).toThrow(
+      /占位/,
+    );
+    expect(() =>
+      validateReleaseNotes(
+        '**Full Changelog**: https://github.com/tedburner/kapibala/compare/<上一版本标签>...v0.1.7',
+      ),
+    ).toThrow(/占位/);
     expect(() => validateReleaseNotes('# Kapibala v0.0.4\n\n修复历史会话恢复问题。')).not.toThrow();
   });
   it('requires an npm version with trusted-publishing support', () => {
@@ -142,15 +156,16 @@ describe('release validation', () => {
     }
   });
 
-  it('increments only patch without carrying into minor or major', () => {
+  it('carries every 20 steps across patch and minor (0.1.19 -> 0.1.20 -> 0.2.0, 0.20.20 -> 1.0.0)', () => {
     expect(nextVersion('0.0.3')).toBe('0.0.4');
     expect(nextVersion('0.0.9')).toBe('0.0.10');
     expect(nextVersion('0.0.10')).toBe('0.0.11');
-    expect(nextVersion('0.9.0')).toBe('0.9.1');
-    expect(nextVersion('0.9.9')).toBe('0.9.10');
-    expect(nextVersion('2.9.9')).toBe('2.9.10');
-    expect(nextVersion('12.34.99')).toBe('12.34.100');
-    expect(nextVersion('0.0.9007199254740992')).toBe('0.0.9007199254740993');
+    expect(nextVersion('0.1.19')).toBe('0.1.20');
+    expect(nextVersion('0.1.20')).toBe('0.2.0');
+    expect(nextVersion('0.19.20')).toBe('0.20.0');
+    expect(nextVersion('0.20.19')).toBe('0.20.20');
+    expect(nextVersion('0.20.20')).toBe('1.0.0');
+    expect(nextVersion('1.20.20')).toBe('2.0.0');
     expect(() => nextVersion('0.00.10')).toThrow(/version/i);
     expect(() => nextVersion('0.0.10\n')).toThrow(/version/i);
     expect(() => nextVersion('v0.0.3')).toThrow(/version/i);
@@ -228,14 +243,14 @@ describe('release validation', () => {
     ).toThrow(/Unexpected/i);
   });
 
-  it('converts release-note relative links to the pinned source tag', () => {
+  it('converts release-note relative links and HTML image sources to the pinned source tag', () => {
     expect(
       createReleaseNotes(
-        '[Migration](../migration/v0.0.4.md) [Web](https://example.com)',
+        '<img src="../../assets/icon.png" alt="Kapibala Logo" width="96" height="96" />\n<img src="https://example.com/badge.svg" />\n[Migration](../migration/v0.0.4.md) [Web](https://example.com)',
         'v0.0.4',
       ),
     ).toBe(
-      '[Migration](https://github.com/tedburner/kapibala/blob/v0.0.4/docs/migration/v0.0.4.md) [Web](https://example.com)',
+      '<img src="https://raw.githubusercontent.com/tedburner/kapibala/v0.0.4/assets/icon.png" alt="Kapibala Logo" width="96" height="96" />\n<img src="https://example.com/badge.svg" />\n[Migration](https://github.com/tedburner/kapibala/blob/v0.0.4/docs/migration/v0.0.4.md) [Web](https://example.com)',
     );
   });
 

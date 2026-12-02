@@ -113,6 +113,12 @@ export const InspectionSchema = z
           })
           .strict()
           .optional(),
+        turnCount: z.number().int().nonnegative().optional(),
+        stepCount: z.number().int().nonnegative().optional(),
+        throughputTokPerSec: z.number().nonnegative().optional(),
+        cacheHitRatio: z.number().min(0).max(1).optional(),
+        sessionTokens: z.number().int().nonnegative().optional(),
+        costSummary: label.optional(),
         tasks: z
           .array(
             z

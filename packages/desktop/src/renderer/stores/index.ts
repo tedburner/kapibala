@@ -16,7 +16,9 @@ export {
   type ReferenceChip,
   type SessionStoreBridge,
   type SessionStoreState,
+  type StagedImageAttachment,
   type StagedNextTurnSelection,
+  selectImageAttachments,
   selectReferenceChips,
   useSessionStore,
 } from './session-store.js';
@@ -56,6 +58,7 @@ export {
   type SessionLiveStatusKind,
   selectInboxItems,
   selectWorkspaceHierarchy,
+  upsertWorkspaceSpace,
   useWorkspaceStore,
   type WorkspaceHierarchyNode,
   type WorkspaceHierarchyView,
