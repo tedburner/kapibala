@@ -183,6 +183,8 @@ describe('release notes scaffold', () => {
     );
     expect(skeleton).toContain('<h1>Kapibala v0.1.7</h1>');
     expect(skeleton).toContain('心如止水，稳定如初 —— AI Agent Harness');
+    expect(skeleton).not.toContain('href="#english"');
+    expect(skeleton).not.toContain('href="#简体中文"');
     expect(skeleton.indexOf('## English')).toBeGreaterThan(0);
     expect(skeleton.indexOf('## 简体中文')).toBeGreaterThan(skeleton.indexOf('## English'));
     expect(skeleton).toContain('### ✨ Added');

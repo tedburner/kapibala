@@ -253,6 +253,7 @@ export function restoreVersionBump(root: string, changes: VersionChange[]): stri
  *
  * 前置约束与设计取舍：
  * - 抬头采用 `assets/icon.png` 相对路径以兼顾本地预览与仓库阅读，发布时由 `createReleaseNotes` 自动钉死到对应标签的 `raw.githubusercontent.com` 地址；
+ * - 抬头不放 `#english` / `#简体中文` 页内锚点跳转，因为 GitHub Release 渲染页不会生成可生效的同页标题锚点；
  * - 所有占位符均受 `validateReleaseNotes` 门禁拦截，必须在打 tag 前替换为真实内容并删掉无变更的空小节。
  */
 export function releaseNotesSkeleton(tag: string, previousTag = '<上一版本标签>'): string {
@@ -261,7 +262,6 @@ export function releaseNotesSkeleton(tag: string, previousTag = '<上一版本�
   <img src="../../assets/icon.png" alt="Kapibala Logo" width="96" height="96" />
   <h1>Kapibala ${tag}</h1>
   <p><em>心如止水，稳定如初 —— AI Agent Harness</em></p>
-  <p><a href="#english">English</a> · <a href="#简体中文">简体中文</a></p>
 </div>
 
 <!-- 发布前请补全双语条目并删除本注释及无变更的空小节；模块前缀参考：desktop / workbench / composer / cli / core / host / external / mcp / worktree / checkpoint / sandbox；仅写用户与 SDK 调用者可感知的变化，不堆内部类名 -->
