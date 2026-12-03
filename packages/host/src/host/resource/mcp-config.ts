@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { ResourceProvenance } from '@kiturone/kapibala';
 import {
   type HttpServerConfig,
   type McpConfigDiagnostic,
@@ -20,6 +21,10 @@ export interface McpServerSummary {
   name: string;
   /** 声明来源；项目侧仅在项目已信任时可写，未信任只做只读展示。 */
   source: 'global' | 'project';
+  /** 三维来源身份（区分自有 `.kapibala` / 开放 `.agents` / 声明式插件）。 */
+  provenance?: ResourceProvenance;
+  /** `.agents` 与插件来源声明在面板中只读，写回操作一律落在自有 `.kapibala/mcp.json`。 */
+  readOnly?: boolean;
   type: 'stdio' | 'http' | 'disabled';
   /** 目标摘要（命令行或端点 URL），经既有脱敏管道处理。 */
   target: string;
@@ -64,7 +69,10 @@ function summarizeServer(
   diagnostics: McpConfigDiagnostic[],
   required: boolean,
   editable: boolean,
+  provenance?: ResourceProvenance,
 ): McpServerSummary {
+  const isOwnedKapibala = !provenance || provenance.origin === 'kapibala';
+  const effectiveEditable = editable && isOwnedKapibala;
   const type = !config || config.enabled === false ? 'disabled' : (config.type ?? 'stdio');
   const effectiveType = config ? (config.type ?? 'stdio') : undefined;
   let target = '';
@@ -72,13 +80,12 @@ function summarizeServer(
   if (effectiveType === 'http') {
     const url = (config as HttpServerConfig | undefined)?.url;
     target = url ?? '';
-    // 编辑面只给可写来源（全局或已信任项目）且原始值不触发脱敏的声明：脱敏意味着目标串内嵌了密钥，
-    // 回填编辑框会把掩码文本写回配置文件。
-    if (url && editable && redactCommonSecrets(url) === url) edit = { url };
+    // 编辑面只给可写来源（全局或已信任项目自有 .kapibala）且原始值不触发脱敏的声明
+    if (url && effectiveEditable && redactCommonSecrets(url) === url) edit = { url };
   } else if (effectiveType === 'stdio') {
     const stdio = config as StdioServerConfig | undefined;
     target = [stdio?.command, ...(stdio?.args ?? [])].filter(Boolean).join(' ');
-    if (stdio?.command && editable && redactCommonSecrets(target) === target)
+    if (stdio?.command && effectiveEditable && redactCommonSecrets(target) === target)
       edit = { command: stdio.command, args: stdio.args ?? [] };
   }
   const stdioEnv = (config as StdioServerConfig | undefined)?.env;
@@ -86,6 +93,8 @@ function summarizeServer(
   return {
     name,
     source,
+    ...(provenance ? { provenance } : {}),
+    ...(!isOwnedKapibala ? { readOnly: true } : {}),
     type,
     target: redactCommonSecrets(target),
     ...(edit ? { edit } : {}),
@@ -132,6 +141,7 @@ export function readMcpResourceSnapshot(options: {
         entry.diagnostics,
         Boolean((entry.config as { required?: boolean } | undefined)?.required),
         entry.source === 'global' || options.isProjectTrusted,
+        entry.provenance,
       ),
     );
     emitted.add(entry.name);
@@ -139,12 +149,39 @@ export function readMcpResourceSnapshot(options: {
   // 被 trust/禁用规则排除的声明也要可见：重新读原始文件，补齐未进入 resolved 集合的名称。
   const rawFiles: Array<{
     source: 'global' | 'project';
+    provenance: ResourceProvenance;
     file: McpConfigFile | null;
     path: string;
   }> = [
-    { source: 'global', file: null, path: globalConfigPath },
-    ...(projectConfigPath
-      ? [{ source: 'project' as const, file: null, path: projectConfigPath }]
+    {
+      source: 'global',
+      provenance: { scope: 'global', origin: 'kapibala', sourcePath: '~/.kapibala/mcp.json' },
+      file: null,
+      path: globalConfigPath,
+    },
+    ...(options.projectRoot
+      ? [
+          {
+            source: 'project' as const,
+            provenance: {
+              scope: 'project' as const,
+              origin: 'kapibala' as const,
+              sourcePath: '.kapibala/mcp.json',
+            },
+            file: null,
+            path: getProjectMcpConfigPath(options.projectRoot),
+          },
+          {
+            source: 'project' as const,
+            provenance: {
+              scope: 'project' as const,
+              origin: 'agents' as const,
+              sourcePath: '.agents/mcp.json',
+            },
+            file: null,
+            path: path.join(options.projectRoot, '.agents', 'mcp.json'),
+          },
+        ]
       : []),
   ];
   const rawDiagnostics: McpConfigDiagnostic[] = [];
@@ -163,7 +200,8 @@ export function readMcpResourceSnapshot(options: {
     item.file = file;
   }
   const projectUntrusted =
-    projectConfigPath !== undefined && rawFiles[1]?.file?.mcpServers && !options.isProjectTrusted;
+    !options.isProjectTrusted &&
+    rawFiles.some((item) => item.source === 'project' && Boolean(item.file?.mcpServers));
   for (const item of rawFiles) {
     for (const [name, raw] of Object.entries(item.file?.mcpServers ?? {})) {
       if (emitted.has(name)) continue;
@@ -192,6 +230,7 @@ export function readMcpResourceSnapshot(options: {
           ],
           Boolean((raw as { required?: boolean } | undefined)?.required),
           item.source === 'global' || options.isProjectTrusted,
+          item.provenance,
         ),
       );
       emitted.add(name);
@@ -235,18 +274,18 @@ export function resolveMcpConfigTarget(options: McpConfigTarget): {
   return { scope, file: getGlobalMcpConfigPath(options.homeDir) };
 }
 
-/** 批准条目：来源层级 + 解析后的配置；摘要只由配置本身决定。 */
+/** 批准条目：来源层级 + 三维来源身份 + 解析后的配置；摘要只由配置本身决定。 */
 export interface McpApprovalEntry {
   source: 'global' | 'project';
+  provenance?: ResourceProvenance;
   config: ServerConfig;
 }
 
 /**
- * 从磁盘重读配置构造批准条目表（全局 + 已信任项目）。
+ * 从磁盘重读配置构造批准条目表（四层 `.kapibala` / `.agents` + 已启用且授信插件）。
  *
  * 与运行期快照刻意分离：配置命令或桌面编辑之后无需重启会话就能批准新配置。
  * 未信任项目不读取项目级声明；损坏文件跳过（批准不是修复入口）。
- * 项目条目后写覆盖同名全局条目，与 `resolveCliMcpOptions` 的覆盖顺序一致。
  */
 export function readMcpApprovalEntries(options: {
   homeDir?: string;
@@ -254,21 +293,18 @@ export function readMcpApprovalEntries(options: {
   projectTrusted?: boolean;
 }): Map<string, McpApprovalEntry> {
   const entries = new Map<string, McpApprovalEntry>();
-  const load = (file: string, source: 'global' | 'project'): void => {
-    let parsed: McpConfigFile | null;
-    try {
-      parsed = readMcpConfigFile(file);
-    } catch {
-      return;
-    }
-    for (const [name, raw] of Object.entries(parsed?.mcpServers ?? {})) {
-      const { config } = validateAndNormalizeServerConfig(name, raw);
-      if (config) entries.set(name, { source, config });
-    }
-  };
-  load(getGlobalMcpConfigPath(options.homeDir), 'global');
-  if (options.projectRoot && options.projectTrusted)
-    load(getProjectMcpConfigPath(options.projectRoot), 'project');
+  const resolved = resolveCliMcpOptions({
+    homeDir: options.homeDir,
+    projectRoot: options.projectRoot ?? getGlobalMcpConfigPath(options.homeDir),
+    isProjectTrusted: Boolean(options.projectRoot && options.projectTrusted),
+  });
+  for (const [name, entry] of resolved.servers) {
+    entries.set(name, {
+      source: entry.source,
+      provenance: entry.provenance,
+      config: entry.config,
+    });
+  }
   return entries;
 }
 

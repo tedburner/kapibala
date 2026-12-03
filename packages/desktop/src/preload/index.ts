@@ -153,6 +153,9 @@ const api: DesktopAPI = {
     inspectSkills: (workspaceId, scope) =>
       call('resources.inspectSkills', { workspaceId, ...(scope ? { scope } : {}) }),
     importSkills: (params) => call('resources.importSkills', params),
+    readPlugins: (workspaceId) => call('resources.readPlugins', { workspaceId }),
+    togglePlugin: (params) => call('resources.togglePlugin', params),
+    approveProjectPlugin: (params) => call('resources.approveProjectPlugin', params),
   },
   session: {
     runtimeSubscribe: (subscriptionId) => call('session.runtimeSubscribe', { subscriptionId }),

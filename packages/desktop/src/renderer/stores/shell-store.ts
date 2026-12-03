@@ -19,14 +19,20 @@ function clampWorkbenchRatio(ratio: number, containerWidth = 1280): number {
 /** 主舞台顶层视图面：工作台会话舞台与壳内整页设置中心同级互斥（017 §0 铁律 3 & §5.1）。 */
 export type ActiveSurface = 'workspace' | 'settings';
 
-/** 壳内设置与代理中心的八大二级分组标识（017 §6.7：首项「常规」合并替换原「外观与应用」）。 */
+/** 壳内设置与代理中心的四大分组十四项二级导航标识（020 §3.1.3）。 */
 export type SettingsTabId =
   | 'general'
   | 'providers'
   | 'routing'
+  | 'agents'
+  | 'skills'
+  | 'mcp'
+  | 'plugins'
   | 'external'
+  | 'memory'
+  | 'hooks'
+  | 'lsp'
   | 'permissions'
-  | 'resources'
   | 'archives'
   | 'diagnostics';
 

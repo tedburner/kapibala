@@ -1,7 +1,9 @@
 import type { EventLogger } from '@kiturone/kapibala';
 import {
+  HostObservabilityHub,
   type McpImportCandidate,
   McpServerApprovalStore,
+  PluginsService,
   importMcpServers,
   loadSettings,
   mutateGlobalSettings,
@@ -87,6 +89,7 @@ export class ResourceService {
             name: server.name,
             source: entry.source,
             config: entry.config,
+            ...(entry.provenance ? { provenance: entry.provenance } : {}),
           });
           approval = {
             approved: status.approved,
@@ -339,6 +342,61 @@ export class ResourceService {
       overwrite: params.overwrite,
     });
   }
+
+  private pluginsService(workspaceId: string): PluginsService {
+    const { root, trusted, home } = this.context(workspaceId);
+    const logger =
+      this.eventLogger ??
+      new HostObservabilityHub({ homeDir: home, process: 'agent-host' }).forDomain('host.plugin');
+    return new PluginsService({
+      homeDir: home,
+      projectRoot: root,
+      projectTrusted: trusted,
+      eventLogger: logger,
+    });
+  }
+
+  /** 读取 4 层声明式插件包快照（含信任摘要与已剥离可执行字段诊断）。 */
+  readPlugins(workspaceId: string): Output<'resources.readPlugins'> {
+    return toPluginsOutput(this.pluginsService(workspaceId).getSnapshot());
+  }
+
+  /** 切换全局插件包启停状态（写回 ~/.kapibala/settings.json 的 disabledPlugins）。 */
+  togglePlugin(params: Params<'resources.togglePlugin'>): Output<'resources.togglePlugin'> {
+    return toPluginsOutput(
+      this.pluginsService(params.workspaceId).togglePlugin(
+        params.pluginId,
+        params.scope,
+        params.enabled,
+      ),
+    );
+  }
+
+  /** 显式批准项目级声明式插件包 SHA-256 摘要（需项目已被信任且摘要一致）。 */
+  approveProjectPlugin(
+    params: Params<'resources.approveProjectPlugin'>,
+  ): Output<'resources.approveProjectPlugin'> {
+    return toPluginsOutput(
+      this.pluginsService(params.workspaceId).approveProjectPlugin(
+        params.pluginId,
+        params.expectedSha256,
+      ),
+    );
+  }
+}
+
+function toPluginsOutput(
+  snap: ReturnType<PluginsService['getSnapshot']>,
+): Output<'resources.readPlugins'> {
+  return {
+    projectTrusted: snap.projectTrusted,
+    summaries: snap.summaries.map((s) => ({
+      ...s,
+      strippedExecutableFields: [...s.strippedExecutableFields],
+      diagnostics: s.diagnostics.map((d) => ({ ...d })),
+    })),
+    diagnostics: snap.diagnostics.map((d) => ({ ...d })),
+  };
 }
 
 /** 候选投影：丢弃完整配置与摘要，只保留页面可安全展示的发现事实。 */

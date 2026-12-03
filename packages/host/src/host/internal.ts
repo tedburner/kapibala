@@ -24,6 +24,7 @@ export {
   readMcpConfigFile,
   resolveCliMcpOptions,
 } from './mcp.js';
+export type { ResolvedHostMcpServerEntry } from './mcp.js';
 export {
   CliModelBindings,
   PRIMARY_MODEL_ROLES,
@@ -478,3 +479,21 @@ export type {
   WorktreeServiceOptions,
   WorktreeStatus,
 } from './worktree/index.js';
+export {
+  PLUGIN_LIMITS,
+  PluginsService,
+  buildPluginDiscoveryRoots,
+  computePluginDigest,
+  discoverPluginsSnapshot,
+  isPluginDisabled,
+  normalizePluginId,
+  parseDeclarativePluginBundle,
+  resolveContainedPluginPath,
+} from './plugins/index.js';
+export type {
+  DiscoveredPlugin,
+  PluginDiagnostic,
+  PluginSummary,
+  PluginsServiceOptions,
+  PluginsSnapshot,
+} from './plugins/index.js';

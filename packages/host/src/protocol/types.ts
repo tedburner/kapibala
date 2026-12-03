@@ -152,6 +152,50 @@ export interface WireHooksProjectStatus {
   hooks: WireHookEntry[];
 }
 
+/** 本地协议传输的三维资源来源身份。 */
+export interface WireResourceProvenance {
+  scope: 'project' | 'global';
+  origin: 'kapibala' | 'agents' | 'plugin';
+  resourceId?: string;
+  sourcePath?: string;
+}
+
+/** 本地协议传输的声明式插件诊断条。 */
+export interface WirePluginDiagnostic {
+  severity: 'info' | 'warn' | 'error';
+  code: string;
+  pluginId?: string;
+  message: string;
+  pathDigest?: string;
+}
+
+/** 单个声明式插件包的 Wire 只读摘要。 */
+export interface WirePluginSummary {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  provenance: WireResourceProvenance;
+  digest: string;
+  enabled: boolean;
+  trusted: boolean;
+  approved: boolean;
+  active: boolean;
+  skillCount: number;
+  agentCount: number;
+  mcpCount: number;
+  strippedExecutableFields: string[];
+  diagnostics: WirePluginDiagnostic[];
+}
+
+/** `plugins/list` 等方法返回的声明式插件目录快照。 */
+export interface WirePluginsSnapshot {
+  projectTrusted: boolean;
+  summaries: WirePluginSummary[];
+  diagnostics: WirePluginDiagnostic[];
+}
+
 /** `hooks/list` 等方法返回的声明式生命周期钩子聚合快照（wire 形状）。 */
 export interface WireHooksSnapshot {
   globalHooks: WireHookEntry[];
@@ -758,6 +802,25 @@ export interface RequestParams {
     workspaceRoot?: string;
     projectRoot?: string;
     sha256: string;
+  };
+  'plugins/list': { sessionId?: string; workspaceRoot?: string };
+  'plugins/toggle': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    pluginId: string;
+    scope: WireHookScope;
+    enabled: boolean;
+  };
+  'plugins/approveProject': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    projectRoot?: string;
+    pluginId: string;
+    sha256?: string;
   };
   'host/shutdown': Record<string, never>;
 }

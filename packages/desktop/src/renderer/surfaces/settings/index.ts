@@ -115,9 +115,37 @@ export {
   type SkillImportScanView,
 } from './ResourceImportPanels.js';
 export {
+  AgentsPage,
+  type AgentsPageProps,
+} from './AgentsPage.js';
+export {
+  HooksPage,
+  type HooksPageProps,
+} from './HooksPage.js';
+export {
+  LspPage,
+  type LspPageProps,
+} from './LspPage.js';
+export {
+  McpPage,
+  type McpPageProps,
+} from './McpPage.js';
+export {
+  MemoryPage,
+  type MemoryPageProps,
+} from './MemoryPage.js';
+export {
+  PluginsPage,
+  type PluginsPageProps,
+} from './PluginsPage.js';
+export {
   ResourcesPage,
   type ResourcesPageProps,
 } from './ResourcesPage.js';
+export {
+  SkillsPage,
+  type SkillsPageProps,
+} from './SkillsPage.js';
 export {
   RoutingPage,
   type RoutingPageProps,
@@ -132,13 +160,18 @@ export {
   createBlankCustomProfileDraft,
   describeUpdateDownloadFailure,
   formatByteSize,
+  groupSettingsNavItems,
   type McpCatalog,
   type McpServerView,
   normalizeSettingsTab,
+  type PluginsCatalog,
+  type PluginSummaryView,
   profileToDraft,
   SETTINGS_NAV_ITEMS,
   type SettingsCatalog,
   type SettingsModelProfile,
+  type SettingsNavGroup,
+  type SettingsNavGroupId,
   type SettingsNavItem,
   type SkillsCatalog,
   withSettingsWatchdog,

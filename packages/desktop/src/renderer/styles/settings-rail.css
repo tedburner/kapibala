@@ -1,0 +1,57 @@
+/* 020 §3.1.3 · SettingsStage 左轨搜索栏与四大分组标题样式（零硬编码色值，全量消费 --kpbl-* 语义令牌）。 */
+@layer workbench {
+  .kpbl-settings-search {
+    display: flex;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    height: var(--kpbl-control-md);
+    padding: 0 8px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-surface);
+    color: var(--kpbl-ink-muted);
+  }
+  .kpbl-settings-search:focus-within {
+    border-color: var(--kpbl-line-focus);
+    color: var(--kpbl-ink-strong);
+  }
+  .kpbl-settings-search-input {
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    background-color: transparent;
+    color: var(--kpbl-ink-strong);
+    font-size: var(--kpbl-text-sm);
+    outline: none;
+  }
+  .kpbl-settings-search-input::placeholder {
+    color: var(--kpbl-ink-muted);
+  }
+  .kpbl-settings-search-kbd {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-xs);
+    color: var(--kpbl-ink-muted);
+    font-family: var(--kpbl-font-mono);
+    font-size: var(--kpbl-text-xs);
+    line-height: 1.3;
+  }
+  .kpbl-settings-nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kpbl-settings-nav-group-label {
+    padding: 4px 10px 2px;
+    color: var(--kpbl-ink-muted);
+    font-size: var(--kpbl-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .kpbl-settings-search-empty {
+    padding: var(--kpbl-space-3) 10px;
+    color: var(--kpbl-ink-muted);
+    font-size: var(--kpbl-text-sm);
+  }
+}

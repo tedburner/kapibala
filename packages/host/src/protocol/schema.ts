@@ -419,6 +419,31 @@ export const REQUEST_SCHEMAS = {
     },
     ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot', 'projectRoot'],
   ),
+  'plugins/list': object({ sessionId: id, workspaceRoot: string }, ['sessionId', 'workspaceRoot']),
+  'plugins/toggle': object(
+    {
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      pluginId: id,
+      scope: enumeration('global', 'project'),
+      enabled: boolean,
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot'],
+  ),
+  'plugins/approveProject': object(
+    {
+      sessionId: id,
+      streamEpoch: id,
+      controlEpoch: id,
+      workspaceRoot: string,
+      projectRoot: string,
+      pluginId: id,
+      sha256: { type: 'string', minLength: 64, maxLength: 64 },
+    },
+    ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot', 'projectRoot', 'sha256'],
+  ),
   'host/shutdown': empty,
 } as const satisfies Record<string, WireSchema>;
 

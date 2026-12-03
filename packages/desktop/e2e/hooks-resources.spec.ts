@@ -109,7 +109,7 @@ test('资源管理页展示生命周期钩子区块，支持批准项目 .kapiba
     const settingsStage = page.getByRole('region', { name: '设置中心', exact: true });
     await expect(settingsStage).toBeVisible();
 
-    await settingsStage.getByRole('tab', { name: '资源管理', exact: true }).click();
+    await settingsStage.getByRole('tab', { name: '钩子', exact: true }).click();
     await expect(page.getByText('生命周期钩子（Hooks）', { exact: true })).toBeVisible();
 
     // 3. 核验待确认项目钩子 SHA-256 横幅并点击「批准项目钩子」

@@ -741,6 +741,16 @@ const evidence = z
   })
   .strict();
 
+/** 资源物理来源归属摘要（020 §3.1.2）。 */
+const resourceProvenance = z
+  .object({
+    scope: z.enum(['project', 'global', 'builtin']),
+    origin: z.enum(['kapibala', 'agents', 'plugin', 'builtin']),
+    resourceId: text.optional(),
+    sourcePath: text.optional(),
+  })
+  .strict();
+
 /** 面板诊断条目；message 已过脱敏管道，不得携带密钥原文。 */
 const mcpDiagnostic = z
   .object({
@@ -785,6 +795,10 @@ const mcpServer = z
      * 未信任项目的声明不启动，因此不提供批准态，页面据此显示为不可操作。
      */
     approval: mcpApproval.optional(),
+    /** 资源来源层与插件归属。 */
+    provenance: resourceProvenance.optional(),
+    /** 非 `.kapibala/mcp.json` 来源（如 `.agents` 或插件贡献）在面板内为只读。 */
+    readOnly: z.boolean().optional(),
     diagnostics: z.array(mcpDiagnostic).max(64),
   })
   .strict();
@@ -888,6 +902,7 @@ const skillSummary = z
     description: text,
     sourceRoot: text,
     filePath: text,
+    provenance: resourceProvenance.optional(),
   })
   .strict();
 const skillsSnapshot = z
@@ -913,6 +928,42 @@ const skillDiagnostic = z
   .strict();
 /** 外部 Harness 名单与宿主导入服务一致；新增来源必须两侧同步。 */
 const skillHarness = z.enum(['claude-code', 'codex', 'cursor', 'opencode']);
+const pluginDiagnostic = z
+  .object({
+    severity: z.enum(['info', 'warn', 'error']),
+    code: text,
+    pluginId: text.optional(),
+    message: text,
+    pathDigest: text.optional(),
+  })
+  .strict();
+const pluginSummary = z
+  .object({
+    id: text,
+    name: text,
+    version: text.optional(),
+    description: text.optional(),
+    author: text.optional(),
+    provenance: resourceProvenance,
+    digest: text,
+    enabled: z.boolean(),
+    trusted: z.boolean(),
+    approved: z.boolean(),
+    active: z.boolean(),
+    skillCount: z.number().int().nonnegative(),
+    agentCount: z.number().int().nonnegative(),
+    mcpCount: z.number().int().nonnegative(),
+    strippedExecutableFields: z.array(text).max(64),
+    diagnostics: z.array(pluginDiagnostic).max(100),
+  })
+  .strict();
+const pluginsSnapshot = z
+  .object({
+    projectTrusted: z.boolean(),
+    summaries: z.array(pluginSummary).max(200),
+    diagnostics: z.array(pluginDiagnostic).max(500),
+  })
+  .strict();
 const skillImportCandidate = z
   .object({
     harness: skillHarness,
@@ -1552,6 +1603,22 @@ export const PARAMS = {
         )
         .max(200),
       overwrite: z.boolean().optional(),
+    })
+    .strict(),
+  'resources.readPlugins': z.object({ workspaceId: id }).strict(),
+  'resources.togglePlugin': z
+    .object({
+      workspaceId: id,
+      pluginId: z.string().min(1).max(128),
+      scope: z.enum(['project', 'global']),
+      enabled: z.boolean(),
+    })
+    .strict(),
+  'resources.approveProjectPlugin': z
+    .object({
+      workspaceId: id,
+      pluginId: z.string().min(1).max(128),
+      expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
     })
     .strict(),
   'session.list': z
@@ -2295,6 +2362,9 @@ export const RESULTS = {
   'resources.setSkillDisabled': skillsSnapshot,
   'resources.inspectSkills': skillImportScan,
   'resources.importSkills': skillImportResult,
+  'resources.readPlugins': pluginsSnapshot,
+  'resources.togglePlugin': pluginsSnapshot,
+  'resources.approveProjectPlugin': pluginsSnapshot,
   'session.list': historyList,
   'session.archived': historyList,
   'session.readArchived': archivedSessionPreview,
@@ -2827,6 +2897,16 @@ export type DesktopAPI = {
     importSkills(
       params: Params<'resources.importSkills'>,
     ): Promise<Output<'resources.importSkills'>>;
+    /** 读取 4 层声明式插件包快照（含信任摘要与已剥离可执行字段诊断）。 */
+    readPlugins(workspaceId: string): Promise<Output<'resources.readPlugins'>>;
+    /** 切换插件包全局启停开关（持久化于 ~/.kapibala/settings.json）。 */
+    togglePlugin(
+      params: Params<'resources.togglePlugin'>,
+    ): Promise<Output<'resources.togglePlugin'>>;
+    /** 显式批准项目级声明式插件包当前内容 SHA-256 摘要。 */
+    approveProjectPlugin(
+      params: Params<'resources.approveProjectPlugin'>,
+    ): Promise<Output<'resources.approveProjectPlugin'>>;
   };
   session: {
     runtimeSubscribe(subscriptionId: string): Promise<Output<'session.runtimeSubscribe'>>;

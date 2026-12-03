@@ -16,7 +16,8 @@
     "multimodal",
     "permission-rules",
     "hooks",
-    "process-watch"
+    "process-watch",
+    "plugins"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",
@@ -431,6 +432,9 @@
     "permissions/remove",
     "permissions/upsert",
     "ping",
+    "plugins/approveProject",
+    "plugins/list",
+    "plugins/toggle",
     "reference/candidates",
     "reference/read",
     "reference/search",
@@ -1441,6 +1445,104 @@
       "required": [],
       "type": "object"
     },
+    "plugins/approveProject": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pluginId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["pluginId"],
+      "type": "object"
+    },
+    "plugins/list": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "plugins/toggle": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "pluginId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scope": {
+          "enum": ["global", "project"],
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["pluginId", "scope", "enabled"],
+      "type": "object"
+    },
     "reference/candidates": {
       "additionalProperties": false,
       "properties": {
@@ -2060,6 +2162,9 @@
     "permissions/remove": ["permissions/snapshot"],
     "permissions/upsert": ["permissions/snapshot"],
     "ping": ["ping"],
+    "plugins/approveProject": ["plugins/snapshot"],
+    "plugins/list": ["plugins/snapshot"],
+    "plugins/toggle": ["plugins/snapshot"],
     "reference/candidates": ["reference/candidates"],
     "reference/read": ["reference/read"],
     "reference/search": ["reference/search"],
@@ -5250,6 +5355,174 @@
         }
       },
       "required": ["alive", "serverInstanceId"],
+      "type": "object"
+    },
+    "plugins/snapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "diagnostics": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "pathDigest": {
+                "type": "string"
+              },
+              "pluginId": {
+                "type": "string"
+              },
+              "severity": {
+                "enum": ["info", "warn", "error"],
+                "type": "string"
+              }
+            },
+            "required": ["severity", "code", "message"],
+            "type": "object"
+          },
+          "maxItems": 100000,
+          "type": "array"
+        },
+        "projectTrusted": {
+          "type": "boolean"
+        },
+        "summaries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "agentCount": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "approved": {
+                "type": "boolean"
+              },
+              "author": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "diagnostics": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "pathDigest": {
+                      "type": "string"
+                    },
+                    "pluginId": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "enum": ["info", "warn", "error"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["severity", "code", "message"],
+                  "type": "object"
+                },
+                "maxItems": 100000,
+                "type": "array"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "mcpCount": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "provenance": {
+                "additionalProperties": false,
+                "properties": {
+                  "origin": {
+                    "enum": ["kapibala", "agents", "plugin"],
+                    "type": "string"
+                  },
+                  "resourceId": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "enum": ["project", "global"],
+                    "type": "string"
+                  },
+                  "sourcePath": {
+                    "type": "string"
+                  }
+                },
+                "required": ["scope", "origin"],
+                "type": "object"
+              },
+              "skillCount": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "strippedExecutableFields": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100000,
+                "type": "array"
+              },
+              "trusted": {
+                "type": "boolean"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "provenance",
+              "digest",
+              "enabled",
+              "trusted",
+              "approved",
+              "active",
+              "skillCount",
+              "agentCount",
+              "mcpCount",
+              "strippedExecutableFields",
+              "diagnostics"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100000,
+          "type": "array"
+        }
+      },
+      "required": ["projectTrusted", "summaries", "diagnostics"],
       "type": "object"
     },
     "reference/candidates": {

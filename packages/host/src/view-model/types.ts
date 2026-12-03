@@ -1,5 +1,18 @@
 import type { ViewDiffSummary, ViewWorktreeSummary } from './workbench.js';
 
+/**
+ * 资源来源三维身份（供渲染层与跨包契约共用；零 Node 依赖）。
+ *
+ * 区分作用域（project/global）、来源载体（自有 .kapibala / 开放 .agents / 插件包）与插件 ID，
+ * 消除「插件所属作用域丢失」和「同项目不同来源覆盖歧义」。
+ */
+export interface ViewResourceProvenance {
+  readonly scope: 'project' | 'global';
+  readonly origin: 'kapibala' | 'agents' | 'plugin';
+  readonly resourceId?: string;
+  readonly sourcePath?: string;
+}
+
 /** 本地展示身份；viewEpoch 由宿主单调推进，不充当运行或远程授权标识。 */
 export interface ViewIdentity {
   readonly conversationId: string;

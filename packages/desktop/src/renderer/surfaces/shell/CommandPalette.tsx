@@ -41,13 +41,19 @@ export interface CommandPaletteProps {
 
 const SETTINGS_KEYWORDS: Readonly<Record<SettingsTabId, string>> = {
   general: 'general theme dark light language font size 常规 外观 主题 语言 字体 字号',
-  providers: 'model provider api key 模型 密钥',
+  providers: 'model provider api key 模型 密钥 服务商',
   routing: 'routing default 路由 默认模型',
-  external: 'external acp claude codex pi 外部代理',
-  permissions: 'permission approval 权限 审批',
-  resources: 'mcp skills 资源 技能',
-  archives: 'archive 归档 恢复 查看',
-  diagnostics: 'diagnostics 诊断 状态',
+  agents: 'agent subagent fork custom 自定义代理 子代理',
+  skills: 'skills skill 技能 能力包',
+  mcp: 'mcp server stdio http 工具服务',
+  plugins: 'plugin plugins bundle agents 插件 插件包 扩展',
+  external: 'external acp claude codex pi antigravity opencode 外部代理',
+  memory: 'memory MEMORY.md 记忆',
+  hooks: 'hooks lifecycle 钩子 生命周期',
+  lsp: 'lsp diagnostics lint 代码诊断 类型检查',
+  permissions: 'permission approval trust 权限 审批 信任',
+  archives: 'archive worktree 归档 恢复 查看 工作树',
+  diagnostics: 'diagnostics logs 诊断 状态 日志',
 };
 
 /**

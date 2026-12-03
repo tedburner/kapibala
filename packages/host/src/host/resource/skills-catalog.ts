@@ -1,4 +1,5 @@
 import {
+  type ResourceProvenance,
   type SkillDiagnostic,
   type SkillMetadata,
   SkillRegistry,
@@ -12,6 +13,7 @@ export interface SkillSummary {
   name: string;
   /** 声明来源范围（含内置路径）；project 侧带信任标注，不可用时描述原因。 */
   scope: SkillScope;
+  provenance?: ResourceProvenance;
   available: boolean;
   unavailableReason: string | undefined;
   userInvocable: boolean;
@@ -58,6 +60,7 @@ export async function readSkillsResourceSnapshot(options: {
   const skills: SkillSummary[] = metadata.map((item) => ({
     name: item.name,
     scope: item.scope,
+    ...(item.provenance ? { provenance: item.provenance } : {}),
     available: item.available,
     unavailableReason: item.unavailableReason,
     userInvocable: item.userInvocable,

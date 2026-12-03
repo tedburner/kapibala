@@ -52,7 +52,7 @@ test.describe
 
     test('空态、新增 stdio 服务器与校验拒绝', async () => {
       await page.getByRole('button', { name: '打开设置' }).click();
-      await page.getByRole('tab', { name: '资源管理' }).click();
+      await page.getByRole('tab', { name: 'MCP 服务' }).click();
       // 空态：无任何配置时不报错，展示空态文案
       await expect(page.getByText('未配置任何 MCP 服务器。')).toBeVisible();
       // 新增 http 服务器且缺 url：宿主层事务拒绝，错误反馈可见且配置文件不变
@@ -110,7 +110,7 @@ test.describe
       }
 
       await page.getByRole('button', { name: '打开设置' }).click();
-      await page.getByRole('tab', { name: '资源管理' }).click();
+      await page.getByRole('tab', { name: '技能', exact: true }).click();
       await expect(page.getByText('installed-23', { exact: true })).toBeVisible();
       // 技能区块的「从其它工具导入」按钮（MCP 区块同名按钮带 aria-label="从其它工具导入 MCP"）
       const trigger = page.getByRole('button', { name: '从其它工具导入', exact: true });
@@ -146,7 +146,7 @@ test.describe
         JSON.stringify({ mcpServers: { demo: { type: 'stdio', command: 'demo-cmd' } } }),
       );
       await page.getByRole('button', { name: '打开设置' }).click();
-      await page.getByRole('tab', { name: '资源管理' }).click();
+      await page.getByRole('tab', { name: 'MCP 服务' }).click();
       await expect(page.getByText('demo-cmd')).toBeVisible();
       const toggle = page.getByRole('switch', { name: '启用 demo', exact: true });
       await expect(toggle).toBeEnabled();

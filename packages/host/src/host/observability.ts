@@ -107,6 +107,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['hook.project_digest_approved', 'hook.blocked', 'hook.toggled'],
     description: '声明式 .kapibala/hooks.json 生命周期钩子配置、SHA-256 信任门禁与隔离进程执行',
   },
+  plugins: {
+    kind: 'subsystem',
+    domain: 'host.plugin',
+    auditEvents: ['plugin.digest_approved', 'plugin.digest_revoked', 'plugin.executable_stripped'],
+    description: '四层 .kapibala/.agents 纯声明式插件发现、逐插件 SHA-256 摘要门禁与越界剥离审计',
+  },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
   read_file: {

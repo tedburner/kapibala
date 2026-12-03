@@ -141,15 +141,29 @@ export async function scanSkillRoot(
   let entries = 0;
   const trusted = root.trusted ?? root.scope !== 'project';
   const priority =
-    root.scope === 'project'
-      ? root.kind === 'agents'
-        ? 1
-        : 0
-      : root.scope === 'global'
+    root.priority ??
+    (root.kind === 'plugin'
+      ? root.scope === 'project'
+        ? 4
+        : 5
+      : root.scope === 'project'
         ? root.kind === 'agents'
-          ? 3
-          : 2
-        : 4;
+          ? 1
+          : 0
+        : root.scope === 'global'
+          ? root.kind === 'agents'
+            ? 3
+            : 2
+          : 6);
+  const provenance =
+    root.provenance ??
+    (root.scope === 'builtin'
+      ? undefined
+      : {
+          scope: root.scope,
+          origin:
+            root.kind === 'plugin' ? 'plugin' : root.kind === 'agents' ? 'agents' : 'kapibala',
+        });
 
   const walk = async (directory: string, depth: number, inherited: IgnoreRule[]): Promise<void> => {
     signal?.throwIfAborted();
@@ -244,6 +258,7 @@ export async function scanSkillRoot(
         result.skills.push({
           ...data,
           scope: root.scope,
+          ...(provenance ? { provenance } : {}),
           sourceRoot: realRoot,
           filePath: actualFile,
           discoveryRoot: path.resolve(root.path),

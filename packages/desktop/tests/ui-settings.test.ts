@@ -23,6 +23,10 @@ interface LoadedSettingsModule {
   readonly ExternalCustomSection: FunctionComponent<Record<string, unknown>>;
   readonly PermissionsPage: FunctionComponent<Record<string, unknown>>;
   readonly ResourcesPage: FunctionComponent<Record<string, unknown>>;
+  readonly SkillsPage: FunctionComponent<Record<string, unknown>>;
+  readonly McpPage: FunctionComponent<Record<string, unknown>>;
+  readonly HooksPage: FunctionComponent<Record<string, unknown>>;
+  readonly PluginsPage: FunctionComponent<Record<string, unknown>>;
   readonly McpServerModal: FunctionComponent<Record<string, unknown>>;
   readonly SkillImportPanel: FunctionComponent<Record<string, unknown>>;
   readonly AppearancePage: FunctionComponent<Record<string, unknown>>;
@@ -30,6 +34,15 @@ interface LoadedSettingsModule {
   readonly ArchivePreviewModal: FunctionComponent<Record<string, unknown>>;
   readonly DiagnosticsPage: FunctionComponent<Record<string, unknown>>;
   readonly SETTINGS_NAV_ITEMS: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  readonly groupSettingsNavItems: (
+    items: ReadonlyArray<{ readonly id: string; readonly label: string }>,
+    locale?: string,
+    query?: string,
+  ) => ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly items: ReadonlyArray<{ readonly id: string }>;
+  }>;
   readonly normalizeSettingsTab: (raw?: string | null) => string;
   readonly parseEnvNames: (text: string) => { readonly names: string[]; readonly error?: string };
   readonly parseArgsLines: (text: string) => string[];
@@ -127,18 +140,31 @@ beforeAll(async () => {
   dialogsMod = (await import(dialogsPath)) as LoadedDialogsModule;
 });
 
-describe('SettingsStage 壳内设置中心顶层结构与八大导航标签契约', () => {
-  it('渲染 <section aria-label="设置中心">、返回工作台按钮及首栏「常规」在内的 8 个分组标签', () => {
+describe('SettingsStage 壳内设置中心顶层结构与四大分组十四项导航契约', () => {
+  it('渲染 <section aria-label="设置中心">、返回工作台按钮及四大分组十四项设置分类', () => {
     expect(settingsMod.SETTINGS_NAV_ITEMS.map((i) => i.label)).toEqual([
       '常规',
       '模型与服务商',
       '默认模型与路由',
+      '自定义代理',
+      '技能',
+      'MCP 服务',
+      '插件包',
       '外部代理',
+      '记忆',
+      '钩子',
+      '代码诊断',
       '权限审批',
-      '资源管理',
       '会话归档',
       '诊断',
     ]);
+
+    const filteredGroups = settingsMod.groupSettingsNavItems(
+      settingsMod.SETTINGS_NAV_ITEMS,
+      'zh-CN',
+      'plugins',
+    );
+    expect(filteredGroups.flatMap((g) => g.items).map((i) => i.id)).toEqual(['plugins']);
 
     const generalStageHtml = renderToStaticMarkup(
       createElement(settingsMod.SettingsStage, {
@@ -148,6 +174,7 @@ describe('SettingsStage 壳内设置中心顶层结构与八大导航标签契�
     );
     expect(generalStageHtml).toContain('恢复默认设置');
     expect(generalStageHtml).toContain('aria-label="配色模式"');
+    expect(generalStageHtml).toContain('aria-label="搜索设置"');
 
     const html = renderToStaticMarkup(
       createElement(settingsMod.SettingsStage, {
@@ -166,13 +193,23 @@ describe('SettingsStage 壳内设置中心顶层结构与八大导航标签契�
     expect(html).toContain('执行 Host 未连接');
     expect(html).toContain('重新连接');
 
+    for (const groupLabel of ['通用', '智能体', '工作流与代码', '数据与运维']) {
+      expect(html).toContain(groupLabel);
+    }
+
     for (const label of [
       '常规',
       '模型与服务商',
       '默认模型与路由',
+      '自定义代理',
+      '技能',
+      'MCP 服务',
+      '插件包',
       '外部代理',
+      '记忆',
+      '钩子',
+      '代码诊断',
       '权限审批',
-      '资源管理',
       '会话归档',
       '诊断',
     ]) {
@@ -191,12 +228,13 @@ describe('SettingsStage 壳内设置中心顶层结构与八大导航标签契�
     expect(standardHtml).toContain('摘要角色');
   });
 
-  it('normalizeSettingsTab 兼容历史分类别名（appearance -> general）并默认回退至 general', () => {
+  it('normalizeSettingsTab 兼容历史分类别名（appearance / resources）并默认回退至 general', () => {
     expect(settingsMod.normalizeSettingsTab('appearance')).toBe('general');
     expect(settingsMod.normalizeSettingsTab('general')).toBe('general');
     expect(settingsMod.normalizeSettingsTab('models')).toBe('providers');
     expect(settingsMod.normalizeSettingsTab('permission')).toBe('permissions');
     expect(settingsMod.normalizeSettingsTab('archived')).toBe('archives');
+    expect(settingsMod.normalizeSettingsTab('resources')).toBe('skills');
     expect(settingsMod.normalizeSettingsTab('external')).toBe('external');
     expect(settingsMod.normalizeSettingsTab('unknown-tab')).toBe('general');
   });
@@ -396,6 +434,69 @@ describe('八大设置分组页 SSR 语义与 E2E 可访问名契约', () => {
     expect(resEmptyHtml).toContain('新增服务器');
     expect(resEmptyHtml).toContain('aria-label="从其它工具导入 MCP"');
     expect(resEmptyHtml).toContain('启用技能功能');
+
+    const mcpPageHtml = renderToStaticMarkup(
+      createElement(settingsMod.McpPage, {
+        workspaceId: 'ws-default',
+        initialMcp: {
+          projectTrusted: true,
+          servers: [
+            {
+              name: 'agents-ro',
+              source: 'project',
+              type: 'stdio',
+              target: 'node server.js',
+              hasSecretSurface: false,
+              enabled: true,
+              required: false,
+              readOnly: true,
+              provenance: { scope: 'project', origin: 'agents', sourcePath: '.agents/mcp.json' },
+              approval: { approved: false },
+              diagnostics: [],
+            },
+          ],
+          diagnostics: [],
+        },
+      }),
+    );
+    expect(mcpPageHtml).toContain('开放 .agents');
+    expect(mcpPageHtml).toContain('只读');
+    expect(mcpPageHtml).toContain('aria-label="批准 agents-ro"');
+    expect(mcpPageHtml).not.toContain('aria-label="编辑 agents-ro"');
+
+    const pluginsHtml = renderToStaticMarkup(
+      createElement(settingsMod.PluginsPage, {
+        workspaceId: 'ws-default',
+        initialPlugins: {
+          projectTrusted: true,
+          summaries: [
+            {
+              id: 'kit-alpha',
+              name: 'Alpha Kit',
+              version: '1.0.0',
+              description: 'Declarative plugin',
+              provenance: { scope: 'project', origin: 'agents', resourceId: 'kit-alpha' },
+              digest: 'a'.repeat(64),
+              enabled: true,
+              trusted: true,
+              approved: false,
+              active: false,
+              skillCount: 2,
+              agentCount: 1,
+              mcpCount: 1,
+              strippedExecutableFields: ['hooks'],
+              diagnostics: [],
+            },
+          ],
+          diagnostics: [],
+        },
+      }),
+    );
+    expect(pluginsHtml).toContain('Alpha Kit');
+    expect(pluginsHtml).toContain('开放 .agents');
+    expect(pluginsHtml).toContain('待批准');
+    expect(pluginsHtml).toContain('安全隔离：已忽略可执行字段 (hooks)');
+    expect(pluginsHtml).toContain('aria-label="批准插件 kit-alpha"');
 
     const skillImportHtml = renderToStaticMarkup(
       createElement(settingsMod.SkillImportPanel, {

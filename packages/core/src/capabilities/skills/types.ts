@@ -1,3 +1,5 @@
+import type { ResourceProvenance } from '../../types/index.js';
+
 /** 技能知识来源；层级决定覆盖顺序，不授予文件或执行权限。 */
 export type SkillScope = 'builtin' | 'global' | 'project';
 /** 技能生命周期阶段：进入目录、发现期排除、正文成功加载。 */
@@ -47,13 +49,16 @@ export interface SkillDocument {
 export interface SkillRoot {
   path: string;
   scope: SkillScope;
-  kind?: 'native' | 'agents';
+  kind?: 'native' | 'agents' | 'plugin';
+  priority?: number;
+  provenance?: ResourceProvenance;
   trusted?: boolean;
   boundary?: string;
 }
 /** 可查询元数据；文件指纹来自发现快照，加载前必须重新核验。 */
 export interface SkillMetadata extends Omit<SkillDocument, 'body' | 'frontmatter' | 'diagnostics'> {
   scope: SkillScope;
+  provenance?: ResourceProvenance;
   sourceRoot: string;
   filePath: string;
   baseDir: string;

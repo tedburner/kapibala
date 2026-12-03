@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { AgentPlugin, AgentSession } from '@kiturone/kapibala';
-import { bindSessionMcpPlugin } from '@kiturone/kapibala-host/internal';
+import { bindSessionMcpPlugin, trustProject } from '@kiturone/kapibala-host/internal';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { COMMAND_CATALOG } from '../src/commands/catalog.js';
 import { type CommandContext, CommandDispatcher } from '../src/commands/dispatcher.js';
@@ -133,5 +136,53 @@ describe('CLI /plugins command and extension contributions', () => {
     await dispatcher.dispatch('/plugins nonexistent', mockContext);
 
     expect(loggedLines.some((l) => l.includes("未找到扩展插件: 'nonexistent'"))).toBe(true);
+  });
+
+  it('支持声明式插件包 list / inspect / approve / enable / disable 子命令', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cli-plug-home-'));
+    const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cli-plug-proj-'));
+    try {
+      const plugRoot = path.join(tmpProj, '.agents', 'plugins', 'demo-pack');
+      fs.mkdirSync(plugRoot, { recursive: true });
+      fs.writeFileSync(
+        path.join(plugRoot, 'plugin.json'),
+        JSON.stringify({
+          id: 'demo-pack',
+          name: 'Demo Pack',
+          version: '0.1.0',
+          hooks: [{ event: 'Stop', command: 'echo bad' }],
+        }),
+      );
+      // 通过官方 trustProject 写入用户级项目信任清单
+      trustProject(mockContext.settings, tmpProj, { homeDir: tmpHome });
+
+      mockContext = {
+        ...mockContext,
+        homeDir: tmpHome,
+        projectRoot: tmpProj,
+      };
+      mockSession.workspaceRoot = tmpProj;
+
+      await dispatcher.dispatch('/plugins list', mockContext);
+      expect(loggedLines.some((l) => l.includes('demo-pack') && l.includes('待批准'))).toBe(true);
+      expect(loggedLines.some((l) => l.includes('已剥离可执行字段 (hooks)'))).toBe(true);
+
+      await dispatcher.dispatch('/plugins inspect demo-pack', mockContext);
+      expect(
+        loggedLines.some((l) => l.includes('声明式插件包详情') && l.includes('demo-pack')),
+      ).toBe(true);
+
+      await dispatcher.dispatch('/plugins approve demo-pack', mockContext);
+      expect(loggedLines.some((l) => l.includes("已批准项目插件 'demo-pack'"))).toBe(true);
+
+      await dispatcher.dispatch('/plugins disable demo-pack', mockContext);
+      expect(loggedLines.some((l) => l.includes("已停用插件 'demo-pack'"))).toBe(true);
+
+      await dispatcher.dispatch('/plugins enable demo-pack', mockContext);
+      expect(loggedLines.some((l) => l.includes("已启用插件 'demo-pack'"))).toBe(true);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+      fs.rmSync(tmpProj, { recursive: true, force: true });
+    }
   });
 });

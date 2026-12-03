@@ -8,6 +8,7 @@ import { isHooksCommandMutating, validateHooksCommandArgs } from './hooks.js';
 import { validateLogsCommandArgs } from './logs.js';
 import { parseMcpConfigArgs, parseMcpImportArgs } from './mcp.js';
 import { isPermissionsCommandMutating, validatePermissionsCommandArgs } from './permissions.js';
+import { isPluginsCommandMutating, validatePluginsCommandArgs } from './plugins.js';
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
 import { isWorktreesCommandMutating, validateWorktreesCommandArgs } from './worktrees.js';
 
@@ -208,11 +209,12 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     name: 'plugins',
     interactionLevel: 'none',
     aliases: ['plugin'],
-    usage: '/plugins [name]',
-    description: '查看当前会话已挂载的扩展插件与能力贡献清单',
+    usage:
+      '/plugins [list | inspect <id> | approve <id> [sha256前缀] | enable <id> | disable <id> | <name>]',
+    description: '查看、启停或批准当前会话扩展插件与 4 层声明式插件包贡献清单',
     group: 'diagnostic',
-    mutates: () => false,
-    validate: one,
+    mutates: isPluginsCommandMutating,
+    validate: validatePluginsCommandArgs,
   },
   {
     name: 'mcp',

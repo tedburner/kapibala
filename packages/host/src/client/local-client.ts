@@ -541,6 +541,30 @@ export class LocalClient {
     return this.call('hooks/approveProject', params, signal);
   }
 
+  /** 查询四层声明式插件包目录快照（需握手时声明 `'plugins'` 能力）。 */
+  listPlugins(
+    params: RequestParams['plugins/list'] = {},
+    signal?: AbortSignal,
+  ): Promise<RequestResults['plugins/list']> {
+    return this.call('plugins/list', params, signal);
+  }
+
+  /** 启停指定声明式插件包（需握手时声明 `'plugins'` 能力）。 */
+  togglePlugin(
+    params: RequestParams['plugins/toggle'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['plugins/toggle']> {
+    return this.call('plugins/toggle', params, signal);
+  }
+
+  /** 逐插件批准项目级声明式插件 SHA-256 摘要（需握手时声明 `'plugins'` 能力）。 */
+  approveProjectPlugin(
+    params: RequestParams['plugins/approveProject'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['plugins/approveProject']> {
+    return this.call('plugins/approveProject', params, signal);
+  }
+
   /** 关闭所有请求、审批回调与临时快照；底层读取回调通过 abort 发起关闭，避免等待自身。 */
   async close(): Promise<void> {
     this.invalidate(new Error('RPC closed'));

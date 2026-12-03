@@ -38,6 +38,7 @@ export type {
   ViewMessage,
   ViewNotice,
   ViewOperation,
+  ViewResourceProvenance,
   ViewRetryStatus,
   ViewTodoItem,
   ViewTodoState,

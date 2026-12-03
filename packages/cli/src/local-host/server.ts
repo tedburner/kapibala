@@ -18,6 +18,7 @@ import {
   HooksConfigService,
   HostObservabilityHub,
   PermissionsConfigService,
+  PluginsService,
   WorktreeError,
   WorktreeService,
   detectProjectRoot,
@@ -1660,6 +1661,111 @@ export class LocalHostServer {
             sessionId: request.params.sessionId ?? 'local-host',
           });
           return (await service.approveProject(request.params.sha256)) as unknown as JsonValue;
+        }
+        case 'plugins/list': {
+          if (!negotiatedCapabilities.has('plugins')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new PluginsService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.plugin',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          const snap = service.getSnapshot();
+          return {
+            projectTrusted: snap.projectTrusted,
+            summaries: snap.summaries,
+            diagnostics: snap.diagnostics,
+          } as unknown as JsonValue;
+        }
+        case 'plugins/toggle': {
+          if (!negotiatedCapabilities.has('plugins')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          );
+          const service = new PluginsService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.plugin',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          const snap = service.togglePlugin(
+            request.params.pluginId,
+            request.params.scope,
+            request.params.enabled,
+          );
+          return {
+            projectTrusted: snap.projectTrusted,
+            summaries: snap.summaries,
+            diagnostics: snap.diagnostics,
+          } as unknown as JsonValue;
+        }
+        case 'plugins/approveProject': {
+          if (!negotiatedCapabilities.has('plugins')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          if (request.params.projectRoot !== undefined) {
+            requireAbsolute(request.params.projectRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireControlledSession({
+                sessionId: request.params.sessionId,
+                streamEpoch: request.params.streamEpoch,
+                controlEpoch: request.params.controlEpoch,
+              })
+            : undefined;
+          const targetRoot = resolveCanonicalProjectRoot(
+            request.params.projectRoot ??
+              request.params.workspaceRoot ??
+              entry?.projectRoot ??
+              entry?.workspaceRoot,
+          );
+          const service = new PluginsService({
+            homeDir: this.options.homeDir,
+            ...(targetRoot ? { projectRoot: targetRoot } : {}),
+            eventLogger: this.observability.forDomain(
+              'host.plugin',
+              request.params.sessionId ?? 'local-host',
+            ),
+            sessionId: request.params.sessionId ?? 'local-host',
+          });
+          const snap = service.approveProjectPlugin(request.params.pluginId, request.params.sha256);
+          return {
+            projectTrusted: snap.projectTrusted,
+            summaries: snap.summaries,
+            diagnostics: snap.diagnostics,
+          } as unknown as JsonValue;
         }
         case 'host/shutdown':
           await this.stopRegistry();

@@ -174,6 +174,9 @@ export interface RequestResults {
   'hooks/list': import('./types.js').WireHooksSnapshot;
   'hooks/toggle': import('./types.js').WireHooksSnapshot;
   'hooks/approveProject': import('./types.js').WireHooksSnapshot;
+  'plugins/list': import('./types.js').WirePluginsSnapshot;
+  'plugins/toggle': import('./types.js').WirePluginsSnapshot;
+  'plugins/approveProject': import('./types.js').WirePluginsSnapshot;
   'host/shutdown': { stopped: true };
 }
 /** 根据原请求参数区分首块与续块，不能只凭方法或响应形状判断。 */
@@ -1003,6 +1006,54 @@ export const RESULT_SCHEMAS = {
       ),
     });
   })(),
+  'plugins/snapshot': (() => {
+    const bool = { type: 'boolean' } as const;
+    const provenance = object(
+      {
+        scope: { type: 'string', enum: ['project', 'global'] },
+        origin: { type: 'string', enum: ['kapibala', 'agents', 'plugin'] },
+        resourceId: text,
+        sourcePath: text,
+      },
+      ['resourceId', 'sourcePath'],
+    );
+    const diag = object(
+      {
+        severity: { type: 'string', enum: ['info', 'warn', 'error'] },
+        code: id,
+        pluginId: text,
+        message: text,
+        pathDigest: text,
+      },
+      ['pluginId', 'pathDigest'],
+    );
+    const summary = object(
+      {
+        id,
+        name: text,
+        version: text,
+        description: text,
+        author: text,
+        provenance,
+        digest: text,
+        enabled: bool,
+        trusted: bool,
+        approved: bool,
+        active: bool,
+        skillCount: integer,
+        agentCount: integer,
+        mcpCount: integer,
+        strippedExecutableFields: array(text),
+        diagnostics: array(diag),
+      },
+      ['version', 'description', 'author'],
+    );
+    return object({
+      projectTrusted: bool,
+      summaries: array(summary),
+      diagnostics: array(diag),
+    });
+  })(),
   'host/shutdown': object({ stopped: yes }),
 } as const satisfies Record<string, WireSchema>;
 const fixed =
@@ -1069,6 +1120,9 @@ export const RESULT_SELECTORS = {
   'hooks/list': fixed('hooks/snapshot'),
   'hooks/toggle': fixed('hooks/snapshot'),
   'hooks/approveProject': fixed('hooks/snapshot'),
+  'plugins/list': fixed('plugins/snapshot'),
+  'plugins/toggle': fixed('plugins/snapshot'),
+  'plugins/approveProject': fixed('plugins/snapshot'),
   'host/shutdown': fixed('host/shutdown'),
 } satisfies { [M in WireMethod]: (params: RequestParams[M]) => keyof typeof RESULT_SCHEMAS };
 

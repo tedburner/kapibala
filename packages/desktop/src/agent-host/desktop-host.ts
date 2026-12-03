@@ -504,6 +504,18 @@ export class DesktopHost {
         const p = PARAMS[method].parse(params);
         return await this.resources.importSkills(p);
       }
+      case 'resources.readPlugins': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.readPlugins(p.workspaceId);
+      }
+      case 'resources.togglePlugin': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.togglePlugin(p);
+      }
+      case 'resources.approveProjectPlugin': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.approveProjectPlugin(p);
+      }
       case 'run.command':
         return await this.command(PARAMS[method].parse(params));
       case 'run.commandList':

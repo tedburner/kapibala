@@ -459,8 +459,16 @@ export const EN_MESSAGES = {
   'settings.railAria': 'Settings Navigation',
   'settings.tablistAria': 'Settings Categories',
   'settings.backBtn': 'Back to Workspace',
+  'settings.searchAria': 'Search Settings',
+  'settings.searchPlaceholder': 'Search settings',
+  'settings.searchEmpty': 'No matching settings categories.',
   'settings.hostDown': 'Agent Host is disconnected. Check lingering processes and reconnect.',
   'settings.reconnect': 'Reconnect',
+
+  'settings.group.general': 'General',
+  'settings.group.agents': 'Agents',
+  'settings.group.workflow': 'Workflow & Code',
+  'settings.group.operations': 'Data & Operations',
 
   'settings.nav.general': 'General',
   'settings.nav.generalDesc':
@@ -471,15 +479,33 @@ export const EN_MESSAGES = {
   'settings.nav.routing': 'Default & Routing',
   'settings.nav.routingDesc':
     'Choose the global default model and route planning, execution, fast, and summary roles.',
+  'settings.nav.agents': 'Custom Agents',
+  'settings.nav.agentsDesc':
+    'Manage `.kapibala/agents` and `.agents/agents` declarative subagents and cross-tool imports.',
+  'settings.nav.skills': 'Skills',
+  'settings.nav.skillsDesc':
+    'Manage global, workspace `.kapibala`/`.agents`, and plugin skills toggles and diagnostics.',
+  'settings.nav.mcp': 'MCP Servers',
+  'settings.nav.mcpDesc':
+    'Manage 4-layer MCP servers, per-server startup approvals, and cross-tool imports.',
+  'settings.nav.plugins': 'Plugins',
+  'settings.nav.pluginsDesc':
+    'Manage 4-layer declarative plugin bundles (`.kapibala/plugins` / `.agents/plugins`) and project digest approvals.',
   'settings.nav.external': 'External Agents',
   'settings.nav.externalDesc':
     'Connect local Claude Code, Codex, Pi, Antigravity, OpenCode, and custom ACP agents.',
+  'settings.nav.memory': 'Memory',
+  'settings.nav.memoryDesc':
+    'Manage user-scoped persistent project memory (MEMORY.md), shared across Git worktrees.',
+  'settings.nav.hooks': 'Hooks',
+  'settings.nav.hooksDesc':
+    'Inspect and manage global and `.kapibala/hooks.json` lifecycle hooks with SHA-256 approvals.',
+  'settings.nav.lsp': 'Code Diagnostics',
+  'settings.nav.lspDesc':
+    'Manage lightweight passive post-edit LSP diagnostics and trusted workspace server overrides.',
   'settings.nav.permissions': 'Permissions',
   'settings.nav.permissionsDesc':
     'Set default approval mode, manage trusted workspaces, and inspect protected paths.',
-  'settings.nav.resources': 'Resources',
-  'settings.nav.resourcesDesc':
-    'Manage MCP server approvals, skill diagnostics, and one-time cross-tool imports.',
   'settings.nav.archives': 'Session Archives',
   'settings.nav.archivesDesc':
     'Read archived chat transcripts, restore or delete history, and prune Git worktrees.',

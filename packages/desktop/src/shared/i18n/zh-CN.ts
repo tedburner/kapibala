@@ -443,8 +443,16 @@ export const ZH_CN_MESSAGES = {
   'settings.railAria': '设置导航',
   'settings.tablistAria': '设置分类',
   'settings.backBtn': '返回工作台',
+  'settings.searchAria': '搜索设置',
+  'settings.searchPlaceholder': '搜索设置',
+  'settings.searchEmpty': '未找到匹配的设置分类。',
   'settings.hostDown': '执行 Host 未连接，无法读取或保存配置。请先核查残留进程并重新连接。',
   'settings.reconnect': '重新连接',
+
+  'settings.group.general': '通用',
+  'settings.group.agents': '智能体',
+  'settings.group.workflow': '工作流与代码',
+  'settings.group.operations': '数据与运维',
 
   'settings.nav.general': '常规',
   'settings.nav.generalDesc': '管理客户端配色模式、界面语言、字体字号、快捷键与操作确认偏好。',
@@ -454,15 +462,33 @@ export const ZH_CN_MESSAGES = {
   'settings.nav.routing': '默认模型与路由',
   'settings.nav.routingDesc':
     '为新建本地会话指定全局默认模型，并按规划、执行、快速与摘要场景独立分流。',
+  'settings.nav.agents': '自定义代理',
+  'settings.nav.agentsDesc':
+    '管理 `.kapibala/agents` 与 `.agents/agents` 声明式专业子代理、内置角色与跨工具导入。',
+  'settings.nav.skills': '技能',
+  'settings.nav.skillsDesc':
+    '管理用户全局、工作区 `.kapibala`/`.agents` 与插件技能包启停、解析诊断与跨工具导入。',
+  'settings.nav.mcp': 'MCP 服务',
+  'settings.nav.mcpDesc':
+    '管理 4 层来源的 MCP 服务器、逐服务器启动批准与配置摘要核验及跨工具导入。',
+  'settings.nav.plugins': '插件包',
+  'settings.nav.pluginsDesc':
+    '管理 4 层声明式插件包（`.kapibala/plugins` / `.agents/plugins`）与项目摘要批准，自动隔离可执行字段。',
   'settings.nav.external': '外部代理',
   'settings.nav.externalDesc':
     '连接本机 Claude Code、Codex、Pi、Antigravity、OpenCode 等 CLI 与自定义 ACP 代理。',
+  'settings.nav.memory': '记忆',
+  'settings.nav.memoryDesc':
+    '管理按项目身份保存在用户主目录的持久化记忆（MEMORY.md），跨 Worktree 共享。',
+  'settings.nav.hooks': '钩子',
+  'settings.nav.hooksDesc':
+    '查看并管理全局与项目 `.kapibala/hooks.json` 声明式生命周期钩子与 SHA-256 批准。',
+  'settings.nav.lsp': '代码诊断',
+  'settings.nav.lspDesc':
+    '管理写后被动式轻量 LSP 诊断（TypeScript、Python、Rust、Go 等）与项目服务器信任批准。',
   'settings.nav.permissions': '权限审批',
   'settings.nav.permissionsDesc':
     '设置新建会话默认审批档位、管理项目目录信任授权并查看受保护文件边界。',
-  'settings.nav.resources': '资源管理',
-  'settings.nav.resourcesDesc':
-    '管理 MCP 服务器启动批准与配置摘要状态、技能启停诊断及跨工具一次性导入。',
   'settings.nav.archives': '会话归档',
   'settings.nav.archivesDesc':
     '查看已归档对话的完整内容、恢复或永久删除历史，并管理受管 Git Worktree 副本。',

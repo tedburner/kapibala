@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { EventLogger } from '@kiturone/kapibala';
+import type { EventLogger, ResourceProvenance } from '@kiturone/kapibala';
 import type {
   ServerConfig,
   ServerStartApprovalDecision,
@@ -34,6 +34,11 @@ export interface McpApprovalRecord {
   serverName: string;
   source: McpApprovalSource;
   digest: string;
+  /** 来源载体与插件标识快照；来源变化（如 .agents -> plugin 或不同插件接管）时必须重批。 */
+  provenance?: {
+    origin: 'kapibala' | 'agents' | 'plugin';
+    resourceId?: string;
+  };
   /** ISO 时间戳；只用于展示「何时批准」，不参与有效性判定。 */
   approvedAt: string;
 }
@@ -50,6 +55,7 @@ export interface McpApprovalTarget {
   name: string;
   source: McpApprovalSource;
   config: ServerConfig;
+  provenance?: ResourceProvenance;
 }
 
 /** 顶层及嵌套键排序后的稳定 JSON，保证批准摘要与导入溯源对同一配置得到完全一致的序列。 */
@@ -113,23 +119,38 @@ export class McpServerApprovalStore {
     return digestServerConfig(target.config);
   }
 
-  /** 查询批准状态；配置摘要不一致即视为待批准，但保留 `approvedAt` 供界面提示「配置已变化」。 */
+  /** 查询批准状态；配置摘要或来源载体不一致即视为待批准，但保留 `approvedAt` 供界面提示「配置已变化」。 */
   status(target: McpApprovalTarget): McpApprovalStatus {
     const digest = digestServerConfig(target.config);
     const record = this.read()[this.keyOf(target.name, target.source)];
+    const expectedOrigin = target.provenance?.origin ?? 'kapibala';
+    const expectedResourceId = target.provenance?.resourceId;
+    const recordOrigin = record?.provenance?.origin ?? 'kapibala';
+    const recordResourceId = record?.provenance?.resourceId;
+    const provenanceMatches =
+      !target.provenance ||
+      (recordOrigin === expectedOrigin && recordResourceId === expectedResourceId);
     return {
-      approved: record?.digest === digest,
+      approved: record?.digest === digest && provenanceMatches,
       digest,
       ...(record ? { approvedAt: record.approvedAt } : {}),
     };
   }
 
-  /** 写入批准：以当前配置摘要为准，覆盖同键旧记录；锁被占用时报 `MCP_APPROVAL_BUSY`。 */
+  /** 写入批准：以当前配置摘要与来源归属为准，覆盖同键旧记录；锁被占用时报 `MCP_APPROVAL_BUSY`。 */
   approve(target: McpApprovalTarget): McpApprovalRecord {
     const record: McpApprovalRecord = {
       serverName: target.name,
       source: target.source,
       digest: digestServerConfig(target.config),
+      ...(target.provenance
+        ? {
+            provenance: {
+              origin: target.provenance.origin,
+              ...(target.provenance.resourceId ? { resourceId: target.provenance.resourceId } : {}),
+            },
+          }
+        : {}),
       approvedAt: new Date().toISOString(),
     };
     const written = this.mutateRecords((records) => {
@@ -225,6 +246,20 @@ export class McpServerApprovalStore {
         serverName: record.serverName,
         source: record.source,
         digest: record.digest,
+        ...(record.provenance &&
+        typeof record.provenance === 'object' &&
+        (record.provenance.origin === 'kapibala' ||
+          record.provenance.origin === 'agents' ||
+          record.provenance.origin === 'plugin')
+          ? {
+              provenance: {
+                origin: record.provenance.origin,
+                ...(typeof record.provenance.resourceId === 'string'
+                  ? { resourceId: record.provenance.resourceId }
+                  : {}),
+              },
+            }
+          : {}),
         approvedAt: record.approvedAt,
       };
     }
@@ -323,7 +358,10 @@ export function normalizeProjectRoot(
  */
 export function createApprovedStartAuthorizer(options: {
   store: McpServerApprovalStore;
-  entries: ReadonlyMap<string, { source: McpApprovalSource; config: ServerConfig }>;
+  entries: ReadonlyMap<
+    string,
+    { source: McpApprovalSource; config: ServerConfig; provenance?: ResourceProvenance }
+  >;
   fallback: ServerStartAuthorizer;
   eventLogger?: EventLogger;
   sessionId?: string;
@@ -335,7 +373,12 @@ export function createApprovedStartAuthorizer(options: {
     if (signal?.aborted) return 'deny_once';
     const entry = options.entries.get(descriptor.serverName);
     const target: McpApprovalTarget | undefined = entry
-      ? { name: descriptor.serverName, source: entry.source, config: entry.config }
+      ? {
+          name: descriptor.serverName,
+          source: entry.source,
+          config: entry.config,
+          ...(entry.provenance ? { provenance: entry.provenance } : {}),
+        }
       : undefined;
     if (target) {
       try {

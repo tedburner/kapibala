@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SkillOptions } from '@kiturone/kapibala';
+import type { SkillOptions, SkillRoot } from '@kiturone/kapibala';
+import { discoverPluginsSnapshot } from './plugins/discovery.js';
 import { detectProjectRoot } from './project-root.js';
 import { type LoadSettingsOptions, type UserSettings, isProjectTrusted } from './settings.js';
 
@@ -28,6 +29,27 @@ export function getCliSkillOptions(
   );
   const homeDir = options.homeDir ?? os.homedir();
   const trusted = isProjectTrusted(settings, projectRoot);
+  const pluginSnapshot = discoverPluginsSnapshot({
+    homeDir,
+    projectRoot,
+    projectTrusted: trusted,
+    disabledPlugins: settings.disabledPlugins,
+  });
+  const pluginSkillRoots: SkillRoot[] = [];
+  for (const plugin of pluginSnapshot.plugins) {
+    if (!plugin.active) continue;
+    for (const rootPath of plugin.skillRoots) {
+      pluginSkillRoots.push({
+        path: rootPath,
+        scope: plugin.provenance.scope,
+        kind: 'plugin',
+        priority: plugin.provenance.scope === 'project' ? 4 : 5,
+        provenance: plugin.provenance,
+        trusted: plugin.trusted && plugin.approved,
+        ...(plugin.provenance.scope === 'project' ? { boundary: plugin.bundleDir } : {}),
+      });
+    }
+  }
   return {
     enabled: settings.skills?.enabled ?? true,
     disabled: [...(settings.skills?.disabled ?? [])],
@@ -36,6 +58,7 @@ export function getCliSkillOptions(
         path: path.join(projectRoot, '.kapibala/skills'),
         scope: 'project',
         kind: 'native',
+        provenance: { scope: 'project', origin: 'kapibala' },
         trusted,
         boundary: projectRoot,
       },
@@ -43,6 +66,7 @@ export function getCliSkillOptions(
         path: path.join(projectRoot, '.agents/skills'),
         scope: 'project',
         kind: 'agents',
+        provenance: { scope: 'project', origin: 'agents' },
         trusted,
         boundary: projectRoot,
       },
@@ -50,14 +74,17 @@ export function getCliSkillOptions(
         path: path.join(homeDir, '.kapibala/skills'),
         scope: 'global',
         kind: 'native',
+        provenance: { scope: 'global', origin: 'kapibala' },
         trusted: true,
       },
       {
         path: path.join(homeDir, '.agents/skills'),
         scope: 'global',
         kind: 'agents',
+        provenance: { scope: 'global', origin: 'agents' },
         trusted: true,
       },
+      ...pluginSkillRoots,
     ],
   };
 }
