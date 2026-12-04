@@ -96,7 +96,14 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
         />
       );
     case 'agents':
-      return <AgentsPage workspaceId={props.workspaceId} />;
+      return (
+        <AgentsPage
+          active
+          workspaceId={props.workspaceId}
+          hostDown={props.hostDown}
+          report={props.report}
+        />
+      );
     case 'skills':
       return (
         <SkillsPage
@@ -141,7 +148,14 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
         />
       );
     case 'memory':
-      return <MemoryPage workspaceId={props.workspaceId} />;
+      return (
+        <MemoryPage
+          workspaceId={props.workspaceId}
+          sessionId={props.activeSessionScope?.sessionId}
+          hostDown={props.hostDown}
+          report={props.report}
+        />
+      );
     case 'hooks':
       return (
         <HooksPage

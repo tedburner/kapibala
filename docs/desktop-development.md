@@ -298,7 +298,7 @@ E2E 在 app ready 前设置隔离 Electron userData，在任何 Host、Session �
 
 2026-11-14 起的 v0.1.0 口径是未签名个人自用版：Release 不传 `--desktop-version`，上述“候选签名构建 → 逐平台安装验收”不在发布前置内，改由 `release.yml` 的 `desktop-unsigned` 作业在四平台自动 `pnpm pack:desktop --no-verify` 并上传测试包（本机仍可用同一命令出包）。签名能力与候选流程保留，设 `KPBL_DESKTOP_RELEASE=true` 即恢复，此时 `desktop-unsigned` 不再产出，改由审核候选附件接管。
 
-未签名测试包的附件名不再加 `desktop-<target>__` 前缀（2026-11-15 起）：安装器自身已带 `os-arch`（如 `Kapibala-0.1.2-mac-arm64-test.dmg`），直接用原名；只有各平台同名的 `SHA256SUMS.txt` 与 `test-build.json` 追加平台短名（`-mac-arm64` / `-mac-x64` / `-win-x64` / `-linux-x64`），否则四平台会互相覆盖。签名候选附件的 `desktop-<target>__` 命名不受影响。
+未签名测试包的附件名不再加 `desktop-<target>__` 前缀（2026-11-15 起）：安装器自身已带 `os-arch`（如 `Kapibala-0.1.2-mac-arm64-test.dmg`），直接用原名。2026-12-04 起 Release 只保留四个安装器与单份 `SHA256SUMS.txt`：分平台 `SHA256SUMS-*.txt` 仅作为 `finalize-checksums` 的合并输入留在 Actions artifact，`test-build.json` 也不再随 Release 上传。签名候选附件的 `desktop-<target>__` 命名不受影响。
 
 实施时同步 SDK 兼容性、迁移说明、验收记录和发布说明，明确旧 CLI 不参与新配置锁、CLI 与桌面无跨进程工作区租约、异常退出后需要人工检查。未完成的平台、签名或长跑项目保留 pending，不能用文档勾选代替证据。
 

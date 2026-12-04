@@ -36,11 +36,13 @@ import {
   type SubagentRunnerContext,
   type SubagentSessionResumer,
   type SubagentSessionRunner,
+  type ToolDefinition,
   ToolRegistry,
   type WorkspaceLeaseCoordinator,
   computeProjectKey,
   createDelegationError,
   defaultUserInstructionFiles,
+  defineTool,
   deriveChildPolicy,
   formatDelegationTitle,
   sessionToolResultsDirectory,
@@ -52,6 +54,7 @@ import {
   pruneDelegationSessions,
 } from './delegations.js';
 import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
+import { ProjectMemoryStore } from './memory/store.js';
 import { type CliModelBindings, createModelBinding } from './model-bindings.js';
 import { BUILTIN_PROFILES, type UserSettings } from './settings.js';
 import { type SessionApprovalHub, createSubagentApprovalChannel } from './subagent-approval.js';
@@ -67,6 +70,27 @@ function getRestrictedAgentSet(key: object): Set<string> {
     restrictedLineageByCoordinator.set(key, set);
   }
   return set;
+}
+
+/**
+ * 构造 Fork 声明可见但执行未授权的工具桩。
+ *
+ * 目的：保持子会话请求工具表与父轮逐字节一致（服务端前缀缓存条件），
+ * 同时让越权调用得到明确 `PERMISSION_DENIED`，而不是「未知工具」这类误导性错误。
+ */
+function createForkDeniedTool(definition: ToolDefinition, agentId: string) {
+  return defineTool({
+    name: definition.name,
+    description: definition.description,
+    parameters: definition.parameters as never,
+    metadata: { source: 'builtin' },
+    async execute() {
+      throw new KapibalaError('Fork subagent tool call denied', {
+        code: 'PERMISSION_DENIED',
+        safeMessage: `Fork 子会话未获授权使用工具 ${definition.name}（agent ${agentId}）`,
+      });
+    },
+  });
 }
 
 /**
@@ -195,6 +219,15 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
       shell: options.preference ?? 'auto',
       disableShell: task.role === 'explore' || task.role === 'planner',
       ...(options.runtime ? { runtime: options.runtime } : {}),
+      ...(options.homeDirectory
+        ? {
+            memory: new ProjectMemoryStore({
+              homeDirectory: options.homeDirectory,
+              workspaceRoot: task.workspaceRoot,
+              ...(options.eventLogger ? { eventLogger: options.eventLogger } : {}),
+            }),
+          }
+        : {}),
     });
   }
 
@@ -285,9 +318,13 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     : undefined;
 
   const subSession = new AgentSession({
-    userInstructionsPaths: options.homeDirectory
-      ? defaultUserInstructionFiles(options.homeDirectory)
-      : undefined,
+    userInstructionsPaths:
+      options.homeDirectory && !task.omitProjectInstructions
+        ? defaultUserInstructionFiles(options.homeDirectory)
+        : undefined,
+    omitProjectInstructions: task.omitProjectInstructions === true,
+    ...(task.agentBody ? { systemPrompt: task.agentBody } : {}),
+    ...(task.forkContext && task.forkSnapshot ? { fixedPrompt: task.forkSnapshot } : {}),
     loggingDirectory: options.homeDirectory
       ? path.join(options.homeDirectory, '.kapibala')
       : undefined,
@@ -330,6 +367,14 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
           subSession.tools.register(tool);
         }
       }
+      // Fork 工具声明与父轮完全一致；执行期未授权工具注册为明确拒绝桩，而不是静默未知工具。
+      if (task.forkContext && task.forkSnapshot) {
+        const registered = new Set(subSession.tools.list().map((tool) => tool.name));
+        for (const definition of task.forkSnapshot.tools) {
+          if (registered.has(definition.name)) continue;
+          subSession.tools.register(createForkDeniedTool(definition, task.agentId));
+        }
+      }
       // 子代理同步挂载宿主声明式生命周期钩子，且同父会话一样实时读盘核验项目信任（不冻结启动期快照），
       // 防止中途授信/撤销信任后子代理与父会话产生策略漂移或经 spawn_agent 绕过 PreToolUse 钩子。
       const subHooksConfig = new HooksConfigService({
@@ -357,7 +402,10 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     await subSession.init();
 
     let summary = 'Task completed without text output';
-    for await (const event of subSession.run(prompt, { signal })) {
+    const childPrompt = task.forkContext
+      ? `${prompt}\n\n<kpbl-fork-guard>\nFork 子会话禁止再次派生 Fork；直接在当前上下文继续完成任务。\n</kpbl-fork-guard>`
+      : prompt;
+    for await (const event of subSession.run(childPrompt, { signal })) {
       if (event.type === 'message_stop' && event.message.role === 'assistant') {
         for (const block of event.message.content) {
           if (block.type === 'text') {

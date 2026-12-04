@@ -33,12 +33,24 @@ export {
   EvidenceDashboard,
   type EvidenceDashboardProps,
 } from './EvidenceDashboard.js';
+export type {
+  WorkspaceFileReadResult,
+  WorkspaceFileSearchHandler,
+  WorkspaceFileSearchResult,
+} from './file-types.js';
 export {
-  FilesTab,
-  type FilesTabProps,
-  type WorkspaceFileReadResult,
-  type WorkspaceFileSearchResult,
-} from './FilesTab.js';
+  FileSourceView,
+  type FileSourceViewProps,
+} from './FileSourceView.js';
+export {
+  FilesWorkspace,
+  type FilesWorkspaceInputs,
+  type FilesWorkspaceProps,
+} from './FilesWorkspace.js';
+export {
+  FilesTree,
+  type FilesTreeProps,
+} from './FilesTree.js';
 export {
   InspectorTab,
   type InspectorTabProps,
@@ -61,6 +73,10 @@ export {
   WorkbenchStage,
   type WorkbenchStageProps,
 } from './WorkbenchStage.js';
+export {
+  WorkbenchStartPage,
+  type WorkbenchStartPageProps,
+} from './WorkbenchStartPage.js';
 export { XtermViewport } from './XtermViewport.js';
 export {
   emitTerminalStreamData,

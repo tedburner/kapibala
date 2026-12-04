@@ -23,6 +23,7 @@ export * from './extensibility/logging/file-sink.js';
 export * from './extensibility/logging/query.js';
 export * from './capabilities/instructions/index.js';
 export * from './capabilities/skills/index.js';
+export * from './capabilities/agents/index.js';
 export * from './capabilities/shell/detect.js';
 export {
   type NativeBashGroup,
@@ -43,6 +44,7 @@ export * from './capabilities/security/rules.js';
 export * from './capabilities/security/approval.js';
 export * from './capabilities/security/subagent-policy.js';
 export * from './capabilities/net/ip-security.js';
+export * from './capabilities/net/pinned-http.js';
 export * from './capabilities/net/html-markdown.js';
 export * from './capabilities/media/image.js';
 export * from './capabilities/tools/index.js';
@@ -54,6 +56,7 @@ export * from './capabilities/tools/builtin/multi-edit.js';
 export * from './capabilities/tools/builtin/web-fetch.js';
 export * from './capabilities/tools/builtin/ask-question.js';
 export * from './capabilities/tools/builtin/process.js';
+export * from './capabilities/tools/builtin/memory.js';
 export * from './extensibility/hooks/index.js';
 export * from './extensibility/hooks/registry.js';
 export * from './extensibility/plugin/index.js';

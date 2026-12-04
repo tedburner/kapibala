@@ -93,11 +93,16 @@ export function buildOmniBarMenus(
   onCreateProject?: () => void,
   onSelectPermissionMode?: (mode: ComposerPermissionMode) => void,
   locale: ResolvedDesktopLocale = 'zh-CN',
+  selected?: {
+    readonly workspaceId?: string | null;
+    readonly permissionMode?: ComposerPermissionMode;
+  },
 ): { readonly spaceItems: ActionMenuEntry[]; readonly modeItems: ActionMenuEntry[] } {
   const spaceItems: ActionMenuEntry[] = spaces.map((sp) => ({
     id: `space:${sp.id}`,
     label: sp.name,
     icon: 'folder',
+    checked: selected?.workspaceId === sp.id,
     onSelect: () => onSelectWorkspace?.(sp),
   }));
   if (onCreateProject) {
@@ -113,6 +118,7 @@ export function buildOmniBarMenus(
     id: `mode:${m}`,
     label: modeDisplayName(m, locale),
     icon: m === 'FullAccess' ? 'shield-warning' : m === 'Approval' ? 'hand' : 'shield-check',
+    checked: selected?.permissionMode === m,
     onSelect: () => onSelectPermissionMode?.(m),
   }));
   return { spaceItems, modeItems };

@@ -1,8 +1,11 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  type AgentMetadata,
+  AgentRegistry,
   CrossProjectSessionCatalog,
   type QuestionResolution,
   SessionManager,
@@ -11,19 +14,26 @@ import {
   isSamePath,
 } from '@kiturone/kapibala';
 import {
+  BUILTIN_PROFILES,
   BlobStore,
   CheckpointService,
   ExecutionRootCoordinator,
   ExternalSessionService,
   HooksConfigService,
   HostObservabilityHub,
+  InsightsService,
+  LspService,
   PermissionsConfigService,
   PluginsService,
+  ProjectMemoryStore,
   WorktreeError,
   WorktreeService,
   detectProjectRoot,
+  getCliAgentRoots,
+  importAgents,
   isProjectTrusted,
   loadSettings,
+  scanImportableAgents,
 } from '@kiturone/kapibala-host/internal';
 import {
   DEFAULT_LIMITS,
@@ -77,6 +87,70 @@ function resolveCanonicalProjectRoot(rawRoot: string | undefined): string | unde
   }
 }
 
+/** 来源身份摘要；协议与日志只暴露摘要，绝不透传绝对路径。 */
+function agentSourceDigest(sourceRef: string): string {
+  return createHash('sha256').update(sourceRef).digest('hex');
+}
+
+/** 抹除诊断中的物理路径，防止设置页或日志泄漏宿主目录。 */
+function scrubAgentText(
+  value: string,
+  replacements: ReadonlyArray<readonly [string, string]>,
+): string {
+  let text = value;
+  for (const [from, to] of replacements) {
+    if (from) text = text.split(from).join(to);
+  }
+  return text.replace(/(?:[A-Za-z]:)?[\\/][^\s:'"]+/g, '<path>');
+}
+
+/** 装配设置页所需的代理目录；项目根与信任实时读取，不冻结启动期快照。 */
+async function loadAgentDirectory(options: {
+  homeDir: string;
+  workspaceRoot?: string;
+}) {
+  const { settings } = loadSettings({ homeDir: options.homeDir });
+  const projectRoot =
+    resolveCanonicalProjectRoot(options.workspaceRoot) ?? detectProjectRoot(process.cwd());
+  const projectTrusted = isProjectTrusted(settings, projectRoot);
+  const registry = new AgentRegistry(
+    getCliAgentRoots(settings, { homeDir: options.homeDir, projectRoot }),
+  );
+  await registry.refresh();
+  return { settings, projectRoot, projectTrusted, registry };
+}
+
+/** 将代理元数据映射为 Wire 摘要；只保留来源类型，不暴露文件路径或正文。 */
+function toWireAgent(agent: AgentMetadata, projectRoot: string) {
+  const replacements: Array<readonly [string, string]> = [[projectRoot, '<project>']];
+  return {
+    name: agent.name,
+    description: agent.description,
+    mode: agent.mode,
+    role: agent.role,
+    ...(agent.model ? { model: agent.model } : {}),
+    ...(agent.effort ? { effort: agent.effort } : {}),
+    ...(agent.tools ? { tools: [...agent.tools] } : {}),
+    ...(agent.disallowedTools ? { disallowedTools: [...agent.disallowedTools] } : {}),
+    ...(agent.skills ? { skills: [...agent.skills] } : {}),
+    scope: agent.scope,
+    origin: agent.provenance?.origin ?? 'kapibala',
+    available: agent.available,
+    ...(agent.unavailableReason
+      ? { unavailableReason: scrubAgentText(agent.unavailableReason, replacements) }
+      : {}),
+    diagnostics: agent.available
+      ? []
+      : [
+          {
+            code: 'AGENT_UNAVAILABLE',
+            level: 'warn' as const,
+            message: scrubAgentText(agent.unavailableReason ?? '代理当前不可用', replacements),
+          },
+        ],
+  };
+}
+
 /** 单连接并发分片上传 `media/stageBlob` 的最大在途条目数（防内存耗尽）。 */
 const MAX_PENDING_MEDIA_UPLOADS_PER_CLIENT = 8;
 /** 单次分片上传会话最大保留时间（60s），超期自动清理。 */
@@ -115,6 +189,8 @@ export class LocalHostServer {
   readonly blobStore: BlobStore;
   private readonly peers = new Map<string, RpcPeer>();
   private readonly peerCapabilities = new Map<string, ReadonlySet<string>>();
+  /** 按项目真实路径缓存的 LSP 服务；熔断与批准状态必须跨请求保持。 */
+  private readonly lspServices = new Map<string, LspService>();
   private readonly approvals = new Map<string, RpcApprovalChannel>();
   /** 挂起中的结构化提问（sessionId -> requestId -> 待决处理器）；仅声明 `'question'` 的活跃控制连接可挂起与应答。 */
   private readonly pendingQuestions = new Map<
@@ -1767,6 +1843,251 @@ export class LocalHostServer {
             diagnostics: snap.diagnostics,
           } as unknown as JsonValue;
         }
+        case 'agents/list': {
+          if (!negotiatedCapabilities.has('custom-agents')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const directory = await loadAgentDirectory({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            workspaceRoot:
+              request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          });
+          const replacements: Array<readonly [string, string]> = [
+            [directory.projectRoot, '<project>'],
+            [path.join(this.options.homeDir ?? os.homedir(), '.kapibala'), '<home>'],
+          ];
+          return {
+            projectTrusted: directory.projectTrusted,
+            agents: directory.registry
+              .list({ includeUnavailable: true })
+              .map((agent) => toWireAgent(agent, directory.projectRoot)),
+            diagnostics: directory.registry.diagnostics.map((diagnostic) => ({
+              code: diagnostic.code,
+              level: diagnostic.level,
+              message: scrubAgentText(diagnostic.message, replacements),
+            })),
+          } as unknown as JsonValue;
+        }
+        case 'agents/inspect': {
+          if (!negotiatedCapabilities.has('custom-agents')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const directory = await loadAgentDirectory({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            workspaceRoot:
+              request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          });
+          const agent = directory.registry.get(request.params.name);
+          if (!agent) throw new Error('AGENT_NOT_FOUND');
+          const loaded = await directory.registry.load(request.params.name).catch(() => undefined);
+          return {
+            agent: toWireAgent(agent, directory.projectRoot),
+            ...(loaded ? { instructionsPreview: loaded.body.slice(0, 4_000) } : {}),
+          } as unknown as JsonValue;
+        }
+        case 'agents/importScan': {
+          if (!negotiatedCapabilities.has('custom-agents')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const directory = await loadAgentDirectory({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            workspaceRoot:
+              request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          });
+          const replacements: Array<readonly [string, string]> = [
+            [directory.projectRoot, '<project>'],
+            [path.join(this.options.homeDir ?? os.homedir(), '.kapibala'), '<home>'],
+          ];
+          if (request.params.scope === 'project' && !directory.projectTrusted) {
+            throw new Error('PROJECT_NOT_TRUSTED');
+          }
+          const scan = await scanImportableAgents({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            projectRoot: directory.projectRoot,
+            projectTrusted: directory.projectTrusted,
+            scope: request.params.scope,
+          });
+          return {
+            scope: request.params.scope,
+            candidates: scan.candidates.map((candidate) => ({
+              harness: candidate.harness,
+              name: candidate.name,
+              description: candidate.description,
+              mode: candidate.mode,
+              origin: candidate.origin,
+              files: candidate.files,
+              bytes: candidate.bytes,
+              strippedFields: [...candidate.strippedFields],
+              conflict: candidate.conflict,
+              sourceDigest: agentSourceDigest(candidate.sourceRef),
+              ...(candidate.unpublished ? { unpublished: candidate.unpublished } : {}),
+            })),
+            diagnostics: scan.diagnostics.map((diagnostic) => ({
+              code: diagnostic.code,
+              level: diagnostic.level,
+              message: scrubAgentText(diagnostic.message, replacements),
+            })),
+            partial: scan.partial,
+          } as unknown as JsonValue;
+        }
+        case 'agents/importRun': {
+          if (!negotiatedCapabilities.has('custom-agents')) {
+            throw new Error('PROTOCOL_MISMATCH');
+          }
+          if (request.params.workspaceRoot !== undefined) {
+            requireAbsolute(request.params.workspaceRoot);
+          }
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const directory = await loadAgentDirectory({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            workspaceRoot:
+              request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot,
+          });
+          if (request.params.scope === 'project' && !directory.projectTrusted) {
+            throw new Error('PROJECT_NOT_TRUSTED');
+          }
+          const preview = await scanImportableAgents({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            projectRoot: directory.projectRoot,
+            projectTrusted: directory.projectTrusted,
+            scope: request.params.scope,
+          });
+          const byDigest = new Map(
+            preview.candidates.map((candidate) => [
+              `${candidate.harness}:${candidate.name}:${agentSourceDigest(candidate.sourceRef)}`,
+              candidate.sourceRef,
+            ]),
+          );
+          const items = request.params.items.map((item) => ({
+            harness: item.harness,
+            name: item.name,
+            expectedSourceRef:
+              byDigest.get(`${item.harness}:${item.name}:${item.sourceDigest}`) ?? '<missing>',
+          }));
+          const result = await importAgents({
+            homeDir: this.options.homeDir ?? os.homedir(),
+            projectRoot: directory.projectRoot,
+            projectTrusted: directory.projectTrusted,
+            scope: request.params.scope,
+            items,
+            overwrite: request.params.overwrite === true,
+          });
+          return {
+            scope: result.scope,
+            items: result.items.map((item) => ({
+              harness: item.harness,
+              name: item.name,
+              status: item.status,
+              ...(item.message ? { message: item.message } : {}),
+              ...(item.strippedFields ? { strippedFields: [...item.strippedFields] } : {}),
+            })),
+            imported: result.imported,
+            unchanged: result.unchanged,
+            skippedConflict: result.skippedConflict,
+            skippedLimit: result.skippedLimit,
+            failed: result.failed,
+          } as unknown as JsonValue;
+        }
+        case 'memory/state': {
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const workspaceRoot =
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          if (!workspaceRoot) throw new Error('INVALID_PARAMS');
+          // 裸 workspaceRoot 与 session 推导根都必须实时复核信任态，避免跨桶读取未信任项目记忆。
+          const root = this.resolveTrustedWorkspace(workspaceRoot).root;
+          const state = await this.createMemoryStore(root).readIndex();
+          return {
+            path: state.path,
+            content: state.content,
+            bytes: state.bytes,
+            lines: state.lines,
+            truncated: state.truncated,
+            exists: state.exists,
+            maxLines: state.maxLines,
+            maxBytes: state.maxBytes,
+            files: state.files.map((file) => ({ ...file })),
+          } as JsonValue;
+        }
+        case 'memory/write': {
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const workspaceRoot =
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          if (!workspaceRoot) throw new Error('INVALID_PARAMS');
+          const root = this.resolveTrustedWorkspace(workspaceRoot).root;
+          const store = this.createMemoryStore(root);
+          if (request.params.delete === true) {
+            const removed = await store.remove(request.params.path ?? store.indexPath);
+            if (!removed) throw new Error('MEMORY_NOT_FOUND');
+            return {
+              path: request.params.path ?? store.indexPath,
+              bytes: 0,
+              lines: 0,
+              deleted: true,
+            } as JsonValue;
+          }
+          if (typeof request.params.content !== 'string')
+            throw new Error('MEMORY_CONTENT_REQUIRED');
+          const written = await store.write(
+            request.params.path ?? store.indexPath,
+            request.params.content,
+          );
+          return {
+            path: request.params.path ?? store.indexPath,
+            bytes: written.bytes,
+            lines: written.lines,
+            deleted: false,
+          } as JsonValue;
+        }
+        case 'insights/snapshot':
+        case 'insights/rebuild': {
+          const insights = this.createInsightsService();
+          const snapshot =
+            request.method === 'insights/rebuild'
+              ? insights.rebuild()
+              : insights.snapshot(request.params.days ?? 7);
+          return snapshot as unknown as JsonValue;
+        }
+        case 'lsp/status':
+        case 'lsp/approve':
+        case 'lsp/revoke': {
+          const entry = request.params.sessionId
+            ? requireSubscribedSession(request.params.sessionId)
+            : undefined;
+          const workspaceRoot =
+            request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
+          if (!workspaceRoot) throw new Error('INVALID_PARAMS');
+          const { root, home } = this.resolveTrustedWorkspace(workspaceRoot);
+          const service = this.lspFor(root, home);
+          if (request.method === 'lsp/approve')
+            return service.approve(request.params.languageId) as unknown as JsonValue;
+          if (request.method === 'lsp/revoke')
+            return service.revoke(request.params.languageId) as unknown as JsonValue;
+          return service.snapshot() as unknown as JsonValue;
+        }
         case 'host/shutdown':
           await this.stopRegistry();
           return { stopped: true };
@@ -1810,6 +2131,45 @@ export class LocalHostServer {
     });
     this.peers.set(clientId, peer);
     await peer.done.catch(() => {});
+  }
+
+  /** 按项目真实路径复用 LSP 服务，保证熔断计数与批准状态跨请求一致。 */
+  private lspFor(projectRoot: string, home: string): LspService {
+    const existing = this.lspServices.get(projectRoot);
+    if (existing) return existing;
+    const service = new LspService({
+      homeDirectory: home,
+      projectRoot,
+      eventLogger: this.observability.forDomain('host.lsp'),
+    });
+    this.lspServices.set(projectRoot, service);
+    return service;
+  }
+
+  /** 按工作区根创建项目记忆存储；记忆路径由宿主统一解析，客户端只传摘要。 */
+  private createMemoryStore(workspaceRoot: string): ProjectMemoryStore {
+    return new ProjectMemoryStore({
+      homeDirectory: this.options.homeDir ?? os.homedir(),
+      workspaceRoot,
+      eventLogger: this.observability.forDomain('host.memory'),
+    });
+  }
+
+  /** 构造全局洞察服务：扫描用户级会话根，单价来自内置目录与用户配置。 */
+  private createInsightsService(): InsightsService {
+    const home = this.options.homeDir ?? os.homedir();
+    const { settings } = loadSettings({ homeDir: home });
+    const pricing = new Map(
+      [...BUILTIN_PROFILES, ...settings.profiles]
+        .filter((profile) => profile.pricing)
+        .map((profile) => [profile.id, profile.pricing!]),
+    );
+    return new InsightsService({
+      homeDirectory: home,
+      sessionsDirectory: path.join(home, '.kapibala', 'sessions'),
+      resolvePricing: (modelId) => pricing.get(modelId),
+      eventLogger: this.observability.forDomain('host.insights'),
+    });
   }
 
   /**

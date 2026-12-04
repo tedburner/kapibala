@@ -233,10 +233,12 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await expect.poll(() => fs.existsSync(path.join(defaultRoot, 'proof.txt'))).toBe(true);
     expect(fs.existsSync(path.join(home, 'proof.txt'))).toBe(false);
     await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
-    // 右侧五标签工作台：展开进入「详情与证据」四维看板，关闭工作台收起。
+    // 右侧工作台：展开先显示起始页，从目录进入「会话诊断」四维看板，关闭工作台收起。
     const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     await expect(workbench).toBeVisible();
+    await expect(workbench.getByRole('region', { name: '从这里开始' })).toBeVisible();
+    await workbench.getByRole('button', { name: /会话诊断/ }).click();
     await expect(workbench.getByRole('tab', { name: '详情与证据', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
@@ -371,10 +373,10 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     ).toBeVisible();
     // 新对话输入区可在已登记项目和默认空间之间切换，再在所选项目中创建会话。
     await page.getByRole('button', { name: '会话空间：API 项目' }).click();
-    await page.getByRole('menuitem', { name: '默认空间' }).click();
+    await page.getByRole('menuitemradio', { name: '默认空间' }).click();
     await expect(page.getByRole('button', { name: '会话空间：默认空间' })).toBeVisible();
     await page.getByRole('button', { name: '会话空间：默认空间' }).click();
-    await page.getByRole('menuitem', { name: 'API 项目' }).click();
+    await page.getByRole('menuitemradio', { name: 'API 项目' }).click();
     await expect(page.getByRole('button', { name: '会话空间：API 项目' })).toBeVisible();
     await page.getByRole('button', { name: '新建对话', exact: true }).last().click();
     await send('write-proof-project');
@@ -394,7 +396,7 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     expect(fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(false);
     await page.getByRole('button', { name: 'write-proof-project', exact: true }).click();
     await expect(page.getByText('本地链路验证完成。', { exact: true })).toBeVisible();
-    // 首个产物自动打开同一预览页，后续图片和 Markdown 通过文件选择器或对话文件名切换。
+    // 首个产物自动打开文件工作区文档；后续图片/Markdown/SVG 通过工具行 chip 或正文链接切换文档。
     await send('html-proof');
     await approve();
     await expect(workbench).toBeVisible();
@@ -407,9 +409,13 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     ).toBeVisible();
     await send('image-proof');
     await approve();
-    const picker = workbench.getByRole('combobox', { name: '预览文件', exact: true });
-    await expect(picker).toHaveValue('preview.html');
-    await picker.selectOption('preview-demo.png');
+    const imageChip = page.getByRole('button', {
+      name: '预览图片 preview-demo.png',
+      exact: true,
+    });
+    await expect(imageChip).toBeVisible();
+    await imageChip.click();
+    await expect(workbench).toBeVisible();
     await expect(workbench.getByText(/图片解码失败/)).toBeVisible();
     await send('md-file-proof');
     await approve();
@@ -418,19 +424,22 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       exact: true,
     });
     await expect(markdownLink).toBeVisible();
-    await expect(picker).toHaveValue('preview-demo.png');
     await markdownLink.click();
     await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
     await workbench.getByRole('button', { name: '查看源码', exact: true }).click();
     await expect(workbench.getByText('# 统一预览 Markdown', { exact: true })).toBeVisible();
-    await workbench.getByRole('tab', { name: '文件', exact: true }).click();
-    await workbench.getByRole('tab', { name: '预览', exact: true }).click();
+    /* 关闭再展开后文档栈按会话保留，仍停留在 guide.md 文档。 */
+    await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
+    await expect(workbench).toBeHidden();
+    await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
+    await expect(workbench.getByRole('tab', { name: '文件', selected: true })).toBeVisible();
     await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
     await page.screenshot({ path: path.join(artifacts, 'unified-preview.png') });
     await send('svg-file-proof');
     await approve();
-    await expect(picker).toHaveValue('guide.md');
-    await picker.selectOption('diagram.svg');
+    const svgChip = page.getByRole('button', { name: '预览 SVG', exact: true });
+    await expect(svgChip).toBeVisible();
+    await svgChip.click();
     await expect(workbench.getByRole('img', { name: 'diagram.svg' })).toBeVisible();
     await expect(workbench.getByText(/32 × 16/)).toBeVisible();
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
@@ -935,10 +944,10 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: /当前会话模型/ })).toContainText('快速');
     await page.getByRole('button', { name: /会话模式/ }).click();
-    await page.getByRole('menuitem', { name: /计划模式/ }).click();
+    await page.getByRole('menuitemradio', { name: /计划模式/ }).click();
     await expect(page.getByRole('button', { name: /会话模式/ })).toContainText('计划模式');
     await page.getByRole('button', { name: /会话模式/ }).click();
-    await page.getByRole('menuitem', { name: /变更前确认/ }).click();
+    await page.getByRole('menuitemradio', { name: /变更前确认/ }).click();
     await page.getByRole('textbox', { name: '发送消息' }).fill('切换后保留的草稿');
     const sendButton = page.getByRole('button', { name: '发送', exact: true });
     const styles: unknown[] = [];
@@ -1171,7 +1180,7 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
       .click();
     await expect(creation).toBeHidden();
     await page.getByRole('button', { name: /会话空间：|选择空间/ }).click();
-    await page.getByRole('menuitem', { name: '产物项目', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: '产物项目', exact: true }).click();
     await page.getByRole('button', { name: '新建对话', exact: true }).last().click();
     await page.getByRole('textbox', { name: '发送消息' }).fill('image-proof');
     await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -1181,8 +1190,8 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
     await expect(queue).toBeHidden();
     const dock = page.getByRole('complementary', { name: '工作台面板', exact: true });
     await expect(dock).toBeVisible();
-    const selectedPreview = dock.getByRole('combobox', { name: '预览文件', exact: true });
-    await expect(selectedPreview).toHaveValue('preview-demo.png');
+    const selectedPreview = dock.getByRole('tab', { name: /preview-demo\.png/ });
+    await expect(selectedPreview).toHaveAttribute('aria-selected', 'true');
     await expect(dock.getByText(/图片解码失败/)).toBeVisible();
     await dock.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(dock).toBeHidden();
@@ -1195,7 +1204,10 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
     await expect(dock).toBeHidden();
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     await expect(dock).toBeVisible();
-    await expect(selectedPreview).toHaveValue('preview-demo.png');
+    await expect(dock.getByRole('tab', { name: /preview-demo\.png/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     await stop(app);
   } finally {
     await app.close().catch(() => {});

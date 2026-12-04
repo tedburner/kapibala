@@ -252,14 +252,20 @@ export class ActiveSessionController {
     this.pendingOperation = new Promise<void>((resolve) => {
       finish = resolve;
     });
+    let completed = false;
     try {
       yield* operation(controller.signal);
+      completed = true;
     } finally {
       controller.abort();
       signal?.removeEventListener('abort', abort);
       this.abortController = undefined;
       this.pendingOperation = undefined;
       finish();
+      // 回合结束后在空闲期预热 L2 预摘要；不阻塞用户下一次输入，失败静默降级为同步摘要。
+      if (completed && !signal?.aborted) {
+        void this.session.prewarmContextSummary().catch(() => {});
+      }
     }
   }
 

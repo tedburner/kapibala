@@ -464,8 +464,15 @@
     color: var(--kpbl-ink-strong);
   }
 
-  .kpbl-option[aria-selected="true"] {
+  .kpbl-option[aria-selected="true"],
+  .kpbl-option[aria-pressed="true"] {
     background-color: var(--kpbl-bg-active);
+    color: var(--kpbl-ink-strong);
+    font-weight: 500;
+  }
+
+  .kpbl-menu-item[aria-checked="true"] {
+    background-color: var(--kpbl-bg-subtle);
     color: var(--kpbl-ink-strong);
     font-weight: 500;
   }
@@ -647,6 +654,7 @@
     margin: 2px 0 0;
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-sm);
+    text-wrap: pretty;
   }
 
   .kpbl-setting-box {
@@ -694,6 +702,7 @@
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-sm);
     line-height: 1.45;
+    text-wrap: pretty;
   }
 
   .kpbl-setting-row-control {
@@ -720,6 +729,11 @@
     border-radius: var(--kpbl-r-md);
     color: var(--kpbl-ink-subtle);
     text-align: center;
+  }
+
+  /* 空状态正文行数少，使用 balance 让居中两行文案长度更均匀、避免「或从」这类尾行断句。 */
+  .kpbl-empty-state .kpbl-field-hint {
+    text-wrap: balance;
   }
 
   /* 置于单层 SettingSection 外框内时消除内层虚线套外层实线的双边框噪音。 */

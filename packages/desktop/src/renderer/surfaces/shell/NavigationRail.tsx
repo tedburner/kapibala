@@ -30,6 +30,8 @@ export interface NavigationRailProps {
   readonly onToggleRail: () => void;
   readonly onOpenCommandPalette: () => void;
   readonly onOpenSettings: () => void;
+  /** 打开一级洞察大盘；与设置中心同级互斥，左栏保持可见。 */
+  readonly onOpenInsights: () => void;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
   readonly onSelectWorkspace: (space: WorkspaceSpace) => void;
@@ -62,6 +64,7 @@ export function NavigationRail({
   onToggleRail,
   onOpenCommandPalette,
   onOpenSettings,
+  onOpenInsights,
   onCreateProject,
   onToggleWorkspace,
   onSelectWorkspace,
@@ -80,6 +83,34 @@ export function NavigationRail({
   const modSymbol = isMac ? '⌘' : 'Ctrl+';
   const hasWaitingApproval = inboxItems.some((item) => item.status === 'waiting_approval');
   const hasRunning = inboxItems.some((item) => item.status === 'running');
+
+  /**
+   * 左栏底部工具区按 Alma 式并排纯图标呈现：洞察与设置各占一个 28px 图标位，
+   * 常态不占文本宽度，悬停/键盘聚焦时才以气泡浮出中文名；
+   * 可访问名仍保留完整动作语义，供读屏器与 E2E 精确定位。
+   */
+  const railTools = (
+    <>
+      <IconButton
+        size="sm"
+        icon="pulse"
+        aria-label={t('rail.insightsAria')}
+        title=""
+        data-tooltip={t('rail.insightsLabel')}
+        className="kpbl-rail-tip"
+        onClick={onOpenInsights}
+      />
+      <IconButton
+        size="sm"
+        icon="gear"
+        aria-label={t('rail.openSettingsAria')}
+        title=""
+        data-tooltip={t('rail.settingsLabel')}
+        className="kpbl-rail-tip"
+        onClick={onOpenSettings}
+      />
+    </>
+  );
 
   if (isCollapsed) {
     return (
@@ -128,14 +159,7 @@ export function NavigationRail({
             </button>
           ) : null}
         </div>
-        <div className="kpbl-rail-footer">
-          <IconButton
-            size="sm"
-            icon="gear"
-            aria-label={t('rail.openSettingsAria')}
-            onClick={onOpenSettings}
-          />
-        </div>
+        <div className="kpbl-rail-footer">{railTools}</div>
       </aside>
     );
   }
@@ -215,20 +239,7 @@ export function NavigationRail({
         />
       </div>
 
-      <div className="kpbl-rail-footer">
-        <button
-          type="button"
-          aria-label={t('rail.openSettingsAria')}
-          className="kpbl-rail-footer-btn"
-          onClick={onOpenSettings}
-        >
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <Icon name="gear" size={16} />
-            <span className="truncate">{t('rail.settingsLabel')}</span>
-          </span>
-          <Kbd>{`${modSymbol},`}</Kbd>
-        </button>
-      </div>
+      <div className="kpbl-rail-footer">{railTools}</div>
     </aside>
   );
 }

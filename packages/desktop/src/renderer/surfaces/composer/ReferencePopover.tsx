@@ -310,43 +310,50 @@ export function ReferencePopover(props: ReferencePopoverProps) {
           <p className="kpbl-field-hint px-2 py-1.5">无匹配的命令或技能；继续输入可缩小范围。</p>
         ) : (
           <>
-            {[
-              { title: '命令', items: cmds },
-              { title: '技能', items: sks },
-            ].map(({ title, items }) =>
-              items.length === 0 ? null : (
-                <div key={title}>
-                  <div className="kpbl-option-group">
-                    {title}（{items.length}）
+            <div className="kpbl-completion-list">
+              {[
+                { title: '命令', items: cmds },
+                { title: '技能', items: sks },
+              ].map(({ title, items }) =>
+                items.length === 0 ? null : (
+                  <div key={title}>
+                    <div className="kpbl-option-group">
+                      {title}（{items.length}）
+                    </div>
+                    {items.map(({ entry, idx }) => (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        data-highlighted={idx === activeIndex ? 'true' : undefined}
+                        className="kpbl-option"
+                        onMouseDown={preventAnd(() => onAcceptIndex(idx))}
+                        onClick={() => onAcceptIndex(idx)}
+                      >
+                        <span className="w-40 shrink-0 truncate font-mono text-xs">
+                          {entry.label}
+                        </span>
+                        <span
+                          className="min-w-0 flex-1 truncate text-left text-xs opacity-75"
+                          title={entry.detail}
+                        >
+                          {entry.detail}
+                        </span>
+                      </button>
+                    ))}
                   </div>
-                  {items.map(({ entry, idx }) => (
-                    <button
-                      key={entry.key}
-                      type="button"
-                      data-highlighted={idx === activeIndex ? 'true' : undefined}
-                      className="kpbl-option"
-                      onMouseDown={preventAnd(() => onAcceptIndex(idx))}
-                      onClick={() => onAcceptIndex(idx)}
-                    >
-                      <span className="w-40 shrink-0 truncate font-mono text-xs">
-                        {entry.label}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-right text-xs opacity-75">
-                        {entry.detail}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ),
-            )}
-            {props.skillsEmptyUnfiltered ? (
-              <p className="kpbl-field-hint px-2 py-1">
-                {props.skillsInstalled
-                  ? '技能已全部禁用或当前不可调用；可在「设置 → 资源管理」调整。'
-                  : '没有已安装的技能；全局技能目录见「设置 → 资源管理」。'}
-              </p>
-            ) : null}
-            <p className="kpbl-field-hint px-2 pt-1">↑↓ 切换 · Tab/Enter 补全 · Esc 关闭</p>
+                ),
+              )}
+              {props.skillsEmptyUnfiltered ? (
+                <p className="kpbl-field-hint px-2 py-1">
+                  {props.skillsInstalled
+                    ? '技能已全部禁用或当前不可调用；可在「设置 → 资源管理」调整。'
+                    : '没有已安装的技能；全局技能目录见「设置 → 资源管理」。'}
+                </p>
+              ) : null}
+            </div>
+            <p className="kpbl-field-hint kpbl-completion-footer px-2 pt-1">
+              ↑↓ 切换 · Tab/Enter 补全 · Esc 关闭
+            </p>
           </>
         )}
       </section>
@@ -374,58 +381,60 @@ export function ReferencePopover(props: ReferencePopoverProps) {
         <Badge>@ 引用</Badge>
       </div>
 
-      {atTab === 'files' ? (
-        <>
-          {props.filesTruncated ? (
-            <p className="kpbl-field-hint px-2 py-0.5">
-              文件较多，列表未列全；可继续输入路径缩小范围。
-            </p>
-          ) : null}
-          {entries.length === 0 ? (
-            <p className="kpbl-field-hint px-2 py-1.5">
-              {props.filesTruncated
-                ? '已扫描的前 5000 个文件中无匹配项；可直接输入相对路径。'
-                : '当前工作区没有匹配的文件。'}
-            </p>
-          ) : (
-            entries.map((entry, idx) => (
+      <div className="kpbl-completion-list">
+        {atTab === 'files' ? (
+          <>
+            {props.filesTruncated ? (
+              <p className="kpbl-field-hint px-2 py-0.5">
+                文件较多，列表未列全；可继续输入路径缩小范围。
+              </p>
+            ) : null}
+            {entries.length === 0 ? (
+              <p className="kpbl-field-hint px-2 py-1.5">
+                {props.filesTruncated
+                  ? '已扫描的前 5000 个文件中无匹配项；可直接输入相对路径。'
+                  : '当前工作区没有匹配的文件。'}
+              </p>
+            ) : (
+              entries.map((entry, idx) => (
+                <button
+                  key={entry.key}
+                  type="button"
+                  aria-label={entry.label}
+                  data-highlighted={idx === activeIndex ? 'true' : undefined}
+                  className="kpbl-option"
+                  onMouseDown={preventAnd(() => onAcceptIndex(idx))}
+                  onClick={() => onAcceptIndex(idx)}
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</span>
+                </button>
+              ))
+            )}
+          </>
+        ) : props.loadingReferences ? (
+          <p className="kpbl-field-hint px-2 py-2">正在检索同空间历史会话与消息…</p>
+        ) : entries.length === 0 ? (
+          <p className="kpbl-field-hint px-2 py-1.5">当前项目暂无匹配的可引用历史会话或消息。</p>
+        ) : (
+          entries.map((entry, idx) =>
+            entry.kind === 'session_ref' ? (
               <button
                 key={entry.key}
                 type="button"
-                aria-label={entry.label}
                 data-highlighted={idx === activeIndex ? 'true' : undefined}
                 className="kpbl-option"
                 onMouseDown={preventAnd(() => onAcceptIndex(idx))}
                 onClick={() => onAcceptIndex(idx)}
               >
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-medium">{entry.label}</span>
+                  <span className="truncate text-xs opacity-75">{entry.detail}</span>
+                </span>
               </button>
-            ))
-          )}
-        </>
-      ) : props.loadingReferences ? (
-        <p className="kpbl-field-hint px-2 py-2">正在检索同空间历史会话与消息…</p>
-      ) : entries.length === 0 ? (
-        <p className="kpbl-field-hint px-2 py-1.5">当前项目暂无匹配的可引用历史会话或消息。</p>
-      ) : (
-        entries.map((entry, idx) =>
-          entry.kind === 'session_ref' ? (
-            <button
-              key={entry.key}
-              type="button"
-              data-highlighted={idx === activeIndex ? 'true' : undefined}
-              className="kpbl-option"
-              onMouseDown={preventAnd(() => onAcceptIndex(idx))}
-              onClick={() => onAcceptIndex(idx)}
-            >
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium">{entry.label}</span>
-                <span className="truncate text-xs opacity-75">{entry.detail}</span>
-              </span>
-            </button>
-          ) : null,
-        )
-      )}
+            ) : null,
+          )
+        )}
+      </div>
     </section>
   );
 }

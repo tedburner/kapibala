@@ -71,6 +71,8 @@ export interface ViewExternalHarness {
   /** 内置代理若存在用户增量路径/参数覆写则为 `true`，用于控制「恢复默认」按钮显隐。 */
   readonly hasOverride: boolean;
   readonly enabled: boolean;
+  /** 是否允许被本地主模型循环程序化派发；`antigravity` 固定为 false。 */
+  readonly allowProgrammaticDispatch?: boolean;
   /** 若刚在设置页执行过连接检测，附带最新探测结论。 */
   readonly probe?: ViewExternalHarnessProbe;
   /** 本地按配置指纹缓存的可用模型/模式/推理档位清单，供新对话选择器零冷启展示。 */

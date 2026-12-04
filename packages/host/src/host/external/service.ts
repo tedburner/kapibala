@@ -311,6 +311,7 @@ export class ExternalSessionService {
         ...(definition.registryId ? { registryId: definition.registryId } : {}),
         hasOverride,
         enabled: definition.enabled,
+        allowProgrammaticDispatch: definition.allowProgrammaticDispatch !== false,
         ...(findExternalQuotaAdapter(definition) ? { quotaSupported: true } : {}),
         ...(probe ? { probe } : {}),
         ...(cachedConfigOptions

@@ -16,7 +16,9 @@ import { historyCommand, newCommand, renameCommand, resumeCommand } from './hist
 import { hooksCommand } from './hooks.js';
 import { instructionsCommand } from './instructions.js';
 import { logsCommand } from './logs.js';
+import { lspCommand } from './lsp.js';
 import { mcpCommand } from './mcp.js';
+import { memoryCommand, statsCommand } from './memory.js';
 import { modelCommand } from './model.js';
 import { permissionsCommand } from './permissions.js';
 import { pluginsCommand } from './plugins.js';
@@ -57,6 +59,9 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     instructions: instructionsCommand,
     skills: skillsCommand,
     skill: skillCommand,
+    memory: memoryCommand,
+    stats: statsCommand,
+    lsp: lspCommand,
     plugins: pluginsCommand,
     mcp: mcpCommand,
     prompts: promptsCommand,

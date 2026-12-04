@@ -1,0 +1,206 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import {
+  REMOTE_SKILL_LIMITS,
+  installRemoteSkill,
+  parseTarArchive,
+  resolveRemoteSkillSource,
+} from '../src/host/resource/skill-remote-install.js';
+
+/** 构造最小 USTAR 归档；只用于测试解析器，不涉及真实网络。 */
+function buildTar(
+  entries: Array<{ path: string; content?: string; type?: '0' | '2' | '5'; link?: string }>,
+): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const content = Buffer.from(entry.content ?? '', 'utf8');
+    const header = Buffer.alloc(512);
+    header.write(entry.path, 0, 100, 'utf8');
+    header.write('0000644\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${content.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.write('        ', 148, 8, 'ascii');
+    header.write(entry.type ?? '0', 156, 1, 'ascii');
+    if (entry.link) header.write(entry.link, 157, 100, 'utf8');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    blocks.push(header, content);
+    const remainder = content.length % 512;
+    if (remainder) blocks.push(Buffer.alloc(512 - remainder));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return Buffer.concat(blocks);
+}
+
+describe('remote skill archive safety', () => {
+  it('resolves github sources to codeload and rejects non-allowlisted hosts', () => {
+    expect(resolveRemoteSkillSource('github:acme/skills@main/release')).toEqual({
+      kind: 'github',
+      url: 'https://codeload.github.com/acme/skills/tar.gz/main',
+      locator: 'github:acme/skills@main/release',
+      ref: 'main',
+      subpath: 'release',
+    });
+    expect(resolveRemoteSkillSource('github:acme/skills@main')).not.toHaveProperty('subpath');
+    expect(() => resolveRemoteSkillSource('github:acme/skills@main/../release')).toThrow(
+      /子路径不合法/,
+    );
+    expect(() => resolveRemoteSkillSource('https://evil.example/skills.tar.gz')).toThrow(
+      /codeload\.github\.com/,
+    );
+  });
+
+  it('parses regular files and rejects traversal or links', () => {
+    const archive = buildTar([
+      { path: 'repo-main/skills/release/SKILL.md', content: '# skill' },
+      { path: 'repo-main/skills/release/notes.md', content: 'notes' },
+    ]);
+    const entries = parseTarArchive(archive);
+    expect(entries.map((entry) => entry.path)).toEqual([
+      'repo-main/skills/release/SKILL.md',
+      'repo-main/skills/release/notes.md',
+    ]);
+    expect(() => parseTarArchive(buildTar([{ path: '../escape.md', content: 'x' }]))).toThrow(
+      /不安全归档路径/,
+    );
+    expect(() =>
+      parseTarArchive(buildTar([{ path: 'repo/link', type: '2', link: '/etc/passwd' }])),
+    ).toThrow(/链接/);
+  });
+
+  it('accepts directory entries with trailing slashes from real github archives', () => {
+    const archive = buildTar([
+      { path: 'repo-main/', type: '5' },
+      { path: 'repo-main/skills/', type: '5' },
+      { path: 'repo-main/skills/release/', type: '5' },
+      { path: 'repo-main/skills/release/SKILL.md', content: '# skill' },
+    ]);
+    const entries = parseTarArchive(archive);
+    expect(
+      entries.filter((entry) => entry.type === 'directory').map((entry) => entry.path),
+    ).toEqual(['repo-main', 'repo-main/skills', 'repo-main/skills/release']);
+    expect(entries.some((entry) => entry.path.endsWith('/SKILL.md'))).toBe(true);
+    expect(() => parseTarArchive(buildTar([{ path: '/', type: '5' }]))).toThrow(/不安全归档路径/);
+  });
+
+  it('caps archive scanning budgets', () => {
+    expect(REMOTE_SKILL_LIMITS.extractFileBytes).toBe(512 * 1024);
+    expect(REMOTE_SKILL_LIMITS.archiveEntries).toBe(10_000);
+  });
+});
+
+describe('remote skill extraction from large archives', () => {
+  function response(body: Buffer) {
+    return {
+      url: 'https://codeload.github.com/acme/skills/tar.gz/HEAD',
+      status: 200,
+      headers: {},
+      body,
+    };
+  }
+
+  it('installs only the requested skill when the repository has hundreds of unrelated entries', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-remote-'));
+    try {
+      const unrelated = Array.from({ length: 320 }, (_, index) => ({
+        path: `repo-main/unrelated/file-${index}.txt`,
+        content: 'x',
+      }));
+      const archive = zlib.gzipSync(
+        buildTar([
+          { path: 'repo-main/', type: '5' },
+          { path: 'repo-main/skills/', type: '5' },
+          { path: 'repo-main/skills/release/', type: '5' },
+          ...unrelated,
+          {
+            path: 'repo-main/skills/release/SKILL.md',
+            content: '---\nname: release\ndescription: Release helper\n---\nBody',
+          },
+          { path: 'repo-main/skills/release/checklist.md', content: 'check' },
+          { path: 'repo-main/skills/release/scripts/run.sh', content: 'echo ok' },
+        ]),
+      );
+      const result = await installRemoteSkill({
+        homeDir: root,
+        projectRoot: path.join(root, 'project'),
+        projectTrusted: true,
+        scope: 'global',
+        source: 'github:acme/skills',
+        skill: 'release',
+        download: async () => response(archive),
+      });
+
+      expect(result.status).toBe('installed');
+      expect(result.fileCount).toBe(3);
+      expect(fs.readFileSync(path.join(result.targetPath, 'SKILL.md'), 'utf8')).toContain(
+        'Release helper',
+      );
+      expect(fs.existsSync(path.join(result.targetPath, 'scripts/run.sh'))).toBe(true);
+      expect(fs.existsSync(path.join(result.targetPath, '.imported-from.json'))).toBe(true);
+      expect(fs.existsSync(path.join(result.targetPath, 'unrelated'))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('limits skill selection to the declared github subpath', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-subpath-'));
+    try {
+      const archive = zlib.gzipSync(
+        buildTar([
+          { path: 'repo-main/', type: '5' },
+          { path: 'repo-main/skills/release/', type: '5' },
+          { path: 'repo-main/skills/lint/', type: '5' },
+          {
+            path: 'repo-main/skills/release/SKILL.md',
+            content: '---\nname: release\ndescription: Release helper\n---\nBody',
+          },
+          {
+            path: 'repo-main/skills/lint/SKILL.md',
+            content: '---\nname: lint\ndescription: Lint helper\n---\nBody',
+          },
+        ]),
+      );
+      const result = await installRemoteSkill({
+        homeDir: root,
+        projectRoot: path.join(root, 'project'),
+        projectTrusted: true,
+        scope: 'global',
+        source: 'github:acme/skills@main/skills/release',
+        download: async () => response(archive),
+      });
+      expect(result.status).toBe('installed');
+      expect(result.skillName).toBe('release');
+      expect(result.provenance.source.subpath).toBe('skills/release');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a gzip bomb before parsing any archive entry', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-bomb-'));
+    try {
+      const bomb = zlib.gzipSync(Buffer.alloc(REMOTE_SKILL_LIMITS.archiveBytes + 1024));
+      await expect(
+        installRemoteSkill({
+          homeDir: root,
+          projectRoot: path.join(root, 'project'),
+          projectTrusted: true,
+          scope: 'global',
+          source: 'github:acme/skills',
+          download: async () => response(bomb),
+        }),
+      ).rejects.toThrow(/解压失败或超过/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

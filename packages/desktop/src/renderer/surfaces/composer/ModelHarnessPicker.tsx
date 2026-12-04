@@ -243,7 +243,6 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
       });
     }
   }
-
   const selectedKey = selectedHarness
     ? `harness:${selectedHarness.id}${selectedHarness.modelId ? `:model:${selectedHarness.modelId}` : ''}`
     : props.selectedModel
@@ -344,6 +343,7 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
                 key={s.key}
                 type="button"
                 aria-pressed={activeScope === s.key}
+                title={s.label}
                 className="kpbl-option"
                 onClick={() => {
                   setScope(s.key);

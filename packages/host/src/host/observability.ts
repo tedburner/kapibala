@@ -45,8 +45,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   external: {
     kind: 'subsystem',
     domain: 'host.external',
-    auditEvents: ['external.approval_decided'],
-    description: '外部代理进程生命周期、额度查询结果分类与人工审批安全审计',
+    auditEvents: [
+      'external.approval_decided',
+      'external.dispatch_started',
+      'external.dispatch_finished',
+    ],
+    description: '外部代理进程生命周期、额度查询结果分类、人工审批与跨引擎派发安全审计',
   },
   resource: {
     kind: 'subsystem',
@@ -113,6 +117,28 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['plugin.digest_approved', 'plugin.digest_revoked', 'plugin.executable_stripped'],
     description: '四层 .kapibala/.agents 纯声明式插件发现、逐插件 SHA-256 摘要门禁与越界剥离审计',
   },
+  memory: {
+    kind: 'subsystem',
+    domain: 'host.memory',
+    description: '用户级项目持久记忆 MEMORY.md 双上限注入、主题笔记原子写入与明显凭证拦截',
+  },
+  insights: {
+    kind: 'subsystem',
+    domain: 'host.insights',
+    description: '7/30 天洞察派生缓存增量结算、跨进程锁、三维幂等去重与无损重建',
+  },
+  lsp: {
+    kind: 'subsystem',
+    domain: 'host.lsp',
+    auditEvents: ['lsp.digest_approved', 'lsp.digest_revoked'],
+    description: '10 语言 LSP 写后被动诊断、启动摘要闸门、串行新鲜度与 3 次失败熔断',
+  },
+  'acp-server': {
+    kind: 'subsystem',
+    domain: 'host.acp-server',
+    auditEvents: ['acp.permission_decided', 'acp.mcp_approval_decided'],
+    description: '零依赖 ACP v1 Server、64 会话上限、mcpServers 校验/信任门禁与权限审批闭合',
+  },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
   read_file: {
@@ -150,6 +176,24 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     domain: 'core.tool',
     auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
     description: '工作区相对路径通配符匹配检索',
+  },
+  memory_read: {
+    kind: 'tool',
+    domain: 'host.memory',
+    auditEvents: ['memory.read'],
+    description: '读取项目持久记忆主索引或主题笔记（只读，限制在记忆根内）',
+  },
+  memory_write: {
+    kind: 'tool',
+    domain: 'host.memory',
+    auditEvents: ['memory.written'],
+    description: '写入或删除项目持久记忆文件，明显凭证模式拒绝且写入强制审计',
+  },
+  delegate_external: {
+    kind: 'tool',
+    domain: 'host.external',
+    auditEvents: ['external.dispatch_started', 'external.dispatch_finished'],
+    description: '向外部代理派发最小任务并强制独立 Git Worktree，终态仅回传脱敏摘要与 Diff 统计',
   },
   grep: {
     kind: 'tool',

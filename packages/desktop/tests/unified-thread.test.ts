@@ -764,8 +764,8 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
     expect(selectSessionWorkbench(shell.getState(), s1).open).toBe(true);
     expect(selectSessionWorkbench(shell.getState(), s1).activeTabId).toBe(rememberedActive);
 
-    /* ⌘4 激活第 4 槽位（terminal）。 */
-    shell.getState().activateTabByIndex(s1, 3);
+    /* ⌘3 激活目录第 3 槽位（terminal）。 */
+    shell.getState().activateTabByIndex(s1, 2);
     const afterShortcut = selectSessionWorkbench(shell.getState(), s1);
     expect(afterShortcut.tabs.find((t) => t.id === afterShortcut.activeTabId)?.kind).toBe(
       'terminal',

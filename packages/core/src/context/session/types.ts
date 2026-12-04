@@ -7,7 +7,12 @@ import type {
   ScopedPermissionRuleEntry,
 } from '../../capabilities/security/rules.js';
 import type { PathSandbox } from '../../capabilities/security/sandbox.js';
+import type { SkillForkLauncher } from '../../capabilities/skills/loader.js';
 import type { SkillOptions } from '../../capabilities/skills/types.js';
+import type {
+  ForkContextSnapshot,
+  PostEditDiagnosticsHook,
+} from '../../capabilities/tools/index.js';
 import type { ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
 import type {
@@ -100,6 +105,8 @@ export interface SessionOptions {
   userInstructionsPath?: string;
   /** 用户全局指令回退候选列表（取首个存在文件）；优先于 `userInstructionsPath`，宿主传入显式 `homeDirectory` 时使用。 */
   userInstructionsPaths?: readonly string[];
+  /** 项目持久记忆块（宿主已完成 200 行 / 25 KB 双上限截断）；首轮注入系统提示，变更需重建会话。 */
+  projectMemory?: string;
   /** 未提供时使用默认日志 sink 的审计目录；init 时恢复不完整审计。 */
   auditRecoveryDirectory?: string;
   /** 接收普通运行日志失败的脱敏诊断；诊断失败也不得中断问答或替代审计。 */
@@ -124,6 +131,17 @@ export interface SessionOptions {
   resolveImageBlob?: ImageBlobResolver;
   /** 可选图片 Blob 暂存器；由宿主注入以供 `read_file` 读图时写入内容寻址库。 */
   stageImageBlob?: ImageBlobStager;
+  /** 编辑工具写盘成功后的可选写后诊断回调；由宿主注入 LSP 等被动检查。 */
+  onFilesMutated?: PostEditDiagnosticsHook;
+  /**
+   * Fork 派生固定提示词；提供后系统提示词与模型工具定义直接复用快照，
+   * `messagePrefix` 作为内存历史前缀参与投影，但不落盘子会话 JSONL。
+   */
+  fixedPrompt?: ForkContextSnapshot;
+  /** 普通派生省略用户/项目/嵌套指令注入；Fork 路径恒为 false。 */
+  omitProjectInstructions?: boolean;
+  /** Fork 技能启动器；提供后 `context: fork` 技能可隔离执行，缺失时显式报错。 */
+  forkSkillLauncher?: SkillForkLauncher;
 }
 
 /** 显式工作区根至少提供其一；保留 rootDir-only 兼容输入，双字段物理冲突在构造时拒绝。 */

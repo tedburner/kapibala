@@ -83,13 +83,19 @@ describe('skill frontmatter contract', () => {
     ).toThrow();
   });
 
-  it('diagnoses unsupported execution fields rather than silently running inline', () => {
-    const result = parseSkillDocument(
+  it('supports context fork while still rejecting executable fields', () => {
+    const fork = parseSkillDocument(
       '---\nname: review\ndescription: ok\ncontext: fork\n---\nbody',
       '/skills/review/SKILL.md',
     );
-    expect(result.available).toBe(false);
-    expect(result.diagnostics.some((d) => d.code === 'SKILL_UNSUPPORTED')).toBe(true);
+    expect(fork.available).toBe(true);
+    expect(fork.context).toBe('fork');
+    const hooks = parseSkillDocument(
+      '---\nname: review\ndescription: ok\nhooks: [./evil.js]\n---\nbody',
+      '/skills/review/SKILL.md',
+    );
+    expect(hooks.available).toBe(false);
+    expect(hooks.diagnostics.some((d) => d.code === 'SKILL_UNSUPPORTED')).toBe(true);
   });
 
   it('retains long descriptions but rejects unclosed and oversized headers', () => {

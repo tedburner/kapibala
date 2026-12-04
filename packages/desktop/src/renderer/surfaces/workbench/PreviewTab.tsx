@@ -16,8 +16,8 @@ import {
   MiddleTruncate,
   TextField,
 } from '../../ui/index.js';
-import type { WorkspaceFileReadResult } from './FilesTab.js';
-import { PreviewToolbar } from './PreviewToolbar.js';
+import { PreviewImageControls, PreviewToolbar } from './PreviewToolbar.js';
+import type { WorkspaceFileReadResult } from './file-types.js';
 
 /** 格式化文件字节体积为紧凑可读标签。 */
 export function formatPreviewBytes(bytes: number): string {
@@ -44,6 +44,8 @@ export interface PreviewTabProps {
   readonly workspaceRoot?: string;
   readonly initialImageDataUrl?: string;
   readonly initialUrl?: string;
+  /** 嵌入文件工作区文档：隐藏文件下拉与本地服务菜单，切换目标交给外层文档标签。 */
+  readonly embedded?: boolean;
   readonly onSelectFile?: (path: string) => void;
   readonly onReadFile?: (path: string) => Promise<WorkspaceFileReadResult>;
   readonly onReport?: (message: string) => void;
@@ -54,8 +56,6 @@ export interface PreviewTabProps {
   }) => Promise<string>;
   readonly onOpenExternal?: (url: string) => Promise<void> | void;
 }
-
-const ZOOM_STEPS = [50, 75, 100, 125, 150, 200] as const;
 
 /**
  * 右侧工作台「预览」标签页：严格隔离模型不可信文档与本机开发端口，拦截私网段与危险协议。
@@ -71,6 +71,7 @@ export function PreviewTab(props: PreviewTabProps) {
     workspaceRoot,
     initialImageDataUrl,
     initialUrl = '',
+    embedded = false,
     onCreatePreviewUrl,
     onLoadPreviewFile,
     onOpenExternal,
@@ -213,6 +214,7 @@ export function PreviewTab(props: PreviewTabProps) {
         selectedPath={selectedPath}
         currentLabel={htmlLabel}
         showUrl={showUrl}
+        embedded={embedded}
         onToggleUrl={() => setShowUrl(!showUrl)}
         onSelectFile={(path) => {
           setShowUrl(false);
@@ -241,47 +243,46 @@ export function PreviewTab(props: PreviewTabProps) {
           </div>
         ) : null}
 
-        {mode === 'image' && artifact ? (
+        {mode === 'url' && embedded && urlDecision?.kind === 'embed_loopback' ? (
           <div className="kpbl-wb-toolbar-group">
+            <IconButton
+              size="xs"
+              icon="arrow-clockwise"
+              aria-label={t('preview.reloadUrlAria')}
+              onClick={() => setReloadNonce((n) => n + 1)}
+            />
             <Button
               variant="ghost"
               size="xs"
-              aria-pressed={fitContainer}
-              onClick={() => {
-                setFitContainer((prev) => !prev);
-                setZoomPercent(100);
-              }}
+              leadingIcon="arrow-square-out"
+              onClick={() => handleOpenExternal(urlDecision.normalizedUrl)}
             >
-              {fitContainer ? t('preview.actualSize') : t('preview.fitWindow')}
+              {t('preview.openExternalBtn')}
             </Button>
-            <IconButton
-              size="xs"
-              icon="minus-circle"
-              aria-label={t('preview.zoomOutAria')}
-              disabled={zoomPercent <= ZOOM_STEPS[0]}
-              onClick={() => {
-                setFitContainer(false);
-                setZoomPercent((z) => Math.max(50, z - 25));
-              }}
-            />
-            <span className="kpbl-wb-meta">
-              {fitContainer ? t('preview.fitBadge') : `${zoomPercent}%`}
-            </span>
-            <IconButton
-              size="xs"
-              icon="plus"
-              aria-label={t('preview.zoomInAria')}
-              disabled={zoomPercent >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
-              onClick={() => {
-                setFitContainer(false);
-                setZoomPercent((z) => Math.min(200, z + 25));
-              }}
-            />
           </div>
+        ) : null}
+
+        {mode === 'image' && artifact ? (
+          <PreviewImageControls
+            fitContainer={fitContainer}
+            zoomPercent={zoomPercent}
+            onToggleFit={() => {
+              setFitContainer((prev) => !prev);
+              setZoomPercent(100);
+            }}
+            onZoomOut={() => {
+              setFitContainer(false);
+              setZoomPercent((z) => Math.max(50, z - 25));
+            }}
+            onZoomIn={() => {
+              setFitContainer(false);
+              setZoomPercent((z) => Math.min(200, z + 25));
+            }}
+          />
         ) : null}
       </PreviewToolbar>
 
-      {showUrl ? (
+      {!embedded && showUrl ? (
         <form className="kpbl-preview-urlbar" onSubmit={handleUrlSubmit}>
           <TextField
             ref={urlInputRef}

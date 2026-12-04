@@ -36,7 +36,7 @@ export function createSpawnAgentTool(
   return defineTool({
     name: 'spawn_agent',
     description:
-      'Spawn an autonomous background subagent with a specialized role, bounded capabilities, and isolated execution context.',
+      'Spawn an autonomous background subagent with a specialized role, an optional declarative custom agent, and isolated execution context. Set forkContext to reuse the parent prompt/tool prefix for cache-friendly background work; forkContext cannot be combined with agent or model overrides.',
     metadata: {
       source: 'builtin',
       permissions: ['agent:spawn'],
@@ -57,7 +57,22 @@ export function createSpawnAgentTool(
           type: 'string',
           enum: ['explore', 'planner', 'implement', 'advisor', 'custom'],
           description:
-            'Specialized role preset: explore (read-only discovery), planner (architecture planning), implement (code edits and execution), advisor (pure reasoning without tools), custom (explicit allowedTools whitelist).',
+            'Specialized role preset: explore (read-only discovery), planner (architecture planning), implement (code edits and execution), advisor (pure reasoning without tools), custom (explicit allowedTools whitelist). Optional when agent or forkContext is provided.',
+        },
+        agent: {
+          type: 'string',
+          description:
+            'Name of a declarative custom agent discovered from .kapibala/agents, .agents/agents, global agent roots, or an approved plugin. Cannot be combined with forkContext.',
+        },
+        forkContext: {
+          type: 'boolean',
+          description:
+            'Reuse the parent rendered system prompt and tool definitions for prefix-cache-friendly background work. Must not be combined with agent, modelOverride, or omitProjectInstructions.',
+        },
+        omitProjectInstructions: {
+          type: 'boolean',
+          description:
+            'Omit L4 project instructions from the subagent system prompt (normal spawn only; read-only roles default to true).',
         },
         allowedTools: {
           type: 'array',
@@ -102,7 +117,7 @@ export function createSpawnAgentTool(
             'Optional idempotency key. Repeating the same requestId with identical parameters returns the original receipt instead of dispatching a second subagent; different parameters with the same requestId are rejected.',
         },
       },
-      required: ['description', 'prompt', 'role'],
+      required: ['description', 'prompt'],
     },
     async execute(input: SpawnAgentParams, ctx): Promise<SpawnAgentReceipt> {
       if (!ctx.leaseCoordinator)
@@ -112,6 +127,8 @@ export function createSpawnAgentTool(
         });
       const workspaceRoot = ctx.workspaceRoot ?? ctx.rootDir;
       const executionCwd = ctx.executionCwd ?? workspaceRoot;
+      // 快照只在父会话执行期捕获一次；模型无法伪造系统提示词或工具定义。
+      const forkSnapshot = input.forkContext ? ctx.forkSnapshot?.() : undefined;
 
       const spawnContext: SpawnContext = {
         leaseCoordinator: ctx.leaseCoordinator,
@@ -125,10 +142,11 @@ export function createSpawnAgentTool(
         workspaceRoot,
         executionCwd,
         parentPolicy: ctx.parentPolicy,
+        ...(forkSnapshot ? { forkSnapshot } : {}),
       };
 
       // 准备并受理启动请求（原子预留槽位并记录 preparing 状态）
-      const receipt = await runtime.prepareSpawn(spawnContext, input);
+      const receipt = await runtime.prepareSpawn(spawnContext, input, forkSnapshot);
 
       // 仅当父工具事务持久化提交成功后才激活启动子代理，防止父崩溃时留下游离后台任务
       if (ctx.onCommitted) {

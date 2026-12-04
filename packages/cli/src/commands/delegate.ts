@@ -71,6 +71,7 @@ function tokenizeCommandLine(input: string): string[] {
 export function parseDelegateInput(raw: string): {
   task: string;
   role?: SubagentRole;
+  agent?: string;
   model?: string;
   name?: string;
   worktree?: boolean;
@@ -80,6 +81,7 @@ export function parseDelegateInput(raw: string): {
   const tokens = tokenizeCommandLine(raw.trim());
   const words: string[] = [];
   let role: string | undefined;
+  let agent: string | undefined;
   let model: string | undefined;
   let name: string | undefined;
   let worktree = false;
@@ -93,6 +95,14 @@ export function parseDelegateInput(raw: string): {
     }
     if (token.startsWith('--role=')) {
       role = token.slice('--role='.length);
+      continue;
+    }
+    if (token === '--agent' && tokens[index + 1]) {
+      agent = tokens[++index];
+      continue;
+    }
+    if (token.startsWith('--agent=')) {
+      agent = token.slice('--agent='.length);
       continue;
     }
     if (token === '--model' && tokens[index + 1]) {
@@ -144,9 +154,16 @@ export function parseDelegateInput(raw: string): {
   if (branch && !worktree && !flagError) {
     flagError = '选项 --branch 必须配合 --worktree 使用';
   }
+  if (agent && role && !flagError) {
+    flagError = '选项 --agent 不能与 --role 同时使用（角色由代理声明决定）';
+  }
+  if (agent && model && !flagError) {
+    flagError = '选项 --agent 不能与 --model 同时使用（模型由代理声明决定）';
+  }
   return {
     task: words.join(' '),
     ...(role ? { role: role as SubagentRole } : {}),
+    ...(agent ? { agent } : {}),
     ...(model ? { model } : {}),
     ...(name ? { name } : {}),
     ...(worktree ? { worktree: true } : {}),
@@ -170,15 +187,17 @@ export const delegateCommand: CommandHandler = async (args, ctx) => {
   }
 
   const parsed = parseDelegateInput(args[0] ?? '');
+  const defaultAgent = ctx.defaultAgent;
+  const effectiveAgent = parsed.agent ?? (parsed.role || parsed.model ? undefined : defaultAgent);
   if (parsed.flagError) {
     out.error(
-      `${parsed.flagError}。用法: /delegate <任务描述> [--role <角色>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]`,
+      `${parsed.flagError}。用法: /delegate <任务描述> [--role <角色> | --agent <代理名>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]`,
     );
     return;
   }
   if (!parsed.task) {
     out.log(
-      '用法: /delegate <任务描述> [--role <角色>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]',
+      '用法: /delegate <任务描述> [--role <角色> | --agent <代理名>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]',
     );
     return;
   }
@@ -253,7 +272,11 @@ export const delegateCommand: CommandHandler = async (args, ctx) => {
       {
         description,
         prompt: parsed.task,
-        role: parsed.role ?? 'implement',
+        ...(parsed.role
+          ? { role: parsed.role }
+          : effectiveAgent
+            ? { agent: effectiveAgent }
+            : { role: 'implement' as const }),
         mode: 'detached',
         ...(parsed.worktree ? { isolation: 'worktree' as const } : {}),
         ...(parsed.model ? { modelOverride: parsed.model } : {}),
@@ -267,7 +290,7 @@ export const delegateCommand: CommandHandler = async (args, ctx) => {
 
   const isolationTag = parsed.worktree ? '，隔离环境: 独立 Git Worktree' : '';
   out.log(
-    `已派发委派任务 ${receipt.agentId}（角色 ${receipt.role}，模型场景 ${receipt.modelRole}${isolationTag}）。`,
+    `已派发委派任务 ${receipt.agentId}（${effectiveAgent ? `代理 ${effectiveAgent}` : `角色 ${receipt.role}`}，模型场景 ${receipt.modelRole}${isolationTag}）。`,
   );
   out.log(`任务: ${receipt.description}`);
   out.log('使用 /delegations 查看委派会话；子会话建立后可用 /delegations open <id> 接续。');

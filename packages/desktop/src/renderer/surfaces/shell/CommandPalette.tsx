@@ -1,5 +1,6 @@
 import type { ViewExternalHarness } from '@kiturone/kapibala-host/view-model';
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { rankCommandMatches } from '../../command-match.js';
 import { useI18n } from '../../i18n.js';
 import type { SettingsTabId, WorkspaceHierarchyNode } from '../../stores/index.js';
 import { Badge, Icon, type IconName, Kbd, ModalDialog, SearchField } from '../../ui/index.js';
@@ -15,6 +16,8 @@ export interface CommandPaletteActionItem {
   readonly shortcut?: string;
   readonly icon: IconName;
   readonly keywords?: string;
+  /** 该条已由宿主检索命中（远程会话）；本地无匹配时保留并垫底，避免否定服务端结果。 */
+  readonly prefiltered?: boolean;
   readonly onSelect: () => void;
 }
 
@@ -126,7 +129,8 @@ export function CommandPalette({
         subtitle: session.harnessLabel,
         badge: session.statusText,
         icon: session.kind === 'external' ? 'plugs-connected' : 'file-text',
-        keywords: `${session.title} ${session.harnessLabel ?? ''} ${session.worktree?.branch ?? ''} ${remoteSessions !== null ? query : ''}`,
+        keywords: `${session.title} ${session.harnessLabel ?? ''} ${session.worktree?.branch ?? ''}`,
+        prefiltered: remoteSessions !== null,
         onSelect: () => onSelectSession?.(session),
       });
     }
@@ -203,21 +207,12 @@ export function CommandPalette({
     onSelectSession,
     onToggleRail,
     onToggleWorkbench,
-    query,
     recentSessions,
     remoteSessions,
     t,
   ]);
 
-  const filteredItems = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return allItems;
-    return allItems.filter((item) =>
-      `${item.label} ${item.subtitle ?? ''} ${item.group} ${item.keywords ?? ''}`
-        .toLowerCase()
-        .includes(keyword),
-    );
-  }, [allItems, query]);
+  const filteredItems = useMemo(() => rankCommandMatches(allItems, query), [allItems, query]);
 
   const safeIndex =
     filteredItems.length === 0 ? -1 : Math.min(activeIndex, filteredItems.length - 1);

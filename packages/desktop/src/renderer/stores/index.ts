@@ -38,8 +38,10 @@ export {
 } from './settings-store.js';
 export {
   type ActiveSurface,
+  CONTEXT_TAB_ID,
   createShellStore,
   DEFAULT_SESSION_WORKBENCH_STATE,
+  type OpenWorkbenchDocumentInput,
   type OpenWorkbenchTabInput,
   type SessionWorkbenchState,
   type SettingsTabId,
@@ -48,6 +50,9 @@ export {
   useShellStore,
   WORKBENCH_TAB_LABELS,
   WORKBENCH_TAB_ORDER,
+  type WorkbenchDocument,
+  type WorkbenchDocumentKind,
+  type WorkbenchPanelKind,
   type WorkbenchTab,
   type WorkbenchTabKind,
 } from './shell-store.js';

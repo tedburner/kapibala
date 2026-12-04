@@ -237,6 +237,7 @@
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-md);
     line-height: 1.5;
+    text-wrap: pretty;
   }
   .kpbl-settings-stack,
   .kpbl-vendor-detail,
@@ -436,5 +437,12 @@
     .kpbl-template-grid {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  /* 技能行内远程操作（更新/卸载）：与设置行详情区同一行排布，窄屏自动换行。 */
+  .kpbl-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--kpbl-space-2);
   }
 }

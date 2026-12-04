@@ -192,6 +192,24 @@ export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => summarizeUrlChip(input.url),
     mono: true,
   },
+  memory_read: {
+    label: '读记忆',
+    verb: '读取',
+    chip: (input) => stringInput(input, 'path') || 'MEMORY.md',
+    mono: true,
+  },
+  memory_write: {
+    label: '写记忆',
+    verb: '写入',
+    chip: (input) => stringInput(input, 'path') || 'MEMORY.md',
+    mono: true,
+  },
+  delegate_external: {
+    label: '外部派发',
+    verb: '派发',
+    chip: (input) => stringInput(input, 'harnessId'),
+    mono: true,
+  },
   ask_question: {
     label: '澄清提问',
     verb: '提问',

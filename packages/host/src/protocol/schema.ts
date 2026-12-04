@@ -444,6 +444,57 @@ export const REQUEST_SCHEMAS = {
     },
     ['sessionId', 'streamEpoch', 'controlEpoch', 'workspaceRoot', 'projectRoot', 'sha256'],
   ),
+  'agents/list': object({ sessionId: id, workspaceRoot: string }, ['sessionId', 'workspaceRoot']),
+  'agents/inspect': object({ sessionId: id, workspaceRoot: string, name: id }, [
+    'sessionId',
+    'workspaceRoot',
+  ]),
+  'agents/importScan': object(
+    { sessionId: id, workspaceRoot: string, scope: enumeration('global', 'project') },
+    ['sessionId', 'workspaceRoot'],
+  ),
+  'agents/importRun': object(
+    {
+      sessionId: id,
+      workspaceRoot: string,
+      scope: enumeration('global', 'project'),
+      items: {
+        type: 'array',
+        maxItems: 256,
+        items: object({ harness: id, name: id, sourceDigest: id }),
+      },
+      overwrite: boolean,
+    },
+    ['sessionId', 'workspaceRoot', 'overwrite'],
+  ),
+  'memory/state': object({ sessionId: id, workspaceRoot: string }, ['sessionId', 'workspaceRoot']),
+  'memory/write': object(
+    {
+      sessionId: id,
+      workspaceRoot: string,
+      path: string,
+      content: { type: 'string', maxLength: 131072 },
+      delete: boolean,
+    },
+    ['sessionId', 'workspaceRoot', 'path', 'content', 'delete'],
+  ),
+  'insights/snapshot': object(
+    { sessionId: id, workspaceRoot: string, days: { type: 'integer', minimum: 1, maximum: 90 } },
+    ['sessionId', 'workspaceRoot', 'days'],
+  ),
+  'insights/rebuild': object({ sessionId: id, workspaceRoot: string }, [
+    'sessionId',
+    'workspaceRoot',
+  ]),
+  'lsp/status': object({ sessionId: id, workspaceRoot: string }, ['sessionId', 'workspaceRoot']),
+  'lsp/approve': object({ sessionId: id, workspaceRoot: string, languageId: id }, [
+    'sessionId',
+    'workspaceRoot',
+  ]),
+  'lsp/revoke': object({ sessionId: id, workspaceRoot: string, languageId: id }, [
+    'sessionId',
+    'workspaceRoot',
+  ]),
   'host/shutdown': empty,
 } as const satisfies Record<string, WireSchema>;
 

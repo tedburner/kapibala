@@ -565,6 +565,94 @@ export class LocalClient {
     return this.call('plugins/approveProject', params, signal);
   }
 
+  /** 查询声明式自定义代理目录快照（需握手时声明 `'custom-agents'` 能力）。 */
+  listAgents(
+    params: RequestParams['agents/list'] = {},
+    signal?: AbortSignal,
+  ): Promise<RequestResults['agents/list']> {
+    return this.call('agents/list', params, signal);
+  }
+
+  /** 查看单个自定义代理元数据与受控正文预览。 */
+  inspectAgent(
+    params: RequestParams['agents/inspect'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['agents/inspect']> {
+    return this.call('agents/inspect', params, signal);
+  }
+
+  /** 预览跨生态代理导入候选；来源只以摘要标识。 */
+  scanAgentImports(
+    params: RequestParams['agents/importScan'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['agents/importScan']> {
+    return this.call('agents/importScan', params, signal);
+  }
+
+  /** 执行跨生态代理导入；一次写入自有 `.kapibala/agents`。 */
+  importAgents(
+    params: RequestParams['agents/importRun'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['agents/importRun']> {
+    return this.call('agents/importRun', params, signal);
+  }
+
+  /** 读取项目持久记忆主索引与文件清单；正文已按展示上限裁剪。 */
+  memoryState(
+    params: RequestParams['memory/state'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['memory/state']> {
+    return this.call('memory/state', params, signal);
+  }
+
+  /** 写入或删除项目记忆文件；明显凭证由宿主拒绝。 */
+  memoryWrite(
+    params: RequestParams['memory/write'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['memory/write']> {
+    return this.call('memory/write', params, signal);
+  }
+
+  /** 读取最近 N 天全局洞察快照。 */
+  insightsSnapshot(
+    params: RequestParams['insights/snapshot'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['insights/snapshot']> {
+    return this.call('insights/snapshot', params, signal);
+  }
+
+  /** 从会话 JSONL 重建洞察派生缓存。 */
+  rebuildInsights(
+    params: RequestParams['insights/rebuild'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['insights/rebuild']> {
+    return this.call('insights/rebuild', params, signal);
+  }
+
+  /** 读取语言服务器注册表、批准与熔断状态。 */
+  lspStatus(
+    params: RequestParams['lsp/status'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['lsp/status']> {
+    return this.call('lsp/status', params, signal);
+  }
+
+  /** 批准指定语言的启动摘要。 */
+  lspApprove(
+    params: RequestParams['lsp/approve'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['lsp/approve']> {
+    return this.call('lsp/approve', params, signal);
+  }
+
+  /** 撤销指定语言的启动摘要。 */
+  lspRevoke(
+    params: RequestParams['lsp/revoke'],
+    signal?: AbortSignal,
+  ): Promise<RequestResults['lsp/revoke']> {
+    return this.call('lsp/revoke', params, signal);
+  }
+
   /** 关闭所有请求、审批回调与临时快照；底层读取回调通过 abort 发起关闭，避免等待自身。 */
   async close(): Promise<void> {
     this.invalidate(new Error('RPC closed'));

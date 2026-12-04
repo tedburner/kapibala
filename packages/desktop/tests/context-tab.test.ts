@@ -10,6 +10,7 @@ interface LoadedWorkbenchModule {
 }
 
 interface LoadedShellStoreModule {
+  readonly CONTEXT_TAB_ID: string;
   readonly WORKBENCH_TAB_ORDER: readonly string[];
   readonly WORKBENCH_TAB_LABELS: Readonly<Record<string, string>>;
   readonly createShellStore: () => {
@@ -231,15 +232,14 @@ function buildSampleContextInspection(): ViewContextInspection {
   };
 }
 
-describe('M2 右侧工作台第 6 标签「上下文」（ContextTab & Ctrl+6 & LiveStatusStrip）', () => {
-  it('WORKBENCH_TAB_ORDER 保持原五槽位不变并将 context 排在第 6 槽（Ctrl+6 / ⌘6）', () => {
+describe('右侧工作台常驻「上下文」钉子标签（ContextTab & Ctrl+1 & LiveStatusStrip）', () => {
+  it('WORKBENCH_TAB_ORDER 与目录顺序一致（context 为第 4 槽 / Ctrl+4），预览已折叠进文件工作区', () => {
     expect(stores.WORKBENCH_TAB_ORDER).toEqual([
-      'diff',
-      'preview',
       'files',
+      'diff',
       'terminal',
-      'inspector',
       'context',
+      'inspector',
     ]);
     expect(stores.WORKBENCH_TAB_LABELS.context).toBe('上下文');
 
@@ -250,7 +250,7 @@ describe('M2 右侧工作台第 6 标签「上下文」（ContextTab & Ctrl+6 & 
     );
 
     const handled = shortcuts.dispatchAppShellShortcut(
-      { key: '6', ctrlKey: true, preventDefault: vi.fn() },
+      { key: '4', ctrlKey: true, preventDefault: vi.fn() },
       {
         viewportWidth: 1280,
         activeSurface: 'workspace',
@@ -266,10 +266,10 @@ describe('M2 右侧工作台第 6 标签「上下文」（ContextTab & Ctrl+6 & 
     );
 
     expect(handled).toBe(true);
-    expect(onActivate).toHaveBeenCalledWith(sessionKey, 5);
+    expect(onActivate).toHaveBeenCalledWith(sessionKey, 3);
     const snap = shell.getState().workbenchBySession[sessionKey];
     expect(snap?.open).toBe(true);
-    expect(snap?.tabs.find((t) => t.id === snap.activeTabId)?.kind).toBe('context');
+    expect(snap?.activeTabId).toBe(stores.CONTEXT_TAB_ID);
   });
 
   it('LiveStatusStrip 渲染轮步速率胶囊、缓存命中率胶囊与可点击的上下文解剖触发器', () => {

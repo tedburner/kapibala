@@ -35,11 +35,20 @@ import type {
 import { PathSandbox } from '../../capabilities/security/sandbox.js';
 import { estimateSkillTokens } from '../../capabilities/skills/catalog.js';
 import { inspectSkillContent } from '../../capabilities/skills/content.js';
-import { type PreparedSkill, SkillRuntime } from '../../capabilities/skills/loader.js';
+import {
+  type PreparedSkill,
+  type SkillForkContext,
+  type SkillForkLauncher,
+  SkillRuntime,
+} from '../../capabilities/skills/loader.js';
 import { SkillRegistry } from '../../capabilities/skills/registry.js';
 import { skillFailure } from '../../capabilities/skills/scanner.js';
-import type { SkillOptions } from '../../capabilities/skills/types.js';
-import type { Tool } from '../../capabilities/tools/index.js';
+import type { SkillDefinition, SkillOptions } from '../../capabilities/skills/types.js';
+import type {
+  ForkContextSnapshot,
+  PostEditDiagnosticsHook,
+  Tool,
+} from '../../capabilities/tools/index.js';
 import { filterToolsForModel } from '../../capabilities/tools/model-visibility.js';
 import { ToolRegistry, type ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import {
@@ -90,6 +99,7 @@ import {
   type QuestionHandler,
   type RunMetrics,
   type SessionEvent,
+  type ToolDefinition,
   type ToolResultBlock,
   type TurnMetrics,
   type Usage,
@@ -176,9 +186,40 @@ function isPersistedUsage(value: unknown): value is Usage {
  * 每次用户输入产生一个 run；历史与状态经 MessageStore 持久化，恢复后语义连续。
  * 运行或清理进行中，改变状态的公开方法一律被拒绝；Core 不承担任何界面职责。
  */
+/** 把本地词法建议追加到最近一条含文本的 user 投影消息；不改系统提示词前缀。 */
+function appendSkillSuggestion(
+  messages: readonly CanonicalMessage[],
+  text: string,
+): CanonicalMessage[] {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.role !== 'user') continue;
+    if (!message.content.some((block) => block.type === 'text')) continue;
+    return messages.map((item, position) =>
+      position === index
+        ? {
+            ...item,
+            content: [...item.content, { type: 'text', text }],
+          }
+        : item,
+    );
+  }
+  return [...messages];
+}
+
+/** 渲染紧凑技能建议块；正文不加载，只提示模型可按需调用 load_skill。 */
+function renderSkillSuggestionBlock(
+  skills: ReadonlyArray<{ name: string; description: string }>,
+): string {
+  const lines = skills.map((skill) => `- ${skill.name}: ${skill.description}`);
+  return `<suggested-skills>\nPotentially relevant skills (local lexical match; not loaded):\n${lines.join('\n')}\nCall load_skill(name) only when the current task actually needs one of them.\n</suggested-skills>`;
+}
+
 export class AgentSession {
   private readonly skillRegistry?: SkillRegistry;
   private readonly skillRuntime?: SkillRuntime;
+  /** 用户 `/skill` 入口复用与工具调用相同的 Fork 启动器，避免两套事务语义漂移。 */
+  private readonly forkSkillLauncher?: SkillForkLauncher;
   private persistentId: string;
   private readonly configuredConversationId?: string;
   private readonly estimator?: TokenEstimator;
@@ -227,6 +268,8 @@ export class AgentSession {
   private readonly cwd: string;
   private readonly userInstructionsPath?: string;
   private readonly userInstructionsPaths?: readonly string[];
+  /** 项目持久记忆注入块；由宿主在创建会话前读取并完成双上限截断。 */
+  private readonly projectMemory?: string;
   private instructionSnapshot?: InstructionSnapshot;
   private readonly dynamicInstructionPaths = new Map<string, string>();
   private readonly auditRecoveryDirectory?: string;
@@ -238,6 +281,16 @@ export class AgentSession {
   private readonly resolveModelPricing?: (modelId: string) => ModelPricing | undefined;
   private readonly resolveImageBlob?: ImageBlobResolver;
   private readonly stageImageBlob?: ImageBlobStager;
+  /** 宿主注入的写后诊断回调；缺省时编辑工具不产生额外文件读取。 */
+  private readonly onFilesMutated?: PostEditDiagnosticsHook;
+  /** Fork 固定提示词；非 Fork 会话缺省，系统提示词仍按分层装配。 */
+  private readonly fixedPrompt?: ForkContextSnapshot;
+  /** 是否省略用户/项目指令注入；Fork 恒为 false。 */
+  private readonly omitProjectInstructions: boolean;
+  /** 最近一次实际渲染的系统提示词；供父会话捕获 Fork 快照。 */
+  private lastRenderedSystemPrompt?: string;
+  /** 最近一次实际请求的工具定义；供父会话捕获 Fork 快照。 */
+  private lastRequestTools?: readonly ToolDefinition[];
 
   /** 本会话专属的受管结果目录；conversationId 在恢复中可能被改写，因此按当前值即时计算。 */
   private get managedResultsDir(): string | undefined {
@@ -320,6 +373,7 @@ export class AgentSession {
     this.leaseCoordinator = config.leaseCoordinator ?? new WorkspaceLeaseCoordinator();
     this.userInstructionsPath = config.userInstructionsPath;
     this.userInstructionsPaths = config.userInstructionsPaths;
+    this.projectMemory = config.projectMemory;
     // 事件日志先于技能运行时创建：SkillRuntime 的资源读取审计回调在构造期注入，
     // 依赖已包装的 eventLogger（自动附带 conversationId）。
     // 未显式注入 eventLogger 且未指定 loggingDirectory 时使用内存静默 Sink，防止 SDK/单元测试污染宿主机 ~/.kapibala。
@@ -344,12 +398,15 @@ export class AgentSession {
     };
     this.auditRecoveryDirectory = config.auditRecoveryDirectory ?? sinks?.auditSink.directory;
     this.tools = new ToolRegistry();
+    this.forkSkillLauncher = config.forkSkillLauncher;
     if (config.skills) {
       this.skillRegistry = new SkillRegistry(config.skills);
       this.skillRuntime = new SkillRuntime(
         this.skillRegistry,
         this.tools,
         createSkillResourceAuditor(this.eventLogger, this.sessionId),
+        config.forkSkillLauncher,
+        (message) => this.onDiagnostic?.(message),
       );
     }
     this.hooks = new HookRegistry();
@@ -362,9 +419,12 @@ export class AgentSession {
     this.router = new SimpleModelRouter(config.defaultProfile, config.defaultProvider);
     this.store = config.store;
     this.customSystemPrompt = config.systemPrompt;
+    this.fixedPrompt = config.fixedPrompt;
+    this.omitProjectInstructions = config.omitProjectInstructions === true;
     this.maxSteps = config.maxSteps ?? 60;
     this.resolveImageBlob = config.resolveImageBlob;
     this.stageImageBlob = config.stageImageBlob;
+    this.onFilesMutated = config.onFilesMutated;
     this.logger = config.logger;
     validatePermissionRules(config.permissionRules ?? []);
     this.mode = config.mode ?? 'Approval';
@@ -424,6 +484,10 @@ export class AgentSession {
         fields: { count: recovered },
       });
     this.context = this.createContextManager();
+    // Fork 前缀仅作为内存投影种子；ephemeral 子会话不把它写入自己的 JSONL。
+    if (this.fixedPrompt?.messages.length && this.history.length === 0) {
+      this.history = structuredClone([...this.fixedPrompt.messages]);
+    }
     await this.context.restore(this.history);
     await this.skillRegistry?.refresh();
     this.skillRuntime?.syncTools();
@@ -529,6 +593,56 @@ export class AgentSession {
     return this.router.getProfile(role);
   }
 
+  /**
+   * 捕获当前父轮 Fork 快照；仅在已有真实模型请求后可用。
+   *
+   * 保证：
+   * - 系统提示词与工具定义取最近一次实际请求，不重新拼装；
+   * - 消息前缀包含父截断历史与最后一条含 `tool_use` 的 assistant 消息，
+   *   并为每个调用填入静态占位 `tool_result`，不复制父工具真实结果；
+   * - 找不到含工具调用的 assistant 消息时只返回空前缀，由调用方追加任务指令。
+   */
+  getForkSnapshot(): ForkContextSnapshot | undefined {
+    if (!this.lastRenderedSystemPrompt) return undefined;
+    const modelId = (this.lastPrimaryProfile ?? this.getActiveProfile()).id;
+    const tools = this.lastRequestTools ?? [];
+    const messages = this.context.project(this.history);
+    let anchor = -1;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index]!;
+      if (
+        message.role === 'assistant' &&
+        message.content.some((block) => block.type === 'tool_use')
+      ) {
+        anchor = index;
+        break;
+      }
+    }
+    if (anchor < 0) {
+      return { systemPrompt: this.lastRenderedSystemPrompt, tools, messages: [], modelId };
+    }
+    const prefix = structuredClone(messages.slice(0, anchor + 1));
+    const assistant = prefix[anchor]!;
+    const placeholder: ToolResultBlock[] = assistant.content
+      .filter((block) => block.type === 'tool_use')
+      .map((block) => ({
+        type: 'tool_result',
+        toolUseId: block.id,
+        content: 'Fork started — processing in background',
+        isError: false,
+      }));
+    if (placeholder.length > 0) {
+      prefix.push({
+        id: createMessageId(),
+        role: 'user',
+        content: placeholder,
+        timestamp: Date.now(),
+        state: 'completed',
+      });
+    }
+    return { systemPrompt: this.lastRenderedSystemPrompt, tools, messages: prefix, modelId };
+  }
+
   /** 空闲时显式选择场景；缺少映射或凭据时拒绝，不回退默认模型、不修改权限。 */
   selectModelRole(role: PrimaryModelRole): void {
     this.assertIdle('select model role');
@@ -629,6 +743,7 @@ export class AgentSession {
   }
 
   private loadStartupInstructions(): InstructionSnapshot {
+    if (this.omitProjectInstructions) return { sources: [], totalBytes: 0 };
     return loadInstructions({
       projectRoot: this.instructionProjectRoot,
       cwd: this.cwd,
@@ -716,6 +831,7 @@ export class AgentSession {
     inFlightBytes: { value: number },
   ): Promise<void> {
     if (result.isError) return;
+    if (this.omitProjectInstructions) return;
     if (
       tool.name !== 'read_file' &&
       tool.name !== 'write_file' &&
@@ -868,6 +984,39 @@ export class AgentSession {
   /** 执行中止后的工具/摘要与存储收口期间仍返回 true。 */
   isBusy(): boolean {
     return this.activeRun;
+  }
+
+  /**
+   * 空闲期后台预摘要入口：上下文达到 65% 预算线时生成待激活检查点。
+   *
+   * 边界：运行中、已销毁或尚无主模型画像时直接跳过；预摘要只驻留内存，
+   * 失败仅写诊断，必须保留同步摘要在阈值处兜底。
+   */
+  async prewarmContextSummary(signal?: AbortSignal): Promise<boolean> {
+    if (!this.initialized || this.destroyed || this.isBusy()) return false;
+    const profile = this.lastPrimaryProfile;
+    if (!profile) return false;
+    const provider = this.lastPrimaryProvider ?? this.router.resolve(this.primaryRole);
+    const history = this.context.project(this.history);
+    const assembler = this.createPromptAssembler(profile, history);
+    const request: ModelRequest = {
+      systemPrompt: assembler.assemble(),
+      messages: provider.binding ? projectProtocolHistory(history, provider.binding) : history,
+      tools: filterToolsForModel(
+        visibleTools(this.tools.list(), this.mode, this.permissionRules),
+        profile,
+      ).map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      })),
+    };
+    try {
+      return await this.context.precomputeSummary(this.history, request, profile, signal);
+    } catch {
+      this.onDiagnostic?.('Background pre-compaction skipped; synchronous summary remains active');
+      return false;
+    }
   }
 
   /** 返回独立统计快照，宿主修改嵌套指标不会改变会话状态或预算展示。 */
@@ -1356,10 +1505,142 @@ export class AgentSession {
     options?: { signal?: AbortSignal; role?: PrimaryModelRole; retry?: Partial<ModelRetryOptions> },
   ): AsyncIterable<SessionEvent> {
     return cancellableGenerator(
-      (signal) =>
-        this.runOperation(task, { signal, role: options?.role, retry: options?.retry }, name),
+      (signal) => this.runSkillOperation(name, task, { ...options, signal }),
       options?.signal,
     );
+  }
+
+  /**
+   * 用户技能入口的前置阶段：先按技能声明解析 `model` 场景角色，再进入统一运行锁。
+   * `context: fork` 技能在此直接派发隔离子会话，不把正文内联进父会话。
+   */
+  private async *runSkillOperation(
+    name: string,
+    task: string,
+    options: { signal?: AbortSignal; role?: PrimaryModelRole; retry?: Partial<ModelRetryOptions> },
+  ): AsyncGenerator<SessionEvent> {
+    this.assertIdle('prepare skill run');
+    if (!this.initialized) await this.init();
+    const definition = await this.skillRegistry?.load(name, 'user', options.signal);
+    if (!definition) {
+      yield* this.runOperation(task, options, name);
+      return;
+    }
+    if (definition.context === 'fork') {
+      await this.authorizeSkill(name, createLogId(), options.signal);
+      this.reportSkillModifierFallbacks(name, definition);
+      const notice = await this.launchUserForkSkill(definition, task, createLogId());
+      yield* this.runOperation(notice, options, undefined);
+      return;
+    }
+    const role = this.resolveSkillModelRole(definition, options.role);
+    this.reportSkillModifierFallbacks(name, definition, role ?? options.role ?? this.primaryRole);
+    yield* this.runOperation(task, { ...options, ...(role ? { role } : {}) }, name);
+  }
+
+  /**
+   * 解析技能声明的 `model`：仅接受当前已绑定的主任务场景角色。
+   * 解析保持静默，降级诊断统一由 {@link reportSkillModifierFallbacks} 输出，避免重复提示。
+   */
+  private resolveSkillModelRole(
+    definition: SkillDefinition,
+    requested?: PrimaryModelRole,
+  ): PrimaryModelRole | undefined {
+    const model = definition.model?.trim();
+    if (!model || model === 'inherit' || requested) return undefined;
+    if (['default', 'planning', 'execution', 'fast'].includes(model)) {
+      try {
+        this.resolvePrimaryBinding(model as PrimaryModelRole);
+        return model as PrimaryModelRole;
+      } catch {
+        // 继续走统一降级诊断，避免把凭据缺失与配置缺失混为一谈。
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 用户显式触发的 Fork 技能派发；返回可提交给父会话的简短回执说明。
+   * 技能正文只进入子会话，父会话不内联正文、不建立活动技能。
+   */
+  private async launchUserForkSkill(
+    definition: SkillDefinition,
+    task: string,
+    runId: string,
+  ): Promise<string> {
+    if (!this.forkSkillLauncher) {
+      throw skillFailure(
+        'SKILL_FORK_UNAVAILABLE',
+        '当前宿主未配置 Fork 技能启动器，无法隔离执行该技能',
+      );
+    }
+    const receipt = await this.forkSkillLauncher(
+      {
+        skillName: definition.name,
+        body: definition.body,
+        ...(definition.agent ? { agent: definition.agent } : {}),
+        ...(definition.allowedTools ? { allowedTools: definition.allowedTools } : {}),
+        prompt: task,
+      },
+      this.buildSkillForkContext(runId),
+    );
+    return `技能 "${definition.name}" 已按 context: fork 在隔离子会话中启动（agentId: ${receipt.agentId}）。当前会话不要重复执行该任务，终态结果将经子代理通知回投。\n\n任务原文：${task}`;
+  }
+
+  /**
+   * 用户入口未能应用技能 model / effort 时的统一降级诊断。
+   * `appliedModel` 为本次运行实际绑定的角色：一致时不重复提示已生效的声明。
+   */
+  private reportSkillModifierFallbacks(
+    name: string,
+    definition: SkillDefinition,
+    appliedModel?: PrimaryModelRole,
+  ): void {
+    const effort =
+      definition.effort && definition.effort !== 'inherit' ? definition.effort : undefined;
+    if (effort) {
+      this.onDiagnostic?.(
+        `SKILL_EFFORT_UNSUPPORTED: 技能 "${name}" 声明 effort "${effort}"，当前提供方无推理强度通道，已忽略`,
+      );
+    }
+    const model = definition.model?.trim();
+    if (!model || model === 'inherit' || model === appliedModel) return;
+    this.onDiagnostic?.(
+      `SKILL_MODEL_FALLBACK: 技能 "${name}" 声明的 model "${model}" 未能应用，已沿用当前模型`,
+    );
+  }
+
+  /** 构造用户入口的最小 Fork 上下文；与工具执行期上下文保持同一字段语义。 */
+  private buildSkillForkContext(runId: string): SkillForkContext {
+    return {
+      leaseCoordinator: this.leaseCoordinator,
+      rootDir: this.rootDir,
+      workspaceRoot: this.workspaceRoot,
+      executionCwd: this.executionCwd,
+      sessionId: this.sessionId,
+      branchId: this.activeBranchId(),
+      runId,
+      toolCallId: `skill-user-${runId}`,
+      depth: this.depth,
+      agentId: this.agentId,
+      rootTaskId: this.rootTaskId ?? `root-${this.sessionId}`,
+      parentPolicy: {
+        mode: this.mode,
+        rules: this.permissionRules,
+        availableTools: this.tools.list(),
+        workspaceRoot: this.workspaceRoot,
+        executionCwd: this.executionCwd,
+        currentDepth: this.depth,
+      },
+      forkSnapshot: () => this.getForkSnapshot(),
+    };
+  }
+
+  /** 读取持久化层当前分支；不支持分支信息的存储固定按 main 处理。 */
+  private activeBranchId(): string {
+    if (!this.store || !('getActiveBranchId' in this.store)) return 'main';
+    const getter = (this.store as { getActiveBranchId?: unknown }).getActiveBranchId;
+    return typeof getter === 'function' ? (getter as () => string).call(this.store) : 'main';
   }
 
   /**
@@ -1619,11 +1900,19 @@ export class AgentSession {
         () => previousRequest?.messages ?? this.context.project(this.history),
       );
       let preparedSkill: PreparedSkill | undefined;
+      let effectiveInput = userInput;
       if (skillName !== undefined) {
         if (!this.skillRuntime || !skillName.trim() || !userInput.trim())
           throw skillFailure('SKILL_INVALID_INPUT', '显式技能需要有效名称和任务，且宿主需启用技能');
         await this.authorizeSkill(skillName, runId, options?.signal);
-        preparedSkill = await this.skillRuntime.prepare(skillName, 'user', options?.signal);
+        const definition = await this.skillRegistry!.load(skillName, 'user', options?.signal);
+        if (definition.context === 'fork') {
+          // 用户/宿主入口命中 fork 技能：正文只进子会话，父会话仅收到简短回执说明。
+          effectiveInput = await this.launchUserForkSkill(definition, userInput, runId);
+        } else {
+          this.reportSkillModifierFallbacks(skillName, definition, role);
+          preparedSkill = await this.skillRuntime.prepare(skillName, 'user', options?.signal);
+        }
       }
 
       // 最终提交前复核准备身份以拒绝通知/取消竞态
@@ -1654,8 +1943,8 @@ export class AgentSession {
         }
       }
       const userContent: ContentBlock[] = [];
-      if (userInput.length > 0 || attachments.length === 0) {
-        userContent.push({ type: 'text', text: userInput });
+      if (effectiveInput.length > 0 || attachments.length === 0) {
+        userContent.push({ type: 'text', text: effectiveInput });
       }
       for (const att of attachments) {
         userContent.push(structuredClone(att));
@@ -1691,6 +1980,16 @@ export class AgentSession {
         content: userContent,
         timestamp: Date.now(),
       };
+      const suggestedSkills =
+        this.skillRuntime?.suggest(
+          userContent
+            .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+            .map((block) => block.text)
+            .join('\n'),
+        ) ?? [];
+      const skillSuggestion = suggestedSkills.length
+        ? renderSkillSuggestionBlock(suggestedSkills)
+        : undefined;
 
       // 预算预检：首先确保当前任务本身（系统提示词 + 该单条任务消息）未超出模型输入预算上限；
       // 若单条任务本身即超限，任何上下文压缩都无法容纳，立即零追加拒绝以防截断破坏语义。
@@ -1760,8 +2059,9 @@ export class AgentSession {
         this.skillRuntime.syncTools();
       }
 
-      // 2. 组装分层 System Prompt（与在途预算共用 begin 前构造的同一装配器实例）
-      const assembledSystemPrompt = promptAssembler.assemble();
+      // 2. 组装分层 System Prompt（Fork 会话直接复用父轮字节串，不重新拼装）
+      const assembledSystemPrompt = this.fixedPrompt?.systemPrompt ?? promptAssembler.assemble();
+      this.lastRenderedSystemPrompt = assembledSystemPrompt;
       let environmentAnchorId = userMessage.id;
 
       // 3. 构建执行器与 Loop
@@ -1769,6 +2069,7 @@ export class AgentSession {
       const inFlightNestedBytes = { value: 0 };
       const executor = new ToolExecutor({
         hardDenial: (tool) => this.skillRuntime?.denial(tool),
+        forkSnapshot: () => this.getForkSnapshot(),
         onToolResult: async (tool, input, result) => {
           this.skillRuntime?.acceptResult(tool, result);
           await this.appendNestedInstructionsForToolResult(
@@ -1793,12 +2094,7 @@ export class AgentSession {
         sessionId: this.sessionId,
         ...(this.managedResultsDir ? { managedResultsDir: this.managedResultsDir } : {}),
         runId,
-        branchId:
-          this.store &&
-          'getActiveBranchId' in this.store &&
-          typeof (this.store as any).getActiveBranchId === 'function'
-            ? (this.store as any).getActiveBranchId()
-            : 'main',
+        branchId: this.activeBranchId(),
         rootTaskId: this.rootTaskId ?? `root-${this.sessionId}`,
         depth: this.depth,
         agentId: this.agentId,
@@ -1810,6 +2106,7 @@ export class AgentSession {
         questionHandler: this.questionHandler,
         supportsVision: profile.supportsVision === true,
         ...(this.stageImageBlob ? { stageImageBlob: this.stageImageBlob } : {}),
+        ...(this.onFilesMutated ? { onFilesMutated: this.onFilesMutated } : {}),
         approvalCache: this.approvalCache,
         processRegistry: this.processRegistry,
       });
@@ -1842,6 +2139,8 @@ export class AgentSession {
         ...(this.resolveImageBlob ? { resolveImageBlob: this.resolveImageBlob } : {}),
         pricing: profile.pricing,
         projectHistory: (history) => this.context.project(history),
+        estimateRequest: (candidate) => this.context.estimateRequest(candidate, profile),
+        projectionGeneration: () => this.context.getProjectionGeneration(),
         prepareRequest: (request, history, reason) => {
           // 上一步工具批次均已落盘进入 history，清空本批在途嵌套指令暂存集合。
           inFlightNestedDirs.clear();
@@ -1887,6 +2186,9 @@ export class AgentSession {
             context: { runId, modelId: profile.id },
             signal: options?.signal,
           };
+          this.lastRequestTools = structuredClone(candidate.tools ?? []);
+          if (skillSuggestion)
+            candidate.messages = appendSkillSuggestion(candidate.messages, skillSuggestion);
           const frozen = assertSignedContinuationStable({
             candidate,
             previousRequest,
@@ -1935,6 +2237,7 @@ export class AgentSession {
         tools: toolSnapshot,
         hooks: this.hooks,
         systemPrompt: assembledSystemPrompt,
+        ...(this.fixedPrompt?.tools.length ? { toolDefinitions: this.fixedPrompt.tools } : {}),
         maxSteps: this.maxSteps,
         signal: options?.signal,
         eventLogger: this.eventLogger,
@@ -2251,6 +2554,7 @@ export class AgentSession {
       tools: registry,
       rootDir: this.rootDir,
       customInstructions: this.customSystemPrompt,
+      ...(this.projectMemory ? { projectMemory: this.projectMemory } : {}),
       instructionSources: this.instructionSnapshot?.sources,
       visibleTools: tools,
     };

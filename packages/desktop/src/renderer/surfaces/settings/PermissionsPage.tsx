@@ -195,24 +195,22 @@ export function PermissionsPage({
           return (
             <SettingRow
               key={option.mode}
-              title={
-                <span className="kpbl-row-title-line">
-                  <span>{option.label}</span>
-                  {isCurrent ? <Badge tone="info">当前默认</Badge> : null}
-                </span>
-              }
+              title={option.label}
               description={option.hint}
               control={
-                <Button
-                  variant={isCurrent ? 'solid' : 'outline'}
-                  size="sm"
-                  aria-pressed={isCurrent}
-                  aria-label={option.label}
-                  disabled={savingMode || hostDown}
-                  onClick={() => void selectDefaultMode(option.mode)}
-                >
-                  {isCurrent ? '当前默认' : `设为${option.label}`}
-                </Button>
+                isCurrent ? (
+                  <Badge tone="info">当前默认</Badge>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={option.label}
+                    disabled={savingMode || hostDown}
+                    onClick={() => void selectDefaultMode(option.mode)}
+                  >
+                    设为{option.label}
+                  </Button>
+                )
               }
             />
           );

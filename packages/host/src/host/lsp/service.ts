@@ -1,0 +1,324 @@
+/**
+ * @fileoverview LSP 诊断服务：摘要门禁、串行新鲜度、连续失败熔断与摘要化回注。
+ *
+ * 设计取舍：
+ * - 启动语言服务器前必须命中已批准摘要；摘要绑定命令、参数与项目真实路径。
+ * - 同一文档的并发诊断只有最新序号可回注，旧结果直接丢弃，避免写入后旧诊断误导模型。
+ * - 连续 3 次启动/超时/协议失败即熔断到进程结束；只记录安全原因，不记录 stderr 或绝对路径。
+ * - 回注前统一裁剪：最多 20 条、单条 240 字符、总计 4 KiB，防止诊断撑爆上下文。
+ */
+
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { EventLogger } from '@kiturone/kapibala';
+import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
+import { collectDiagnostics } from './client.js';
+import {
+  type LanguageServer,
+  listLanguageServers,
+  resolveLanguageServer,
+  resolveServerBinary,
+} from './registry.js';
+import type {
+  LspDiagnostic,
+  LspDiagnosticsResult,
+  LspServerStatus,
+  LspSkippedReason,
+  LspSnapshot,
+} from './types.js';
+
+/** 连续失败熔断阈值。 */
+const MAX_FAILURES = 3;
+/** 回注总字符上限。 */
+const MAX_FEEDBACK_CHARS = 4096;
+/** 必须显式告知模型“检查未完成”的失败类原因；普通不适用原因保持静默。 */
+const INCOMPLETE_SKIPS: ReadonlySet<LspSkippedReason> = new Set([
+  'circuit-open',
+  'timeout',
+  'server-exited',
+  'protocol-limit',
+  'binary-missing',
+  'server-error',
+]);
+
+/** 批准文件结构；只保存摘要与展示元数据，不保存服务器输出。 */
+interface ApprovalFile {
+  version: number;
+  digests: Record<string, { languageId: string; command: string; approvedAt: number }>;
+}
+
+/** 构造参数。 */
+export interface LspServiceOptions {
+  homeDirectory: string;
+  /** 项目真实路径（realpath 归一后）。 */
+  projectRoot: string;
+  enabled?: boolean;
+  diagnoseTimeoutMs?: number;
+  eventLogger?: EventLogger;
+}
+
+/** 语言服务单例；按项目创建，审批文件跨项目共享但按摘要隔离。 */
+export class LspService {
+  private readonly projectRoot: string;
+  private readonly approvalFile: string;
+  private readonly eventLogger?: EventLogger;
+  private readonly diagnoseTimeoutMs: number;
+  private readonly enabled: boolean;
+  private readonly failures = new Map<string, number>();
+  private readonly lastFailure = new Map<string, string>();
+  private readonly versions = new Map<string, number>();
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(options: LspServiceOptions) {
+    this.projectRoot = options.projectRoot;
+    this.approvalFile = path.join(options.homeDirectory, '.kapibala', 'lsp', 'approvals.json');
+    this.eventLogger = options.eventLogger;
+    this.enabled = options.enabled ?? true;
+    this.diagnoseTimeoutMs = options.diagnoseTimeoutMs ?? 2500;
+  }
+
+  /** 当前注册表与批准/熔断状态；用于 `/lsp`、桌面与协议展示。 */
+  snapshot(): LspSnapshot {
+    const approvals = this.readApprovals();
+    return {
+      projectRootDigest: digestPath(this.projectRoot),
+      enabled: this.enabled,
+      servers: listLanguageServers(this.projectRoot).map((server) =>
+        this.statusOf(server, approvals),
+      ),
+    };
+  }
+
+  /** 批准指定语言的当前启动摘要；项目路径或命令变化后需要重新批准。 */
+  approve(languageId: string): LspSnapshot {
+    const server = listLanguageServers(this.projectRoot).find(
+      (entry) => entry.languageId === languageId,
+    );
+    if (!server) throw new Error('LSP_LANGUAGE_UNSUPPORTED');
+    this.updateApprovals((file) => {
+      file.digests[server.digest] = {
+        languageId: server.languageId,
+        command: server.command,
+        approvedAt: Date.now(),
+      };
+    });
+    void this.eventLogger?.recordAudit({
+      level: 'info',
+      domain: 'host.lsp',
+      event: 'lsp.digest_approved',
+      sessionId: 'lsp',
+      fields: {
+        languageId: server.languageId,
+        digestPrefix: server.digest.slice(0, 16),
+        status: 'approved',
+      },
+    });
+    return this.snapshot();
+  }
+
+  /** 撤销指定语言的批准；下次诊断立即回到未批准。 */
+  revoke(languageId: string): LspSnapshot {
+    const servers = listLanguageServers(this.projectRoot).filter(
+      (entry) => entry.languageId === languageId,
+    );
+    if (servers.length === 0) throw new Error('LSP_LANGUAGE_UNSUPPORTED');
+    this.updateApprovals((file) => {
+      for (const server of servers) delete file.digests[server.digest];
+    });
+    void this.eventLogger?.recordAudit({
+      level: 'info',
+      domain: 'host.lsp',
+      event: 'lsp.digest_revoked',
+      sessionId: 'lsp',
+      fields: { languageId, status: 'revoked' },
+    });
+    return this.snapshot();
+  }
+
+  /**
+   * 对单个文件做一次写后诊断；任何失败都降级为空诊断，绝不向工具调用抛错。
+   *
+   * @param filePath 绝对路径；必须位于项目根内
+   * @param content 当前磁盘内容（由调用方读取）
+   */
+  async diagnose(filePath: string, content: string): Promise<LspDiagnosticsResult> {
+    if (!this.enabled) return { skipped: 'disabled', diagnostics: [] };
+    const absolute = path.resolve(filePath);
+    if (!isWithin(this.projectRoot, absolute))
+      return { skipped: 'outside-project', diagnostics: [] };
+    const server = resolveLanguageServer(absolute, this.projectRoot);
+    if (!server) return { skipped: 'unsupported', diagnostics: [] };
+    const status = this.statusOf(server, this.readApprovals());
+    if (status.disabled) return { skipped: 'circuit-open', diagnostics: [] };
+    if (!status.approved) {
+      this.log('info', 'lsp.diagnostic_skipped', server, { skipped: 'not-approved' });
+      return { skipped: 'not-approved', diagnostics: [] };
+    }
+    if (!status.available) {
+      // 已批准但二进制消失时需要显式提示，避免模型把未执行当作通过。
+      const skipped: LspSkippedReason = 'binary-missing';
+      this.log('info', 'lsp.diagnostic_skipped', server, { skipped });
+      return { skipped, diagnostics: [] };
+    }
+    const binary = resolveServerBinary(server);
+    if (!binary) {
+      this.log('info', 'lsp.diagnostic_skipped', server, { skipped: 'binary-missing' });
+      return { skipped: 'binary-missing', diagnostics: [] };
+    }
+    const version = (this.versions.get(absolute) ?? 0) + 1;
+    this.versions.set(absolute, version);
+    const run = this.queue.then(async () => {
+      if (this.versions.get(absolute) !== version)
+        return { languageId: server.languageId, diagnostics: [] } satisfies LspDiagnosticsResult;
+      try {
+        const result = await collectDiagnostics({
+          binary,
+          args: server.args,
+          projectRoot: this.projectRoot,
+          filePath: absolute,
+          languageId: server.languageId,
+          content,
+          timeoutMs: this.diagnoseTimeoutMs,
+        });
+        this.failures.set(server.languageId, 0);
+        this.lastFailure.delete(server.languageId);
+        const diagnostics =
+          this.versions.get(absolute) === version ? bound(result.diagnostics) : [];
+        this.log('info', 'lsp.diagnostics', server, {
+          skipped: 'none',
+          count: diagnostics.length,
+          fileDigest: digestPath(absolute).slice(0, 16),
+        });
+        return { languageId: server.languageId, diagnostics } satisfies LspDiagnosticsResult;
+      } catch (error) {
+        const failures = (this.failures.get(server.languageId) ?? 0) + 1;
+        this.failures.set(server.languageId, failures);
+        const reason = safeFailure(error);
+        this.lastFailure.set(server.languageId, reason);
+        this.log('warn', 'lsp.diagnostic_failed', server, {
+          skipped: reason,
+          count: failures,
+          fileDigest: digestPath(absolute).slice(0, 16),
+        });
+        return { skipped: reason, diagnostics: [] } satisfies LspDiagnosticsResult;
+      }
+    });
+    this.queue = run;
+    return run;
+  }
+
+  /** 将诊断渲染为回注给模型的紧凑块；无诊断返回 undefined。 */
+  renderForModel(relativePath: string, diagnostics: readonly LspDiagnostic[]): string | undefined {
+    if (diagnostics.length === 0) return undefined;
+    const lines = diagnostics.map(
+      (diagnostic) =>
+        `${diagnostic.line}:${diagnostic.character} ${diagnostic.severity}: ${diagnostic.message}`,
+    );
+    // 当前客户端不消费 documentVersion，统一显式标记 unversioned，避免模型误以为是版本精确结果。
+    const text = `<diagnostics file="${relativePath.replace(/"/gu, '')}" unversioned="true">\n${lines.join('\n')}\n</diagnostics>`;
+    return text.length <= MAX_FEEDBACK_CHARS
+      ? text
+      : `${text.slice(0, MAX_FEEDBACK_CHARS)}\n[lsp diagnostics truncated]`;
+  }
+
+  /**
+   * 渲染“检查未完成”提示；仅在超时/崩溃/协议/熔断等失败原因时返回。
+   *
+   * 设计取舍：未批准、语言不支持等普通不适用场景保持静默，避免每次编辑都产生噪声；
+   * 但已开始的检查失败绝不静默，否则会被模型误读为“无错误”。
+   */
+  renderIncomplete(
+    relativePath: string,
+    skipped: LspSkippedReason | undefined,
+  ): string | undefined {
+    if (!skipped || !INCOMPLETE_SKIPS.has(skipped)) return undefined;
+    const file = relativePath.replace(/"/gu, '');
+    return `<diagnostics file="${file}" unversioned="true" status="incomplete" reason="${skipped}">\n[LSP 诊断未完成: ${skipped}，不代表检查通过]\n</diagnostics>`;
+  }
+
+  /** 组装服务器状态；连续失败达到阈值即熔断。 */
+  private statusOf(server: LanguageServer, approvals: ApprovalFile): LspServerStatus {
+    const failures = this.failures.get(server.languageId) ?? 0;
+    return {
+      languageId: server.languageId,
+      command: server.command,
+      digest: server.digest,
+      available: server.available,
+      approved: Boolean(approvals.digests[server.digest]),
+      consecutiveFailures: failures,
+      disabled: failures >= MAX_FAILURES,
+      ...(this.lastFailure.has(server.languageId)
+        ? { lastFailure: this.lastFailure.get(server.languageId) }
+        : {}),
+    };
+  }
+
+  /** 读取批准文件；损坏时视为全部未批准，绝不扩大授权。 */
+  private readApprovals(): ApprovalFile {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.approvalFile, 'utf8')) as ApprovalFile;
+      if (parsed && parsed.version === 1 && typeof parsed.digests === 'object') return parsed;
+    } catch {
+      /* 缺失或损坏都回退为空批准集。 */
+    }
+    return { version: 1, digests: {} };
+  }
+
+  /** 在文件锁内原子更新批准集。 */
+  private updateApprovals(mutate: (file: ApprovalFile) => void): void {
+    fs.mkdirSync(path.dirname(this.approvalFile), { recursive: true });
+    withFileLockSync(this.approvalFile, () => {
+      const file = this.readApprovals();
+      mutate(file);
+      writeTextFileAtomic(this.approvalFile, `${JSON.stringify(file)}\n`);
+    });
+  }
+
+  /** 运行日志；失败原因必须已在入口转为安全短码。 */
+  private log(
+    level: 'info' | 'warn',
+    event: string,
+    server: LanguageServer,
+    fields: { skipped: string; count?: number; fileDigest?: string },
+  ): void {
+    void this.eventLogger?.record({
+      level,
+      domain: 'host.lsp',
+      event,
+      sessionId: 'lsp',
+      fields: {
+        languageId: server.languageId,
+        ...fields,
+      },
+    });
+  }
+}
+
+/** 诊断数量与消息长度双重裁剪。 */
+function bound(diagnostics: readonly LspDiagnostic[]): LspDiagnostic[] {
+  return diagnostics.slice(0, 20).map((diagnostic) => ({
+    ...diagnostic,
+    message: Array.from(diagnostic.message).slice(0, 240).join(''),
+  }));
+}
+
+/** 失败原因归一为安全短码；绝不回显 stderr 或路径。 */
+function safeFailure(error: unknown): LspSkippedReason {
+  const message = error instanceof Error ? error.message : 'unknown';
+  if (/timed out/u.test(message)) return 'timeout';
+  if (/exited/u.test(message)) return 'server-exited';
+  if (/size|buffer|frame/iu.test(message)) return 'protocol-limit';
+  if (/ENOENT/u.test(message)) return 'binary-missing';
+  return 'server-error';
+}
+
+/** 路径摘要；日志与展示均只暴露前 16 位。 */
+function digestPath(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/** 判断子路径是否位于根内（已 resolve）。 */
+function isWithin(root: string, target: string): boolean {
+  return target === root || target.startsWith(`${root}${path.sep}`);
+}

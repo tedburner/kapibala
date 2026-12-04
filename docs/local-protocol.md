@@ -91,6 +91,13 @@
 | `external/approve` | `{ sessionId, approvalId, optionId?, cancel? }`（须为当前控制连接） | `{ resolved: true }` |
 | `external/cancel` / `external/close` | `{ sessionId }`（须为当前控制连接） | `{ cancellationRequested: true }` / `{ closed: true }` |
 | `external/delete` | `{ sessionId }`（须为当前控制连接；运行中自动先关闭再删除归档） | `{ deleted: boolean }` |
+| `memory/state` | `{ sessionId?, workspaceRoot? }`（二者至少其一；优先按 `sessionId` 解析项目根，裸 `workspaceRoot` 须已信任） | `WireMemoryState`（`path`/`content`/`bytes`/`lines`/`truncated`/`maxLines`/`maxBytes`/`files`） |
+| `memory/write` | `{ sessionId?, workspaceRoot?, path, content?, delete? }`（`path` 仅接受 `MEMORY.md` 或 `notes/*.md`；`content` 与 `delete` 二选一；明显凭证形状直接拒绝） | `WireMemoryWriteResult`（`path`/`bytes`/`lines`/`deleted`） |
+| `insights/snapshot` | `{ sessionId?, workspaceRoot?, days? }`（`days` 仅 7 或 30，缺省 7；先结算增量再读派生索引） | `WireInsightsSnapshot`（热力图、Token/会话/子代理总量、缓存命中率、分币种费用微单位、模型与工具排行） |
+| `insights/rebuild` | `{ sessionId?, workspaceRoot?, days? }`（强制重扫 `~/.kapibala/sessions` 并原子替换索引；跨进程文件锁） | `WireInsightsSnapshot` |
+| `lsp/status` | `{ sessionId?, workspaceRoot? }`（工作区须已信任；只读注册表与摘要批准态） | `WireLspSnapshot`（`projectRootDigest`、`enabled`、`servers: WireLspServer[]`） |
+| `lsp/approve` | `{ languageId, sessionId?, workspaceRoot? }`（写入 `~/.kapibala/lsp/approvals.json` 并记强制审计） | `WireLspSnapshot` |
+| `lsp/revoke` | `{ languageId, sessionId?, workspaceRoot? }`（撤销后该语言服务器立即停用） | `WireLspSnapshot` |
 | `host/shutdown` | `{}` | `{ stopped: true }` |
 
 `ExternalProbeWire.status` 的 `auth_unverified` 表示已检测到外部代理，凭据状态要等其模型调用才能确认，`available` 此时为 `false`。其他宿主持有外部会话期间，允许读取归档，继续、关闭与删除请求返回 `SESSION_BUSY`。
@@ -100,6 +107,8 @@
 `EvidenceWire` 的 `changes` 按用户发言轮次（0-based）逐轮对齐变更来源：已被 Shadow Git `turn` 检查点覆盖的轮次采用检查点捕获的真实磁盘增删改（涵盖 `write_file`、`edit_file`、`multi_edit`、`apply_patch` 与 `run_command` 间接改写）；未被检查点覆盖的轮次（如未启用检查点、该轮超时/熔断跳过、或正在运行尚未结算后置快照）无损回退统计成功的 `write_file` / `edit_file` / `multi_edit` / `apply_patch` 落盘事实（`status` 为 `recorded` 时带精确 `additions` / `deletions`，`truncated` 与 `missing` 均将数字置为 `null`，调用方必须显示「未记录」而不是 0）。`mcp` 按 `mcp__<server>__<tool>` 归组，失败只认工具结果的 `isError`；`delegations` 只含当前父会话派生的子会话，父会话已收尾但子任务仍在活动时 `state` 为 `ended`。该方法是只读聚合，宿主不提供证据面时返回 `INVALID_REQUEST`。
 
 `SessionControl = { sessionId, streamEpoch, controlEpoch }`。写类方法（`session/close`、`run/start`、`run/cancel`、`run/answerQuestion`、`watch/cancel`）只有当前控制连接可调用：观察或未 attach 的连接返回 `CONTROL_REQUIRED`，代际过期返回 `STALE_CONTROL`。宿主进入停机流程后除 `ping`、`host/shutdown` 外一律 `SHUTTING_DOWN`。
+
+`memory/*`、`insights/*`、`lsp/*` 是 v0.1.8 的只增方法，不新增能力位：旧客户端不会调用即可保持兼容，服务端仍按 Schema 白名单逐参数校验。记忆读写限定 `~/.kapibala/projects/<project-key>/memory/` 下的 `MEMORY.md` 与 `notes/*.md`，注入上限 200 行 / 25 KB，超限返回截断标记而非报错；洞察快照读取 `~/.kapibala/insights/daily-index.json` 派生缓存，删除或损坏时自动重建并把坏索引隔离为 `.corrupt-<时间戳>`；LSP 快照只暴露命令摘要前缀、摘要批准态与安全失败码（`timeout`/`server-exited`/`protocol-limit`/`binary-missing`/`server-error`），不返回环境变量或完整命令行。
 
 `session/list` 的标题来自首条用户消息，与历史、审批提示共用同一套凭据替换与单行化规则（打码后截断到 200 字符），不承诺识别任意无标签秘密。
 

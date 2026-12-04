@@ -19,6 +19,8 @@ export interface PromptAssemblerOptions {
   agentName?: string;
   /** 宿主自定义提示词，插在环境段与 L4 指令之间；纯空白视为未提供。 */
   customInstructions?: string;
+  /** 项目持久记忆块（已由宿主完成双上限截断）；作为背景事实注入，不进入 L4 指令段。 */
+  projectMemory?: string;
   /** L4 项目指令段的内容，来自 loadInstructions 快照；为空时整段省略。 */
   instructionSources?: readonly InstructionSource[];
   /** 覆盖 tools.list() 作为 L2 清单来源；通常传入按权限过滤后的可见工具。 */
@@ -71,6 +73,11 @@ export class PromptAssembler {
       sections.push(this.customInstructions.trim());
     }
 
+    // 项目持久记忆：背景事实，不是当前指令或授权。
+    if (this.options.projectMemory?.trim()) {
+      sections.push(this.options.projectMemory.trim());
+    }
+
     if (this.instructionSources.length > 0) {
       sections.push(
         `# L4 Project Instructions\n${this.instructionSources
@@ -98,6 +105,7 @@ export class PromptAssembler {
       this.tools ? this.getL2Tools() : '',
       this.getL3Environment(),
       this.customInstructions?.trim() ?? '',
+      this.options.projectMemory?.trim() ?? '',
     ].filter(Boolean);
     const skillCatalog = this.getSkillCatalog().text;
     const l4InstructionsText =

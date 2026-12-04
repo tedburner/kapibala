@@ -1,8 +1,10 @@
 import {
   type AgentRuntime,
+  type MemoryFileStore,
   type ToolRegistry,
   builtinTools,
   createAgentTools,
+  createMemoryTools,
   createRunCommandTool,
   detectShell,
   processTools,
@@ -18,6 +20,8 @@ export interface BuiltinRegistrationOptions {
   detect?: typeof detectShell;
   /** 后台子代理任务树运行时调度器；提供时自动注册 spawn_agent、list_agents、wait_agent、cancel_agent 四大管理工具。 */
   runtime?: AgentRuntime;
+  /** 项目持久记忆存储；提供时注册 memory_read / memory_write 供模型按需读写。 */
+  memory?: MemoryFileStore;
 }
 
 /** 注册默认工具；缺少解释器不阻断会话，命令调用前重试发现并绑定审批目标。显式关闭命令工具后不会重新注册。 */
@@ -95,5 +99,8 @@ export function registerBuiltinTools(
     for (const tool of createAgentTools(options.runtime)) {
       registry.register(tool);
     }
+  }
+  if (options.memory) {
+    for (const tool of createMemoryTools(options.memory)) registry.register(tool);
   }
 }

@@ -26,6 +26,41 @@
     color: var(--kpbl-ink-default);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    /* 原生桌面语义：壳层文案默认不参与文本选择，消除拖拽选中残影与 I 型光标。 */
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* 仅对内容阅读与可编辑表面开放文本选择；新增内容视图时在此集中登记。 */
+  :where(
+      input,
+      textarea,
+      select,
+      [contenteditable="true"],
+      pre,
+      code,
+      .xterm,
+      .kpbl-prose,
+      .kapibala-prose,
+      .kpbl-user-bubble,
+      .kpbl-omni-feedback,
+      .kpbl-approval-summary,
+      .kpbl-question-card,
+      .kpbl-tool-target,
+      .kpbl-code-surface,
+      .kpbl-code-viewer,
+      .kpbl-diff-viewport,
+      .kpbl-inspector-card,
+      .kpbl-inspector-pre,
+      .kpbl-terminal-fallback-output,
+      .kpbl-log-detail,
+      .kpbl-log-kv-grid,
+      .kpbl-mono-inline,
+      .kpbl-project-folder-path,
+      .kpbl-dialog-mono-box
+    ) {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   button,
@@ -34,6 +69,12 @@
   select {
     font: inherit;
     color: inherit;
+  }
+
+  /* 图标与图片不参与原生拖拽，避免在壳层留下半透明拖拽残影。 */
+  img,
+  svg {
+    -webkit-user-drag: none;
   }
 
   :where(

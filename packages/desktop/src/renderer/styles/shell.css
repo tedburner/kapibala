@@ -180,40 +180,52 @@
   }
 
   .kpbl-rail-footer {
+    display: flex;
     width: 100%;
+    align-items: center;
+    gap: var(--kpbl-space-1);
     padding: var(--kpbl-space-2);
     border-top: 1px solid var(--kpbl-line-subtle);
   }
 
   .kpbl-nav-rail[data-collapsed="true"] .kpbl-rail-footer {
-    display: flex;
     justify-content: center;
     padding: var(--kpbl-space-2) 0;
   }
 
-  .kpbl-rail-footer-btn {
-    display: flex;
-    width: 100%;
-    height: var(--kpbl-control-md);
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--kpbl-space-2);
-    padding: 0 var(--kpbl-space-2);
-    border: 0;
+  /* 底部纯图标工具位的悬停气泡：复用弹出层立面与描边令牌，避免系统 tooltip 风格割裂。 */
+  .kpbl-rail-tip {
+    position: relative;
+  }
+
+  .kpbl-rail-tip::after {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 2;
+    padding: 4px 8px;
+    border: 1px solid var(--kpbl-line-subtle);
     border-radius: var(--kpbl-r-sm);
-    background-color: transparent;
+    background-color: var(--kpbl-bg-elevated);
+    box-shadow: var(--kpbl-shadow-card);
     color: var(--kpbl-ink-default);
-    font-size: var(--kpbl-text-md);
+    content: attr(data-tooltip);
+    font-size: var(--kpbl-text-sm);
     font-weight: 500;
-    cursor: pointer;
-    transition-property: background-color, color;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(2px);
+    transition-property: opacity, transform;
     transition-duration: var(--kpbl-duration-fast);
     transition-timing-function: var(--kpbl-ease-standard);
   }
 
-  .kpbl-rail-footer-btn:hover {
-    background-color: var(--kpbl-bg-active);
-    color: var(--kpbl-ink-strong);
+  .kpbl-rail-tip:hover::after,
+  .kpbl-rail-tip:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
   }
 
   /* ---------- InboxSection（动态运行收件箱） ---------- */

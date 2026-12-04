@@ -92,6 +92,8 @@ export {
 } from './settings.js';
 export type { LoadSettingsOptions, LoadedSettings, UserSettings } from './settings.js';
 export { getCliSkillOptions, hasProjectSkills } from './skills.js';
+export { getCliAgentRoots } from './agents.js';
+export type { CliAgentOptions } from './agents.js';
 export { GitStatusCache, projectStatusFacts } from './status-facts.js';
 export {
   DEFAULT_DELEGATION_MAX_IDLE_MS,
@@ -273,6 +275,41 @@ export {
   isReservedObjectPropertyName,
   isValidNativeSessionId,
 } from './external/types.js';
+export {
+  AGENT_IMPORT_HARNESS_NAMES,
+  AGENT_IMPORT_LIMITS,
+  AGENT_PROVENANCE_FILE,
+  convertCodexToml,
+  importAgents,
+  scanImportableAgents,
+  serializeAgentDocument,
+} from './resource/agent-import.js';
+export {
+  REMOTE_SKILL_LIMITS,
+  installRemoteSkill,
+  parseTarArchive,
+  readProvenance,
+  resolveRemoteSkillSource,
+  uninstallLocalSkill,
+} from './resource/skill-remote-install.js';
+export type {
+  RemoteSkillInstallOptions,
+  RemoteSkillInstallResult,
+  RemoteSkillProvenance,
+} from './resource/skill-remote-install.js';
+export type {
+  AgentImportCandidate,
+  AgentImportConflict,
+  AgentImportHarness,
+  AgentImportOptions,
+  AgentImportOutcome,
+  AgentImportResult,
+  AgentImportScan,
+  AgentImportScope,
+  AgentImportSelection,
+  AgentImportStatus,
+  ImportedAgentProvenance,
+} from './resource/agent-import.js';
 export type {
   ExternalApprovalDecision,
   ExternalApprovalOption,
@@ -391,6 +428,25 @@ export {
   MAX_ACTIVE_EXTERNAL_PROCESSES,
 } from './external/service.js';
 export type { ExternalSessionServiceOptions } from './external/service.js';
+export { createDelegateExternalTool } from './external/delegate-tool.js';
+export type {
+  DelegateExternalDeps,
+  DelegateExternalInput,
+  DelegateExternalResult,
+} from './external/delegate-tool.js';
+export { AcpServer, validateAcpMcpServers, ACP_MAX_SESSIONS } from './acp-server/index.js';
+export type {
+  AcpAgentSession,
+  AcpMcpServer,
+  AcpPermissionOutcome,
+  AcpPermissionRequest,
+  AcpPromptContent,
+  AcpPromptImage,
+  AcpServerOptions,
+  AcpSessionFactory,
+  AcpSessionUpdate,
+  AcpStopReason,
+} from './acp-server/index.js';
 export {
   BUILTIN_EXCLUDES,
   CheckpointBucketMutex,
@@ -497,3 +553,24 @@ export type {
   PluginsServiceOptions,
   PluginsSnapshot,
 } from './plugins/index.js';
+export { ProjectMemoryStore } from './memory/store.js';
+export type { MemoryState, ProjectMemoryStoreOptions } from './memory/store.js';
+export {
+  type ForkSkillLauncherOptions,
+  createForkSkillLauncher,
+} from './fork-skill-launcher.js';
+export { InsightsService } from './insights/index.js';
+export type {
+  InsightsDayBucket,
+  InsightsIndex,
+  InsightsServiceOptions,
+  InsightsSnapshot,
+} from './insights/index.js';
+export { LspService, attachPostEditDiagnostics, listLanguageServers } from './lsp/index.js';
+export type {
+  LspDiagnostic,
+  LspDiagnosticsResult,
+  LspServerStatus,
+  LspServiceOptions,
+  LspSnapshot,
+} from './lsp/index.js';

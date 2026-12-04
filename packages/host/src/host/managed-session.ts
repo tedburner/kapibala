@@ -42,9 +42,12 @@ import {
 import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
+import { createForkSkillLauncher } from './fork-skill-launcher.js';
 import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
+import { LspService, attachPostEditDiagnostics } from './lsp/index.js';
 import { resolveCliMcpOptions } from './mcp.js';
 import { BlobStore } from './media/index.js';
+import { ProjectMemoryStore } from './memory/store.js';
 import { CliModelBindings, ROUTABLE_MODEL_ROLES } from './model-bindings.js';
 import { HostObservabilityHub } from './observability.js';
 import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.js';
@@ -403,6 +406,17 @@ class ManagedHostError extends Error {
 }
 
 /** 本地 wire 适配器专用资源；/host 公共入口仅导出上面的窄门面。 */
+/**
+ * 项目级 MCP 声明可能位于 `.kapibala/mcp.json` 或 v0.1.8 新增的 `.agents/mcp.json`。
+ * 未信任项目的两类声明都会被排除，因此信任引导必须对称覆盖，避免静默忽略。
+ */
+function hasProjectMcpConfig(projectRoot: string): boolean {
+  return (
+    fs.existsSync(path.join(projectRoot, '.kapibala', 'mcp.json')) ||
+    fs.existsSync(path.join(projectRoot, '.agents', 'mcp.json'))
+  );
+}
+
 export async function createManagedSessionResources(options: ManagedSessionOptions) {
   if (
     !path.isAbsolute(options.workspaceRoot) ||
@@ -437,9 +451,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   const trusted = isProjectTrusted(settings, projectRoot);
   if (
     loaded.pendingProject ||
-    (!trusted &&
-      (hasProjectSkills(projectRoot) ||
-        fs.existsSync(path.join(projectRoot, '.kapibala/mcp.json'))))
+    (!trusted && (hasProjectSkills(projectRoot) || hasProjectMcpConfig(projectRoot)))
   )
     throw new ManagedHostError('TRUST_REQUIRED');
   const profile =
@@ -621,8 +633,21 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       validateModelOverride: (id) => settings.profiles.some((item) => item.id === id),
       outboxPath: path.join(projectRoot, '.kapibala/outbox.jsonl'),
     });
+    // 项目记忆首轮注入：损坏或不可读时降级为无记忆，不阻断会话创建。
+    const memoryStore = new ProjectMemoryStore({
+      homeDirectory,
+      workspaceRoot: root,
+      eventLogger: observability.logger,
+    });
+    let memoryInjection: string | undefined;
+    try {
+      memoryInjection = memoryStore.readInjectionSync();
+    } catch {
+      memoryInjection = undefined;
+    }
     session = new AgentSession({
       userInstructionsPaths: defaultUserInstructionFiles(homeDirectory),
+      ...(memoryInjection ? { projectMemory: memoryInjection } : {}),
       loggingDirectory: path.join(homeDirectory, '.kapibala'),
       auditRecoveryDirectory: path.join(homeDirectory, '.kapibala/audit'),
       eventLogger: observability.logger,
@@ -658,6 +683,14 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         projectRoot,
         homeDir: homeDirectory,
       }),
+      // Fork 技能与 CLI 共用两阶段事务：受理即返回，父提交后异步激活，桌面/本地宿主不再退化为不可用。
+      forkSkillLauncher: createForkSkillLauncher({
+        runtime: runtime!,
+        leaseCoordinator: leases,
+        sessionId: handle.conversationId,
+        workspaceRoot: root,
+        executionCwd: root,
+      }),
     });
     if (!worktreeMissing) {
       registerBuiltinTools(session.tools, {
@@ -665,6 +698,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         shell: preference,
         disableShell: settings.shell?.enabled === false,
         runtime,
+        memory: memoryStore,
       });
       const hookLogger = observability.forDomain('host.hook', handle.conversationId);
       const hooksConfig = new HooksConfigService({
@@ -679,6 +713,18 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         shellPreference: preference,
         eventLogger: hookLogger,
       });
+      // 写后被动诊断：默认无批准摘要时不启动任何语言服务器，不产生额外进程与延迟。
+      try {
+        const lspRoot = fs.realpathSync.native(projectRoot);
+        const lsp = new LspService({
+          homeDirectory,
+          projectRoot: lspRoot,
+          eventLogger: observability.forDomain('host.lsp'),
+        });
+        attachPostEditDiagnostics(session, lsp, lspRoot);
+      } catch {
+        /* 项目路径不可解析时跳过 LSP，不影响会话。 */
+      }
     }
     models.attach(session);
     const mcp = resolveCliMcpOptions({
@@ -848,8 +894,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       if (
         latest.pendingProject ||
         (!isProjectTrusted(latest.settings, projectRoot) &&
-          (hasProjectSkills(projectRoot) ||
-            fs.existsSync(path.join(projectRoot, '.kapibala/mcp.json'))))
+          (hasProjectSkills(projectRoot) || hasProjectMcpConfig(projectRoot)))
       )
         throw new ManagedHostError('TRUST_REQUIRED');
       const role = configuration.role ?? selectedRole;

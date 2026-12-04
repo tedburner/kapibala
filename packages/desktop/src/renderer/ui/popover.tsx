@@ -192,6 +192,8 @@ export type ActionMenuEntry =
       readonly shortcut?: string;
       readonly danger?: boolean;
       readonly disabled?: boolean;
+      /** 单选项集合中的当前项：渲染尾部对勾并以 `menuitemradio` 暴露语义。 */
+      readonly checked?: boolean;
       readonly onSelect: () => void;
     }
   | {
@@ -319,7 +321,8 @@ export function ActionMenu({
                 itemRefs.current[index] = node;
               }}
               type="button"
-              role="menuitem"
+              role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
+              aria-checked={entry.checked}
               disabled={entry.disabled}
               data-danger={entry.danger ? 'true' : undefined}
               className="kpbl-menu-item"
@@ -333,7 +336,11 @@ export function ActionMenu({
                 {entry.icon ? <Icon name={entry.icon} size={15} /> : null}
                 <span className="truncate">{entry.label}</span>
               </span>
-              {entry.shortcut ? <Kbd>{entry.shortcut}</Kbd> : null}
+              {entry.checked ? (
+                <Icon name="check" size={14} />
+              ) : entry.shortcut ? (
+                <Kbd>{entry.shortcut}</Kbd>
+              ) : null}
             </button>
           );
         })}

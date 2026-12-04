@@ -27,11 +27,11 @@ export function useSessionPreviewFiles(
     if (!fresh) return;
     const shell = useShellStore.getState();
     const workbench = selectSessionWorkbench(shell, sessionKey);
-    const preview = workbench.tabs.find((tab) => tab.kind === 'preview');
+    // 文档工作区已打开过文档时不再自动抢占，避免关闭工作台后被新产物反复弹开。
     if (
       shell.activeSurface === 'workspace' &&
-      !preview?.payload &&
-      (!workbench.open || workbench.activeTabId === preview?.id)
+      !workbench.open &&
+      workbench.documents.length === 0
     ) {
       shell.openWorkbenchTab(sessionKey, { kind: 'preview', payload: { filePath: fresh.path } });
     }

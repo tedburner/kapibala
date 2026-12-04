@@ -9,6 +9,24 @@ const WIN_ABS_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`]+\\)*([^\\\s"'`]+)/g;
 const POSIX_HOST_PATH_RE =
   /(?:^|(?<=[\s"'`=]))\/(?:Users|home|var\/folders|private\/var|private\/tmp|tmp)(?:\/[^\s"'`]+)*\/([^\s/"'`]+)/g;
 
+/** 将权限风险枚举与能力标识翻译为面向用户的中文标签；未登记的文案保持原样。 */
+const RISK_LABEL_TEXT: Readonly<Record<string, string>> = {
+  unknown: '风险未分类',
+  read: '只读',
+  'workspace-write': '工作区写入',
+  'vcs-write': '版本库写入',
+  network: '网络访问',
+  destructive: '破坏性操作',
+  escape: '越界访问',
+  exec: '命令执行',
+  'fs:write': '文件写入',
+  'net:outbound': '外网访问',
+};
+
+function localizeRiskLabel(raw: string): string {
+  return RISK_LABEL_TEXT[raw] ?? raw;
+}
+
 /**
  * 纯函数脱敏内联审批卡首屏摘要与子代理标签，剥离残留宿主绝对路径、临时目录前缀与原始 UUID；
  * 完整底层路径与会话标识仅保留在 `inspectorPayload` 中供右侧 `Inspector` 按需检视（017 §6.4.1 & §9 阶段 3）。
@@ -164,7 +182,9 @@ export function ApprovalDeck({
             ) : null}
 
             {topApproval.riskLabel ? (
-              <Badge tone="pulse">{sanitizeApprovalDisplayText(topApproval.riskLabel)}</Badge>
+              <Badge tone="pulse">
+                {localizeRiskLabel(sanitizeApprovalDisplayText(topApproval.riskLabel))}
+              </Badge>
             ) : null}
           </div>
 

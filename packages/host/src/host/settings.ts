@@ -1206,7 +1206,21 @@ function pathsEqual(left: string, right: string): boolean {
 
 /** 信任匹配真实项目根的完整路径；信任子目录或父目录均不自动授权其他根。 */
 export function isProjectTrusted(settings: UserSettings, projectPath: string): boolean {
-  return (settings.trustedProjects ?? []).some((trusted) => pathsEqual(trusted, projectPath));
+  let canonical: string;
+  try {
+    canonical = normalizeProjectPath(projectPath);
+  } catch {
+    canonical = path.resolve(projectPath);
+  }
+  return (settings.trustedProjects ?? []).some((trusted) => {
+    let normalized = trusted;
+    try {
+      normalized = normalizeProjectPath(trusted);
+    } catch {
+      normalized = path.resolve(trusted);
+    }
+    return pathsEqual(normalized, canonical);
+  });
 }
 
 function mergeSettings(

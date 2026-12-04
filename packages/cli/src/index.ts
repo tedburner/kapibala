@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AgentRegistry,
   AgentRuntime,
   AgentSession,
   type ScopedPermissionRuleEntry,
@@ -23,7 +24,7 @@ import {
   migrateGlobalSettingsCatalog,
   resolveApiKey,
 } from '@kiturone/kapibala-host/internal';
-import { getCliSkillOptions } from '@kiturone/kapibala-host/internal';
+import { getCliAgentRoots, getCliSkillOptions } from '@kiturone/kapibala-host/internal';
 import {
   SessionApprovalHub,
   createCliSubagentResumer,
@@ -41,6 +42,8 @@ import {
   WatchService,
   WorktreeService,
   attachHooksToSession,
+  createDelegateExternalTool,
+  createForkSkillLauncher,
   createWatchTools,
   importSkills,
   registerBuiltinTools,
@@ -110,6 +113,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   kpbl serve --stdio
   kpbl daemon start|status|stop
   kpbl connect [--workspace <path>] [--resume <id>] [-p <text>]
+  kpbl acp [--cwd <dir>] [--model <id>] [--mode <approval|plan|auto>]
 
 示例:
   kpbl                             # 启动交互式会话终端 (REPL)
@@ -349,6 +353,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       resolveImageBlob: sharedBlobStore.createBlobResolver(),
       stageImageBlob: sharedBlobStore.createBlobStager(),
     });
+    const agentRegistry = new AgentRegistry(
+      getCliAgentRoots(settings, { cwd: startupCwd, projectRoot: projectIdentity.projectRoot }),
+    );
+    await agentRegistry.refresh();
+    // `--agent` 只改变后续委派的默认代理，不改变根会话模型、工具或系统提示词。
+    const startupAgentName =
+      typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : undefined;
+    if (startupAgentName) {
+      const agent = agentRegistry.get(startupAgentName);
+      if (!agent || !agent.available || agent.mode === 'primary') {
+        throw new Error(
+          `自定义代理不可用或仅限主任务: ${startupAgentName}（请用 /agents list 查看可用代理）`,
+        );
+      }
+    }
     agentRuntime = new AgentRuntime({
       worktreeProvider: worktreeService.asSubagentWorktreeProvider(),
       runner: (...runnerArgs) => createCliSubagentRunner(buildSubagentOptions())(...runnerArgs),
@@ -358,6 +377,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       restoredRequests: readDelegationRequestEntries(manager),
       validateModelOverride: (modelId: string) => settings.profiles.some((p) => p.id === modelId),
       outboxPath: path.join(projectIdentity.projectRoot, '.kapibala', 'outbox.jsonl'),
+      agentRegistry,
     });
     const builtinTools = new ToolRegistry();
     try {
@@ -476,6 +496,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             cwd: execCwd,
             projectRoot: projectIdentity.projectRoot,
           }),
+          // Fork 技能复用普通派发的两阶段事务：受理即返回，父提交后异步激活。
+          forkSkillLauncher: createForkSkillLauncher({
+            runtime: agentRuntime!,
+            leaseCoordinator,
+            sessionId: handle.conversationId,
+            workspaceRoot: execRoot,
+            executionCwd: execCwd,
+          }),
           defaultProvider: models.defaultBinding.provider,
           store: handle.store,
           conversationId: handle.conversationId,
@@ -556,6 +584,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           const msg = attachErr instanceof Error ? attachErr.message : String(attachErr);
           console.error(`[kapibala] MCP 启动异常，已降级会话启动: ${msg}`);
         }
+        // 跨引擎派发工具惰性解析外部服务（会话工厂早于服务初始化执行）；无服务时返回可操作错误。
+        created.tools.register(
+          createDelegateExternalTool({
+            getExternal: () => externalService,
+            worktrees: worktreeService,
+          }),
+        );
         return created;
       };
       const initial = await factory(initialHandle);
@@ -610,6 +645,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           active.session.clearApprovalCache();
         },
         runtime: agentRuntime,
+        ...(startupAgentName ? { defaultAgent: startupAgentName } : {}),
         external: externalService,
         checkpoints: checkpointService,
         worktrees: worktreeService,

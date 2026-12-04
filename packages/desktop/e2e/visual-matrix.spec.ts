@@ -175,7 +175,7 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
         await settings
           .locator('.kpbl-settings-rail')
           .evaluate((element) => element.getBoundingClientRect().width),
-      ).toBeCloseTo(actualInnerWidth < 860 ? 164 : 196, 0);
+      ).toBeCloseTo(actualInnerWidth < 860 ? 164 : 216, 0);
       await settings.getByRole('tab', { name: '模型与服务商', exact: true }).click();
       await checkSurface(settings, `providers-${width}-${height}`);
       await settings.getByRole('tab', { name: '常规', exact: true }).click();
@@ -193,7 +193,7 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     }
     await inlineRail.getByRole('button', { name: '新建对话', exact: true }).click();
     await page.getByRole('button', { name: /会话模式/ }).click();
-    await page.getByRole('menuitem', { name: /完全访问/ }).click();
+    await page.getByRole('menuitemradio', { name: /完全访问/ }).click();
     await checkSurface(
       page.getByRole('dialog', { name: '启用完全访问？', exact: true }),
       'full-access',

@@ -104,6 +104,7 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
     props.onCreateProject,
     props.onSelectPermissionMode,
     locale,
+    { workspaceId: activeSpace?.id, permissionMode },
   );
   const showWtToggle =
     !isOpenedSession &&

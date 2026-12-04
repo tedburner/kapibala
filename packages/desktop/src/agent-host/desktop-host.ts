@@ -504,6 +504,18 @@ export class DesktopHost {
         const p = PARAMS[method].parse(params);
         return await this.resources.importSkills(p);
       }
+      case 'resources.installRemoteSkill': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.installRemoteSkill(p);
+      }
+      case 'resources.updateRemoteSkill': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.updateRemoteSkill(p);
+      }
+      case 'resources.uninstallRemoteSkill': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.uninstallRemoteSkill(p);
+      }
       case 'resources.readPlugins': {
         const p = PARAMS[method].parse(params);
         return this.resources.readPlugins(p.workspaceId);
@@ -515,6 +527,42 @@ export class DesktopHost {
       case 'resources.approveProjectPlugin': {
         const p = PARAMS[method].parse(params);
         return this.resources.approveProjectPlugin(p);
+      }
+      case 'resources.readAgents': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.readAgents(p.workspaceId);
+      }
+      case 'resources.inspectAgent': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.inspectAgent(p);
+      }
+      case 'resources.scanAgentImports': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.scanAgentImports(p);
+      }
+      case 'resources.importAgents': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.importAgents(p);
+      }
+      case 'memory.state': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.memoryState(p);
+      }
+      case 'memory.write': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.memoryWrite(p);
+      }
+      case 'memory.read': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.memoryRead(p);
+      }
+      case 'insights.snapshot': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.insightsSnapshot(p);
+      }
+      case 'insights.rebuild': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.rebuildInsights(p);
       }
       case 'run.command':
         return await this.command(PARAMS[method].parse(params));

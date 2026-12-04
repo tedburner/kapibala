@@ -265,6 +265,12 @@ export interface SkillsSectionProps {
   readonly importBusy: boolean;
   readonly importTriggerRef: Ref<HTMLButtonElement>;
   readonly onToggleImport: () => void;
+  /** 打开远程安装面板；与跨工具导入互斥展示。 */
+  readonly onToggleRemoteInstall?: () => void;
+  readonly remoteInstallOpen?: boolean;
+  readonly remoteBusy?: boolean;
+  readonly onUpdateRemoteSkill?: (name: string, scope: 'global' | 'project') => void;
+  readonly onUninstallRemoteSkill?: (name: string, scope: 'global' | 'project') => void;
   readonly onToggleMaster: (enabled: boolean) => void;
   readonly onToggleSkill: (name: string, enabled: boolean) => void;
 }
@@ -281,6 +287,11 @@ export function SkillsSection({
   importBusy,
   importTriggerRef,
   onToggleImport,
+  onToggleRemoteInstall,
+  remoteInstallOpen = false,
+  remoteBusy = false,
+  onUpdateRemoteSkill,
+  onUninstallRemoteSkill,
   onToggleMaster,
   onToggleSkill,
 }: SkillsSectionProps) {
@@ -290,19 +301,32 @@ export function SkillsSection({
   return (
     <SettingSection
       title="技能（Skills）"
-      description="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具一次性导入。"
+      description="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具导入或远程安装。"
       actions={
-        <Button
-          ref={importTriggerRef}
-          variant="outline"
-          size="xs"
-          aria-expanded={Boolean(importPanel)}
-          aria-controls={importPanel ? importPanelId : undefined}
-          disabled={!workspaceId || busy || hostDown || importBusy}
-          onClick={onToggleImport}
-        >
-          从其它工具导入
-        </Button>
+        <>
+          <Button
+            ref={importTriggerRef}
+            variant="outline"
+            size="xs"
+            aria-expanded={Boolean(importPanel)}
+            aria-controls={importPanel ? importPanelId : undefined}
+            disabled={!workspaceId || busy || hostDown || importBusy}
+            onClick={onToggleImport}
+          >
+            从其它工具导入
+          </Button>
+          {onToggleRemoteInstall ? (
+            <Button
+              variant="outline"
+              size="xs"
+              aria-expanded={remoteInstallOpen}
+              disabled={!workspaceId || busy || hostDown || remoteBusy}
+              onClick={onToggleRemoteInstall}
+            >
+              远程安装
+            </Button>
+          ) : null}
+        </>
       }
       beforeRows={importPanel ? <div id={importPanelId}>{importPanel}</div> : null}
     >
@@ -321,6 +345,7 @@ export function SkillsSection({
       />
       {skills.map((skill) => {
         const provenanceBadge = formatProvenanceBadge(skill.provenance);
+        const remoteScope = skill.scope === 'project' ? 'project' : 'global';
         return (
           <SettingRow
             key={skill.name}
@@ -329,6 +354,7 @@ export function SkillsSection({
                 <span>{skill.name}</span>
                 <Badge outline>{skill.scope}</Badge>
                 {provenanceBadge ? <Badge tone="info">{provenanceBadge}</Badge> : null}
+                {skill.remote ? <Badge tone="info">远程</Badge> : null}
                 {skill.disabled ? (
                   <Badge>已禁用</Badge>
                 ) : !skill.available ? (
@@ -350,7 +376,28 @@ export function SkillsSection({
                 onCheckedChange={(checked) => onToggleSkill(skill.name, checked)}
               />
             }
-          />
+          >
+            {skill.remote && (onUpdateRemoteSkill || onUninstallRemoteSkill) ? (
+              <div className="kpbl-row-actions">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy || hostDown || remoteBusy}
+                  onClick={() => onUpdateRemoteSkill?.(skill.name, remoteScope)}
+                >
+                  检查更新
+                </Button>
+                <Button
+                  variant="danger"
+                  size="xs"
+                  disabled={busy || hostDown || remoteBusy}
+                  onClick={() => onUninstallRemoteSkill?.(skill.name, remoteScope)}
+                >
+                  卸载
+                </Button>
+              </div>
+            ) : null}
+          </SettingRow>
         );
       })}
       {(resSkills?.diagnostics ?? []).map((diag) => (

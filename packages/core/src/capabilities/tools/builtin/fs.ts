@@ -12,6 +12,7 @@ import { PathSandbox } from '../../security/sandbox.js';
 import { defineTool } from '../index.js';
 import { askQuestionTool } from './ask-question.js';
 import { multiEditTool } from './multi-edit.js';
+import { notifyFilesMutated } from './mutation.js';
 import { applyPatchTool } from './patch.js';
 import { todoWriteTool } from './todo.js';
 import { webFetchTool } from './web-fetch.js';
@@ -357,6 +358,7 @@ export const writeFileTool = defineTool({
     }
 
     fs.writeFileSync(safePath, input.content, 'utf-8');
+    notifyFilesMutated(ctx, safePath, input.content);
     return {
       content: `Successfully wrote ${Buffer.byteLength(input.content, 'utf-8')} bytes to ${input.path}`,
       ...(diff ? { diff } : {}),
@@ -442,6 +444,7 @@ export const editFileTool = defineTool({
     // 导致写入内容被静默污染(例如替换目标里写 '$$' 会变成 '$')。
     const newContent = content.replace(actualTarget, () => actualReplacement);
     fs.writeFileSync(safePath, newContent, 'utf-8');
+    notifyFilesMutated(ctx, safePath, newContent);
     return {
       content: `Successfully replaced target content in ${input.path}`,
       diff: countLineDiff(content, newContent),

@@ -56,6 +56,9 @@ export interface AppShellProps {
   readonly launchpadStage: ReactNode;
   readonly workbenchStage?: ReactNode;
   readonly settingsStage?: ReactNode;
+  /** 一级洞察大盘；与设置中心同级互斥，左栏保持可见。 */
+  readonly insightsStage?: ReactNode;
+  readonly onOpenInsights: () => void;
   readonly onNewConversation: () => void;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
@@ -93,6 +96,8 @@ export function AppShell({
   launchpadStage,
   workbenchStage,
   settingsStage,
+  insightsStage,
+  onOpenInsights,
   onNewConversation,
   onCreateProject,
   onToggleWorkspace,
@@ -232,12 +237,17 @@ export function AppShell({
 
   const inlineCollapsed = tier === 'minimal' ? true : !railOpen;
   const isWorkspace = activeSurface === 'workspace';
+  const isSettings = activeSurface === 'settings';
+  const isInsights = activeSurface === 'insights';
+  // 设置中心独占窗口宽度；工作区与洞察大盘都保留左侧导航轨。
+  const showRail = !isSettings;
   const rightOpen =
     isWorkspace && Boolean(workbenchKey) && workbench.open && Boolean(workbenchStage);
 
-  const leftStage =
-    activeSurface === 'settings'
-      ? (settingsStage ?? launchpadStage)
+  const leftStage = isSettings
+    ? (settingsStage ?? launchpadStage)
+    : isInsights
+      ? (insightsStage ?? launchpadStage)
       : activeSessionKey
         ? sessionStage
         : launchpadStage;
@@ -267,7 +277,7 @@ export function AppShell({
 
   return (
     <div data-viewport={tier} className="kpbl-app-shell">
-      {isWorkspace ? (
+      {showRail ? (
         <NavigationRail
           {...baseRailProps}
           collapsed={inlineCollapsed}
@@ -275,6 +285,7 @@ export function AppShell({
           onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
           onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
           onOpenSettings={() => openSettingsTab()}
+          onOpenInsights={onOpenInsights}
           onSelectInboxSession={onSelectInboxSession}
           onSelectTreeSession={onSelectTreeSession}
         />
@@ -304,6 +315,10 @@ export function AppShell({
             onOpenSettings={() => {
               closeDrawer();
               openSettingsTab();
+            }}
+            onOpenInsights={() => {
+              closeDrawer();
+              onOpenInsights();
             }}
             onSelectInboxSession={(key, wsId) => {
               closeDrawer();

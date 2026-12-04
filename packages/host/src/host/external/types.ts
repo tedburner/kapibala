@@ -115,6 +115,11 @@ export interface ExternalHarnessDefinition {
   /** 从宿主环境按名透传的变量名白名单（如 `DEEPSEEK_API_KEY`）；宿主缺失时不阻断启动以兼容 CLI 本地登录态。 */
   readonly envFrom?: readonly string[];
   readonly builtin?: boolean;
+  /**
+   * 是否允许被本地主模型循环通过 `delegate_external` 程序化派发。
+   * 缺省允许；`antigravity` 固化为 false，按官方条款仅限用户主动交互使用。
+   */
+  readonly allowProgrammaticDispatch?: boolean;
   readonly enabled: boolean;
 }
 

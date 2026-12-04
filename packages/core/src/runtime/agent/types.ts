@@ -12,7 +12,9 @@
  *    每树活动上限 4，整运行时活动上限 8，每树累计上限 16，超额立即拒绝不排队，防止死锁。
  */
 
+import type { AgentMode } from '../../capabilities/agents/types.js';
 import type { SubagentRole } from '../../capabilities/security/subagent-policy.js';
+import type { ForkContextSnapshot } from '../../capabilities/tools/index.js';
 import type { PricingCurrency, PrimaryModelRole } from '../../models/router.js';
 import type { SessionWorktreeBinding, Usage } from '../../types/index.js';
 
@@ -103,8 +105,20 @@ export interface SpawnAgentParams {
   description: string;
   /** 任务提示词与具体指令。 */
   prompt: string;
-  /** 业务角色预设。 */
-  role: SubagentRole;
+  /**
+   * 业务角色预设；提供 `agent` 或 `forkContext` 时可省略。
+   * 显式角色与代理声明冲突时直接拒绝，防止用更宽松角色覆盖代理安全基线。
+   */
+  role?: SubagentRole;
+  /** 声明式自定义代理名称；仅 `mode !== 'primary'` 的代理可被派发。 */
+  agent?: string;
+  /**
+   * 缓存复用 Fork 派生；与 `agent` / `modelOverride` / `omitProjectInstructions` 互斥。
+   * 保持父工具定义与系统提示词前缀一致，执行期仍经 `deriveChildPolicy` 独立授权。
+   */
+  forkContext?: boolean;
+  /** 普通派生时省略项目指令以节省 Token；仅对 `forkContext !== true` 生效。 */
+  omitProjectInstructions?: boolean;
   /** 显式限制的工具名称白名单（进一步收紧）。 */
   allowedTools?: string[];
   /** 子任务执行目录（必须在工作区根以内）。 */
@@ -262,6 +276,20 @@ export interface AgentTaskRecord {
   requestReceipt?: SpawnAgentReceipt;
   /** 模型覆盖参数。 */
   modelOverride?: string;
+  /** 命中的声明式代理名称；未使用自定义代理时缺省。 */
+  agentName?: string;
+  /** 代理可见范围快照；用于诊断与 Fork 互斥校验。 */
+  agentMode?: AgentMode;
+  /** 代理正文（系统提示词）；仅在任务内存与子会话装配期使用，不进入协议投影。 */
+  agentBody?: string;
+  /** 代理声明的启动预加载技能名；由宿主子会话装配消费。 */
+  agentSkills?: readonly string[];
+  /** 普通派生是否省略项目指令；Fork 路径恒为 false。 */
+  omitProjectInstructions?: boolean;
+  /** 是否缓存复用 Fork 派生。 */
+  forkContext?: boolean;
+  /** Fork 派生的父前缀快照；仅内存持有，不序列化到任何持久记录。 */
+  forkSnapshot?: ForkContextSnapshot;
   /** 派生并锁定的不可扩大策略快照。 */
   effectivePolicy?: unknown;
   /** 活动槽位是否已被安全释放（防止 cancelTask 与 runTask.finally 重复释放导致容量失真）。 */

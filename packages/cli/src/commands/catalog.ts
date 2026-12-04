@@ -135,15 +135,18 @@ const archive = (args: string[]) => {
 const agents = (args: string[]) => {
   if (args.length === 0) return undefined;
   const sub = args[0];
-  if (sub === 'show' || sub === 'cancel' || sub === 'collect') {
-    return args.length === 2 && args[1].trim() ? undefined : `用法: /agents ${sub} <agentId>`;
+  if (sub === 'show' || sub === 'cancel' || sub === 'collect' || sub === 'inspect') {
+    return args.length === 2 && args[1]?.trim()
+      ? undefined
+      : `用法: /agents ${sub} <${sub === 'inspect' ? 'name' : 'agentId'}>`;
   }
-  return '用法: /agents [show <id> | cancel <id> | collect <id>]';
+  if (sub === 'list' || sub === 'import') return undefined;
+  return '用法: /agents [show <id> | cancel <id> | collect <id> | list | inspect <name> | import [harness/name]]';
 };
 
 const delegate = (args: string[]) => {
   if (args.length !== 1 || !args[0]?.trim()) {
-    return '用法: /delegate <任务描述> [--role <角色>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]';
+    return '用法: /delegate <任务描述> [--role <角色> | --agent <代理名>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]';
   }
   const parsed = parseDelegateInput(args[0]);
   if (parsed.flagError) return parsed.flagError;
@@ -277,11 +280,62 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     validate: skills,
   },
   {
+    name: 'memory',
+    interactionLevel: 'none',
+    usage: '/memory [show [<path>] | clear --yes]',
+    description: '查看当前项目持久记忆（200 行 / 25 KB 注入预算）与主题笔记；clear 需显式确认',
+    group: 'context',
+    mutates: (args) => args[0] === 'clear',
+    validate: (args) => {
+      if (args.length === 0) return undefined;
+      if (args[0] === 'show') return args.length <= 2 ? undefined : '用法: /memory show [<path>]';
+      if (args[0] === 'clear') return args.length <= 2 ? undefined : '用法: /memory clear --yes';
+      return '用法: /memory [show [<path>] | clear --yes]';
+    },
+  },
+  {
+    name: 'stats',
+    interactionLevel: 'none',
+    usage: '/stats [--days <1-90>] [--json] [--rebuild]',
+    description: '查看近 7/30 天 Token、费用、缓存命中、会话/子代理与工具成功率的全局洞察',
+    group: 'diagnostic',
+    mutates: (args) => args.includes('--rebuild'),
+    validate: (args) => {
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === '--json' || arg === '--rebuild') continue;
+        if (arg === '--days') {
+          const value = args[++index];
+          if (!value || !/^[1-9]\d*$/.test(value) || Number(value) > 90)
+            return '--days 必须是 1–90 的整数';
+          continue;
+        }
+        return '用法: /stats [--days <1-90>] [--json] [--rebuild]';
+      }
+      return undefined;
+    },
+  },
+  {
+    name: 'lsp',
+    interactionLevel: 'none',
+    usage: '/lsp [status | approve <language> | revoke <language>]',
+    description: '查看 10 语言 LSP 注册表、安装/批准/熔断状态；approve/revoke 维护启动摘要',
+    group: 'diagnostic',
+    mutates: (args) => args[0] === 'approve' || args[0] === 'revoke',
+    validate: (args) => {
+      if (args.length === 0) return undefined;
+      if (args[0] === 'status') return args.length === 1 ? undefined : '用法: /lsp status';
+      if (args[0] === 'approve' || args[0] === 'revoke')
+        return args.length === 2 && args[1].trim() ? undefined : `用法: /lsp ${args[0]} <language>`;
+      return '用法: /lsp [status | approve <language> | revoke <language>]';
+    },
+  },
+  {
     name: 'skill',
     interactionLevel: 'none',
     usage:
-      '/skill <name> [task...] | /skill import [<name> | --all] [--from <harness>] [--project] [--force]',
-    description: '显式加载技能并执行任务；/skill import 从其它工具一次性拷贝技能',
+      '/skill <name> [task...] | /skill import [...] | /skill install <source> [--skill <name>] [--project] [--force] | /skill update [name|--all] [--project] | /skill uninstall <name> [--project]',
+    description: '显式加载技能；import 跨工具拷贝；install/uninstall 管理远程 GitHub 技能',
     group: 'session',
     rawTail: true,
     mutates: (args) => {
@@ -298,6 +352,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
         const parsed = parseSkillImportArgs(raw.slice('import'.length).trim());
         return parsed.value ? undefined : parsed.error;
       }
+      if (/^(install|uninstall)(\s|$)/.test(raw)) return undefined;
       return args.length === 1 && parseSkillTask(raw) ? undefined : '请输入合法技能名';
     },
   },
@@ -392,17 +447,18 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
   {
     name: 'agents',
     interactionLevel: 'none',
-    usage: '/agents [show <id> | cancel <id> | collect <id>]',
-    description: '查看后台子代理任务树状态、取消或收集结果',
+    usage:
+      '/agents [show <id> | cancel <id> | collect <id> | list | inspect <name> | import [harness/name]]',
+    description: '查看后台子代理任务树、声明式自定义代理目录，或跨生态导入代理',
     group: 'diagnostic',
-    mutates: (args) => args[0] === 'cancel' || args[0] === 'collect',
+    mutates: (args) => args[0] === 'cancel' || args[0] === 'collect' || args[0] === 'import',
     validate: agents,
   },
   {
     name: 'delegate',
     interactionLevel: 'none',
     usage:
-      '/delegate <任务描述> [--role <角色>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]',
+      '/delegate <任务描述> [--role <角色> | --agent <代理名>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]',
     description: '以当前会话策略派发可续聊的保留型委派会话（可选绑定独立 Git Worktree）',
     group: 'session',
     rawTail: true,

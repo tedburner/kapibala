@@ -39,6 +39,16 @@ export interface SkillDocument {
   metadata?: Readonly<Record<string, string>>;
   frontmatter: Readonly<Record<string, unknown>>;
   allowedTools?: readonly string[];
+  /** 受控模型覆写：已启用 Profile id 或场景角色；非法值缺失时由调用方降级当前模型。 */
+  model?: string;
+  /** 受控推理力度覆写。 */
+  effort?: 'low' | 'medium' | 'high' | 'inherit';
+  /** 技能执行上下文；`fork` 走两阶段隔离子会话，不阻塞父工具事务。 */
+  context?: 'inline' | 'fork';
+  /** 仅 `context: fork` 时生效的自定义代理名称。 */
+  agent?: string;
+  /** 是否允许本地词法自动激活提示；缺省 true，显式 false 时只保留手动调用。 */
+  autoinvoke?: boolean;
   modelInvocable: boolean;
   userInvocable: boolean;
   available: boolean;

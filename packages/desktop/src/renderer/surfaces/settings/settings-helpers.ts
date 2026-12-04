@@ -24,6 +24,17 @@ export type PluginsCatalog = Output<'resources.readPlugins'>;
 /** 单条声明式插件包视图投影类型。 */
 export type PluginSummaryView = PluginsCatalog['summaries'][number];
 
+/** 声明式自定义代理目录快照。 */
+export type AgentsCatalog = Output<'resources.readAgents'>;
+/** 单个自定义代理摘要。 */
+export type AgentView = AgentsCatalog['agents'][number];
+/** 单个代理详情与正文预览。 */
+export type AgentInspectView = Output<'resources.inspectAgent'>;
+/** 跨生态代理导入预览。 */
+export type AgentImportScanView = Output<'resources.scanAgentImports'>;
+/** 跨生态代理导入结果。 */
+export type AgentImportResultView = Output<'resources.importAgents'>;
+
 /** 设置中心左侧栏一级分组标识（020 §3.1.3）。 */
 export type SettingsNavGroupId = 'general' | 'agents' | 'workflow' | 'operations';
 

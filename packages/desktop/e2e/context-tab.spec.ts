@@ -33,7 +33,7 @@ async function firstWindow(app: ElectronApplication) {
   return page;
 }
 
-test('右侧工作台「上下文」标签与状态条胶囊：8 维 Token 构成、缓存命中成本账本、DNA 模式切换与 Ctrl+6 快捷键', async () => {
+test('右侧工作台常驻「上下文」标签与状态条胶囊：8 维 Token 构成、缓存命中成本账本、DNA 模式切换与 Ctrl+4 快捷键', async () => {
   const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-ctx-tab-'));
   const home = fs.realpathSync.native(rawHome);
   const userData = path.join(home, 'desktop-state');
@@ -108,7 +108,7 @@ test('右侧工作台「上下文」标签与状态条胶囊：8 维 Token 构�
       timeout: 15_000,
     });
 
-    // 1. 点击底部状态条的上下文胶囊，直接打开右侧工作台第 6 标签「上下文」
+    // 1. 点击底部状态条的上下文胶囊，直接聚焦右侧工作台的常驻「上下文」钉子标签
     const openContextPill = page.getByRole('button', { name: '打开上下文解剖标签页', exact: true });
     await expect(openContextPill).toBeVisible({ timeout: 10_000 });
     await openContextPill.click();
@@ -145,12 +145,12 @@ test('右侧工作台「上下文」标签与状态条胶囊：8 维 Token 构�
       .click();
     await expect(browserCard.getByText('用户消息').first()).toBeVisible();
 
-    // 4. 关闭工作台后通过 Ctrl+6 / Cmd+6 快捷键直达第 6 槽位「上下文」
+    // 4. 关闭工作台后通过 Ctrl+4 / Cmd+4 快捷键直达常驻「上下文」
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toHaveCount(0);
 
     await page.getByRole('main').click({ position: { x: 24, y: 24 } });
-    await page.keyboard.press('ControlOrMeta+6');
+    await page.keyboard.press('ControlOrMeta+4');
     await expect(workbench).toBeVisible();
     await expect(workbench.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
       'aria-selected',

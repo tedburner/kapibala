@@ -181,6 +181,11 @@ export interface ChildGrant {
   limits?: Partial<ChildLimits>;
   /** 显式场景或模型覆盖；仅在宿主允许时生效。 */
   modelOverride?: string;
+  /**
+   * 显式禁止继续派生（agent:spawn）；用于 Fork 子代理等必须叶子化的场景。
+   * 只能收紧，不能放宽角色预设或深度上限。
+   */
+  disallowSpawn?: boolean;
 }
 
 /** 父会话在派生时刻的有效策略快照。 */
@@ -359,9 +364,10 @@ export function deriveChildPolicy(
     }
   }
 
-  // 深度达到或超过上限，强制剔除 agent:spawn 能力
+  // 深度达到或超过上限，或调用方显式要求叶子化，强制剔除 agent:spawn 能力
   const reachedDepthLimit = derivedDepth >= configuredMax;
-  if (reachedDepthLimit) {
+  const spawnForbidden = reachedDepthLimit || grant.disallowSpawn === true;
+  if (spawnForbidden) {
     candidateCaps.delete('agent:spawn');
   }
 
@@ -412,9 +418,9 @@ export function deriveChildPolicy(
       const perms = parentToolMap.get(toolName);
       if (!perms) return false;
 
-      // 深度上限或 Plan 模式拦截派生工具
-      if ((reachedDepthLimit || derivedMode === 'Plan') && toolName === 'spawn_agent') {
-        return false;
+      // 深度上限、Plan 模式或显式叶子化拦截派生工具
+      if (spawnForbidden || derivedMode === 'Plan') {
+        if (toolName === 'spawn_agent') return false;
       }
 
       // 如果工具声明了权限，所有所需权限必须都在 candidateCaps 中
@@ -459,7 +465,7 @@ export function deriveChildPolicy(
   };
 
   const canSpawnSubagent =
-    !reachedDepthLimit &&
+    !spawnForbidden &&
     derivedMode !== 'Plan' &&
     candidateCaps.has('agent:spawn') &&
     derivedTools.includes('spawn_agent');

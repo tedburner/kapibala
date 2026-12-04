@@ -208,3 +208,15 @@ CLI 包保留既有 `./dist/*` 导出模式，但不把通配模式本身当成"
 - 未取得的平台与长时验收项在 [验收记录](verification/v0.0.10.md) 中保持 pending，不因本文档存在而视为通过。
 
 桌面阶段 B 为 CLI `/host` 增补 `ManagedHostSession.configuration()` 的只读当前选择（Profile ID、角色和权限模式），以及 `resolveBaseURL`、`API_KEY_ENV_NONE` 的共享设置出口。端点环境覆盖与免鉴权标识继续使用 CLI 的唯一实现；不导出原始 Session、Provider 或凭证值。该变化不改变 wire 1.0。
+
+## v0.1.8 增量（开发中）
+
+v0.1.8 继续保持本地 wire `protocolVersion = 2`，全部公共面变化为纯增补或私有包内部面；`kpbl acp` 是新增的独立本地子命令，不改变既有 CLI 参数。
+
+- **Core 新增导出**：`capabilities/net/pinned-http`（`pinnedHttpGet`、`PinnedHttpGetOptions`、`PinnedHttpGetResult`）、`capabilities/tools/builtin/memory`（`createMemoryTools`、`MemoryFileStore`、`MemoryReadResult`、`MemoryWriteResult`、`normalizeMemoryPath`、`assertMemoryContentSafe`）、`capabilities/skills` 的 `SkillForkLauncher`/`SkillForkContext`/`SkillForkRequest`/技能修饰字段、`PostEditDiagnosticsHook`/`FileMutationEvent`；`AgentSession.prewarmContextSummary(signal?)`、`SessionOptions.projectMemory`、`SessionOptions.onFilesMutated`、`PromptAssemblerOptions.projectMemory`、`ContextManagerOptions.backgroundWork`、`Checkpoint.activeBackgroundWork`、`ChildGrant.disallowSpawn`。
+- **技能 Frontmatter**：正式放行 `model`、`effort`（`low|medium|high|inherit`）、`context`（`inline|fork`）、`agent`、`autoinvoke`；`hooks`、`shell` 与动态 shell 表达式继续拒绝。`context: fork` 需要宿主注入 `SkillForkLauncher`，否则 `load_skill` 返回 `SKILL_FORK_UNAVAILABLE`；`SkillForkRequest.allowedTools` 会与父策略逐轴求交后下发，fork 子会话固定为叶子任务（`ChildGrant.disallowSpawn` + 运行期 `FORK_NESTED` 拦截），用户 `/skill` 与模型 `load_skill` 复用同一启动器。`model` 仅在用户技能运行启动前解析为已绑定场景角色，无法应用时降级当前模型并记 `SKILL_MODEL_FALLBACK`；`effort` 当前无提供方通道时记 `SKILL_EFFORT_UNSUPPORTED`。
+- **Host 私有面（不发布）**：`ProjectMemoryStore`、`InsightsService`、`LspService`/`attachPostEditDiagnostics`/`listLanguageServers`、`AcpServer`/`validateAcpMcpServers`/`ACP_MAX_SESSIONS`、`createDelegateExternalTool`、`SkillRemoteOrigin` 与 `SkillSummary.remote`。
+- **Wire v2 只增方法**：`memory/state`、`memory/write`、`insights/snapshot`、`insights/rebuild`、`lsp/status`、`lsp/approve`、`lsp/revoke`；不新增能力位，旧客户端忽略即可，详见 [本地宿主协议 2](local-protocol.md)。
+- **行为变化**：ACP `initialize` 现在声明 `promptCapabilities.image: true`，`session/prompt` 接受 ACP 标准 `image` 块（单条最多 5 张）；`ExternalHarnessDefinition.allowProgrammaticDispatch` 默认 `true`，内置 `antigravity` 固定为 `false`，`delegate_external` 对其返回 `EXTERNAL_DISPATCH_NOT_ALLOWED`。
+
+迁移动作与新增目录见 [v0.1.8 迁移说明](migration/v0.1.8.md)。

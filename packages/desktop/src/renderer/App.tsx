@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { DesktopAPI } from '../shared/contracts.js';
-import { ConnectedSettingsStage, DesktopModalHost } from './app/DesktopDialogs.js';
+import * as Dialogs from './app/DesktopDialogs.js';
 import { HostRecoveryBanner, failureMessage } from './app/desktop-helpers.js';
 import { useDesktopRuntime } from './app/useDesktopRuntime.js';
 import { useSessionActions } from './app/useSessionActions.js';
@@ -395,7 +395,9 @@ export function App() {
           ) : null
         }
         workbenchStage={workbenchProps ? <WorkbenchStage {...workbenchProps} /> : undefined}
-        settingsStage={<ConnectedSettingsStage api={api} rt={rt} actions={actions} />}
+        settingsStage={<Dialogs.ConnectedSettingsStage api={api} rt={rt} actions={actions} />}
+        insightsStage={<Dialogs.ConnectedInsightsStage rt={rt} />}
+        onOpenInsights={() => useShellStore.getState().openInsights()}
         onNewConversation={() => void rt.act(() => actions.showNewConversation(rt.workspace))}
         onCreateProject={() => setProjectDialogOpen(true)}
         onToggleWorkspace={(wsId) => useWorkspaceStore.getState().toggleWorkspaceExpanded(wsId)}
@@ -434,7 +436,7 @@ export function App() {
         }}
       />
 
-      <DesktopModalHost
+      <Dialogs.DesktopModalHost
         api={api}
         rt={rt}
         actions={actions}
