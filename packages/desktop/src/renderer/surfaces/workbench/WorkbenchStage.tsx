@@ -13,8 +13,8 @@ import type { UnifiedApprovalItem } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
 import {
   CONTEXT_TAB_ID,
-  WORKBENCH_TAB_LABELS,
   type ShellStoreState,
+  WORKBENCH_TAB_LABELS,
   type WorkbenchPanelKind,
   type WorkbenchTab,
   selectSessionWorkbench,
@@ -30,11 +30,7 @@ import { TerminalCloseConfirmDialog } from './TerminalCloseConfirmDialog.js';
 import { TerminalTab, type TerminalTabProps } from './TerminalTab.js';
 import { WorkbenchStartPage } from './WorkbenchStartPage.js';
 import { ContextTab, type ContextTabProps } from './context/ContextTab.js';
-import {
-  WORKBENCH_CATALOG,
-  WORKBENCH_TAB_ICONS,
-  workbenchTabLabels,
-} from './workbench-catalog.js';
+import { WORKBENCH_CATALOG, WORKBENCH_TAB_ICONS, workbenchTabLabels } from './workbench-catalog.js';
 
 /**
  * `WorkbenchStage` 入参契约（017 §6.5, §7 & 018 §6）：
@@ -291,9 +287,7 @@ export function WorkbenchStage({
                         size="xs"
                         icon="x"
                         className="kpbl-workbench-tab-close"
-                        aria-label={
-                          locale === 'en' ? `Close ${title} tab` : `关闭${title}标签`
-                        }
+                        aria-label={locale === 'en' ? `Close ${title} tab` : `关闭${title}标签`}
                         onClick={() => handleCloseSingleTab(tab)}
                       />
                     )}

@@ -2,13 +2,13 @@ import type { ViewExternalHarness } from '@kiturone/kapibala-host/view-model';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
+  CONTEXT_TAB_ID,
   type InboxItem,
   type SettingsTabId,
   type WorkspaceHierarchyNode,
   type WorkspaceHierarchyView,
   type WorkspaceHistoryPage,
   type WorkspaceSpace,
-  CONTEXT_TAB_ID,
   buildDraftScopeKey,
   selectSessionWorkbench,
   useConfirmStore,

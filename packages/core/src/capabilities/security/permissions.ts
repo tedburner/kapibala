@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { ShellCommandClass } from '../shell/command-class.js';
 import type { ShellCommandSafety } from '../shell/command-safety.js';
 import type { Capability, Tool } from '../tools/index.js';
+import { isExternalDelegation } from './external-delegation.js';
 import {
   type ScopedPermissionRuleEntry,
   classifyToolCallRiskClass,
@@ -238,8 +239,9 @@ export class PermissionPolicy {
       if (action === 'deny' && request.cachedDenial)
         return { decision: 'deny', source: 'session_cache' };
     }
-    // 外部任务会把本次提示词交给独立代理；已有允许规则、缓存与 FullAccess 都不能代替本次确认。
-    if (request.capabilities.includes('external:call')) {
+    // 外部代理派发会把本次提示词交给独立代理；已有允许规则、缓存与 FullAccess 都不能代替本次确认。
+    // 判定必须同时具备 `agent:spawn`，避免把普通 MCP 工具（仅 external:call）一并收紧。
+    if (isExternalDelegation(request.capabilities)) {
       return { decision: 'ask', source: 'mode_default' };
     }
     if (request.cachedApproval) return { decision: 'allow', source: 'session_cache' };

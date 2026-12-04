@@ -9,8 +9,8 @@
  * - 流式文本与工具预览在发送前裁剪，单条工具预览不超过 4000 字符。
  */
 
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { NdjsonChannel } from '../external/ndjson-channel.js';
 import { validateAcpMcpServers } from './mcp.js';
@@ -261,7 +261,9 @@ export class AcpServer {
     if (!sessionId)
       throw new AcpError(-32602, 'sessionId is required', { code: 'ACP_PARAM_INVALID' });
     if (this.sessions.has(sessionId) || this.loadingIds.has(sessionId))
-      throw new AcpError(-32010, 'Session is already open or loading', { code: 'ACP_SESSION_BUSY' });
+      throw new AcpError(-32010, 'Session is already open or loading', {
+        code: 'ACP_SESSION_BUSY',
+      });
     this.loadingIds.add(sessionId);
     const load = this.options.factory.load.bind(this.options.factory);
     let session: AcpAgentSession;
@@ -361,7 +363,9 @@ export class AcpServer {
       )) as { outcome?: { outcome?: unknown; optionId?: unknown } } | undefined;
       const selected = response?.outcome;
       if (selected?.outcome === 'selected' || selected?.outcome === undefined) {
-        outcome = request.options.find((option) => option.optionId === selected?.optionId)?.optionId ?? 'reject_once';
+        outcome =
+          request.options.find((option) => option.optionId === selected?.optionId)?.optionId ??
+          'reject_once';
       }
     } catch {
       outcome = 'reject_once';

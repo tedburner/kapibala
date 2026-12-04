@@ -2,12 +2,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { UnifiedThreadViewModel } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
 import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
-import {
-  ActionMenu,
-  type ActionMenuEntry,
-  HarnessBadge,
-  IconButton,
-} from '../../ui/index.js';
+import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../../ui/index.js';
 
 /**
  * `SessionHeader` 入参契约（017 §6.2）：

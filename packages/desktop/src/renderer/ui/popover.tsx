@@ -336,9 +336,7 @@ export function ActionMenu({
               disabled={entry.disabled}
               data-danger={entry.danger ? 'true' : undefined}
               title={iconOnly ? entry.label : undefined}
-              className={
-                iconOnly ? 'kpbl-menu-item kpbl-menu-item--icon' : 'kpbl-menu-item'
-              }
+              className={iconOnly ? 'kpbl-menu-item kpbl-menu-item--icon' : 'kpbl-menu-item'}
               onClick={() => {
                 if (entry.disabled) return;
                 setOpen(false);

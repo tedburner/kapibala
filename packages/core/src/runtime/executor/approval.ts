@@ -7,6 +7,7 @@ import {
   stableJsonStringify,
 } from '../../capabilities/security/approval.js';
 import { inspectFileWriteTargets } from '../../capabilities/security/escape-paths.js';
+import { isExternalDelegation } from '../../capabilities/security/external-delegation.js';
 import type {
   PermissionDecision,
   PermissionPolicy,
@@ -81,7 +82,7 @@ export function prepareToolApproval(input: {
     policy,
   } = input;
   const capabilities = tool.metadata?.permissions ?? [];
-  const singleApproval = capabilities.includes('external:call');
+  const singleApproval = isExternalDelegation(capabilities);
   const fileWriteCheck =
     !shell && capabilities.includes('fs:write')
       ? inspectFileWriteTargets(call.name, finalInput, rootDir, sandbox)
@@ -379,7 +380,7 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
         choice === 'allow_once' ||
         (choice === 'allow_session' && request.sessionAllowed) ||
         (choice === 'allow_project' && Boolean(request.projectRuleAllowed)) ||
-        (choice === 'allow_global' && !request.capabilities.includes('external:call'));
+        (choice === 'allow_global' && !isExternalDelegation(request.capabilities));
       source = approvalChannel || usePreApproved ? 'human' : 'non_interactive';
     }
     auditFields = shell

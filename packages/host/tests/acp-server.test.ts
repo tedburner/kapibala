@@ -89,11 +89,17 @@ describe('acp server', () => {
     });
     const live = fakeSession();
     const dispose = vi.spyOn(live, 'dispose');
-    const server = new AcpServer(input, output, { factory: { create: () => {
-      resolveStarted();
-      return ready;
-    } } });
-    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: '/tmp' } })}\n`);
+    const server = new AcpServer(input, output, {
+      factory: {
+        create: () => {
+          resolveStarted();
+          return ready;
+        },
+      },
+    });
+    input.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: '/tmp' } })}\n`,
+    );
     await started;
     const closing = server.close();
     resolveReady(live);

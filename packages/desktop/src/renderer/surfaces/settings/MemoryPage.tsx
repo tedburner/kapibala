@@ -10,7 +10,7 @@ import {
   TextArea,
 } from '../../ui/index.js';
 import { MemoryCreateNoteDialog } from './MemoryCreateNoteDialog.js';
-import { formatCount, INDEX_PATH, NOTE_NAME_RE, usageTone } from './memory-helpers.js';
+import { INDEX_PATH, NOTE_NAME_RE, formatCount, usageTone } from './memory-helpers.js';
 
 /** `MemoryPage` 入参契约：查看与维护用户主目录下按项目哈希隔离的 `MEMORY.md`。 */
 export interface MemoryPageProps {
