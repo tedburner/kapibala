@@ -108,7 +108,7 @@
 
 `SessionControl = { sessionId, streamEpoch, controlEpoch }`。写类方法（`session/close`、`run/start`、`run/cancel`、`run/answerQuestion`、`watch/cancel`）只有当前控制连接可调用：观察或未 attach 的连接返回 `CONTROL_REQUIRED`，代际过期返回 `STALE_CONTROL`。宿主进入停机流程后除 `ping`、`host/shutdown` 外一律 `SHUTTING_DOWN`。
 
-`memory/*`、`insights/*`、`lsp/*` 是 v0.1.8 的只增方法，不新增能力位：旧客户端不会调用即可保持兼容，服务端仍按 Schema 白名单逐参数校验。记忆读写限定 `~/.kapibala/projects/<project-key>/memory/` 下的 `MEMORY.md` 与 `notes/*.md`，注入上限 200 行 / 25 KB，超限返回截断标记而非报错；洞察快照读取 `~/.kapibala/insights/daily-index.json` 派生缓存，删除或损坏时自动重建并把坏索引隔离为 `.corrupt-<时间戳>`；LSP 快照只暴露命令摘要前缀、摘要批准态与安全失败码（`timeout`/`server-exited`/`protocol-limit`/`binary-missing`/`server-error`），不返回环境变量或完整命令行。
+`memory/*`、`insights/*`、`lsp/*` 是 v0.1.8 的只增方法，无需协商额外能力位。服务端按 Schema 白名单逐参数校验。记忆读写限定在 `~/.kapibala/projects/<project-key>/memory/` 下的 `MEMORY.md` 和同级主题 `.md` 笔记，注入上限为 200 行 / 25 KB，超限返回截断标记。洞察快照读取 `~/.kapibala/insights/daily-index.json` 派生缓存，删除或损坏时自动重建并把坏索引隔离为 `.corrupt-<时间戳>`。LSP 快照返回命令名称、摘要、批准状态与安全失败码。
 
 `session/list` 的标题来自首条用户消息，与历史、审批提示共用同一套凭据替换与单行化规则（打码后截断到 200 字符），不承诺识别任意无标签秘密。
 

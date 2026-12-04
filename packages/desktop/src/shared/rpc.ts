@@ -329,6 +329,9 @@ const messages: Record<string, string> = {
   HOOKS_STATE_BUSY: '钩子配置文件正在写入，请稍后重试。',
   FILE_NOT_FOUND: '目标文件不存在或已被移除。',
   FILE_IS_DIRECTORY: '目标路径是目录，请选择具体文件查看。',
+  MEMORY_ALREADY_EXISTS: '已有同名记忆文件，请更换文件名或打开原文件编辑。',
+  MEMORY_NOT_FOUND: '记忆文件已不存在，请刷新列表后重试。',
+  MEMORY_SECRET_BLOCKED: '记忆内容疑似包含明文凭证，请移除凭证后再保存。',
   FORBIDDEN: '请求来源或资源归属不合法。',
   INTERNAL_ERROR: '操作未完成，请检查配置和目录后重试。',
 };

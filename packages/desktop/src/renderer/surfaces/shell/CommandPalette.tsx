@@ -3,7 +3,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { rankCommandMatches } from '../../command-match.js';
 import { useI18n } from '../../i18n.js';
 import type { SettingsTabId, WorkspaceHierarchyNode } from '../../stores/index.js';
-import { Badge, Icon, type IconName, Kbd, ModalDialog, SearchField } from '../../ui/index.js';
+import { Icon, type IconName, ModalDialog, SearchField } from '../../ui/index.js';
 import { buildSettingsNavItems } from '../settings/settings-helpers.js';
 
 /** 命令面板可执行候选条目。 */
@@ -290,44 +290,36 @@ export function CommandPalette({
           </p>
         ) : (
           grouped.map(([groupTitle, entries]) => (
-            <div key={groupTitle} className="flex flex-col gap-0.5">
+            <div key={groupTitle} className="flex flex-col gap-1">
               <div className="kpbl-section-heading">
                 <span>{groupTitle}</span>
               </div>
-              {entries.map(({ item, flatIdx }) => {
-                const highlighted = flatIdx === safeIndex;
-                return (
-                  <button
-                    key={item.id}
-                    ref={(node) => {
-                      itemRefs.current[flatIdx] = node;
-                    }}
-                    type="button"
-                    aria-current={highlighted ? 'true' : undefined}
-                    data-highlighted={highlighted ? 'true' : undefined}
-                    className="kpbl-palette-item"
-                    onMouseEnter={() => setActiveIndex(flatIdx)}
-                    onClick={() => executeItem(item)}
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2">
-                      <Icon name={item.icon} size={15} />
-                      <span className="truncate">{item.label}</span>
-                      {item.subtitle ? (
-                        <span
-                          className="truncate text-xs"
-                          style={{ color: 'var(--kpbl-ink-subtle)' }}
-                        >
-                          {item.subtitle}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="inline-flex shrink-0 items-center gap-1.5">
-                      {item.badge ? <Badge>{item.badge}</Badge> : null}
-                      {item.shortcut ? <Kbd>{item.shortcut}</Kbd> : null}
-                    </span>
-                  </button>
-                );
-              })}
+              <div className="kpbl-palette-grid">
+                {entries.map(({ item, flatIdx }) => {
+                  const highlighted = flatIdx === safeIndex;
+                  const accessibleName = `${item.label}${
+                    item.subtitle ? ` · ${item.subtitle}` : ''
+                  }${item.shortcut ? `（${item.shortcut}）` : ''}`;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(node) => {
+                        itemRefs.current[flatIdx] = node;
+                      }}
+                      type="button"
+                      aria-label={accessibleName}
+                      title={accessibleName}
+                      aria-current={highlighted ? 'true' : undefined}
+                      data-highlighted={highlighted ? 'true' : undefined}
+                      className="kpbl-palette-tile"
+                      onMouseEnter={() => setActiveIndex(flatIdx)}
+                      onClick={() => executeItem(item)}
+                    >
+                      <Icon name={item.icon} size={16} />
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ))
         )}

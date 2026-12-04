@@ -147,15 +147,24 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
           initialTemplates={props.initialTemplates}
         />
       );
-    case 'memory':
+    case 'memory': {
+      const workspaceId = props.policyWorkspaceId ?? props.workspaceId;
+      const workspace = props.spaces?.find((item) => item.id === workspaceId);
       return (
         <MemoryPage
-          workspaceId={props.workspaceId}
-          sessionId={props.activeSessionScope?.sessionId}
+          key={`${workspaceId ?? ''}:${workspace?.trusted !== false}`}
+          workspaceId={workspaceId}
+          workspaceName={workspace?.name}
+          workspaceTrusted={workspace?.trusted}
+          sessionId={
+            props.activeSessionScope?.workspaceId === workspaceId
+              ? props.activeSessionScope?.sessionId
+              : undefined
+          }
           hostDown={props.hostDown}
-          report={props.report}
         />
       );
+    }
     case 'hooks':
       return (
         <HooksPage

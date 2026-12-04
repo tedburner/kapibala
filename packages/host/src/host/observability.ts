@@ -64,6 +64,9 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'permission.project_digest_approved',
       'permission.project_rule_stripped',
       'permission.batch_decided',
+      'skill.remote_installed',
+      'skill.remote_uninstalled',
+      'skill.remote_blocked_ssrf',
     ],
     description: 'MCP、技能与三级权限规则快照、信任摘要账本（trust-digests.json）及安全审计存储',
   },
@@ -114,7 +117,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   plugins: {
     kind: 'subsystem',
     domain: 'host.plugin',
-    auditEvents: ['plugin.digest_approved', 'plugin.digest_revoked', 'plugin.executable_stripped'],
+    auditEvents: [
+      'plugin.digest_approved',
+      'plugin.digest_revoked',
+      'plugin.executable_stripped',
+      'plugin.asset_blocked',
+    ],
     description: '四层 .kapibala/.agents 纯声明式插件发现、逐插件 SHA-256 摘要门禁与越界剥离审计',
   },
   memory: {

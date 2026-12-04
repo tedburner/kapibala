@@ -71,6 +71,22 @@ export class PluginsService {
       .catch(() => {});
 
     for (const plugin of snapshot.plugins) {
+      if (plugin.diagnostics.some(({ code }) => code === 'PLUGIN_ASSET_REJECTED')) {
+        void this.eventLogger
+          ?.recordAudit({
+            level: 'warn',
+            domain: 'host.plugin',
+            event: 'plugin.asset_blocked',
+            sessionId: this.sessionId,
+            fields: {
+              pluginId: plugin.id,
+              resourceScope: plugin.provenance.scope,
+              resourceOrigin: plugin.provenance.origin,
+              resourceId: plugin.id,
+            },
+          })
+          .catch(() => {});
+      }
       if (plugin.strippedExecutableFields.length > 0) {
         void this.eventLogger
           ?.recordAudit({

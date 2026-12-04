@@ -633,10 +633,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       validateModelOverride: (id) => settings.profiles.some((item) => item.id === id),
       outboxPath: path.join(projectRoot, '.kapibala/outbox.jsonl'),
     });
-    // 项目记忆首轮注入：损坏或不可读时降级为无记忆，不阻断会话创建。
+    // 项目记忆按逻辑项目根共享；损坏或不可读时仍允许创建会话。
     const memoryStore = new ProjectMemoryStore({
       homeDirectory,
-      workspaceRoot: root,
+      workspaceRoot: projectRoot,
       eventLogger: observability.logger,
     });
     let memoryInjection: string | undefined;
@@ -713,17 +713,14 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         shellPreference: preference,
         eventLogger: hookLogger,
       });
-      // 写后被动诊断：默认无批准摘要时不启动任何语言服务器，不产生额外进程与延迟。
-      try {
-        const lspRoot = fs.realpathSync.native(projectRoot);
-        const lsp = new LspService({
+      // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码。
+      if (trusted) {
+        const lsp = LspService.forProject({
           homeDirectory,
-          projectRoot: lspRoot,
+          projectRoot,
           eventLogger: observability.forDomain('host.lsp'),
         });
-        attachPostEditDiagnostics(session, lsp, lspRoot);
-      } catch {
-        /* 项目路径不可解析时跳过 LSP，不影响会话。 */
+        attachPostEditDiagnostics(session, lsp, root);
       }
     }
     models.attach(session);

@@ -8,6 +8,7 @@
  */
 
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
+import { buildExternalLaunchEnv } from '../external/env.js';
 import { toFileUri } from './registry.js';
 import type { LspDiagnostic } from './types.js';
 
@@ -25,6 +26,8 @@ export interface LspDiagnoseRequest {
   languageId: string;
   content: string;
   timeoutMs: number;
+  extraPathDirs?: readonly string[];
+  signal?: AbortSignal;
 }
 
 /** 单帧上限 512 KiB；超过视为协议损坏。 */
@@ -33,41 +36,38 @@ const MAX_FRAME = 512 * 1024;
 const MAX_BUFFER = 2 * 1024 * 1024;
 
 /**
- * Windows 的 `.cmd`/`.bat` 包装脚本必须经 shell 启动，否则 Node 直接 spawn 会失败。
- *
- * 导出仅供单元测试覆盖 Windows 分支；启动参数全部来自固定注册表，不接受模型输入。
- */
-export function shouldUseShellForBinary(
-  binary: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  return platform === 'win32' && /\.(?:cmd|bat)$/iu.test(binary);
-}
-
-/**
- * 结束语言服务器；Windows 上用 `taskkill /t` 连同 `cmd.exe` 包装进程的子进程一起回收。
- *
- * taskkill 启动失败或不可用时退回单进程 `kill`；清理异常绝不向诊断调用方抛出。
+ * Windows 先用有界 `taskkill /t`，POSIX 对本客户端单独创建的进程组发送终止信号；失败后回退单进程。
  */
 export function terminateProcessTree(
   child: Pick<ChildProcessWithoutNullStreams, 'pid' | 'kill'>,
   platform: NodeJS.Platform = process.platform,
   runTaskkill: typeof spawnSync = spawnSync,
+  ownsProcessGroup = false,
 ): void {
   if (platform === 'win32' && typeof child.pid === 'number') {
     try {
       const result = runTaskkill('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
         stdio: 'ignore',
+        timeout: 2_000,
+        env: buildExternalLaunchEnv({ platform }).env,
       });
-      if (!result.error) return;
+      if (!result.error && result.status === 0) return;
     } catch {
       /* taskkill 启动失败时退回单进程 kill。 */
     }
   }
   try {
-    child.kill();
+    if (ownsProcessGroup && platform !== 'win32' && child.pid) {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    }
   } catch {
-    /* 已退出。 */
+    /* 进程组不可用时仍尝试结束已启动的进程。 */
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    /* 进程已退出。 */
   }
 }
 
@@ -139,14 +139,17 @@ function summarize(diagnostics: ReadonlyArray<Record<string, unknown>>): LspDiag
  * @throws 服务器缺失、超时、协议损坏或提前退出时抛错；由服务层统一熔断。
  */
 export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<LspClientResult> {
+  request.signal?.throwIfAborted();
   return new Promise<LspClientResult>((resolve, reject) => {
     let child: ChildProcessWithoutNullStreams;
+    const ownsProcessGroup = process.platform !== 'win32';
     try {
       child = spawn(request.binary, [...request.args], {
         cwd: request.projectRoot,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env },
-        shell: shouldUseShellForBinary(request.binary),
+        env: buildExternalLaunchEnv({ extraPathDirs: request.extraPathDirs }).env,
+        detached: ownsProcessGroup,
+        shell: false,
       });
     } catch (error) {
       reject(error);
@@ -159,12 +162,13 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      request.signal?.removeEventListener('abort', onAbort);
       try {
         child.stdin.end();
       } catch {
         /* 已关闭。 */
       }
-      terminateProcessTree(child);
+      terminateProcessTree(child, process.platform, spawnSync, ownsProcessGroup);
       if (error) reject(error);
       else resolve({ diagnostics: diagnostics ?? [] });
     };
@@ -172,6 +176,8 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
       () => finish(new Error('LSP diagnostics timed out')),
       Math.max(500, request.timeoutMs),
     );
+    const onAbort = () => finish(new Error('LSP diagnostics cancelled'));
+    request.signal?.addEventListener('abort', onAbort, { once: true });
     child.on('error', (error) => finish(error));
     child.on('exit', () => {
       if (!settled) finish(new Error('LSP server exited before publishing diagnostics'));

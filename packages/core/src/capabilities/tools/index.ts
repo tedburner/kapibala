@@ -1,4 +1,5 @@
 import type { EventLogger } from '../../extensibility/logging/index.js';
+import type { PrimaryModelRole } from '../../models/router.js';
 import type { ChildProcessRegistry } from '../../runtime/process/index.js';
 import type {
   CanonicalMessage,
@@ -77,6 +78,8 @@ export interface ForkContextSnapshot {
   readonly tools: readonly ToolDefinition[];
   readonly messages: readonly CanonicalMessage[];
   readonly modelId: string;
+  /** 实际请求使用的场景角色；相同 Profile 绑定到不同端点时用它匹配父模型。 */
+  readonly modelRole?: PrimaryModelRole;
 }
 
 /**

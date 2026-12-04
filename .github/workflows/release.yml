@@ -191,7 +191,7 @@ jobs:
     # KPBL_DESKTOP_RELEASE=true 时由签名候选流程接管（publish 里下载审核附件），这里不再产出，
     # 避免两套产物在同一 Release 上重名覆盖。
     needs: [prepare, publish]
-    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true'
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true' && (needs.publish.result == 'success' || inputs.desktop_only == true)
     strategy:
       fail-fast: false
       matrix:
@@ -258,8 +258,7 @@ jobs:
           set -euo pipefail
           test -n "$ARTIFACTS"
           # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64-test.dmg），四个目标互不重名，直接用原名上传。
-          # 各平台同名的 SHA256SUMS.txt / test-build.json 不再作为 Release 资产：前者只作
-          # finalize-checksums 的输入片段，后者留在 Actions artifact 供审计。
+          # 各平台的 SHA256SUMS.txt / test-build.json 留在 Actions artifact 供审计。
           assets=()
           for file in "$ARTIFACTS"/*.dmg "$ARTIFACTS"/*.exe "$ARTIFACTS"/*.AppImage; do
             [ -f "$file" ] || continue
@@ -269,14 +268,6 @@ jobs:
           done
           test "${#assets[@]}" -ge 1
           gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-      - name: Preserve the checksum fragment for the release-wide manifest
-        # 只在安装包上传步骤成功后产出片段，避免 finalize 汇总了未出现在 Release 的安装器摘要。
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-sums-${{ matrix.target }}-${{ needs.prepare.outputs.sha }}
-          path: ${{ steps.package.outputs.artifacts || steps.linux-package.outputs.artifacts }}/SHA256SUMS.txt
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Preserve the same bytes for inspection
         if: always()
         uses: actions/upload-artifact@v7
@@ -296,52 +287,31 @@ jobs:
           retention-days: 14
 
   finalize-checksums:
-    # 桌面矩阵只上传安装包；这里把 publish 已上传的 npm tarball 摘要与各平台安装器摘要
-    # 合并成 Release 唯一一份 SHA256SUMS.txt。应用内更新读这份通用清单；旧 Release 的分平台
-    # SHA256SUMS-<suffix>.txt 仍由客户端兼容读取，但新 Release 不再产出。
-    # 单个平台失败时不阻塞其余平台：合并已存在的片段，缺失平台留给 desktop_only 补跑后重算。
+    # 按 Release 当前已上传的实际资产生成清单。失败平台留待 desktop_only 补跑；补跑或重试
+    # 同名资产时也从 GitHub 读取新文件摘要，避免复用上次工件或旧清单中的哈希。
     needs: [prepare, publish, desktop-unsigned]
-    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true' && needs.desktop-unsigned.result != 'skipped'
+    if: always() && !cancelled() && needs.desktop-unsigned.result != 'skipped' && (needs.publish.result == 'success' || inputs.desktop_only == true)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download per-platform checksum fragments
-        # 片段只有各平台的 SHA256SUMS.txt；不下载完整安装包 artifact，避免重复传输数百 MB。
-        continue-on-error: true
-        uses: actions/download-artifact@v7
-        with:
-          pattern: desktop-sums-*-${{ needs.prepare.outputs.sha }}
-          path: ${{ runner.temp }}/desktop-sums
-      - name: Merge installer digests into one SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt from uploaded release assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          FRAGMENT_ROOT: ${{ runner.temp }}/desktop-sums
           WORK: ${{ runner.temp }}/release-sums
         run: |
           set -euo pipefail
           mkdir -p "$WORK"
-          # 先取已上传的清单（publish 的 npm tarball 摘要 + 可能存在的旧安装器条目）。
-          if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir "$WORK" --clobber; then
-            grep -E '^[0-9a-f]{64}  .*\.(tgz|dmg|exe|AppImage)$' "$WORK/SHA256SUMS.txt" > "$WORK/existing.txt" || true
-          else
-            echo "::warning::未取到已上传的 SHA256SUMS.txt，将只汇总桌面安装包摘要。"
-            : > "$WORK/existing.txt"
-          fi
-          # 本次矩阵产出的摘要按文件名覆盖旧条目；desktop_only 补跑中没有重建的平台，
-          # 其旧安装器仍在 Release 上，保留原有摘要。许可、JSON 等旁注文件不进入清单。
-          : > "$WORK/fragments.txt"
-          while IFS= read -r -d '' file; do
-            grep -E '^[0-9a-f]{64}  .*\.(dmg|exe|AppImage)$' "$file" >> "$WORK/fragments.txt" || true
-          done < <(find "$FRAGMENT_ROOT" -name SHA256SUMS.txt -print0 2>/dev/null)
-          cat "$WORK/fragments.txt" "$WORK/existing.txt" > "$WORK/merged.txt"
-          if [ ! -s "$WORK/merged.txt" ]; then
-            echo "::warning::没有可汇总的摘要（桌面矩阵可能未产出），跳过上传。"
-            exit 0
-          fi
-          # 片段在前，按文件名保留第一条实现覆盖，再按文件名稳定排序。
-          awk '!seen[$2]++' "$WORK/merged.txt" | sort -k2 > "$WORK/SHA256SUMS.txt"
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.id')"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" |
+            jq -ser '
+              add | map(select(.name | test("\\.(tgz|dmg|exe|AppImage)$"))) | sort_by(.name) | .[] |
+              if .state != "uploaded" or ((.digest // "") | test("^sha256:[a-f0-9]{64}$") | not) then
+                error("Missing SHA-256 for release asset: " + .name)
+              else (.digest | ltrimstr("sha256:")) + "  " + .name end
+            ' > "$WORK/SHA256SUMS.txt"
+          test -s "$WORK/SHA256SUMS.txt"
           gh release upload "$RELEASE_TAG" "$WORK/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY" --clobber

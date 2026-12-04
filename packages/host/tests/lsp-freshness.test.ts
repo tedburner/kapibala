@@ -116,6 +116,24 @@ describe('lsp freshness and incomplete semantics', () => {
     expect(block.additionalContext).toContain('[LSP 诊断未完成: timeout，不代表检查通过]');
   });
 
+  it('rechecks a queued diagnostic after the server approval is revoked', async () => {
+    const first = deferred<LspClientResult>();
+    mockedCollect.mockImplementationOnce(() => first.promise);
+    const instance = service();
+    const anotherFile = path.join(project, 'b.ts');
+    fs.writeFileSync(anotherFile, 'const b = 1;');
+
+    const running = instance.diagnose(path.join(project, 'a.ts'), 'const a = 1;');
+    await vi.waitFor(() => expect(mockedCollect).toHaveBeenCalledTimes(1));
+    const pending = instance.diagnose(anotherFile, 'const b = 1;');
+    instance.revoke('typescript');
+    first.resolve({ diagnostics: [] });
+
+    await running;
+    await expect(pending).resolves.toMatchObject({ skipped: 'not-approved' });
+    expect(mockedCollect).toHaveBeenCalledTimes(1);
+  });
+
   it('renders unversioned diagnostics and only marks failure reasons as incomplete', () => {
     const instance = service();
     const rendered = instance.renderForModel('a.ts', [

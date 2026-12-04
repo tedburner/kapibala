@@ -23,17 +23,18 @@ type ActionsBag = ReturnType<typeof useSessionActions>;
  * 洞察索引是用户级全局缓存，任一受信空间都能触发同一份窗口统计。
  */
 export function ConnectedInsightsStage({ rt }: { readonly rt: RuntimeBag }) {
+  const workspaceId =
+    rt.activeExternal?.workspaceId ??
+    rt.opened?.workspaceId ??
+    (rt.workspace?.trusted ? rt.workspace.id : undefined) ??
+    rt.spaces.find((space) => space.trusted)?.id;
+  const sessionId = rt.opened?.workspaceId === workspaceId ? rt.opened?.sessionId : undefined;
   return (
     <InsightsStage
-      workspaceId={
-        rt.activeExternal?.workspaceId ??
-        rt.opened?.workspaceId ??
-        (rt.workspace?.trusted ? rt.workspace.id : undefined) ??
-        rt.spaces.find((s) => s.trusted)?.id
-      }
-      sessionId={rt.opened?.sessionId}
+      key={JSON.stringify([workspaceId, sessionId])}
+      workspaceId={workspaceId}
+      sessionId={sessionId}
       hostDown={rt.facts.error !== undefined || rt.facts.runtimeValid === false}
-      report={rt.setError}
     />
   );
 }

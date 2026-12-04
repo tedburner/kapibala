@@ -190,7 +190,6 @@ export class LocalHostServer {
   private readonly peers = new Map<string, RpcPeer>();
   private readonly peerCapabilities = new Map<string, ReadonlySet<string>>();
   /** 按项目真实路径缓存的 LSP 服务；熔断与批准状态必须跨请求保持。 */
-  private readonly lspServices = new Map<string, LspService>();
   private readonly approvals = new Map<string, RpcApprovalChannel>();
   /** 挂起中的结构化提问（sessionId -> requestId -> 待决处理器）；仅声明 `'question'` 的活跃控制连接可挂起与应答。 */
   private readonly pendingQuestions = new Map<
@@ -2081,7 +2080,11 @@ export class LocalHostServer {
             request.params.workspaceRoot ?? entry?.projectRoot ?? entry?.workspaceRoot;
           if (!workspaceRoot) throw new Error('INVALID_PARAMS');
           const { root, home } = this.resolveTrustedWorkspace(workspaceRoot);
-          const service = this.lspFor(root, home);
+          const service = LspService.forProject({
+            homeDirectory: home,
+            projectRoot: root,
+            eventLogger: this.observability.forDomain('host.lsp'),
+          });
           if (request.method === 'lsp/approve')
             return service.approve(request.params.languageId) as unknown as JsonValue;
           if (request.method === 'lsp/revoke')
@@ -2131,19 +2134,6 @@ export class LocalHostServer {
     });
     this.peers.set(clientId, peer);
     await peer.done.catch(() => {});
-  }
-
-  /** 按项目真实路径复用 LSP 服务，保证熔断计数与批准状态跨请求一致。 */
-  private lspFor(projectRoot: string, home: string): LspService {
-    const existing = this.lspServices.get(projectRoot);
-    if (existing) return existing;
-    const service = new LspService({
-      homeDirectory: home,
-      projectRoot,
-      eventLogger: this.observability.forDomain('host.lsp'),
-    });
-    this.lspServices.set(projectRoot, service);
-    return service;
   }
 
   /** 按工作区根创建项目记忆存储；记忆路径由宿主统一解析，客户端只传摘要。 */

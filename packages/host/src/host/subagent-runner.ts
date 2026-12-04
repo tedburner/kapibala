@@ -223,7 +223,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
         ? {
             memory: new ProjectMemoryStore({
               homeDirectory: options.homeDirectory,
-              workspaceRoot: task.workspaceRoot,
+              workspaceRoot: subagentProjectRoot,
               ...(options.eventLogger ? { eventLogger: options.eventLogger } : {}),
             }),
           }
@@ -392,13 +392,15 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     }
 
     const preferredRole: PrimaryModelRole =
-      (task.effectivePolicy as { preferredRole?: PrimaryModelRole } | undefined)?.preferredRole ??
-      'default';
+      task.forkContext && task.forkSnapshot
+        ? options.models.resolveForkRole(task.forkSnapshot.modelId, task.forkSnapshot.modelRole)
+        : ((task.effectivePolicy as { preferredRole?: PrimaryModelRole } | undefined)
+            ?.preferredRole ?? 'default');
     const targetRole: PrimaryModelRole =
       preferredRole !== 'default' && options.models.hasRole(preferredRole)
         ? preferredRole
         : 'default';
-    options.models.attach(subSession, targetRole);
+    options.models.attach(subSession, targetRole, false);
     await subSession.init();
 
     let summary = 'Task completed without text output';

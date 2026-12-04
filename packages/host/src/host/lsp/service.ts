@@ -12,14 +12,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EventLogger } from '@kiturone/kapibala';
+import { redactCommonSecrets } from '../redaction.js';
 import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
 import { collectDiagnostics } from './client.js';
-import {
-  type LanguageServer,
-  listLanguageServers,
-  resolveLanguageServer,
-  resolveServerBinary,
-} from './registry.js';
+import { type LanguageServer, listLanguageServers, resolveLanguageServer } from './registry.js';
 import type {
   LspDiagnostic,
   LspDiagnosticsResult,
@@ -60,6 +56,7 @@ export interface LspServiceOptions {
 
 /** 语言服务单例；按项目创建，审批文件跨项目共享但按摘要隔离。 */
 export class LspService {
+  private static readonly services = new Map<string, LspService>();
   private readonly projectRoot: string;
   private readonly approvalFile: string;
   private readonly eventLogger?: EventLogger;
@@ -71,11 +68,22 @@ export class LspService {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: LspServiceOptions) {
-    this.projectRoot = options.projectRoot;
+    this.projectRoot = fs.realpathSync.native(options.projectRoot);
     this.approvalFile = path.join(options.homeDirectory, '.kapibala', 'lsp', 'approvals.json');
     this.eventLogger = options.eventLogger;
     this.enabled = options.enabled ?? true;
     this.diagnoseTimeoutMs = options.diagnoseTimeoutMs ?? 2500;
+  }
+
+  /** 以宿主主目录和逻辑项目根复用诊断进度，让状态查询、审批和工作树会话观察同一熔断器。 */
+  static forProject(options: LspServiceOptions): LspService {
+    const projectRoot = fs.realpathSync.native(options.projectRoot);
+    const key = JSON.stringify([path.resolve(options.homeDirectory), projectRoot]);
+    const existing = LspService.services.get(key);
+    if (existing) return existing;
+    const service = new LspService({ ...options, projectRoot });
+    LspService.services.set(key, service);
+    return service;
   }
 
   /** 当前注册表与批准/熔断状态；用于 `/lsp`、桌面与协议展示。 */
@@ -142,68 +150,83 @@ export class LspService {
    * @param filePath 绝对路径；必须位于项目根内
    * @param content 当前磁盘内容（由调用方读取）
    */
-  async diagnose(filePath: string, content: string): Promise<LspDiagnosticsResult> {
+  async diagnose(
+    filePath: string,
+    content: string,
+    options: { executionRoot?: string; signal?: AbortSignal } = {},
+  ): Promise<LspDiagnosticsResult> {
     if (!this.enabled) return { skipped: 'disabled', diagnostics: [] };
-    const absolute = path.resolve(filePath);
-    if (!isWithin(this.projectRoot, absolute))
-      return { skipped: 'outside-project', diagnostics: [] };
-    const server = resolveLanguageServer(absolute, this.projectRoot);
+    if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
+    const server = resolveLanguageServer(filePath, this.projectRoot);
     if (!server) return { skipped: 'unsupported', diagnostics: [] };
-    const status = this.statusOf(server, this.readApprovals());
-    if (status.disabled) return { skipped: 'circuit-open', diagnostics: [] };
-    if (!status.approved) {
-      this.log('info', 'lsp.diagnostic_skipped', server, { skipped: 'not-approved' });
-      return { skipped: 'not-approved', diagnostics: [] };
+    let absolute: string;
+    let root: string;
+    try {
+      root = options.executionRoot
+        ? fs.realpathSync.native(options.executionRoot)
+        : this.projectRoot;
+      absolute = fs.realpathSync.native(filePath);
+    } catch {
+      return { skipped: 'outside-project', diagnostics: [] };
     }
-    if (!status.available) {
-      // 已批准但二进制消失时需要显式提示，避免模型把未执行当作通过。
-      const skipped: LspSkippedReason = 'binary-missing';
-      this.log('info', 'lsp.diagnostic_skipped', server, { skipped });
-      return { skipped, diagnostics: [] };
-    }
-    const binary = resolveServerBinary(server);
-    if (!binary) {
-      this.log('info', 'lsp.diagnostic_skipped', server, { skipped: 'binary-missing' });
-      return { skipped: 'binary-missing', diagnostics: [] };
-    }
+    if (!isWithin(root, absolute)) return { skipped: 'outside-project', diagnostics: [] };
     const version = (this.versions.get(absolute) ?? 0) + 1;
     this.versions.set(absolute, version);
-    const run = this.queue.then(async () => {
-      if (this.versions.get(absolute) !== version)
-        return { languageId: server.languageId, diagnostics: [] } satisfies LspDiagnosticsResult;
-      try {
-        const result = await collectDiagnostics({
-          binary,
-          args: server.args,
-          projectRoot: this.projectRoot,
-          filePath: absolute,
-          languageId: server.languageId,
-          content,
-          timeoutMs: this.diagnoseTimeoutMs,
-        });
-        this.failures.set(server.languageId, 0);
-        this.lastFailure.delete(server.languageId);
-        const diagnostics =
-          this.versions.get(absolute) === version ? bound(result.diagnostics) : [];
-        this.log('info', 'lsp.diagnostics', server, {
-          skipped: 'none',
-          count: diagnostics.length,
-          fileDigest: digestPath(absolute).slice(0, 16),
-        });
-        return { languageId: server.languageId, diagnostics } satisfies LspDiagnosticsResult;
-      } catch (error) {
-        const failures = (this.failures.get(server.languageId) ?? 0) + 1;
-        this.failures.set(server.languageId, failures);
-        const reason = safeFailure(error);
-        this.lastFailure.set(server.languageId, reason);
-        this.log('warn', 'lsp.diagnostic_failed', server, {
-          skipped: reason,
-          count: failures,
-          fileDigest: digestPath(absolute).slice(0, 16),
-        });
-        return { skipped: reason, diagnostics: [] } satisfies LspDiagnosticsResult;
-      }
-    });
+    const run = this.queue
+      .catch(() => {})
+      .then(async (): Promise<LspDiagnosticsResult> => {
+        if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
+        if (this.versions.get(absolute) !== version)
+          return { languageId: server.languageId, diagnostics: [] } satisfies LspDiagnosticsResult;
+        const current = resolveLanguageServer(absolute, this.projectRoot);
+        if (!current) return { skipped: 'unsupported', diagnostics: [] };
+        const status = this.statusOf(current, this.readApprovals());
+        if (status.disabled) return { skipped: 'circuit-open', diagnostics: [] };
+        if (!status.approved) {
+          this.log('info', 'lsp.diagnostic_skipped', current, { skipped: 'not-approved' });
+          return { skipped: 'not-approved', diagnostics: [] };
+        }
+        const launch = current.launch;
+        if (!launch) {
+          this.log('info', 'lsp.diagnostic_skipped', current, { skipped: 'binary-missing' });
+          return { skipped: 'binary-missing', diagnostics: [] };
+        }
+        try {
+          const result = await collectDiagnostics({
+            binary: launch.executable,
+            args: launch.args,
+            extraPathDirs: launch.extraPathDirs,
+            projectRoot: root,
+            filePath: absolute,
+            languageId: current.languageId,
+            content,
+            timeoutMs: this.diagnoseTimeoutMs,
+            signal: options.signal,
+          });
+          this.failures.set(server.languageId, 0);
+          this.lastFailure.delete(server.languageId);
+          const diagnostics =
+            this.versions.get(absolute) === version ? bound(result.diagnostics) : [];
+          this.log('info', 'lsp.diagnostics', server, {
+            skipped: 'none',
+            count: diagnostics.length,
+            fileDigest: digestPath(absolute).slice(0, 16),
+          });
+          return { languageId: server.languageId, diagnostics } satisfies LspDiagnosticsResult;
+        } catch (error) {
+          if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
+          const failures = (this.failures.get(server.languageId) ?? 0) + 1;
+          this.failures.set(server.languageId, failures);
+          const reason = safeFailure(error);
+          this.lastFailure.set(server.languageId, reason);
+          this.log('warn', 'lsp.diagnostic_failed', server, {
+            skipped: reason,
+            count: failures,
+            fileDigest: digestPath(absolute).slice(0, 16),
+          });
+          return { skipped: reason, diagnostics: [] } satisfies LspDiagnosticsResult;
+        }
+      });
     this.queue = run;
     return run;
   }
@@ -213,10 +236,10 @@ export class LspService {
     if (diagnostics.length === 0) return undefined;
     const lines = diagnostics.map(
       (diagnostic) =>
-        `${diagnostic.line}:${diagnostic.character} ${diagnostic.severity}: ${diagnostic.message}`,
+        `${diagnostic.line}:${diagnostic.character} ${diagnostic.severity}: ${escapeXml(redactCommonSecrets(diagnostic.message))}`,
     );
     // 当前客户端不消费 documentVersion，统一显式标记 unversioned，避免模型误以为是版本精确结果。
-    const text = `<diagnostics file="${relativePath.replace(/"/gu, '')}" unversioned="true">\n${lines.join('\n')}\n</diagnostics>`;
+    const text = `<diagnostics file="${escapeXml(relativePath)}" unversioned="true">\n${lines.join('\n')}\n</diagnostics>`;
     return text.length <= MAX_FEEDBACK_CHARS
       ? text
       : `${text.slice(0, MAX_FEEDBACK_CHARS)}\n[lsp diagnostics truncated]`;
@@ -233,7 +256,7 @@ export class LspService {
     skipped: LspSkippedReason | undefined,
   ): string | undefined {
     if (!skipped || !INCOMPLETE_SKIPS.has(skipped)) return undefined;
-    const file = relativePath.replace(/"/gu, '');
+    const file = escapeXml(relativePath);
     return `<diagnostics file="${file}" unversioned="true" status="incomplete" reason="${skipped}">\n[LSP 诊断未完成: ${skipped}，不代表检查通过]\n</diagnostics>`;
   }
 
@@ -258,7 +281,13 @@ export class LspService {
   private readApprovals(): ApprovalFile {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.approvalFile, 'utf8')) as ApprovalFile;
-      if (parsed && parsed.version === 1 && typeof parsed.digests === 'object') return parsed;
+      if (
+        parsed?.version === 1 &&
+        parsed.digests &&
+        typeof parsed.digests === 'object' &&
+        !Array.isArray(parsed.digests)
+      )
+        return parsed;
     } catch {
       /* 缺失或损坏都回退为空批准集。 */
     }
@@ -320,5 +349,20 @@ function digestPath(value: string): string {
 
 /** 判断子路径是否位于根内（已 resolve）。 */
 function isWithin(root: string, target: string): boolean {
-  return target === root || target.startsWith(`${root}${path.sep}`);
+  const relative = path.relative(root, target);
+  return (
+    Boolean(relative) &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+/** 诊断内容与文件名都来自数据面，须留在 XML 文本或属性内。 */
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;');
 }

@@ -1,14 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import {
+  type EventLogger,
+  KapibalaError,
   type PinnedHttpGetOptions,
   type PinnedHttpGetResult,
   type SkillDocument,
   parseSkillDocument,
   pinnedHttpGet,
+  readBoundedSkillText,
 } from '@kiturone/kapibala';
+import { withFileLock } from './file-lock.js';
 
 /**
  * 远程技能安全安装（K4）。
@@ -28,6 +33,10 @@ export const REMOTE_SKILL_LIMITS = Object.freeze({
   extractFileBytes: 512 * 1024,
   extractTotalBytes: 5 * 1024 * 1024,
 });
+
+const PROVENANCE_FILE = '.imported-from.json';
+const RESERVED_SKILL_FILES = new Set([PROVENANCE_FILE, '.trusted']);
+const DOWNLOAD_TIMEOUT_MS = 30_000;
 
 export interface RemoteSkillProvenance {
   version: 2;
@@ -55,6 +64,9 @@ export interface RemoteSkillInstallOptions {
   skill?: string;
   overwrite?: boolean;
   signal?: AbortSignal;
+  /** 安装成功与信任边界拦截通过审计通道落盘；不记录远程地址或本机路径。 */
+  eventLogger?: EventLogger;
+  sessionId?: string;
   /**
    * 离线安装与测试注入端口：替换实际网络下载。
    * 生产调用必须忽略此字段并走 `pinnedHttpGet` 的固定 IP 链路，不得借此绕过 SSRF 校验。
@@ -144,12 +156,52 @@ function matchesGitHubSubpath(prefix: string, subpath: string): boolean {
 export async function installRemoteSkill(
   options: RemoteSkillInstallOptions,
 ): Promise<RemoteSkillInstallResult> {
+  try {
+    const result = await prepareRemoteSkillInstall(options);
+    if (result.status === 'installed') {
+      await options.eventLogger
+        ?.recordAudit({
+          level: 'info',
+          domain: 'core.skill',
+          event: 'skill.remote_installed',
+          sessionId: options.sessionId ?? 'skills',
+          fields: {
+            skillName: result.skillName,
+            resourceScope: options.scope,
+            skillInstallSource: result.provenance.source.kind,
+            skillInstallOutcome: result.status,
+          },
+        })
+        .catch(() => {});
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof KapibalaError && error.code === 'PINNED_HTTP_BLOCKED') {
+      await options.eventLogger
+        ?.recordAudit({
+          level: 'warn',
+          domain: 'core.skill',
+          event: 'skill.remote_blocked_ssrf',
+          sessionId: options.sessionId ?? 'skills',
+          fields: { resourceScope: options.scope, skillInstallOutcome: 'blocked' },
+        })
+        .catch(() => {});
+    }
+    throw error;
+  }
+}
+
+/** 网络与归档解析完成后才接触安装目录；下载超时或解压无效都不触碰旧技能。 */
+async function prepareRemoteSkillInstall(
+  options: RemoteSkillInstallOptions,
+): Promise<RemoteSkillInstallResult> {
   if (options.scope === 'project' && !options.projectTrusted)
     throw new Error('项目尚未信任，不能写入项目级技能目录');
   const resolved = resolveRemoteSkillSource(options.source);
   const download = options.download ?? pinnedHttpGet;
+  const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   const response = await download(resolved.url, {
-    signal: options.signal,
+    signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     maxBytes: REMOTE_SKILL_LIMITS.downloadBytes,
     headers: { accept: 'application/gzip' },
   });
@@ -160,10 +212,10 @@ export async function installRemoteSkill(
   if (options.skill && selected.name !== options.skill)
     throw new Error(`技能名称不匹配：期望 ${options.skill}，实际 ${selected.name}`);
 
-  const kapibalaRoot =
-    options.scope === 'global'
-      ? path.join(options.homeDir, '.kapibala')
-      : path.join(options.projectRoot, '.kapibala');
+  const scopeRoot = realpathSync.native(
+    options.scope === 'global' ? options.homeDir : options.projectRoot,
+  );
+  const kapibalaRoot = path.join(scopeRoot, '.kapibala');
   const targetRoot = path.join(kapibalaRoot, 'skills');
   const targetDir = path.join(targetRoot, selected.name);
   const provenance: RemoteSkillProvenance = {
@@ -181,8 +233,29 @@ export async function installRemoteSkill(
     fileCount: selected.files.length,
     totalBytes: selected.files.reduce((total, file) => total + file.data.byteLength, 0),
   };
-  const existing = await readProvenance(path.join(targetDir, '.imported-from.json'));
-  if (existing?.archiveDigest === archiveDigest) {
+  await managedDirectory(kapibalaRoot, true);
+  await managedDirectory(targetRoot, true);
+  return withFileLock(targetDir, async () => {
+    options.signal?.throwIfAborted();
+    await managedDirectory(kapibalaRoot, false);
+    await managedDirectory(targetRoot, false);
+    return commitRemoteSkill(kapibalaRoot, targetDir, selected, provenance, options.overwrite);
+  });
+}
+
+/** 持有技能目标锁后再判断冲突；重复请求复用已提交结果，覆盖失败时还原旧目录。 */
+async function commitRemoteSkill(
+  kapibalaRoot: string,
+  targetDir: string,
+  selected: ReturnType<typeof selectSkillDirectory>,
+  provenance: RemoteSkillProvenance,
+  overwrite: boolean | undefined,
+): Promise<RemoteSkillInstallResult> {
+  const targetExists = await managedDirectory(targetDir, false);
+  const existing = targetExists
+    ? await readProvenance(path.join(targetDir, PROVENANCE_FILE))
+    : undefined;
+  if (existing?.archiveDigest === provenance.archiveDigest) {
     return {
       status: 'unchanged',
       skillName: selected.name,
@@ -192,7 +265,7 @@ export async function installRemoteSkill(
       message: '归档摘要一致，已短路跳过重复安装',
     };
   }
-  if ((await pathExists(targetDir)) && options.overwrite !== true) {
+  if (targetExists && overwrite !== true) {
     return {
       status: 'skipped-conflict',
       skillName: selected.name,
@@ -205,34 +278,33 @@ export async function installRemoteSkill(
 
   const tempRoot = path.join(kapibalaRoot, '.import-tmp');
   const backupRoot = path.join(kapibalaRoot, '.skill-backups');
-  const tempDir = path.join(tempRoot, `${selected.name}-${randomUUID()}`);
+  await managedDirectory(tempRoot, true);
+  const tempDir = await fs.mkdtemp(path.join(tempRoot, `${selected.name}-`));
   try {
-    await fs.mkdir(tempDir, { recursive: true });
     for (const file of selected.files) {
-      const relative = path.relative(selected.prefix, file.path);
+      const relative = path.posix.relative(selected.prefix, file.path);
       const target = path.join(tempDir, relative);
       if (!isInside(tempDir, target)) throw new Error('提取路径越界');
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, file.data, { mode: 0o600 });
+      await fs.writeFile(target, file.data, { mode: 0o600, flag: 'wx' });
     }
     await fs.writeFile(
-      path.join(tempDir, '.imported-from.json'),
+      path.join(tempDir, PROVENANCE_FILE),
       `${JSON.stringify(provenance, null, 2)}\n`,
-      { encoding: 'utf8', mode: 0o600 },
+      { encoding: 'utf8', mode: 0o600, flag: 'wx' },
     );
-    await fs.mkdir(targetRoot, { recursive: true });
-    const targetExists = await pathExists(targetDir);
     if (targetExists) {
-      await fs.mkdir(backupRoot, { recursive: true });
-      const backup = path.join(
-        backupRoot,
-        `${selected.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`,
-      );
+      await managedDirectory(backupRoot, true);
+      const backup = path.join(backupRoot, `${selected.name}-${randomUUID()}`);
       await fs.rename(targetDir, backup);
       try {
         await fs.rename(tempDir, targetDir);
       } catch (error) {
-        await fs.rename(backup, targetDir).catch(() => undefined);
+        try {
+          await fs.rename(backup, targetDir);
+        } catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], '技能安装失败；旧版保留在备份目录');
+        }
         throw error;
       }
     } else {
@@ -257,27 +329,59 @@ export async function uninstallLocalSkill(options: {
   projectTrusted: boolean;
   scope: 'global' | 'project';
   name: string;
+  eventLogger?: EventLogger;
+  sessionId?: string;
 }): Promise<{ removed: boolean; targetPath: string }> {
   if (options.scope === 'project' && !options.projectTrusted)
     throw new Error('项目尚未信任，不能修改项目级技能目录');
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(options.name)) throw new Error('技能名称不合法');
-  const kapibalaRoot =
-    options.scope === 'global'
-      ? path.join(options.homeDir, '.kapibala')
-      : path.join(options.projectRoot, '.kapibala');
+  const scopeRoot = realpathSync.native(
+    options.scope === 'global' ? options.homeDir : options.projectRoot,
+  );
+  const kapibalaRoot = path.join(scopeRoot, '.kapibala');
   const skillRoot = path.join(kapibalaRoot, 'skills');
   const target = path.join(skillRoot, options.name);
-  if (!isInside(skillRoot, target)) throw new Error('目标路径越界');
-  const exists = await pathExists(target);
-  if (exists) await fs.rm(target, { recursive: true, force: true });
-  return { removed: exists, targetPath: target };
+  if (!(await managedDirectory(kapibalaRoot, false)) || !(await managedDirectory(skillRoot, false)))
+    return { removed: false, targetPath: target };
+  const result = await withFileLock(target, async () => {
+    const available =
+      (await managedDirectory(kapibalaRoot, false)) && (await managedDirectory(skillRoot, false));
+    const exists = available && (await managedDirectory(target, false));
+    if (exists) await fs.rm(target, { recursive: true, force: true });
+    return { removed: exists, targetPath: target };
+  });
+  if (result.removed) {
+    await options.eventLogger
+      ?.recordAudit({
+        level: 'info',
+        domain: 'core.skill',
+        event: 'skill.remote_uninstalled',
+        sessionId: options.sessionId ?? 'skills',
+        fields: { skillName: options.name, resourceScope: options.scope },
+      })
+      .catch(() => {});
+  }
+  return result;
 }
 
 /** 读取 `.imported-from.json` v2；旧版或损坏文件返回 undefined，不阻断重新安装。 */
 export async function readProvenance(filePath: string): Promise<RemoteSkillProvenance | undefined> {
   try {
-    const parsed = JSON.parse(await fs.readFile(filePath, 'utf8')) as RemoteSkillProvenance;
-    if (parsed.version !== 2 || !parsed.archiveDigest || !parsed.skillName) return undefined;
+    const metadata = await fs.lstat(filePath);
+    if (!metadata.isFile() || metadata.size > 64 * 1024) return undefined;
+    const parsed = JSON.parse(
+      await readBoundedSkillText(filePath, 64 * 1024),
+    ) as RemoteSkillProvenance;
+    if (
+      parsed?.version !== 2 ||
+      !/^[\da-f]{64}$/u.test(parsed.archiveDigest) ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(parsed.skillName) ||
+      parsed.skillName !== path.basename(path.dirname(filePath)) ||
+      typeof parsed.source?.locator !== 'string' ||
+      !Number.isSafeInteger(parsed.fileCount) ||
+      parsed.fileCount <= 0
+    )
+      return undefined;
     return parsed;
   } catch {
     return undefined;
@@ -301,10 +405,12 @@ export function parseTarArchive(buffer: Buffer): TarEntry[] {
   const entries: TarEntry[] = [];
   let offset = 0;
   let pendingPath: string | undefined;
+  let scanned = 0;
   let total = 0;
   while (offset + 512 <= buffer.length) {
     const header = buffer.subarray(offset, offset + 512);
     if (header.every((byte) => byte === 0)) break;
+    if (++scanned > REMOTE_SKILL_LIMITS.archiveEntries) throw new Error('归档条目超过扫描上限');
     const rawName = readString(header, 0, 100);
     const prefix = readString(header, 345, 155);
     const size = parseOctal(header, 124, 12);
@@ -315,8 +421,6 @@ export function parseTarArchive(buffer: Buffer): TarEntry[] {
     offset += Math.ceil(size / 512) * 512;
     if (offset > buffer.length) throw new Error('归档条目越界');
     total += size;
-    if (entries.length >= REMOTE_SKILL_LIMITS.archiveEntries)
-      throw new Error('归档条目超过扫描上限');
     if (total > REMOTE_SKILL_LIMITS.archiveBytes) throw new Error('归档解压总量超过上限');
     if (type === 'x') {
       pendingPath = parsePaxPath(data) ?? pendingPath;
@@ -336,12 +440,13 @@ export function parseTarArchive(buffer: Buffer): TarEntry[] {
       // 否则 GitHub codeload 归档的首个目录条目就会触发空路径段拒绝。
       const directoryPath = rawPath.replace(/\/+$/, '');
       if (!directoryPath) throw new Error(`拒绝不安全归档路径：${rawPath}`);
+      if (directoryPath === '.') continue;
       entries.push({ path: normalizeArchivePath(directoryPath), type: 'directory' });
       continue;
     }
     const normalized = normalizeArchivePath(rawPath);
     if (type !== '0' && type !== '\0') throw new Error(`不支持的归档条目类型：${type}`);
-    entries.push({ path: normalized, type: 'file', data: Buffer.from(data) });
+    entries.push({ path: normalized, type: 'file', data });
   }
   return entries;
 }
@@ -352,7 +457,7 @@ function selectSkillDirectory(
   subpath?: string,
 ): { name: string; prefix: string; files: Array<{ path: string; data: Buffer }> } {
   const candidates = entries
-    .filter((entry) => entry.type === 'file' && entry.path.endsWith('/SKILL.md'))
+    .filter((entry) => entry.type === 'file' && path.posix.basename(entry.path) === 'SKILL.md')
     .map((entry) => {
       const content = entry.data!.toString('utf8');
       const document: SkillDocument = parseSkillDocument(content, entry.path);
@@ -400,6 +505,9 @@ function selectSkillDirectory(
     throw new Error(`技能文件数超过 ${REMOTE_SKILL_LIMITS.extractFiles} 上限`);
   let totalBytes = 0;
   for (const file of files) {
+    const relative = path.posix.relative(prefix, file.path);
+    if (relative.split('/').some((part) => RESERVED_SKILL_FILES.has(part.toLowerCase())))
+      throw new Error('归档包含保留的技能元数据');
     if (file.data.byteLength > REMOTE_SKILL_LIMITS.extractFileBytes)
       throw new Error(`技能单文件超过 ${REMOTE_SKILL_LIMITS.extractFileBytes} 字节上限`);
     totalBytes += file.data.byteLength;
@@ -428,10 +536,9 @@ function readString(buffer: Buffer, start: number, length: number): string {
 }
 
 function parseOctal(buffer: Buffer, start: number, length: number): number {
-  const value = readString(buffer, start, length).replace(/\0/g, '').trim();
-  if (!value) return 0;
-  const parsed = Number.parseInt(value, 8);
-  return Number.isFinite(parsed) ? parsed : 0;
+  const value = buffer.subarray(start, start + length).toString('latin1');
+  if (!/^ *[0-7]+[ \0]*$/u.test(value)) throw new Error('归档条目大小格式无效');
+  return Number.parseInt(value, 8);
 }
 
 function normalizeArchivePath(value: string): string {
@@ -440,7 +547,16 @@ function normalizeArchivePath(value: string): string {
     !normalized ||
     normalized.startsWith('/') ||
     /^[A-Za-z]:/.test(normalized) ||
-    normalized.split('/').some((part) => part === '..' || part === '')
+    normalized
+      .split('/')
+      .some(
+        (part) =>
+          part === '.' ||
+          part === '..' ||
+          part === '' ||
+          /:|[ .]$/u.test(part) ||
+          [...part].some((character) => character < ' ' || character === '\u007f'),
+      )
   )
     throw new Error(`拒绝不安全归档路径：${value}`);
   return normalized;
@@ -451,11 +567,21 @@ function isInside(root: string, target: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-async function pathExists(target: string): Promise<boolean> {
+/** 受管根逐层验证，拒绝符号链接与非目录；创建时只允许在已校验的父目录下新增一层。 */
+async function managedDirectory(target: string, create: boolean): Promise<boolean> {
+  if (create) {
+    try {
+      await fs.mkdir(target, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
   try {
-    await fs.lstat(target);
+    const stat = await fs.lstat(target);
+    if (!stat.isDirectory()) throw new Error('技能目录必须是实际目录，不能是链接或其他文件');
     return true;
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || create) throw error;
     return false;
   }
 }

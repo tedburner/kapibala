@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { validateAcpMcpServers } from '../src/host/acp-server/mcp.js';
 import { AcpServer } from '../src/host/acp-server/server.js';
 import type { AcpAgentSession } from '../src/host/acp-server/types.js';
@@ -54,6 +54,53 @@ function fakeSession(): AcpAgentSession {
 }
 
 describe('acp server', () => {
+  it('retains the live session when the client tries to load it twice', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const load = vi.fn(async () => fakeSession());
+    const live = fakeSession();
+    const dispose = vi.spyOn(live, 'dispose');
+    const server = new AcpServer(input, output, { factory: { create: async () => live, load } });
+    const send = (id: number, method: string, params: unknown) =>
+      input.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    const read = lineReader(output);
+    try {
+      send(1, 'session/new', { cwd: '/tmp' });
+      expect(await read()).toMatchObject({ id: 1, result: { sessionId: 's-1' } });
+      send(2, 'session/load', { cwd: '/tmp', sessionId: 's-1' });
+      expect(await read()).toMatchObject({ id: 2, error: { code: -32010 } });
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('waits for an opening session to be disposed when the connection closes', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let resolveReady!: (session: AcpAgentSession) => void;
+    let resolveStarted!: () => void;
+    const ready = new Promise<AcpAgentSession>((resolve) => {
+      resolveReady = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const live = fakeSession();
+    const dispose = vi.spyOn(live, 'dispose');
+    const server = new AcpServer(input, output, { factory: { create: () => {
+      resolveStarted();
+      return ready;
+    } } });
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: '/tmp' } })}\n`);
+    await started;
+    const closing = server.close();
+    resolveReady(live);
+    await closing;
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it('initializes, creates a session and streams prompt chunks', async () => {
     const input = new PassThrough();
     const output = new PassThrough();

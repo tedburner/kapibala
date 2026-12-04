@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { type AgentMetadata, AgentRegistry, type EventLogger } from '@kiturone/kapibala';
+import {
+  type AgentMetadata,
+  AgentRegistry,
+  type EventLogger,
+  digestLogPath,
+} from '@kiturone/kapibala';
 import { BUILTIN_PROFILES } from '@kiturone/kapibala-host/host';
 import {
   HostObservabilityHub,
@@ -374,6 +379,7 @@ export class ResourceService {
       source: params.source,
       ...(params.skill ? { skill: params.skill } : {}),
       overwrite: params.force === true,
+      eventLogger: this.eventLogger,
     });
     return {
       status: result.status,
@@ -431,6 +437,7 @@ export class ResourceService {
           source: target.source,
           skill: target.skillName,
           overwrite: true,
+          eventLogger: this.eventLogger,
         });
         if (result.status === 'installed') updated += 1;
         else if (result.status === 'unchanged') unchanged += 1;
@@ -464,6 +471,7 @@ export class ResourceService {
       projectTrusted: trusted,
       scope: params.scope,
       name: params.name,
+      eventLogger: this.eventLogger,
     });
     return { removed: result.removed };
   }
@@ -644,13 +652,10 @@ export class ResourceService {
    * 页面不传裸路径，避免以伪造根把读写引到其它项目桶。
    */
   private memoryStore(workspaceId: string): ProjectMemoryStore {
-    const { root, home } = this.context(workspaceId);
+    const { root } = this.workspaces.get(workspaceId, true);
     return new ProjectMemoryStore({
-      homeDirectory: home,
+      homeDirectory: this.workspaces.home,
       workspaceRoot: root,
-      eventLogger: new HostObservabilityHub({ homeDir: home, process: 'agent-host' }).forDomain(
-        'host.memory',
-      ),
     });
   }
 
@@ -673,17 +678,35 @@ export class ResourceService {
     };
   }
 
-  /** 写入或删除单个记忆文件；删除目标不存在时拒绝而不是静默成功。 */
+  /** 仅在受信工作区修改记忆；同名创建冲突与缺失的删除目标均返回可操作错误。 */
   async memoryWrite(params: Params<'memory.write'>): Promise<Output<'memory.write'>> {
     const store = this.memoryStore(params.workspaceId);
     const target = params.path ?? store.indexPath;
+    let bytes: number;
+    let lines: number;
     if (params.delete === true) {
       if (!(await store.remove(target))) throw new Error('MEMORY_NOT_FOUND');
-      return { path: target, bytes: 0, lines: 0, deleted: true };
+      bytes = 0;
+      lines = 0;
+    } else {
+      if (typeof params.content !== 'string') throw new Error('MEMORY_CONTENT_REQUIRED');
+      ({ bytes, lines } = await store.write(target, params.content, {
+        createOnly: params.createOnly,
+      }));
     }
-    if (typeof params.content !== 'string') throw new Error('MEMORY_CONTENT_REQUIRED');
-    const written = await store.write(target, params.content);
-    return { path: target, bytes: written.bytes, lines: written.lines, deleted: false };
+    await this.eventLogger?.recordAudit({
+      level: 'info',
+      domain: 'host.memory',
+      event: 'memory.written',
+      sessionId: params.sessionId ?? 'desktop-memory',
+      fields: {
+        pathDigest: digestLogPath(target),
+        memoryBytes: bytes,
+        memoryLines: lines,
+        status: params.delete ? 'deleted' : params.createOnly ? 'created' : 'written',
+      },
+    });
+    return { path: target, bytes, lines, deleted: params.delete === true };
   }
 
   /** 读取单个主题笔记正文；不存在的笔记返回空快照，由页面提示重新创建。 */

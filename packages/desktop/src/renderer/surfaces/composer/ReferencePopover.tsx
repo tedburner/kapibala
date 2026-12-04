@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { rankFileMatches } from '../../file-completion.js';
 import type { ReferenceChip } from '../../stores/index.js';
 import { Badge, Icon } from '../../ui/index.js';
@@ -299,6 +299,13 @@ const preventAnd = (fn: () => void) => (e: { preventDefault: () => void }) => {
 /** `/` 斜杠命令补全与 `@` 双模跨会话/文件引用浮层（`ReferencePopover`）。 */
 export function ReferencePopover(props: ReferencePopoverProps) {
   const { mode, atTab, entries, activeIndex, onAtTabChange, onAcceptIndex } = props;
+  const listRef = useRef<HTMLDivElement>(null);
+  const activeKey = entries[activeIndex]?.key;
+  useEffect(() => {
+    if (!activeKey || props.loadingReferences) return;
+    const options = { block: 'nearest', inline: 'nearest', container: 'nearest' } as const;
+    listRef.current?.querySelector('[data-highlighted="true"]')?.scrollIntoView(options);
+  }, [activeKey, props.loadingReferences]);
   if (mode === 'slash') {
     const cmds = entries.flatMap((entry, idx) =>
       entry.kind === 'command' ? [{ entry, idx }] : [],
@@ -310,7 +317,7 @@ export function ReferencePopover(props: ReferencePopoverProps) {
           <p className="kpbl-field-hint px-2 py-1.5">无匹配的命令或技能；继续输入可缩小范围。</p>
         ) : (
           <>
-            <div className="kpbl-completion-list">
+            <div ref={listRef} className="kpbl-completion-list">
               {[
                 { title: '命令', items: cmds },
                 { title: '技能', items: sks },
@@ -381,7 +388,7 @@ export function ReferencePopover(props: ReferencePopoverProps) {
         <Badge>@ 引用</Badge>
       </div>
 
-      <div className="kpbl-completion-list">
+      <div ref={listRef} className="kpbl-completion-list">
         {atTab === 'files' ? (
           <>
             {props.filesTruncated ? (

@@ -50,7 +50,7 @@
   }
   .kpbl-insights-kpis {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
     gap: var(--kpbl-space-3);
   }
   .kpbl-insights-card {
@@ -72,9 +72,11 @@
     font-size: var(--kpbl-text-hero);
     font-weight: 600;
     line-height: 1.25;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
   }
   .kpbl-insights-card-hint {
-    color: var(--kpbl-ink-faint);
+    color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-xs);
   }
   .kpbl-insights-heatmap-wrap {
@@ -85,7 +87,6 @@
   }
   .kpbl-insights-heatmap {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(14px, 1fr));
     gap: 3px;
     margin: 0;
     padding: 0;
@@ -111,7 +112,7 @@
   .kpbl-insights-heat-axis {
     display: flex;
     justify-content: space-between;
-    color: var(--kpbl-ink-faint);
+    color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-xs);
   }
   .kpbl-insights-rank {
@@ -122,7 +123,7 @@
   }
   .kpbl-insights-rank-row {
     display: grid;
-    grid-template-columns: minmax(90px, 1.2fr) minmax(80px, 2fr) auto;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr) auto;
     align-items: center;
     gap: var(--kpbl-space-3);
     font-size: var(--kpbl-text-sm);

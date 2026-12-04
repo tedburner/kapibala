@@ -180,6 +180,7 @@ describe('M1: TrustDigestsStore v2、4 层 .agents 发现与声明式插件包�
     });
     expect(mcpSnap.projectTrusted).toBe(false);
     expect(mcpSnap.diagnostics.some((d) => d.code === 'MCP_PROJECT_UNTRUSTED')).toBe(true);
+    expect(mcpSnap.servers.some((server) => server.name === 'proj-agent-mcp')).toBe(false);
 
     const skillOpts = getCliSkillOptions({} as UserSettings, {
       homeDir,
@@ -189,6 +190,24 @@ describe('M1: TrustDigestsStore v2、4 层 .agents 发现与声明式插件包�
       (r) => r.scope === 'project' && r.trusted,
     );
     expect(projectAgentRoots).toHaveLength(0);
+  });
+
+  it('修改插件贡献的技能后须重新批准摘要', () => {
+    const homeDir = makeTempDir('kpbl-plug-reapprove-home-');
+    const projectRoot = makeTempDir('kpbl-plug-reapprove-project-');
+    const root = path.join(projectRoot, '.agents', 'plugins', 'review');
+    const skill = path.join(root, 'skills', 'review');
+    writeJson(path.join(root, 'plugin.json'), { name: 'review' });
+    writeSkill(skill, 'review', 'Review helper');
+    const service = new PluginsService({ homeDir, projectRoot, projectTrusted: true });
+    const initial = service.getSnapshot().plugins[0]!;
+    expect(service.approveProjectPlugin('review', initial.digest).plugins[0]?.active).toBe(true);
+
+    writeSkill(skill, 'review', 'Updated review helper');
+    const updated = service.getSnapshot().plugins[0]!;
+    expect(updated.digest).not.toBe(initial.digest);
+    expect(updated.approved).toBe(false);
+    expect(updated.active).toBe(false);
   });
 
   it('4 层 MCP 合并标注 provenance 与 readOnly，并在来源覆盖变化时失效重批', () => {

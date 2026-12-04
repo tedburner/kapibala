@@ -10,6 +10,10 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const settingsDir = path.resolve(currentDir, '../src/renderer/surfaces/settings');
 const dialogsDir = path.resolve(currentDir, '../src/renderer/surfaces/dialogs');
 const settingsCssPath = path.resolve(currentDir, '../src/renderer/styles/settings.css');
+const settingsDialogsCssPath = path.resolve(
+  currentDir,
+  '../src/renderer/styles/settings-dialogs.css',
+);
 
 /** Node 环境下动态加载渲染层设置与模态框模块的类型投影（避开 `tsconfig.node.json` 无 `--jsx` 限制）。 */
 interface LoadedSettingsModule {
@@ -804,6 +808,7 @@ describe('M6 设置与业务弹窗静态防线审计（<= 450 行 / 0 硬编码�
           fullPath: path.join(dialogsDir, name),
         })),
       { label: 'styles/settings.css', fullPath: settingsCssPath },
+      { label: 'styles/settings-dialogs.css', fullPath: settingsDialogsCssPath },
     ];
 
     expect(targets.length).toBeGreaterThanOrEqual(14);

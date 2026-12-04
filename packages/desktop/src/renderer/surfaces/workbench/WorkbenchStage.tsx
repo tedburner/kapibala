@@ -13,6 +13,7 @@ import type { UnifiedApprovalItem } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
 import {
   CONTEXT_TAB_ID,
+  WORKBENCH_TAB_LABELS,
   type ShellStoreState,
   type WorkbenchPanelKind,
   type WorkbenchTab,
@@ -32,7 +33,6 @@ import { ContextTab, type ContextTabProps } from './context/ContextTab.js';
 import {
   WORKBENCH_CATALOG,
   WORKBENCH_TAB_ICONS,
-  workbenchShortcutLabel,
   workbenchTabLabels,
 } from './workbench-catalog.js';
 
@@ -259,6 +259,8 @@ export function WorkbenchStage({
               {visibleTabs.map((tab) => {
                 const isPinned = tab.kind === 'context';
                 const isSelected = tab.id === activeTabId;
+                const title =
+                  tab.title === WORKBENCH_TAB_LABELS[tab.kind] ? tabLabels[tab.kind] : tab.title;
                 return (
                   <div
                     key={tab.id}
@@ -274,7 +276,7 @@ export function WorkbenchStage({
                       id={tabIdFor(tab.id)}
                       type="button"
                       role="tab"
-                      aria-label={tab.title}
+                      aria-label={title}
                       aria-selected={isSelected}
                       aria-controls={isSelected ? panelIdFor(tab.kind) : undefined}
                       tabIndex={isSelected || (!activeTab && isPinned) ? 0 : -1}
@@ -282,7 +284,7 @@ export function WorkbenchStage({
                       onClick={() => selectTab(tab)}
                     >
                       <Icon name={WORKBENCH_TAB_ICONS[tab.kind]} size={14} />
-                      <span>{tab.title}</span>
+                      <span>{title}</span>
                     </button>
                     {isPinned || isLaunchpad ? null : (
                       <IconButton
@@ -290,7 +292,7 @@ export function WorkbenchStage({
                         icon="x"
                         className="kpbl-workbench-tab-close"
                         aria-label={
-                          locale === 'en' ? `Close ${tab.title} tab` : `关闭${tab.title}标签`
+                          locale === 'en' ? `Close ${title} tab` : `关闭${title}标签`
                         }
                         onClick={() => handleCloseSingleTab(tab)}
                       />
@@ -304,11 +306,11 @@ export function WorkbenchStage({
           {isLaunchpad ? null : (
             <ActionMenu
               label={t('workbench.newTabAria')}
+              iconOnly
               items={WORKBENCH_CATALOG.map((entry) => ({
                 id: entry.kind,
                 label: t(entry.labelKey),
                 icon: entry.icon,
-                shortcut: workbenchShortcutLabel(entry.kind),
                 onSelect: () => openPanel(entry.kind),
               }))}
               renderTrigger={({ toggle, 'aria-expanded': expanded, 'aria-haspopup': hasPopup }) => (
@@ -318,6 +320,10 @@ export function WorkbenchStage({
                   aria-label={t('workbench.newTabAria')}
                   aria-expanded={expanded}
                   aria-haspopup={hasPopup}
+                  title=""
+                  data-tooltip={t('workbench.newTabAria')}
+                  data-tip-side="bottom"
+                  className="kpbl-tip"
                   onClick={toggle}
                 />
               )}
@@ -331,6 +337,11 @@ export function WorkbenchStage({
               size="sm"
               icon="x"
               aria-label={t('workbench.closeAria')}
+              title=""
+              data-tooltip={t('workbench.closeAria')}
+              data-tip-side="bottom"
+              data-tip-align="end"
+              className="kpbl-tip"
               onClick={handleCloseWorkbench}
             />
           </span>

@@ -8,6 +8,7 @@ import {
   installRemoteSkill,
   parseTarArchive,
   resolveRemoteSkillSource,
+  uninstallLocalSkill,
 } from '../src/host/resource/skill-remote-install.js';
 
 /** 构造最小 USTAR 归档；只用于测试解析器，不涉及真实网络。 */
@@ -180,6 +181,63 @@ describe('remote skill extraction from large archives', () => {
       expect(result.status).toBe('installed');
       expect(result.skillName).toBe('release');
       expect(result.provenance.source.subpath).toBe('skills/release');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses a completed install when the same skill is installed concurrently', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-repeat-'));
+    try {
+      const archive = zlib.gzipSync(
+        buildTar([
+          {
+            path: 'repo-main/release/SKILL.md',
+            content: '---\nname: release\ndescription: Release helper\n---\nBody',
+          },
+        ]),
+      );
+      const options = {
+        homeDir: root,
+        projectRoot: root,
+        projectTrusted: true,
+        scope: 'global' as const,
+        source: 'github:acme/skills',
+        download: async () => response(archive),
+      };
+      const results = await Promise.all([installRemoteSkill(options), installRemoteSkill(options)]);
+      expect(results.map((result) => result.status).sort()).toEqual(['installed', 'unchanged']);
+      expect(await uninstallLocalSkill({ ...options, name: 'release' })).toMatchObject({
+        removed: true,
+      });
+      expect(await uninstallLocalSkill({ ...options, name: 'release' })).toMatchObject({
+        removed: false,
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a single skill at the root of an archive', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-at-root-'));
+    try {
+      const archive = zlib.gzipSync(
+        buildTar([
+          {
+            path: 'SKILL.md',
+            content: '---\nname: release\ndescription: Release helper\n---\nBody',
+          },
+        ]),
+      );
+      const result = await installRemoteSkill({
+        homeDir: root,
+        projectRoot: root,
+        projectTrusted: true,
+        scope: 'global',
+        source: 'https://codeload.github.com/acme/release/tar.gz/HEAD',
+        download: async () => response(archive),
+      });
+      expect(result).toMatchObject({ status: 'installed', skillName: 'release' });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

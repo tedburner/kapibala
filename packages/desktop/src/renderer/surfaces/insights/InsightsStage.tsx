@@ -1,42 +1,43 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Output } from '../../../shared/contracts.js';
+import { type ResolvedDesktopLocale, type TranslationKey, useI18n } from '../../i18n.js';
 import { Button, EmptyState, Segmented, SettingSection } from '../../ui/index.js';
 
 /** `InsightsStage` 入参契约：一级洞察大盘，数据源为宿主 7/30 天派生索引。 */
 export interface InsightsStageProps {
-  readonly active?: boolean;
   readonly workspaceId?: string;
   readonly sessionId?: string;
   readonly hostDown?: boolean;
-  readonly report?: (message: string) => void;
 }
 
 type InsightsSnapshot = Output<'insights.snapshot'>;
 type InsightsDay = InsightsSnapshot['heatmap'][number];
 type InsightsModel = InsightsSnapshot['models'][number];
 type InsightsTool = InsightsSnapshot['tools'][number];
+type Translate = ReturnType<typeof useI18n>['t'];
+type WindowDays = '7' | '30';
+type QueryResult = { days: WindowDays } & ({ snapshot: InsightsSnapshot } | { error: true });
 
-function formatTokens(value: number): string {
-  return value.toLocaleString('zh-CN');
-}
-
-function formatCompact(value: number): string {
-  return new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(
+function formatCompact(value: number, locale: ResolvedDesktopLocale): string {
+  return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(
     value,
   );
 }
 
 /** 微单位费用按币种格式化；未知币种退化为「数值 + 代码」，不伪造货币符号。 */
-function formatCosts(costs: Readonly<Record<string, number>>): string {
+function formatCosts(
+  costs: Readonly<Record<string, number>>,
+  locale: ResolvedDesktopLocale,
+): string {
   const entries = Object.entries(costs).filter(([, micros]) => micros > 0);
-  if (entries.length === 0) return '未配置单价';
+  if (entries.length === 0) return '—';
   return entries
     .map(([currency, micros]) => {
       try {
-        return new Intl.NumberFormat('zh-CN', {
+        return new Intl.NumberFormat(locale, {
           style: 'currency',
           currency,
-          maximumFractionDigits: 2,
+          ...(micros < 10_000 ? { maximumFractionDigits: 6 } : {}),
         }).format(micros / 1_000_000);
       } catch {
         return `${(micros / 1_000_000).toFixed(2)} ${currency}`;
@@ -45,8 +46,8 @@ function formatCosts(costs: Readonly<Record<string, number>>): string {
     .join(' + ');
 }
 
-function formatPercent(value: number): string {
-  return `${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%`;
+function formatPercent(value: number, locale: ResolvedDesktopLocale): string {
+  return value.toLocaleString(locale, { style: 'percent', maximumFractionDigits: 1 });
 }
 
 /** 热力等级只做相对分档；全零窗口统一 0 级，避免除零伪造热度。 */
@@ -56,10 +57,10 @@ function heatLevel(day: InsightsDay, max: number): number {
 }
 
 function barPercent(value: number, max: number): string {
-  return max > 0 ? `${Math.max(2, Math.round((value / max) * 100))}%` : '0%';
+  return value > 0 && max > 0 ? `${Math.max(2, (value / max) * 100)}%` : '0%';
 }
 
-function modelRow(model: InsightsModel, max: number) {
+function modelRow(model: InsightsModel, max: number, locale: ResolvedDesktopLocale, t: Translate) {
   return (
     <div key={model.modelId} className="kpbl-insights-rank-row">
       <span className="kpbl-insights-rank-label" title={model.modelId}>
@@ -69,17 +70,14 @@ function modelRow(model: InsightsModel, max: number) {
         <span className="kpbl-insights-bar" style={{ width: barPercent(model.tokens, max) }} />
       </span>
       <span className="kpbl-insights-rank-value">
-        {formatCompact(model.tokens)} · {formatCountCalls(model.calls)} 次
+        {formatCompact(model.tokens, locale)} ·{' '}
+        {t('insights.calls', { count: model.calls.toLocaleString(locale) })}
       </span>
     </div>
   );
 }
 
-function formatCountCalls(calls: number): string {
-  return calls.toLocaleString('zh-CN');
-}
-
-function toolRow(tool: InsightsTool) {
+function toolRow(tool: InsightsTool, locale: ResolvedDesktopLocale, t: Translate) {
   const tone = tool.successRate >= 0.9 ? 'success' : tool.successRate >= 0.6 ? 'warning' : 'danger';
   return (
     <div key={tool.name} className="kpbl-insights-rank-row">
@@ -90,69 +88,67 @@ function toolRow(tool: InsightsTool) {
         <span
           className="kpbl-insights-bar"
           data-tone={tone}
-          style={{ width: `${Math.max(2, Math.round(tool.successRate * 100))}%` }}
+          style={{ width: barPercent(tool.successRate, 1) }}
         />
       </span>
       <span className="kpbl-insights-rank-value">
-        {formatPercent(tool.successRate)} · {formatCountCalls(tool.calls)} 次
+        {formatPercent(tool.successRate, locale)} ·{' '}
+        {t('insights.calls', { count: tool.calls.toLocaleString(locale) })}
       </span>
     </div>
   );
 }
 
 /** 桌面左栏一级「洞察」视图：7/30 天 KPI、每日热力、模型与工具成功率排行。 */
-export function InsightsStage({
-  active = true,
-  workspaceId,
-  sessionId,
-  hostDown = false,
-  report,
-}: InsightsStageProps) {
-  const [days, setDays] = useState<'7' | '30'>('7');
-  const [snapshot, setSnapshot] = useState<InsightsSnapshot>();
+export function InsightsStage({ workspaceId, sessionId, hostDown = false }: InsightsStageProps) {
+  const { locale, t } = useI18n();
+  const [request, setRequest] = useState<{ days: WindowDays }>({ days: '7' });
+  const [result, setResult] = useState<QueryResult>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [rebuildFailed, setRebuildFailed] = useState(false);
 
   const available = Boolean(workspaceId) && !hostDown;
+  const { days } = request;
+  const currentResult = result?.days === days ? result : undefined;
+  const snapshot =
+    currentResult && 'snapshot' in currentResult ? currentResult.snapshot : undefined;
+  const queryFailed = currentResult && 'error' in currentResult;
 
-  const load = useCallback(() => {
-    if (!workspaceId || hostDown || typeof window === 'undefined' || !window.kapibala) return;
+  useEffect(() => {
+    if (!workspaceId || hostDown || busy || !window.kapibala) return;
+    let current = true;
+    const { days } = request;
     void window.kapibala.insights
       .snapshot(workspaceId, Number(days), sessionId)
       .then((value) => {
-        setSnapshot(value);
-        setError('');
+        if (current) setResult({ days, snapshot: value });
       })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : '读取洞察数据失败。';
-        setError(message);
-        report?.(message);
+      .catch(() => {
+        if (current) setResult({ days, error: true });
       });
-  }, [days, hostDown, report, sessionId, workspaceId]);
-
-  useEffect(() => {
-    if (active) load();
-  }, [active, load]);
+    return () => {
+      current = false;
+    };
+  }, [busy, hostDown, request, sessionId, workspaceId]);
 
   function rebuild(): void {
-    if (!workspaceId || busy) return;
+    if (!workspaceId || hostDown || busy) return;
     setBusy(true);
-    setError('');
+    setRebuildFailed(false);
     void window.kapibala.insights
       .rebuild(workspaceId, sessionId)
       .then((value) => {
         // 重建固定返回 7 天窗口；同步切换开关，避免标签与数据窗口不一致。
-        setDays('7');
-        setSnapshot(value);
+        setRequest({ days: '7' });
+        setResult({ days: '7', snapshot: value });
       })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : '重建洞察索引失败。';
-        setError(message);
-        report?.(message);
-      })
+      .catch(() => setRebuildFailed(true))
       .finally(() => setBusy(false));
   }
 
+  const unavailableTitle: TranslationKey = workspaceId
+    ? 'insights.hostOffline'
+    : 'insights.noWorkspace';
   const maxDayTokens = snapshot
     ? snapshot.heatmap.reduce((max, day) => Math.max(max, day.tokens), 0)
     : 0;
@@ -167,24 +163,22 @@ export function InsightsStage({
     : [];
 
   return (
-    <section aria-label="洞察大盘" className="kpbl-insights-stage">
+    <section aria-label={t('insights.landmark')} className="kpbl-insights-stage">
       <div className="kpbl-insights-container">
         <header className="kpbl-insights-header">
           <div>
-            <h2 className="kpbl-insights-title">洞察</h2>
-            <p className="kpbl-insights-desc">
-              基于用户级会话 JSONL
-              的幂等派生索引；费用按币种分账，缓存命中率与成功率均为窗口内比例。
-            </p>
+            <h2 className="kpbl-insights-title">{t('rail.insightsLabel')}</h2>
+            <p className="kpbl-insights-desc">{t('insights.description')}</p>
           </div>
           <div className="kpbl-insights-actions">
             <Segmented
-              aria-label="洞察统计窗口"
+              aria-label={t('insights.period')}
               value={days}
-              onValueChange={setDays}
+              onValueChange={(days) => setRequest({ days })}
+              disabled={!available || busy}
               options={[
-                { value: '7', label: '7 天' },
-                { value: '30', label: '30 天' },
+                { value: '7', label: t('insights.days', { count: 7 }) },
+                { value: '30', label: t('insights.days', { count: 30 }) },
               ]}
             />
             <Button
@@ -194,112 +188,139 @@ export function InsightsStage({
               disabled={!available || busy}
               onClick={rebuild}
             >
-              {busy ? '重建中…' : '重建索引'}
+              {t(busy ? 'insights.rebuilding' : 'insights.rebuild')}
             </Button>
           </div>
         </header>
 
-        {error ? (
+        {rebuildFailed ? (
           <div role="alert" className="kpbl-settings-banner" data-tone="danger">
-            <span>{error}</span>
+            <span>{t('insights.rebuildError')}</span>
           </div>
         ) : null}
 
         {!available ? (
+          <EmptyState icon="pulse" title={t(unavailableTitle)} />
+        ) : queryFailed ? (
           <EmptyState
             icon="pulse"
-            title={workspaceId ? '宿主未连接' : '暂无可用工作区上下文'}
-            description="连接宿主后即可查看项目与全局洞察。"
+            title={<span role="alert">{t('insights.queryError')}</span>}
+            action={
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setResult(undefined);
+                  setRequest({ days });
+                }}
+              >
+                {t('insights.retry')}
+              </Button>
+            }
           />
         ) : !snapshot ? (
-          <EmptyState icon="pulse" title="正在汇总洞察数据…" />
+          <EmptyState icon="pulse" title={<output>{t('insights.loading')}</output>} />
         ) : (
           <>
             <div className="kpbl-insights-kpis">
               <article className="kpbl-insights-card">
-                <span className="kpbl-insights-card-label">Token 总量</span>
+                <span className="kpbl-insights-card-label">{t('insights.tokens')}</span>
                 <strong className="kpbl-insights-card-value">
-                  {formatCompact(snapshot.totals.tokens)}
+                  {formatCompact(snapshot.totals.tokens, locale)}
                 </strong>
                 <span className="kpbl-insights-card-hint">
-                  输入 {formatCompact(snapshot.totals.promptTokens)} · 输出{' '}
-                  {formatCompact(snapshot.totals.completionTokens)}
+                  {t('insights.tokenBreakdown', {
+                    input: formatCompact(snapshot.totals.promptTokens, locale),
+                    output: formatCompact(snapshot.totals.completionTokens, locale),
+                  })}
                 </span>
               </article>
               <article className="kpbl-insights-card">
-                <span className="kpbl-insights-card-label">预估费用</span>
+                <span className="kpbl-insights-card-label">{t('insights.cost')}</span>
                 <strong className="kpbl-insights-card-value">
-                  {formatCosts(snapshot.costMicrosByCurrency)}
+                  {formatCosts(snapshot.costMicrosByCurrency, locale)}
                 </strong>
-                <span className="kpbl-insights-card-hint">仅统计已配置单价的模型用量</span>
+                <span className="kpbl-insights-card-hint">{t('insights.costHint')}</span>
               </article>
               <article className="kpbl-insights-card">
-                <span className="kpbl-insights-card-label">缓存命中率</span>
+                <span className="kpbl-insights-card-label">{t('insights.cacheRate')}</span>
                 <strong className="kpbl-insights-card-value">
-                  {formatPercent(snapshot.cacheHitRate)}
+                  {formatPercent(snapshot.cacheHitRate, locale)}
                 </strong>
-                <span className="kpbl-insights-card-hint">缓存读取 token / 输入 token</span>
+                <span className="kpbl-insights-card-hint">{t('insights.cacheHint')}</span>
               </article>
               <article className="kpbl-insights-card">
-                <span className="kpbl-insights-card-label">会话与子代理</span>
+                <span className="kpbl-insights-card-label">{t('insights.sessions')}</span>
                 <strong className="kpbl-insights-card-value">
-                  {formatTokens(snapshot.totals.sessions)}
+                  {snapshot.totals.sessions.toLocaleString(locale)}
                 </strong>
                 <span className="kpbl-insights-card-hint">
-                  子代理 {formatTokens(snapshot.totals.subagents)} 个
+                  {t('insights.subagents', {
+                    count: snapshot.totals.subagents.toLocaleString(locale),
+                  })}
                 </span>
               </article>
             </div>
 
-            <SettingSection
-              title={`每日 Token 热力（${snapshot.from} → ${snapshot.to}）`}
-              description="方格按窗口内单日 token 相对分四档；全零日期保持空档，不伪造活动。"
-            >
+            <SettingSection title={t('insights.heatmapTitle')}>
               <div className="kpbl-insights-heatmap-wrap">
-                <ul aria-label="每日 token 热力" className="kpbl-insights-heatmap">
-                  {snapshot.heatmap.map((day) => (
-                    <li
-                      key={day.date}
-                      data-level={heatLevel(day, maxDayTokens)}
-                      title={`${day.date} · ${formatTokens(day.tokens)} tokens · ${formatCosts(day.costMicrosByCurrency)} · ${day.sessions} 会话`}
-                      className="kpbl-insights-heat-cell"
-                    />
-                  ))}
+                <ul
+                  aria-label={t('insights.heatmapAria')}
+                  className="kpbl-insights-heatmap"
+                  style={{
+                    gridTemplateColumns: `repeat(${snapshot.heatmap.length}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {snapshot.heatmap.map((day) => {
+                    const label = t('insights.daySummary', {
+                      date: day.date,
+                      tokens: day.tokens.toLocaleString(locale),
+                      cost: formatCosts(day.costMicrosByCurrency, locale),
+                      sessions: day.sessions.toLocaleString(locale),
+                    });
+                    return (
+                      <li
+                        key={day.date}
+                        data-level={heatLevel(day, maxDayTokens)}
+                        title={label}
+                        className="kpbl-insights-heat-cell"
+                      >
+                        <span className="kpbl-sr-only">{label}</span>
+                      </li>
+                    );
+                  })}
                 </ul>
                 <div className="kpbl-insights-heat-axis">
                   <span>{snapshot.from}</span>
                   <span>{snapshot.to}</span>
                 </div>
-                <p className="kpbl-insights-muted">
-                  重建时间：
-                  {snapshot.rebuiltAt > 0
-                    ? new Date(snapshot.rebuiltAt).toLocaleString('zh-CN')
-                    : '—'}
-                </p>
+                {snapshot.rebuiltAt > 0 ? (
+                  <p className="kpbl-insights-muted">
+                    {t('insights.rebuiltAt', {
+                      date: new Date(snapshot.rebuiltAt).toLocaleString(locale),
+                    })}
+                  </p>
+                ) : null}
               </div>
             </SettingSection>
 
-            <SettingSection
-              title="模型 Token 排行"
-              description="按窗口内 token 总量降序展示前 8 个模型。"
-            >
+            <SettingSection title={t('insights.models')}>
               {topModels.length === 0 ? (
-                <EmptyState icon="cpu" title="窗口内暂无模型用量" />
+                <EmptyState icon="cpu" title={t('insights.noModels')} />
               ) : (
                 <div className="kpbl-insights-rank">
-                  {topModels.map((model) => modelRow(model, maxModelTokens))}
+                  {topModels.map((model) => modelRow(model, maxModelTokens, locale, t))}
                 </div>
               )}
             </SettingSection>
 
-            <SettingSection
-              title="工具成功率"
-              description="按窗口内调用次数降序展示前 8 个工具；失败率不隐藏，低成功率会显式标记。"
-            >
+            <SettingSection title={t('insights.tools')} description={t('insights.toolsHint')}>
               {topTools.length === 0 ? (
-                <EmptyState icon="code" title="窗口内暂无工具调用" />
+                <EmptyState icon="code" title={t('insights.noTools')} />
               ) : (
-                <div className="kpbl-insights-rank">{topTools.map((tool) => toolRow(tool))}</div>
+                <div className="kpbl-insights-rank">
+                  {topTools.map((tool) => toolRow(tool, locale, t))}
+                </div>
               )}
             </SettingSection>
           </>

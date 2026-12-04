@@ -179,11 +179,30 @@ export class CliModelBindings {
     return this.bindings.has(role);
   }
 
-  /** 为新建或恢复的 Session 应用有效绑定及本进程明确选择，不从历史恢复角色。 */
-  attach(session: AgentSession, role: PrimaryModelRole = this.selectedRole): void {
+  /** 匹配父轮使用的角色绑定；旧快照仅在模型 ID 对应唯一可用角色时可以沿用。 */
+  resolveForkRole(modelId: string, capturedRole?: PrimaryModelRole): PrimaryModelRole {
+    const candidates = (capturedRole ? [capturedRole] : PRIMARY_MODEL_ROLES).filter((role) => {
+      const binding = this.bindings.get(role);
+      return binding?.profile.id === modelId && binding.provider.credentialsReady !== false;
+    });
+    if (candidates.length === 1) return candidates[0]!;
+    throw new ModelError('Fork 父模型的场景绑定已变更或无法唯一匹配，请重新派发。', {
+      code: 'MODEL_INVALID_REQUEST',
+      stage: 'request',
+      retryable: false,
+    });
+  }
+
+  /** 为新建或恢复的 Session 应用有效绑定；子代理可独立选择而不更新宿主的活动角色。 */
+  attach(
+    session: AgentSession,
+    role: PrimaryModelRole = this.selectedRole,
+    rememberSelection = true,
+  ): void {
     for (const [role, binding] of this.bindings)
       if (role !== 'default') session.switchModel(binding.profile, role, binding.provider);
-    this.selectRole(session, role);
+    if (rememberSelection) this.selectRole(session, role);
+    else session.selectModelRole(role);
   }
 
   /** 严格选择已绑定角色；失败保持有效角色，未配或缺密钥不回退 default。 */

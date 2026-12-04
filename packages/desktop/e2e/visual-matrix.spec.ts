@@ -91,18 +91,14 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     await expect(inlineRail.getByRole('button', { name: '新建对话', exact: true })).toBeVisible();
     const geometry = await inlineRail.evaluate((element) => {
       const bounds = element.getBoundingClientRect();
-      const trigger = element.querySelector('.kpbl-rail-cmd-trigger')!.getBoundingClientRect();
-      return {
-        width: bounds.width,
-        triggerWidth: trigger.width,
-        left: trigger.left - bounds.left,
-        right: bounds.right - trigger.right,
-      };
+      const trigger = element
+        .querySelector('button[aria-label="搜索或运行命令"]')!
+        .getBoundingClientRect();
+      return { width: bounds.width, triggerWidth: trigger.width };
     });
-    // UI 2.0 展开导航轨固定 248px（--kpbl-rail-width），命令触发器左右留白对称。
+    // UI 2.0 展开导航轨固定 248px（--kpbl-rail-width），搜索入口为 28px 纯图标按钮并与顶栏动作并排。
     expect(geometry.width).toBeCloseTo(248, 0);
-    expect(geometry.triggerWidth).toBeGreaterThan(200);
-    expect(Math.abs(geometry.left - geometry.right)).toBeLessThan(3);
+    expect(geometry.triggerWidth).toBeCloseTo(28, 0);
     await page.screenshot({
       path: path.join(artifacts, 'sidebar-light-1280.png'),
       animations: 'disabled',

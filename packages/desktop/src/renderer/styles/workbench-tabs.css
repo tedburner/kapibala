@@ -616,13 +616,6 @@
     container-type: inline-size;
   }
 
-  /* 窄面板下收窄文件树，把更多宽度让给源码/预览；仍可手动收起。 */
-  @container (max-width: 520px) {
-    .kpbl-files-tree {
-      width: 176px;
-    }
-  }
-
   .kpbl-files-main {
     display: flex;
     min-width: 0;
@@ -757,6 +750,13 @@
     flex-direction: column;
     border-left: 1px solid var(--kpbl-line-subtle);
     background-color: var(--kpbl-bg-surface);
+  }
+
+  /* 窄面板下收窄文件树，把更多宽度让给源码/预览；仍可手动收起。 */
+  @container (max-width: 520px) {
+    .kpbl-files-tree {
+      width: 176px;
+    }
   }
 
   .kpbl-files-workspace[data-tree-open="false"] .kpbl-files-tree {

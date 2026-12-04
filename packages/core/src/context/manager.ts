@@ -29,6 +29,7 @@ import {
 import {
   type InteractionBoundary,
   type InteractionTerminal,
+  type NormalizedHistory,
   createMessageId,
   indexInteractions,
   normalizeHistory,
@@ -603,7 +604,8 @@ export class ContextManager {
           history,
           prepared,
           eligibleIds,
-          eligibleViewIds,
+          normalizedBase,
+          coveredPosition,
           estimate,
           budget,
           eventBase,
@@ -611,7 +613,7 @@ export class ContextManager {
           epoch,
           effectiveProtectedIds,
         );
-        if (activated) prepared = activated;
+        if (activated) return activated;
       }
       const fingerprint = digest({
         history,
@@ -930,7 +932,8 @@ export class ContextManager {
   }
 
   /**
-   * 激活线尝试提交预摘要；来源变化、前驱不匹配或未严格缩小输入时丢弃待用结果。
+   * 仅替换预摘要覆盖且仍可压缩的前缀；后续轮次或跨越切点的合并消息不能被吞掉。
+   * 来源变化、请求被 Hook 改写、前驱不匹配或未严格缩小输入时丢弃待用结果。
    *
    * 返回值约定：提交成功返回替换后的请求，否则返回 undefined 交给同步摘要路径。
    */
@@ -938,7 +941,8 @@ export class ContextManager {
     history: readonly CanonicalMessage[],
     prepared: ModelRequest,
     eligibleIds: ReadonlySet<string>,
-    eligibleViewIds: ReadonlySet<string>,
+    normalizedBase: NormalizedHistory,
+    coveredPosition: number,
     estimate: (request: ModelRequest) => TokenEstimate,
     budget: ContextBudget,
     eventBase: {
@@ -955,9 +959,11 @@ export class ContextManager {
     if (!pending) return undefined;
     const checkpoint = pending.checkpoint;
     const end = history.findIndex((m) => m.id === checkpoint.coveredEndMessageId);
+    const sourceIds = new Set(history.slice(coveredPosition + 1, end + 1).map((m) => m.id!));
     if (
       checkpoint.previousCheckpointId !== (this.checkpoint?.id ?? null) ||
-      end < 0 ||
+      sourceIds.size === 0 ||
+      [...sourceIds].some((id) => !eligibleIds.has(id)) ||
       history[end + 1]?.id !== checkpoint.firstKeptMessageId ||
       digest(history.slice(0, end + 1)) !== checkpoint.sourceDigest ||
       !this.validCheckpoint(history, checkpoint)
@@ -965,15 +971,21 @@ export class ContextManager {
       this.pending = undefined;
       return undefined;
     }
-    if (!history.some((m) => eligibleIds.has(m.id!))) {
-      this.pending = undefined;
-      return undefined;
+    const sourceViewIds = new Set<string>();
+    for (const [i, sources] of normalizedBase.sources.entries()) {
+      if (!sources.some((id) => sourceIds.has(id))) continue;
+      if (!sources.every((id) => sourceIds.has(id))) {
+        this.pending = undefined;
+        return undefined;
+      }
+      sourceViewIds.add(normalizedBase.messages[i].id!);
     }
+    if (this.checkpoint) sourceViewIds.add(`summary-${this.checkpoint.id}`);
     const candidate: ModelRequest = {
       ...prepared,
       messages: normalizeHistory([
         this.summaryMessage(checkpoint, history),
-        ...prepared.messages.filter((m) => !m.id || !eligibleViewIds.has(m.id)),
+        ...prepared.messages.filter((m) => !m.id || !sourceViewIds.has(m.id)),
       ]).messages,
     };
     const beforeTokens = estimate(prepared).total;
@@ -984,6 +996,7 @@ export class ContextManager {
     }
     const start = Date.now();
     yield { type: 'compaction_start', ...eventBase, kind: 'summary', beforeTokens };
+    if (prepared.signal?.aborted) throw new AbortError();
     await this.commit('checkpoint', { ...checkpoint });
     this.checkpoint = checkpoint;
     this.pruning = [];

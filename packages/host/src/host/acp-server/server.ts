@@ -10,6 +10,7 @@
  */
 
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { Readable, Writable } from 'node:stream';
 import { NdjsonChannel } from '../external/ndjson-channel.js';
 import { validateAcpMcpServers } from './mcp.js';
@@ -49,8 +50,11 @@ interface SessionEntry {
 export class AcpServer {
   private readonly channel: NdjsonChannel;
   private readonly sessions = new Map<string, SessionEntry>();
+  private readonly opening = new Set<Promise<AcpAgentSession>>();
+  private readonly loadingIds = new Set<string>();
   private clientName = 'unknown';
   private closed = false;
+  private closing?: Promise<void>;
 
   constructor(
     readable: Readable,
@@ -65,14 +69,49 @@ export class AcpServer {
     this.channel.markHandshakeCompleted();
   }
 
-  /** 关闭全部会话；幂等。 */
-  async close(): Promise<void> {
-    if (this.closed) return;
+  /** 关闭帧通道取消审批，取消正在执行的轮次，并等已登记和仍在打开的会话释放资源。 */
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
     this.channel.close();
     const entries = [...this.sessions.values()];
     this.sessions.clear();
-    await Promise.all(entries.map((entry) => entry.session.dispose().catch(() => {})));
+    for (const entry of entries) entry.controller?.abort();
+    this.closing = Promise.allSettled([
+      ...this.opening,
+      ...entries.map((entry) => entry.session.dispose()),
+    ]).then(() => {});
+    return this.closing;
+  }
+
+  /** 容量覆盖正在审批或打开的会话；连接关闭后到达的句柄立即释放。 */
+  private async openSession(
+    cwd: string,
+    create: () => Promise<AcpAgentSession | undefined>,
+  ): Promise<AcpAgentSession> {
+    if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
+    if (this.sessions.size + this.opening.size >= ACP_MAX_SESSIONS)
+      throw new AcpError(-32000, 'Too many ACP sessions', { code: 'ACP_SESSION_LIMIT' });
+    const attempt = Promise.resolve().then(async () => {
+      if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
+      const session = await create();
+      if (!session)
+        throw new AcpError(-32002, 'Session not found', { code: 'ACP_SESSION_NOT_FOUND' });
+      const existing = this.sessions.get(session.id);
+      if (this.closed || existing) {
+        if (existing?.session !== session) await session.dispose();
+        if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
+        throw new AcpError(-32010, 'Session is already open', { code: 'ACP_SESSION_BUSY' });
+      }
+      this.sessions.set(session.id, { session, cwd, prompting: false });
+      return session;
+    });
+    this.opening.add(attempt);
+    try {
+      return await attempt;
+    } finally {
+      this.opening.delete(attempt);
+    }
   }
 
   /** 方法分发；未知方法由 `NdjsonChannel` 默认 -32601 收口。 */
@@ -189,16 +228,16 @@ export class AcpServer {
   private async newSession(params: unknown): Promise<unknown> {
     const record = (params ?? {}) as Record<string, unknown>;
     const cwd = this.parseCwd(record);
-    if (this.sessions.size >= ACP_MAX_SESSIONS)
-      throw new AcpError(-32000, 'Too many ACP sessions', { code: 'ACP_SESSION_LIMIT' });
-    const mcpServers = await this.prepareMcp(record, cwd);
-    const session = await this.options.factory.create({
-      cwd,
-      mcpServers,
-      ...(typeof record.modelId === 'string' ? { modelId: record.modelId } : {}),
-      ...(typeof record.modeId === 'string' ? { modeId: record.modeId } : {}),
+    const session = await this.openSession(cwd, async () => {
+      const mcpServers = await this.prepareMcp(record, cwd);
+      if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
+      return this.options.factory.create({
+        cwd,
+        mcpServers,
+        ...(typeof record.modelId === 'string' ? { modelId: record.modelId } : {}),
+        ...(typeof record.modeId === 'string' ? { modeId: record.modeId } : {}),
+      });
     });
-    this.sessions.set(session.id, { session, cwd, prompting: false });
     void this.options.eventLogger?.record({
       level: 'info',
       domain: 'host.acp-server',
@@ -207,7 +246,6 @@ export class AcpServer {
       fields: {
         acpClientName: this.clientName,
         acpMethod: 'session/new',
-        acpMcpCount: mcpServers.length,
         status: 'created',
       },
     });
@@ -222,13 +260,20 @@ export class AcpServer {
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
     if (!sessionId)
       throw new AcpError(-32602, 'sessionId is required', { code: 'ACP_PARAM_INVALID' });
-    if (this.sessions.size >= ACP_MAX_SESSIONS)
-      throw new AcpError(-32000, 'Too many ACP sessions', { code: 'ACP_SESSION_LIMIT' });
-    const mcpServers = await this.prepareMcp(record, cwd);
-    const session = await this.options.factory.load({ sessionId, cwd, mcpServers });
-    if (!session)
-      throw new AcpError(-32002, 'Session not found', { code: 'ACP_SESSION_NOT_FOUND' });
-    this.sessions.set(session.id, { session, cwd, prompting: false });
+    if (this.sessions.has(sessionId) || this.loadingIds.has(sessionId))
+      throw new AcpError(-32010, 'Session is already open or loading', { code: 'ACP_SESSION_BUSY' });
+    this.loadingIds.add(sessionId);
+    const load = this.options.factory.load.bind(this.options.factory);
+    let session: AcpAgentSession;
+    try {
+      session = await this.openSession(cwd, async () => {
+        const mcpServers = await this.prepareMcp(record, cwd);
+        if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
+        return load({ sessionId, cwd, mcpServers });
+      });
+    } finally {
+      this.loadingIds.delete(sessionId);
+    }
     for (const update of session.replay?.() ?? []) this.notifyUpdate(session.id, update);
     return { sessionId: session.id };
   }
@@ -255,7 +300,7 @@ export class AcpServer {
         content,
         (update) => this.notifyUpdate(sessionId, update),
         controller.signal,
-        (request) => this.requestPermission({ ...request, sessionId }),
+        (request) => this.requestPermission({ ...request, sessionId }, controller.signal),
       );
       return { stopReason: result.stopReason };
     } finally {
@@ -299,22 +344,25 @@ export class AcpServer {
   }
 
   /** 向客户端发起权限请求；超时/异常/非法响应统一按 reject。 */
-  private async requestPermission(request: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
+  private async requestPermission(
+    request: AcpPermissionRequest,
+    signal?: AbortSignal,
+  ): Promise<AcpPermissionOutcome> {
     let outcome: AcpPermissionOutcome = 'reject_once';
     try {
       const response = (await this.channel.request(
         'session/request_permission',
         {
           sessionId: request.sessionId,
-          ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-          title: request.title,
-          options: request.options,
+          toolCall: { toolCallId: request.toolCallId ?? randomUUID(), title: request.title },
+          options: request.options.map((option) => ({ ...option, kind: option.optionId })),
         },
-        { timeoutMs: this.options.permissionTimeoutMs ?? 120_000 },
-      )) as { outcome?: { optionId?: unknown } } | undefined;
-      const optionId = response?.outcome?.optionId;
-      if (optionId === 'allow_once' || optionId === 'allow_always' || optionId === 'reject_once')
-        outcome = optionId;
+        { timeoutMs: this.options.permissionTimeoutMs ?? 120_000, signal },
+      )) as { outcome?: { outcome?: unknown; optionId?: unknown } } | undefined;
+      const selected = response?.outcome;
+      if (selected?.outcome === 'selected' || selected?.outcome === undefined) {
+        outcome = request.options.find((option) => option.optionId === selected?.optionId)?.optionId ?? 'reject_once';
+      }
     } catch {
       outcome = 'reject_once';
     }

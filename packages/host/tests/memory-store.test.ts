@@ -38,6 +38,19 @@ describe('project memory store', () => {
     expect(await store.read('missing.md')).toBeUndefined();
   });
 
+  it('creates a topic without replacing a file created by another store instance', async () => {
+    const first = createStore();
+    const second = createStore();
+    await first.write('decisions.md', '# Original\n', { createOnly: true });
+    await expect(
+      second.write('decisions.md', '# Conflicting draft\n', { createOnly: true }),
+    ).rejects.toThrow('MEMORY_ALREADY_EXISTS');
+    expect((await first.read('decisions.md'))?.content).toBe('# Original\n');
+    expect(fs.readdirSync(first.root)).toEqual(['decisions.md']);
+    await second.write('decisions.md', '# Explicit edit\n');
+    expect((await first.read('decisions.md'))?.content).toBe('# Explicit edit\n');
+  });
+
   it('truncates the injected index to 200 lines and 25 KB', async () => {
     const store = createStore();
     await store.write(

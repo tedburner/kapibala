@@ -147,19 +147,25 @@ export function resolveCliMcpOptions(options: {
     }
   };
 
-  layers.push({
-    provenance: { scope: 'project', origin: 'kapibala', sourcePath: '.kapibala/mcp.json' },
-    label: '.kapibala/mcp.json',
-    file: readLayer(projectConfigPath, 'MCP_PROJECT_CONFIG_READ_FAILED'),
-  });
-  layers.push({
-    provenance: { scope: 'project', origin: 'agents', sourcePath: '.agents/mcp.json' },
-    label: '.agents/mcp.json',
-    file: readLayer(
-      path.join(projectRoot, '.agents', 'mcp.json'),
-      'MCP_PROJECT_AGENTS_READ_FAILED',
-    ),
-  });
+  const projectAgentsConfigPath = path.join(projectRoot, '.agents', 'mcp.json');
+  if (isProjectTrusted) {
+    layers.push({
+      provenance: { scope: 'project', origin: 'kapibala', sourcePath: '.kapibala/mcp.json' },
+      label: '.kapibala/mcp.json',
+      file: readLayer(projectConfigPath, 'MCP_PROJECT_CONFIG_READ_FAILED'),
+    });
+    layers.push({
+      provenance: { scope: 'project', origin: 'agents', sourcePath: '.agents/mcp.json' },
+      label: '.agents/mcp.json',
+      file: readLayer(projectAgentsConfigPath, 'MCP_PROJECT_AGENTS_READ_FAILED'),
+    });
+  } else if (fs.existsSync(projectConfigPath) || fs.existsSync(projectAgentsConfigPath)) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'MCP_PROJECT_UNTRUSTED',
+      message: 'Ignored project MCP configuration because the project is not trusted',
+    });
+  }
   layers.push({
     provenance: { scope: 'global', origin: 'kapibala', sourcePath: '~/.kapibala/mcp.json' },
     label: '~/.kapibala/mcp.json',
@@ -202,17 +208,6 @@ export function resolveCliMcpOptions(options: {
   for (const layer of layers) {
     const rawMap = layer.rawServers ?? layer.file?.mcpServers;
     if (!rawMap || typeof rawMap !== 'object') continue;
-    if (layer.provenance.scope === 'project' && !isProjectTrusted) {
-      for (const rawName of Object.keys(rawMap)) {
-        diagnostics.push({
-          severity: 'warning',
-          code: 'MCP_PROJECT_UNTRUSTED',
-          serverName: rawName,
-          message: `Ignored project MCP server '${rawName}' (${layer.label}) because project is not trusted`,
-        });
-      }
-      continue;
-    }
 
     for (const [rawName, rawServer] of Object.entries(rawMap)) {
       if (claimedNames.has(rawName)) {

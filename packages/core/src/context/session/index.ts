@@ -215,6 +215,31 @@ function renderSkillSuggestionBlock(
   return `<suggested-skills>\nPotentially relevant skills (local lexical match; not loaded):\n${lines.join('\n')}\nCall load_skill(name) only when the current task actually needs one of them.\n</suggested-skills>`;
 }
 
+/** 在隔离副本中闭合父工具调用；保留请求前缀，不带入父轮在途或已提交的真实结果。 */
+function forkHistory(
+  prefix: readonly CanonicalMessage[],
+  assistant: CanonicalMessage,
+): CanonicalMessage[] {
+  const results: ToolResultBlock[] = assistant.content
+    .filter((block) => block.type === 'tool_use')
+    .map((block) => ({
+      type: 'tool_result',
+      toolUseId: block.id,
+      content: 'Fork started — processing in background',
+      isError: false,
+    }));
+  return [
+    ...structuredClone([...prefix, assistant]),
+    {
+      id: createMessageId(),
+      role: 'tool',
+      content: results,
+      timestamp: Date.now(),
+      state: 'completed',
+    },
+  ];
+}
+
 export class AgentSession {
   private readonly skillRegistry?: SkillRegistry;
   private readonly skillRuntime?: SkillRuntime;
@@ -291,6 +316,8 @@ export class AgentSession {
   private lastRenderedSystemPrompt?: string;
   /** 最近一次实际请求的工具定义；供父会话捕获 Fork 快照。 */
   private lastRequestTools?: readonly ToolDefinition[];
+  /** 最近一次主请求的路由角色；同一 Profile 可以按角色有不同端点。 */
+  private lastPrimaryRole?: PrimaryModelRole;
 
   /** 本会话专属的受管结果目录；conversationId 在恢复中可能被改写，因此按当前值即时计算。 */
   private get managedResultsDir(): string | undefined {
@@ -584,6 +611,7 @@ export class AgentSession {
     this.router.setRole(role, profile, provider);
     this.lastPrimaryProfile = undefined;
     this.lastPrimaryProvider = undefined;
+    this.lastPrimaryRole = undefined;
     this.context.invalidate();
     this.logger?.(`Switched model for role [${role}] to ${profile.name} (${profile.modelName})`);
   }
@@ -599,12 +627,15 @@ export class AgentSession {
    * 保证：
    * - 系统提示词与工具定义取最近一次实际请求，不重新拼装；
    * - 消息前缀包含父截断历史与最后一条含 `tool_use` 的 assistant 消息，
-   *   并为每个调用填入静态占位 `tool_result`，不复制父工具真实结果；
+   *   并在内部 `tool` 消息为每个调用填入静态占位，线协议角色由提供方转换；
    * - 找不到含工具调用的 assistant 消息时只返回空前缀，由调用方追加任务指令。
    */
   getForkSnapshot(): ForkContextSnapshot | undefined {
-    if (!this.lastRenderedSystemPrompt) return undefined;
-    const modelId = (this.lastPrimaryProfile ?? this.getActiveProfile()).id;
+    // 切换角色或模型后，旧提示词和新绑定不能拼成可复用快照。
+    if (!this.lastRenderedSystemPrompt || !this.lastPrimaryProfile || !this.lastPrimaryRole)
+      return undefined;
+    const modelId = this.lastPrimaryProfile.id;
+    const modelRole = this.lastPrimaryRole;
     const tools = this.lastRequestTools ?? [];
     const messages = this.context.project(this.history);
     let anchor = -1;
@@ -619,28 +650,21 @@ export class AgentSession {
       }
     }
     if (anchor < 0) {
-      return { systemPrompt: this.lastRenderedSystemPrompt, tools, messages: [], modelId };
+      return {
+        systemPrompt: this.lastRenderedSystemPrompt,
+        tools,
+        messages: [],
+        modelId,
+        modelRole,
+      };
     }
-    const prefix = structuredClone(messages.slice(0, anchor + 1));
-    const assistant = prefix[anchor]!;
-    const placeholder: ToolResultBlock[] = assistant.content
-      .filter((block) => block.type === 'tool_use')
-      .map((block) => ({
-        type: 'tool_result',
-        toolUseId: block.id,
-        content: 'Fork started — processing in background',
-        isError: false,
-      }));
-    if (placeholder.length > 0) {
-      prefix.push({
-        id: createMessageId(),
-        role: 'user',
-        content: placeholder,
-        timestamp: Date.now(),
-        state: 'completed',
-      });
-    }
-    return { systemPrompt: this.lastRenderedSystemPrompt, tools, messages: prefix, modelId };
+    return {
+      systemPrompt: this.lastRenderedSystemPrompt,
+      tools,
+      messages: forkHistory(messages.slice(0, anchor), messages[anchor]!),
+      modelId,
+      modelRole,
+    };
   }
 
   /** 空闲时显式选择场景；缺少映射或凭据时拒绝，不回退默认模型、不修改权限。 */
@@ -650,6 +674,7 @@ export class AgentSession {
     this.primaryRole = role;
     this.lastPrimaryProfile = undefined;
     this.lastPrimaryProvider = undefined;
+    this.lastPrimaryRole = undefined;
     this.context.invalidate();
   }
 
@@ -1455,6 +1480,7 @@ export class AgentSession {
     this.lastMetrics = undefined;
     this.lastRunMetrics = undefined;
     this.lastPrimaryProfile = undefined;
+    this.lastPrimaryRole = undefined;
     this.lastPrimaryProvider = undefined;
     this.accountedAttempts.clear();
     this.usageKnown = true;
@@ -1696,6 +1722,7 @@ export class AgentSession {
     const { profile, provider } = this.resolvePrimaryBinding(role);
     this.lastPrimaryProfile = profile;
     this.lastPrimaryProvider = provider;
+    this.lastPrimaryRole = role;
     this.activeRun = true;
     const runId = createLogId();
     const runStartTime = Date.now();
@@ -1724,6 +1751,7 @@ export class AgentSession {
     let runFinalized = false;
     let runStarted = false;
     let previousRequest: ModelRequest | undefined;
+    let forkAssistant: CanonicalMessage | undefined;
     // 在途消息只参与预算；正式历史仍由 Loop 在全部工具结果闭合后原子追加。
     let budgetToolMessages: readonly CanonicalMessage[] = [];
     // 每轮独立收集：run_finished 只持久化本轮新产生的逐消息消耗。
@@ -2069,7 +2097,17 @@ export class AgentSession {
       const inFlightNestedBytes = { value: 0 };
       const executor = new ToolExecutor({
         hardDenial: (tool) => this.skillRuntime?.denial(tool),
-        forkSnapshot: () => this.getForkSnapshot(),
+        // 当前 assistant 尚未进入已闭合历史；直接从最终发送的请求和在途批次构造快照。
+        forkSnapshot: () => {
+          if (!previousRequest || !forkAssistant) return undefined;
+          return {
+            systemPrompt: previousRequest.systemPrompt ?? '',
+            tools: structuredClone(previousRequest.tools ?? []),
+            messages: forkHistory(previousRequest.messages, forkAssistant),
+            modelId: profile.id,
+            modelRole: role,
+          };
+        },
         onToolResult: async (tool, input, result) => {
           this.skillRuntime?.acceptResult(tool, result);
           await this.appendNestedInstructionsForToolResult(
@@ -2118,20 +2156,19 @@ export class AgentSession {
           }
           persistedHistoryLength = this.history.length;
         },
-        onToolBatchUpdate: this.skillRuntime
-          ? (messages) => {
-              // 成功技能正文已由 SkillRuntime.reservedTokens 预留，不能在临时视图重复计费。
-              // 普通结果、加载失败和 already_present 引用没有预留，必须按最终内容计入。
-              budgetToolMessages = messages
-                .map((message) => ({
-                  ...message,
-                  content: message.content.filter(
-                    (block) => block.type !== 'tool_result' || block.skillSource === undefined,
-                  ),
-                }))
-                .filter((message) => message.content.length > 0);
-            }
-          : undefined,
+        onToolBatchUpdate: (messages) => {
+          forkAssistant = messages[0];
+          if (!this.skillRuntime) return;
+          // 技能正文已有预留，预算只计入普通结果、加载失败和 already_present 引用。
+          budgetToolMessages = messages
+            .map((message) => ({
+              ...message,
+              content: message.content.filter(
+                (block) => block.type !== 'tool_result' || block.skillSource === undefined,
+              ),
+            }))
+            .filter((message) => message.content.length > 0);
+        },
         interactionId: runId,
         modelId: profile.id,
         modelRole: role,
@@ -2237,7 +2274,7 @@ export class AgentSession {
         tools: toolSnapshot,
         hooks: this.hooks,
         systemPrompt: assembledSystemPrompt,
-        ...(this.fixedPrompt?.tools.length ? { toolDefinitions: this.fixedPrompt.tools } : {}),
+        ...(this.fixedPrompt ? { toolDefinitions: this.fixedPrompt.tools } : {}),
         maxSteps: this.maxSteps,
         signal: options?.signal,
         eventLogger: this.eventLogger,

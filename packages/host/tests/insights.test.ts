@@ -130,6 +130,70 @@ describe('insights derived cache', () => {
     expect(service.snapshot(1).totals.tokens).toBe(1320);
   });
 
+  it('preserves the pending tool transaction across incremental scans', () => {
+    const file = path.join(sessions, `${NOW}_tool-session.jsonl`);
+    fs.writeFileSync(
+      file,
+      line({ type: 'header', timestamp: NOW, payload: { conversationId: 'tool-session' } }) +
+        line({
+          type: 'message',
+          timestamp: NOW,
+          payload: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'call-1', name: 'read_file' }],
+          },
+        }),
+    );
+    expect(createService().snapshot(1).tools).toEqual([]);
+
+    fs.appendFileSync(
+      file,
+      line({
+        type: 'message',
+        timestamp: NOW,
+        payload: {
+          role: 'tool',
+          content: [{ type: 'tool_result', toolUseId: 'call-1', isError: true }],
+        },
+      }),
+    );
+    const service = createService();
+    const incremental = service.snapshot(1);
+    expect(incremental.tools).toEqual([
+      { name: 'read_file', calls: 1, successes: 0, successRate: 0 },
+    ]);
+    expect(incremental.tools).toEqual(service.rebuild(1).tools);
+  });
+
+  it('preserves a recorded historical charge when rebuilding with current prices', () => {
+    writeSession(
+      's1.jsonl',
+      line({
+        type: 'usage',
+        timestamp: NOW,
+        payload: {
+          attemptId: 'historic-charge',
+          modelId: 'deepseek-flash',
+          usage: { promptTokens: 500, completionTokens: 100 },
+          costMicros: 16,
+          currency: 'USD',
+        },
+      }),
+    );
+
+    expect(createService().rebuild(1).costMicrosByCurrency).toEqual({ CNY: 750, USD: 16 });
+  });
+
+  it('keeps the header identity when a session with a timestamped filename grows', () => {
+    const file = writeSession(`${NOW}_s1.jsonl`);
+    expect(createService().snapshot(1).totals.sessions).toBe(1);
+    fs.appendFileSync(
+      file,
+      line({ type: 'message', timestamp: NOW, payload: { role: 'user', content: [] } }),
+    );
+    expect(createService().snapshot(1).totals.sessions).toBe(1);
+  });
+
   it('counts subagent sessions and rebuilds a corrupted cache from JSONL', () => {
     writeSession('s1.jsonl');
     const subagent = path.join(sessions, 's2.jsonl');

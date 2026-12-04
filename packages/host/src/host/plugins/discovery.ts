@@ -9,10 +9,15 @@ import {
   validateAndNormalizeServerConfig,
   validateServerName,
 } from '@kiturone/kapibala-mcp';
-import { TrustDigestsStore, normalizeTrustProjectRoot } from '../resource/trust-digests.js';
+import {
+  TrustDigestsStore,
+  computeContentSha256,
+  normalizeTrustProjectRoot,
+} from '../resource/trust-digests.js';
 import {
   computePluginDigest,
   parseDeclarativePluginBundle,
+  readBoundedPluginFile,
   resolveContainedPluginPath,
 } from './manifest.js';
 import {
@@ -37,36 +42,51 @@ function isInsideDirectory(rootReal: string, candidateReal: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function countImmediateAssetFiles(rootDir: string, mode: 'skills' | 'agents', cap: number): number {
-  let count = 0;
-  const stack: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (current.depth > PLUGIN_LIMITS.maxScanDepth) continue;
-    let entries: fs.Dirent[];
+/** 同一预算内读取全部贡献资产，再批准其摘要；遍历不完整、链接或非常规文件均使整包待处理。 */
+function scanPluginAssets(
+  bundleRoot: string,
+  skillRoots: readonly string[],
+  agentRoots: readonly string[],
+  manifestBytes: number,
+): { digests: Record<string, string>; skillCount: number; agentCount: number } {
+  const digests: Record<string, string> = Object.create(null);
+  let bytes = manifestBytes;
+  let entries = 0;
+  let skillCount = 0;
+  let agentCount = 0;
+  const walk = (directory: string, depth: number, kind: 'skill' | 'agent'): void => {
+    if (depth > PLUGIN_LIMITS.maxScanDepth) throw new Error('插件资产目录超出扫描深度');
+    const opened = fs.opendirSync(directory);
     try {
-      entries = fs.readdirSync(current.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      if (mode === 'skills' && entry.isFile() && entry.name === 'SKILL.md') {
-        count += 1;
-        if (count > cap) return count;
-      } else if (
-        mode === 'agents' &&
-        entry.isFile() &&
-        (entry.name.endsWith('.md') || entry.name === 'AGENT.md')
-      ) {
-        count += 1;
-        if (count > cap) return count;
-      } else if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') {
-        stack.push({ dir: path.join(current.dir, entry.name), depth: current.depth + 1 });
+      for (let entry = opened.readSync(); entry; entry = opened.readSync()) {
+        if (++entries > PLUGIN_LIMITS.maxAssetEntries) throw new Error('插件资产条目超过扫描上限');
+        const target = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          walk(target, depth + 1, kind);
+          continue;
+        }
+        if (!entry.isFile()) throw new Error('插件资产只允许实际目录和常规文件');
+        if (kind === 'skill' && entry.name === 'SKILL.md' && ++skillCount > PLUGIN_LIMITS.maxSkills)
+          throw new Error('插件技能数量超过上限');
+        if (
+          kind === 'agent' &&
+          /\.md$/iu.test(entry.name) &&
+          ++agentCount > PLUGIN_LIMITS.maxAgents
+        )
+          throw new Error('插件代理数量超过上限');
+        const relative = path.relative(bundleRoot, target).split(path.sep).join('/');
+        if (digests[relative]) continue;
+        const contents = readBoundedPluginFile(target, PLUGIN_LIMITS.maxTotalBytes - bytes);
+        bytes += contents.length;
+        digests[relative] = computeContentSha256(contents);
       }
+    } finally {
+      opened.closeSync();
     }
-  }
-  return count;
+  };
+  for (const root of new Set(skillRoots)) walk(root, 0, 'skill');
+  for (const root of new Set(agentRoots)) walk(root, 0, 'agent');
+  return { digests, skillCount, agentCount };
 }
 
 /** 构造四层声明式插件发现根：项目自有 → 项目 `.agents` → 全局自有 → 全局 `.agents`。 */
@@ -217,6 +237,8 @@ export function discoverPluginsSnapshot(options: {
           active: false,
           skillRoots: [],
           agentRoots: [],
+          skillCount: 0,
+          agentCount: 0,
           mcpServers: {},
           strippedExecutableFields: [],
           diagnostics: [untrustedDiag],
@@ -252,7 +274,6 @@ export function discoverPluginsSnapshot(options: {
 
       const pluginDiags: PluginDiagnostic[] = [...parsed.diagnostics];
       const skillRoots: string[] = [];
-      let totalSkills = 0;
       for (const rel of parsed.skillSubpaths) {
         const resolved = resolveContainedPluginPath(bundleReal, rel);
         if (!resolved || !fs.statSync(resolved).isDirectory()) {
@@ -264,21 +285,10 @@ export function discoverPluginsSnapshot(options: {
           });
           continue;
         }
-        totalSkills += countImmediateAssetFiles(resolved, 'skills', PLUGIN_LIMITS.maxSkills);
-        if (totalSkills > PLUGIN_LIMITS.maxSkills) {
-          pluginDiags.push({
-            severity: 'warn',
-            code: 'PLUGIN_SKILLS_LIMIT',
-            pluginId: parsed.id,
-            message: `插件 '${parsed.id}' 技能数量超过上限 ${PLUGIN_LIMITS.maxSkills}`,
-          });
-          break;
-        }
         skillRoots.push(resolved);
       }
 
       const agentRoots: string[] = [];
-      let totalAgents = 0;
       for (const rel of parsed.agentSubpaths) {
         const resolved = resolveContainedPluginPath(bundleReal, rel);
         if (!resolved || !fs.statSync(resolved).isDirectory()) {
@@ -290,17 +300,19 @@ export function discoverPluginsSnapshot(options: {
           });
           continue;
         }
-        totalAgents += countImmediateAssetFiles(resolved, 'agents', PLUGIN_LIMITS.maxAgents);
-        if (totalAgents > PLUGIN_LIMITS.maxAgents) {
-          pluginDiags.push({
-            severity: 'warn',
-            code: 'PLUGIN_AGENTS_LIMIT',
-            pluginId: parsed.id,
-            message: `插件 '${parsed.id}' 自定义代理数量超过上限 ${PLUGIN_LIMITS.maxAgents}`,
-          });
-          break;
-        }
         agentRoots.push(resolved);
+      }
+
+      let assets: ReturnType<typeof scanPluginAssets> | undefined;
+      try {
+        assets = scanPluginAssets(bundleReal, skillRoots, agentRoots, parsed.bytesRead);
+      } catch {
+        pluginDiags.push({
+          severity: 'warn',
+          code: 'PLUGIN_ASSET_REJECTED',
+          pluginId: parsed.id,
+          message: `插件 '${parsed.id}' 的资产无法在目录与读取预算内完整校验，已禁用`,
+        });
       }
 
       const validMcpServers: Record<string, RawServerConfig> = {};
@@ -342,27 +354,32 @@ export function discoverPluginsSnapshot(options: {
       }
       seenIds.add(shadowKey);
 
-      const digest = computePluginDigest({
-        id: parsed.id,
-        scope: root.scope,
-        origin: root.origin,
-        skillRoots,
-        agentRoots,
-        mcpServers: validMcpServers,
-        strippedExecutableFields: parsed.strippedExecutableFields,
-      });
+      const digest = assets
+        ? computePluginDigest({
+            id: parsed.id,
+            scope: root.scope,
+            origin: root.origin,
+            skillRoots,
+            agentRoots,
+            mcpServers: validMcpServers,
+            strippedExecutableFields: parsed.strippedExecutableFields,
+            sourceDigests: parsed.sourceDigests,
+            assetDigests: assets.digests,
+          })
+        : '';
 
       const trusted = root.scope === 'global' || options.projectTrusted;
       const approved =
-        root.scope === 'global'
+        Boolean(digest) &&
+        (root.scope === 'global'
           ? true
           : Boolean(
               canonicalProject &&
                 digestsStore.isApproved(canonicalProject, 'plugin', digest, parsed.id),
-            );
+            ));
       const enabled = !isPluginDisabled(options.disabledPlugins, root.scope, parsed.id);
       const active = !shadowed && enabled && trusted && approved;
-      if (root.scope === 'project' && trusted && !approved) {
+      if (root.scope === 'project' && trusted && digest && !approved) {
         pluginDiags.push({
           severity: 'info',
           code: 'PLUGIN_APPROVAL_REQUIRED',
@@ -394,6 +411,8 @@ export function discoverPluginsSnapshot(options: {
         active,
         skillRoots,
         agentRoots,
+        skillCount: assets?.skillCount ?? 0,
+        agentCount: assets?.agentCount ?? 0,
         mcpServers: validMcpServers,
         strippedExecutableFields: parsed.strippedExecutableFields,
         diagnostics: pluginDiags,
@@ -414,8 +433,8 @@ export function discoverPluginsSnapshot(options: {
     trusted: plugin.trusted,
     approved: plugin.approved,
     active: plugin.active,
-    skillCount: plugin.skillRoots.length,
-    agentCount: plugin.agentRoots.length,
+    skillCount: plugin.skillCount,
+    agentCount: plugin.agentCount,
     mcpCount: Object.keys(plugin.mcpServers).length,
     strippedExecutableFields: plugin.strippedExecutableFields,
     diagnostics: plugin.diagnostics,

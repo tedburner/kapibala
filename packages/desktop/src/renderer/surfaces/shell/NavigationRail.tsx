@@ -6,7 +6,7 @@ import type {
   WorkspaceHistoryPage,
   WorkspaceSpace,
 } from '../../stores/index.js';
-import { BrandMark, Icon, IconButton, Kbd, StatusDot } from '../../ui/index.js';
+import { BrandMark, IconButton, StatusDot } from '../../ui/index.js';
 import { InboxSection } from './InboxSection.js';
 import { WorkspaceTree } from './WorkspaceTree.js';
 
@@ -97,7 +97,8 @@ export function NavigationRail({
         aria-label={t('rail.insightsAria')}
         title=""
         data-tooltip={t('rail.insightsLabel')}
-        className="kpbl-rail-tip"
+        data-tip-side="top"
+        className="kpbl-tip"
         onClick={onOpenInsights}
       />
       <IconButton
@@ -106,7 +107,8 @@ export function NavigationRail({
         aria-label={t('rail.openSettingsAria')}
         title=""
         data-tooltip={t('rail.settingsLabel')}
-        className="kpbl-rail-tip"
+        data-tip-side="top"
+        className="kpbl-tip"
         onClick={onOpenSettings}
       />
     </>
@@ -121,6 +123,10 @@ export function NavigationRail({
             icon="sidebar"
             aria-label={t('rail.toggle')}
             active={false}
+            title=""
+            data-tooltip={t('rail.toggle')}
+            data-tip-side="bottom"
+            className="kpbl-tip"
             onClick={onToggleRail}
           />
         </div>
@@ -130,20 +136,30 @@ export function NavigationRail({
             icon="plus"
             aria-label={t('rail.newChat')}
             disabled={newDisabled}
+            title=""
+            data-tooltip={t('rail.newChat')}
+            data-tip-side="bottom"
+            className="kpbl-tip"
             onClick={onNewConversation}
           />
           <IconButton
             size="sm"
             icon="magnifying-glass"
             aria-label={t('rail.searchAria')}
+            title=""
+            data-tooltip={`${t('rail.searchAria')}（${modSymbol}K）`}
+            data-tip-side="bottom"
+            className="kpbl-tip"
             onClick={onOpenCommandPalette}
           />
           {inboxItems.length > 0 ? (
             <button
               type="button"
               aria-label={t('rail.inboxAria', { count: inboxItems.length })}
-              title={t('rail.inboxAria', { count: inboxItems.length })}
-              className="kpbl-icon-btn"
+              data-tooltip={t('rail.inboxAria', { count: inboxItems.length })}
+              data-tip-side="bottom"
+              title=""
+              className="kpbl-icon-btn kpbl-tip"
               data-variant="ghost"
               data-size="sm"
               onClick={() => {
@@ -183,9 +199,25 @@ export function NavigationRail({
         <span className="kpbl-rail-actions">
           <IconButton
             size="sm"
+            icon="magnifying-glass"
+            aria-label={t('rail.searchAria')}
+            title=""
+            data-tooltip={`${t('rail.searchAria')}（${modSymbol}K）`}
+            data-tip-side="bottom"
+            data-tip-align="end"
+            className="kpbl-tip"
+            onClick={onOpenCommandPalette}
+          />
+          <IconButton
+            size="sm"
             icon="plus"
             aria-label={t('rail.newChat')}
             disabled={newDisabled}
+            title=""
+            data-tooltip={t('rail.newChat')}
+            data-tip-side="bottom"
+            data-tip-align="end"
+            className="kpbl-tip"
             onClick={onNewConversation}
           />
           <IconButton
@@ -193,24 +225,14 @@ export function NavigationRail({
             icon="sidebar"
             aria-label={t('rail.toggle')}
             active={true}
+            title=""
+            data-tooltip={t('rail.toggle')}
+            data-tip-side="bottom"
+            data-tip-align="end"
+            className="kpbl-tip"
             onClick={onToggleRail}
           />
         </span>
-      </div>
-
-      <div className="kpbl-rail-search-wrap">
-        <button
-          type="button"
-          aria-label={t('rail.searchAria')}
-          className="kpbl-rail-cmd-trigger"
-          onClick={onOpenCommandPalette}
-        >
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <Icon name="magnifying-glass" size={14} />
-            <span className="truncate">{t('rail.searchPlaceholder')}</span>
-          </span>
-          <Kbd>{`${modSymbol}K`}</Kbd>
-        </button>
       </div>
 
       <div className="kpbl-rail-scroll">

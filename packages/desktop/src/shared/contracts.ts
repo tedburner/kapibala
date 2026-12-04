@@ -1904,7 +1904,7 @@ export const PARAMS = {
       sessionId: id.optional(),
     })
     .strict(),
-  /** 写入或删除单个记忆文件；`path` 缺省指向 `MEMORY.md`，删除必须显式 `delete: true`。 */
+  /** 写入或删除记忆文件；默认目标为 `MEMORY.md`，`createOnly` 在同名文件存在时拒绝覆盖。 */
   'memory.write': z
     .object({
       workspaceId: id,
@@ -1912,6 +1912,7 @@ export const PARAMS = {
       path: text.optional(),
       content: z.string().max(131072).optional(),
       delete: z.boolean().optional(),
+      createOnly: z.boolean().optional(),
     })
     .strict(),
   /** 读取单个主题笔记正文（桌面专用只读面，宿主按记忆根目录做路径越界校验）。 */

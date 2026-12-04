@@ -457,6 +457,21 @@
     transition-timing-function: var(--kpbl-ease-standard);
   }
 
+  .kpbl-menu-icons {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .kpbl-menu-item--icon {
+    width: var(--kpbl-control-sm);
+    height: var(--kpbl-control-sm);
+    min-height: var(--kpbl-control-sm);
+    flex: 0 0 auto;
+    justify-content: center;
+    padding: 0;
+  }
+
   .kpbl-menu-item:hover:not(:disabled),
   .kpbl-option:hover:not([aria-disabled="true"]),
   .kpbl-option[data-highlighted="true"] {

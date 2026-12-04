@@ -10,6 +10,7 @@ export const PLUGIN_LIMITS = Object.freeze({
   maxMcpServers: 32,
   maxComponentPaths: 16,
   maxScanDepth: 4,
+  maxAssetEntries: 4096,
   maxNameLength: 64,
 });
 
@@ -39,6 +40,8 @@ export interface DiscoveredPlugin {
   readonly active: boolean;
   readonly skillRoots: readonly string[];
   readonly agentRoots: readonly string[];
+  readonly skillCount: number;
+  readonly agentCount: number;
   readonly mcpServers: Readonly<Record<string, RawServerConfig>>;
   readonly strippedExecutableFields: readonly string[];
   readonly diagnostics: readonly PluginDiagnostic[];

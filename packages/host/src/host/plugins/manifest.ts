@@ -20,6 +20,7 @@ export interface ParsedPluginManifest {
   readonly strippedExecutableFields: readonly string[];
   readonly diagnostics: readonly PluginDiagnostic[];
   readonly bytesRead: number;
+  readonly sourceDigests: readonly string[];
 }
 
 /** 校验并规范化插件 ID；非法字符或过长名称返回 `undefined`。 */
@@ -59,7 +60,8 @@ export function resolveContainedPluginPath(
   return undefined;
 }
 
-function readBoundedUtf8(filePath: string, maxBytes: number): { text: string; bytes: number } {
+/** 读取插件范围内的常规文件，使用描述符复核类型并限制实际读取字节。 */
+export function readBoundedPluginFile(filePath: string, maxBytes: number): Buffer {
   const stat = fs.lstatSync(filePath);
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error('PLUGIN_SYMLINK_REJECTED: 插件文件不能为符号链接或非常规文件');
@@ -67,11 +69,25 @@ function readBoundedUtf8(filePath: string, maxBytes: number): { text: string; by
   if (stat.size > maxBytes) {
     throw new Error(`PLUGIN_FILE_TOO_LARGE: 文件超过 ${maxBytes} 字节上限`);
   }
-  const bytes = fs.readFileSync(filePath);
-  if (bytes.length > maxBytes) {
-    throw new Error(`PLUGIN_FILE_TOO_LARGE: 文件超过 ${maxBytes} 字节上限`);
+  const flags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  const fd = fs.openSync(filePath, flags);
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino)
+      throw new Error('PLUGIN_FILE_CHANGED: 读取时插件文件身份发生变化');
+    const bytes = Buffer.alloc(stat.size + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const read = fs.readSync(fd, bytes, size, bytes.length - size, size);
+      if (read === 0) break;
+      size += read;
+    }
+    if (size !== stat.size) throw new Error('PLUGIN_FILE_CHANGED: 读取时插件文件大小发生变化');
+    return bytes.subarray(0, size);
+  } finally {
+    fs.closeSync(fd);
   }
-  return { text: bytes.toString('utf8'), bytes: bytes.length };
 }
 
 function normalizePathSpec(spec: unknown): string[] {
@@ -125,6 +141,13 @@ export function parseDeclarativePluginBundle(
   const diagnostics: PluginDiagnostic[] = [];
   const manifestPath = findManifestFile(bundleDirReal);
   let bytesRead = 0;
+  const sourceDigests: string[] = [];
+  const readSource = (file: string): string => {
+    const bytes = readBoundedPluginFile(file, PLUGIN_LIMITS.maxManifestBytes);
+    bytesRead += bytes.length;
+    sourceDigests.push(computeContentSha256(bytes));
+    return bytes.toString('utf8');
+  };
 
   if (!manifestPath) {
     const hasSkills = Boolean(resolveContainedPluginPath(bundleDirReal, 'skills'));
@@ -139,9 +162,7 @@ export function parseDeclarativePluginBundle(
     if (!id) return undefined;
     let mcpServers: Record<string, RawServerConfig> = {};
     if (mcpFile && fs.statSync(mcpFile).isFile()) {
-      const read = readBoundedUtf8(mcpFile, PLUGIN_LIMITS.maxManifestBytes);
-      bytesRead += read.bytes;
-      const parsed = JSON.parse(read.text) as { mcpServers?: unknown };
+      const parsed = JSON.parse(readSource(mcpFile)) as { mcpServers?: unknown };
       if (parsed?.mcpServers && typeof parsed.mcpServers === 'object') {
         mcpServers = parsed.mcpServers as Record<string, RawServerConfig>;
       }
@@ -161,12 +182,11 @@ export function parseDeclarativePluginBundle(
       strippedExecutableFields: [],
       diagnostics,
       bytesRead,
+      sourceDigests,
     };
   }
 
-  const read = readBoundedUtf8(manifestPath, PLUGIN_LIMITS.maxManifestBytes);
-  bytesRead += read.bytes;
-  const rawObj = JSON.parse(read.text) as Record<string, unknown>;
+  const rawObj = JSON.parse(readSource(manifestPath)) as Record<string, unknown>;
   if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
     throw new Error('PLUGIN_MANIFEST_INVALID: plugin.json 根节点必须为 JSON 对象');
   }
@@ -210,9 +230,7 @@ export function parseDeclarativePluginBundle(
   if (typeof rawMcp === 'string') {
     const mcpPath = resolveContainedPluginPath(bundleDirReal, rawMcp);
     if (mcpPath && fs.statSync(mcpPath).isFile()) {
-      const mcpRead = readBoundedUtf8(mcpPath, PLUGIN_LIMITS.maxManifestBytes);
-      bytesRead += mcpRead.bytes;
-      const parsedMcp = JSON.parse(mcpRead.text) as { mcpServers?: unknown };
+      const parsedMcp = JSON.parse(readSource(mcpPath)) as { mcpServers?: unknown };
       if (parsedMcp?.mcpServers && typeof parsedMcp.mcpServers === 'object') {
         mcpServers = parsedMcp.mcpServers as Record<string, RawServerConfig>;
       }
@@ -224,9 +242,7 @@ export function parseDeclarativePluginBundle(
       resolveContainedPluginPath(bundleDirReal, '.mcp.json') ??
       resolveContainedPluginPath(bundleDirReal, 'mcp.json');
     if (defaultMcp && fs.statSync(defaultMcp).isFile()) {
-      const mcpRead = readBoundedUtf8(defaultMcp, PLUGIN_LIMITS.maxManifestBytes);
-      bytesRead += mcpRead.bytes;
-      const parsedMcp = JSON.parse(mcpRead.text) as { mcpServers?: unknown };
+      const parsedMcp = JSON.parse(readSource(defaultMcp)) as { mcpServers?: unknown };
       if (parsedMcp?.mcpServers && typeof parsedMcp.mcpServers === 'object') {
         mcpServers = parsedMcp.mcpServers as Record<string, RawServerConfig>;
       }
@@ -247,6 +263,7 @@ export function parseDeclarativePluginBundle(
     strippedExecutableFields,
     diagnostics,
     bytesRead,
+    sourceDigests,
   };
 }
 
@@ -259,6 +276,8 @@ export function computePluginDigest(input: {
   readonly agentRoots: readonly string[];
   readonly mcpServers: Readonly<Record<string, RawServerConfig>>;
   readonly strippedExecutableFields: readonly string[];
+  readonly sourceDigests: readonly string[];
+  readonly assetDigests: Readonly<Record<string, string>>;
 }): string {
   const canonical = JSON.stringify({
     id: input.id,
@@ -266,6 +285,10 @@ export function computePluginDigest(input: {
     origin: input.origin,
     skills: [...input.skillRoots].sort(),
     agents: [...input.agentRoots].sort(),
+    sources: input.sourceDigests,
+    assets: Object.keys(input.assetDigests)
+      .sort()
+      .map((key) => [key, input.assetDigests[key]]),
     mcpServers: Object.keys(input.mcpServers)
       .sort()
       .map((k) => [k, input.mcpServers[k]]),

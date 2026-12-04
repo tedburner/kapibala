@@ -6,17 +6,17 @@
  * - 所有读写合并都在跨进程文件锁与原子替换事务内完成，CLI 与桌面并发结算不会互相覆盖。
  * - 三维幂等去重：`attemptId` 计费、日内 `sessionIds` / `subagentIds` 计数、`sessionId:toolCallId` 工具统计；
  *   重复扫描同一 JSONL 绝不翻倍。
- * - 增量扫描按 `{mtimeMs, size, byteOffset}` 水位推进，只消费完整行；文件被截断或重写时从头重扫。
+ * - 增量扫描水位同步保存文件头身份与未闭合工具事务，只消费完整行；文件被截断或重写时从头重扫。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EventLogger, ModelPricing } from '@kiturone/kapibala';
 import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
-import { SessionScanError, scanSessionFile } from './scan.js';
+import { SessionScanError, type SessionScanState, scanSessionFile } from './scan.js';
 
 /** 派生索引结构版本；结构变化时整体丢弃重建。 */
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 /** 去重表滚动窗口；超出后按自然日淘汰，防止无限增长。 */
 const SEEN_RETENTION_DAYS = 90;
 
@@ -36,11 +36,12 @@ export interface InsightsDayBucket {
   tools: Record<string, { calls: number; successes: number }>;
 }
 
-/** 水位：记录已消费到的字节位置；文件收缩或 mtime/size 不一致时从头重扫。 */
+/** 水位：记录已消费字节位置与接续状态；文件收缩或同大小改写时从头重扫。 */
 interface ScanWatermark {
   mtimeMs: number;
   size: number;
   byteOffset: number;
+  state: SessionScanState;
 }
 
 /** 持久化索引；`seen` 的键包含维度前缀，值为首次入账自然日。 */
@@ -347,20 +348,21 @@ export class InsightsService {
         continue;
       }
       if (!stat.isFile()) continue;
-      const start =
-        previous && stat.size >= previous.byteOffset && stat.mtimeMs >= previous.mtimeMs
-          ? previous.byteOffset
-          : 0;
-      if (
-        previous &&
-        start === stat.size &&
-        previous.size === stat.size &&
-        previous.mtimeMs === stat.mtimeMs
-      )
-        continue;
+      if (previous && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) continue;
+      const resume =
+        previous && stat.size > previous.size && stat.mtimeMs >= previous.mtimeMs
+          ? previous
+          : undefined;
+      const start = resume?.byteOffset ?? 0;
       let scan: Awaited<ReturnType<typeof scanSessionFile>>;
       try {
-        scan = scanSessionFile(file, start, key.replace(/^.*\//u, ''), this.resolvePricing);
+        scan = scanSessionFile(
+          file,
+          start,
+          key.replace(/^.*\//u, ''),
+          this.resolvePricing,
+          resume?.state,
+        );
       } catch (error) {
         if (error instanceof SessionScanError) continue;
         throw error;
@@ -379,7 +381,7 @@ export class InsightsService {
     start: number,
   ): void {
     if (!scan) return;
-    const sessionId = scan.sessionId;
+    const { sessionId, firstTimestamp, subagent } = scan.state;
     for (const usage of scan.usages) {
       const seenKey = `a:${usage.attemptId}`;
       if (index.seen[seenKey]) continue;
@@ -401,16 +403,16 @@ export class InsightsService {
     // 会话计数不依赖是否有 usage：只出现过工具调用的会话同样计入活跃会话。
     const sessionSeenKey = `s:${sessionId}`;
     if (!index.seen[sessionSeenKey]) {
-      const day = dayKey(scan.firstTimestamp || this.now());
+      const day = dayKey(firstTimestamp || this.now());
       index.seen[sessionSeenKey] = day;
       const bucket = index.days[day] ?? emptyDay();
       index.days[day] = bucket;
       bucket.sessionIds.push(sessionId);
     }
-    if (scan.subagent) {
+    if (subagent) {
       const seenKey = `u:${sessionId}`;
       if (!index.seen[seenKey]) {
-        const day = dayKey(scan.firstTimestamp || this.now());
+        const day = dayKey(firstTimestamp || this.now());
         index.seen[seenKey] = day;
         const bucket = index.days[day] ?? emptyDay();
         index.days[day] = bucket;
@@ -433,6 +435,7 @@ export class InsightsService {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
       byteOffset: start + scan.consumedBytes,
+      state: scan.state,
     };
   }
 }

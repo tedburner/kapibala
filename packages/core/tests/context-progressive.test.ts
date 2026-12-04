@@ -126,6 +126,32 @@ describe('progressive context compression', () => {
     expect(result.request.messages.length).toBeLessThan(history.length);
   });
 
+  it('keeps turns made eligible after the pending summary was generated', async () => {
+    const provider = new ScriptedProvider([
+      [{ type: 'text_delta', text: JSON.stringify(structured) }, { type: 'message_stop' }],
+    ]);
+    const manager = make(provider);
+    const history = historyWith('spawn_agent', 3000);
+    expect(
+      await manager.precomputeSummary(history, { messages: manager.project(history) }, profile),
+    ).toBe(true);
+    history.push(
+      ...identifyHistory(
+        [text('assistant', 'current done'), text('user', 'new request')],
+        'following turn',
+      ),
+    );
+
+    const result = await drain(
+      manager.prepare(history, { messages: manager.project(history) }, profile, 'run', 'threshold'),
+    );
+
+    expect(result.events.some((event) => event.type === 'compaction_finish')).toBe(true);
+    expect(result.request.messages.map((message) => message.id).slice(1)).toEqual(
+      history.slice(4).map((message) => message.id),
+    );
+  });
+
   it('skips background pre-summary below the 65% line', async () => {
     const provider = new ScriptedProvider([]);
     const manager = make(provider);

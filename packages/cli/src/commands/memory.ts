@@ -16,11 +16,11 @@ import {
 import { resolveCommandOutput } from '../command-output.js';
 import type { CommandHandler } from './dispatcher.js';
 
-/** 记忆存储按当前会话工作区解析；homeDir 由宿主显式传入，避免写穿真实 HOME。 */
+/** 优先按宿主登记的逻辑项目根读取，避免受管 Worktree 另建记忆桶。 */
 function createMemoryStore(ctx: Parameters<CommandHandler>[1]): ProjectMemoryStore {
   return new ProjectMemoryStore({
     homeDirectory: ctx.homeDir ?? process.env.HOME ?? '',
-    workspaceRoot: ctx.session.rootDir,
+    workspaceRoot: ctx.projectRoot ?? ctx.session.rootDir,
   });
 }
 

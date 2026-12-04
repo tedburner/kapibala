@@ -1,17 +1,12 @@
 import type { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { shouldUseShellForBinary, terminateProcessTree } from '../src/host/lsp/client.js';
+import { terminateProcessTree } from '../src/host/lsp/client.js';
+import { toFileUri } from '../src/host/lsp/registry.js';
 
 describe('lsp windows spawn hardening', () => {
-  it('only routes .cmd/.bat through a shell on win32', () => {
-    expect(shouldUseShellForBinary('C:\\tools\\typescript-language-server.cmd', 'win32')).toBe(
-      true,
-    );
-    expect(shouldUseShellForBinary('C:\\tools\\server.BAT', 'win32')).toBe(true);
-    expect(shouldUseShellForBinary('C:\\tools\\server.exe', 'win32')).toBe(false);
-    expect(shouldUseShellForBinary('/usr/bin/typescript-language-server.cmd', 'darwin')).toBe(
-      false,
-    );
+  it('encodes URI delimiters in source file names', () => {
+    expect(toFileUri(path.resolve('docs #2.ts'))).toMatch(/docs%20%232\.ts$/u);
   });
 
   it('uses taskkill tree termination on win32 and plain kill elsewhere', () => {
@@ -21,9 +16,11 @@ describe('lsp windows spawn hardening', () => {
     })) as unknown as typeof spawnSync;
     const winChild = { pid: 4321, kill: vi.fn() };
     terminateProcessTree(winChild as never, 'win32', runTaskkill);
-    expect(runTaskkill).toHaveBeenCalledWith('taskkill', ['/pid', '4321', '/t', '/f'], {
-      stdio: 'ignore',
-    });
+    expect(runTaskkill).toHaveBeenCalledWith(
+      'taskkill',
+      ['/pid', '4321', '/t', '/f'],
+      expect.objectContaining({ stdio: 'ignore', timeout: 2000 }),
+    );
     expect(winChild.kill).not.toHaveBeenCalled();
 
     const posixTaskkill = vi.fn();
@@ -31,6 +28,13 @@ describe('lsp windows spawn hardening', () => {
     terminateProcessTree(posixChild as never, 'darwin', posixTaskkill as never);
     expect(posixTaskkill).not.toHaveBeenCalled();
     expect(posixChild.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to plain kill when taskkill returns a failure status', () => {
+    const runTaskkill = vi.fn(() => ({ status: 1 })) as unknown as typeof spawnSync;
+    const child = { pid: 9, kill: vi.fn() };
+    terminateProcessTree(child as never, 'win32', runTaskkill);
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
 
   it('falls back to plain kill when taskkill cannot start', () => {

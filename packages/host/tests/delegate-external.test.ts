@@ -127,4 +127,30 @@ describe('delegate_external tool', () => {
       diff: { additions: 10, deletions: 2, files: 2, truncated: false },
     });
   });
+
+  it('forwards cancellation to the external turn and rejects an interrupted result', async () => {
+    const controller = new AbortController();
+    const external = fakeExternal({
+      snapshot: {
+        session: { id: 'ext-1', status: 'idle' },
+        operation: { result: 'aborted' },
+        messages: [],
+      },
+    });
+    const startSession = external.startSession;
+    external.startSession = (input, signal) => {
+      expect(signal).toBe(controller.signal);
+      return startSession(input, signal);
+    };
+    const tool = createDelegateExternalTool({
+      getExternal: () => external,
+      worktrees: fakeWorktrees(),
+    });
+    await expect(
+      tool.execute(
+        { harnessId: 'claude-code', prompt: 'Summarize the changelog.' },
+        { rootDir: repoRoot, signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ code: 'EXTERNAL_DISPATCH_ABORTED' });
+  });
 });

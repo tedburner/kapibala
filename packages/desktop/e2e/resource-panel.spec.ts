@@ -85,6 +85,46 @@ test.describe
       });
     });
 
+    test('项目记忆创建同名笔记时保留原文和未保存的索引草稿', async () => {
+      await page.getByRole('button', { name: '打开设置' }).click();
+      await page.getByRole('tab', { name: '记忆', exact: true }).click();
+      const memory = page.getByRole('tabpanel', { name: '记忆', exact: true });
+      await expect(memory.getByText('工作区：默认空间。')).toBeVisible();
+
+      await memory.getByRole('button', { name: '创建 MEMORY.md', exact: true }).click();
+      const index = memory.getByRole('textbox', { name: '编辑 MEMORY.md', exact: true });
+      await index.fill('# 已存主索引');
+      await memory.getByRole('button', { name: '保存 MEMORY.md', exact: true }).click();
+      await expect(index).toBeEnabled();
+      await index.fill('# 尚未保存的草稿');
+
+      const create = memory.getByRole('button', { name: '新建主题笔记', exact: true });
+      const dialog = page.getByRole('dialog', { name: '新建主题笔记', exact: true });
+      await create.click();
+      await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('decisions');
+      await dialog.getByRole('textbox', { name: '正文', exact: true }).fill('# 原始笔记');
+      await dialog.getByRole('button', { name: '创建笔记', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect(memory.getByText('decisions.md', { exact: true })).toBeVisible();
+      await expect(index).toHaveValue('# 尚未保存的草稿');
+
+      await create.click();
+      await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('decisions.md');
+      await dialog.getByRole('textbox', { name: '正文', exact: true }).fill('# 第二份草稿');
+      await dialog.getByRole('button', { name: '创建笔记', exact: true }).click();
+      await expect(dialog.getByRole('alert')).toContainText('已有同名记忆文件');
+      await expect(dialog.getByRole('textbox', { name: '正文', exact: true })).toHaveValue(
+        '# 第二份草稿',
+      );
+      await dialog.getByRole('button', { name: '取消', exact: true }).click();
+      await memory.getByRole('button', { name: '编辑', exact: true }).click();
+      await expect(
+        page
+          .getByRole('dialog', { name: '编辑主题笔记 · decisions.md', exact: true })
+          .getByRole('textbox', { name: '编辑 decisions.md', exact: true }),
+      ).toHaveValue('# 原始笔记');
+    });
+
     test('长技能清单中打开可见的导入面板，并按目标作用域重算冲突', async () => {
       const extSkill = path.join(home, '.claude/skills/ext-review');
       fs.mkdirSync(extSkill, { recursive: true });

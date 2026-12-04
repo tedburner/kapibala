@@ -30,6 +30,7 @@ async function firstWindow(app: ElectronApplication) {
 }
 
 test('洞察大盘读取真实会话派生索引并支持窗口切换与重建', async () => {
+  const testInfo = test.info();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-insights-'));
   const userData = path.join(home, 'desktop-state');
   const defaultRoot = path.join(home, '.kapibala/workspaces/default');
@@ -88,6 +89,10 @@ test('洞察大盘读取真实会话派生索引并支持窗口切换与重建',
 
     const heatmap = stage.getByRole('list', { name: '每日 token 热力' });
     await expect(heatmap.getByRole('listitem')).toHaveCount(7);
+    await testInfo.attach('insights-zh', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
     await stage.getByRole('radio', { name: '30 天' }).click();
     await expect(heatmap.getByRole('listitem')).toHaveCount(30);
 
@@ -96,6 +101,25 @@ test('洞察大盘读取真实会话派生索引并支持窗口切换与重建',
     await expect(rebuild).toBeEnabled();
     // 重建固定回到 7 天窗口，标签与数据保持一致。
     await expect(heatmap.getByRole('listitem')).toHaveCount(7);
+
+    await page.getByRole('button', { name: '打开设置', exact: true }).click();
+    const settings = page.getByRole('region', { name: '设置中心' });
+    await settings.getByRole('tab', { name: '常规', exact: true }).click();
+    await settings.getByRole('combobox', { name: '界面语言', exact: true }).click();
+    await page.getByRole('option', { name: 'English', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Workspace', exact: true }).click();
+    await page.getByRole('button', { name: 'Open Insights', exact: true }).click();
+    const englishStage = page.getByRole('region', { name: 'Insights Dashboard', exact: true });
+    await expect(englishStage.getByText('Total tokens', { exact: true })).toBeVisible();
+    const englishHeatmap = englishStage.getByRole('list', { name: 'Daily token usage' });
+    await expect(englishHeatmap.getByRole('listitem').first()).toContainText(/0 tokens/);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(800, 600));
+    await page.evaluate(() => window.kapibala.preferences.update('dark'));
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    await testInfo.attach('insights-en-narrow-dark', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
     expect(errors).toEqual([]);
   } finally {
     await app.close().catch(() => {});

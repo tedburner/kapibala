@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Output } from '../../../shared/contracts.js';
 import {
   Badge,
@@ -8,40 +8,31 @@ import {
   SettingRow,
   SettingSection,
   TextArea,
-  TextField,
 } from '../../ui/index.js';
+import { MemoryCreateNoteDialog } from './MemoryCreateNoteDialog.js';
+import { formatCount, INDEX_PATH, NOTE_NAME_RE, usageTone } from './memory-helpers.js';
 
 /** `MemoryPage` 入参契约：查看与维护用户主目录下按项目哈希隔离的 `MEMORY.md`。 */
 export interface MemoryPageProps {
   readonly active?: boolean;
   readonly workspaceId?: string;
+  readonly workspaceName?: string;
+  readonly workspaceTrusted?: boolean;
   readonly sessionId?: string;
   readonly hostDown?: boolean;
-  readonly report?: (message: string) => void;
 }
 
 type MemoryState = Output<'memory.state'>;
 type MemoryFile = MemoryState['files'][number];
 
-/** 页面侧只校验单层 Markdown 文件名；目录穿越与绝对路径仍由宿主存储层二次拒绝。 */
-const NOTE_NAME_RE = /^[A-Za-z0-9._-]+\.md$/;
-const INDEX_PATH = 'MEMORY.md';
-
-function formatCount(value: number): string {
-  return value.toLocaleString('zh-CN');
-}
-
-function usageTone(used: number, limit: number): 'neutral' | 'warning' {
-  return used > limit ? 'warning' : 'neutral';
-}
-
 /** 壳内设置中心「记忆」独立设置页（M4 记忆管理面板）。 */
 export function MemoryPage({
   active = true,
   workspaceId,
+  workspaceName,
+  workspaceTrusted = true,
   sessionId,
   hostDown = false,
-  report,
 }: MemoryPageProps) {
   const [state, setState] = useState<MemoryState>();
   const [draft, setDraft] = useState('');
@@ -58,43 +49,44 @@ export function MemoryPage({
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const loadGeneration = useRef(0);
 
-  const available = Boolean(workspaceId) && !hostDown;
+  const available = Boolean(workspaceId) && workspaceTrusted && !hostDown;
 
-  const scope = useMemo(
-    () => ({ workspaceId: workspaceId ?? '', ...(sessionId ? { sessionId } : {}) }),
-    [workspaceId, sessionId],
+  const scope = { workspaceId: workspaceId ?? '', ...(sessionId ? { sessionId } : {}) };
+
+  const load = useCallback(
+    (replaceDraft = true) => {
+      if (!workspaceId || !available || typeof window === 'undefined' || !window.kapibala) return;
+      const generation = ++loadGeneration.current;
+      void window.kapibala.memory
+        .state(workspaceId, sessionId)
+        .then((value) => {
+          if (generation !== loadGeneration.current) return;
+          setState(value);
+          if (replaceDraft) setDraft(value.content);
+          setError('');
+        })
+        .catch((err: unknown) => {
+          if (generation === loadGeneration.current) {
+            setError(err instanceof Error ? err.message : '读取项目记忆失败。');
+          }
+        });
+    },
+    [available, sessionId, workspaceId],
   );
-
-  const load = useCallback(() => {
-    if (!workspaceId || hostDown || typeof window === 'undefined' || !window.kapibala) return;
-    void window.kapibala.memory
-      .state(workspaceId, sessionId)
-      .then((value) => {
-        setState(value);
-        setDraft(value.content);
-        setError('');
-      })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : '读取项目记忆失败。';
-        setError(message);
-        report?.(message);
-      });
-  }, [hostDown, report, sessionId, workspaceId]);
 
   useEffect(() => {
     if (active) load();
+    return () => {
+      loadGeneration.current++;
+    };
   }, [active, load]);
 
-  const notes = useMemo(
-    () => (state ? state.files.filter((file) => file.path !== state.path) : []),
-    [state],
-  );
+  const notes = state?.files.filter((file) => file.path !== state.path) ?? [];
 
   function fail(err: unknown, fallback: string): void {
-    const message = err instanceof Error ? err.message : fallback;
-    setError(message);
-    report?.(message);
+    setError(err instanceof Error ? err.message : fallback);
   }
 
   /**
@@ -110,7 +102,7 @@ export function MemoryPage({
     setBusy(true);
     setError('');
     void window.kapibala.memory
-      .write({ ...scope, content: draft })
+      .write({ ...scope, content: draft, createOnly: creating })
       .then(() => {
         setCreating(false);
         setConfirmOverwrite(false);
@@ -121,7 +113,8 @@ export function MemoryPage({
   }
 
   function openNote(file: MemoryFile): void {
-    if (!available) return;
+    if (!available || busy) return;
+    setError('');
     setBusy(true);
     void window.kapibala.memory
       .read({ ...scope, path: file.path })
@@ -137,68 +130,78 @@ export function MemoryPage({
   }
 
   function saveNote(): void {
-    if (!noteEdit || busy) return;
+    if (!available || !noteEdit || busy) return;
+    setError('');
     setBusy(true);
     void window.kapibala.memory
       .write({ ...scope, path: noteEdit.path, content: noteEdit.content })
       .then(() => {
         setNoteEdit(undefined);
-        load();
+        load(false);
       })
       .catch((err: unknown) => fail(err, '保存主题笔记失败。'))
       .finally(() => setBusy(false));
   }
 
   function createNote(): void {
+    if (!available || busy) return;
     const raw = newNoteName.trim();
     const path = raw.endsWith('.md') ? raw : `${raw}.md`;
     if (!NOTE_NAME_RE.test(path) || path.toLowerCase() === INDEX_PATH.toLowerCase()) {
       setError('主题笔记不能占用主索引名 MEMORY.md；文件名只允许字母、数字、点、下划线与短横线。');
       return;
     }
-    if (busy) return;
     setBusy(true);
+    setError('');
     void window.kapibala.memory
-      .write({ ...scope, path, content: newNoteContent })
+      .write({ ...scope, path, content: newNoteContent, createOnly: true })
       .then(() => {
         setNewNoteOpen(false);
         setNewNoteName('');
         setNewNoteContent('');
-        load();
+        load(false);
       })
       .catch((err: unknown) => fail(err, '创建主题笔记失败。'))
       .finally(() => setBusy(false));
   }
 
   function deleteNote(): void {
-    if (!pendingDelete || busy) return;
+    if (!available || !pendingDelete || busy) return;
     setBusy(true);
+    setError('');
     void window.kapibala.memory
       .write({ ...scope, path: pendingDelete, delete: true })
       .then(() => {
         setPendingDelete(undefined);
         if (noteEdit?.path === pendingDelete) setNoteEdit(undefined);
-        load();
+        load(false);
       })
       .catch((err: unknown) => fail(err, '删除主题笔记失败。'))
       .finally(() => setBusy(false));
   }
 
-  const editable = Boolean(state?.exists) || creating;
   const pendingFile = state?.files.find((file) => file.path === pendingDelete);
+  const errorFeedback = error ? (
+    <p className="kpbl-field-error p-3" role="alert">
+      {error}
+    </p>
+  ) : null;
 
   return (
     <div className="kpbl-settings-stack">
       <SettingSection
         title="项目持久化记忆（MEMORY.md）"
-        description="记忆保存在用户主目录 `~/.kapibala/projects/<project-key>/memory/`，零 Git 污染且同一仓库全部 Worktree 共享；主索引强制 200 行 / 25 KB 双上限注入。"
+        description={`${workspaceName ? `工作区：${workspaceName}。 ` : ''}记忆保存在用户目录中，并在同一仓库的工作树间共享。会话读取主索引的前 200 行，最多 25 KB。`}
         actions={
           <Button
             variant="outline"
             size="sm"
-            disabled={!available || busy}
+            disabled={!available || !state || busy}
             leadingIcon="plus"
-            onClick={() => setNewNoteOpen(true)}
+            onClick={() => {
+              setError('');
+              setNewNoteOpen(true);
+            }}
           >
             新建主题笔记
           </Button>
@@ -207,11 +210,17 @@ export function MemoryPage({
         {!available ? (
           <EmptyState
             icon="brain"
-            title={workspaceId ? '宿主未连接' : '暂无可用工作区上下文'}
-            description="连接宿主并打开已信任项目后，即可查看与维护项目持久记忆。"
+            title={
+              !workspaceId ? '未选择工作区' : !workspaceTrusted ? '工作区尚未信任' : '宿主未连接'
+            }
+            description="连接宿主并信任当前工作区后，即可管理项目记忆。"
           />
         ) : !state ? (
-          <EmptyState icon="brain" title="正在读取项目记忆…" />
+          <EmptyState
+            icon="brain"
+            title={error ? '无法读取项目记忆' : '正在读取项目记忆…'}
+            action={error ? <Button onClick={() => load()}>重试</Button> : undefined}
+          />
         ) : !state.exists && !creating ? (
           <EmptyState
             icon="brain"
@@ -274,7 +283,7 @@ export function MemoryPage({
             </SettingRow>
           </>
         )}
-        {error ? <SettingRow align="start" title="操作失败" description={error} /> : null}
+        {!newNoteOpen && !noteEdit && !pendingDelete && !confirmOverwrite ? errorFeedback : null}
       </SettingSection>
 
       <SettingSection
@@ -284,7 +293,7 @@ export function MemoryPage({
         {!available ? (
           <EmptyState icon="note-pencil" title="暂无可用工作区上下文" />
         ) : !state ? (
-          <EmptyState icon="note-pencil" title="正在读取主题笔记…" />
+          <EmptyState icon="note-pencil" title={error ? '暂时无法读取笔记' : '正在读取主题笔记…'} />
         ) : notes.length === 0 ? (
           <EmptyState
             icon="note-pencil"
@@ -308,7 +317,10 @@ export function MemoryPage({
                     size="sm"
                     disabled={busy}
                     leadingIcon="trash"
-                    onClick={() => setPendingDelete(file.path)}
+                    onClick={() => {
+                      setError('');
+                      setPendingDelete(file.path);
+                    }}
                   >
                     删除
                   </Button>
@@ -358,43 +370,22 @@ export function MemoryPage({
               disabled={noteEdit.truncated}
               onValueChange={(content) => setNoteEdit({ ...noteEdit, content })}
             />
+            {errorFeedback}
           </div>
         ) : null}
       </ModalDialog>
 
-      <ModalDialog
+      <MemoryCreateNoteDialog
         open={newNoteOpen}
+        name={newNoteName}
+        content={newNoteContent}
+        busy={busy}
+        error={error}
         onOpenChange={setNewNoteOpen}
-        title="新建主题笔记"
-        description="文件名只允许单层 Markdown（字母、数字、点、下划线、短横线），默认追加 `.md`。"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setNewNoteOpen(false)}>
-              取消
-            </Button>
-            <Button variant="solid" disabled={busy || !newNoteName.trim()} onClick={createNote}>
-              创建笔记
-            </Button>
-          </>
-        }
-      >
-        <div className="kpbl-settings-stack">
-          <TextField
-            label="文件名"
-            placeholder="例如 deployment-notes.md"
-            mono
-            value={newNoteName}
-            onValueChange={setNewNoteName}
-          />
-          <TextArea
-            label="正文"
-            rows={10}
-            mono
-            value={newNoteContent}
-            onValueChange={setNewNoteContent}
-          />
-        </div>
-      </ModalDialog>
+        onNameChange={setNewNoteName}
+        onContentChange={setNewNoteContent}
+        onCreate={createNote}
+      />
 
       <ModalDialog
         open={confirmOverwrite}
@@ -415,6 +406,7 @@ export function MemoryPage({
         <p className="kpbl-field-hint">
           确认后会用编辑区中的截断内容整体覆盖磁盘原文，超出部分无法恢复。
         </p>
+        {errorFeedback}
       </ModalDialog>
 
       <ModalDialog
@@ -440,6 +432,7 @@ export function MemoryPage({
         }
       >
         <p className="kpbl-field-hint">删除后如需恢复，只能重新创建同名笔记。</p>
+        {errorFeedback}
       </ModalDialog>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import { EmptyState, Icon, MiddleTruncate, SearchField } from '../../ui/index.js';
 import type { WorkspaceFileSearchHandler } from './file-types.js';
@@ -34,44 +34,40 @@ export function FilesTree({
 }: FilesTreeProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState(initialQuery);
-  const [remoteFiles, setRemoteFiles] = useState<readonly string[] | null>(null);
-  const [remoteTruncated, setRemoteTruncated] = useState<boolean | undefined>(undefined);
+  const [remoteResult, setRemoteResult] = useState<{
+    query: string;
+    files: readonly string[];
+    truncated?: boolean;
+  }>();
 
-  const handleQueryChange = (nextQuery: string) => {
-    setQuery(nextQuery);
-    if (!onSearchFiles) return;
-    void Promise.resolve(onSearchFiles(nextQuery))
+  useEffect(() => {
+    if (!onSearchFiles || !query.trim()) return;
+    let current = true;
+    void Promise.resolve()
+      .then(() => onSearchFiles(query))
       .then((outcome) => {
-        if (!outcome) {
-          setRemoteFiles(null);
-          setRemoteTruncated(undefined);
-          return;
-        }
-        if (Array.isArray(outcome)) {
-          setRemoteFiles(outcome);
-          setRemoteTruncated(false);
-        } else {
-          const structured = outcome as {
-            readonly files: readonly string[];
-            readonly truncated?: boolean;
-          };
-          setRemoteFiles(structured.files);
-          setRemoteTruncated(structured.truncated);
-        }
+        if (!current) return;
+        setRemoteResult(
+          outcome && ('files' in outcome ? { query, ...outcome } : { query, files: outcome }),
+        );
       })
       .catch(() => {
-        /* 服务端检索异常时平滑回退至本地已缓存列表过滤。 */
+        if (current) setRemoteResult(undefined);
       });
-  };
+    return () => {
+      current = false;
+    };
+  }, [query, onSearchFiles]);
 
+  const matchingRemote = remoteResult?.query === query ? remoteResult : undefined;
   const visibleFiles = useMemo(() => {
-    if (remoteFiles !== null) return remoteFiles;
+    if (matchingRemote) return matchingRemote.files;
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) return files;
     return files.filter((item) => item.toLowerCase().includes(trimmed));
-  }, [files, query, remoteFiles]);
+  }, [files, query, matchingRemote]);
 
-  const isTruncatedList = remoteTruncated ?? filesTruncated;
+  const isTruncatedList = matchingRemote ? (matchingRemote.truncated ?? false) : filesTruncated;
 
   return (
     <div className="kpbl-files-tree">
@@ -80,7 +76,10 @@ export function FilesTree({
           aria-label={t('files.searchAria')}
           placeholder={t('files.searchPlaceholder')}
           value={query}
-          onValueChange={handleQueryChange}
+          onValueChange={(value) => {
+            setRemoteResult(undefined);
+            setQuery(value);
+          }}
         />
       </div>
 

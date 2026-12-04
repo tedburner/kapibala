@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
+import { isProjectTrusted } from '@kiturone/kapibala-host/host';
 import { LspService } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
 import type { CommandHandler } from './dispatcher.js';
@@ -17,16 +18,21 @@ export const lspCommand: CommandHandler = (args, ctx) => {
   const sub = args[0] ?? 'status';
   let projectRoot: string;
   try {
-    projectRoot = fs.realpathSync.native(ctx.session.rootDir);
+    projectRoot = fs.realpathSync.native(ctx.projectRoot ?? ctx.session.rootDir);
   } catch {
     output.log('当前工作区不可解析，无法启用 LSP。');
     return;
   }
-  const service = new LspService({
+  const service = LspService.forProject({
     homeDirectory: ctx.homeDir ?? os.homedir(),
     projectRoot,
+    eventLogger: ctx.eventLogger,
   });
   if (sub === 'approve' || sub === 'revoke') {
+    if (sub === 'approve' && !isProjectTrusted(ctx.settings, projectRoot)) {
+      output.log('请先信任当前项目，再批准语言服务器。');
+      return;
+    }
     const languageId = args[1];
     if (!languageId) {
       output.log(`用法: /lsp ${sub} <language>`);

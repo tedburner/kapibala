@@ -252,6 +252,8 @@ async function installRemoteSkillCommand(tail: string, ctx: CommandContext): Pro
       source,
       ...(skill ? { skill } : {}),
       overwrite,
+      eventLogger: ctx.eventLogger,
+      sessionId: ctx.session.conversationId,
     });
     const label =
       result.status === 'installed'
@@ -292,6 +294,11 @@ async function updateRemoteSkillCommand(tail: string, ctx: CommandContext): Prom
   const homeDir = ctx.homeDir ?? os.homedir();
   const projectRoot = ctx.projectRoot ?? ctx.session.workspaceRoot;
   const scope = project ? ('project' as const) : ('global' as const);
+  const projectTrusted = isProjectTrusted(ctx.settings, projectRoot);
+  if (project && !projectTrusted) {
+    output.error('项目尚未信任，不能更新项目级技能。');
+    return;
+  }
   const root =
     scope === 'project'
       ? path.join(projectRoot, '.kapibala', 'skills')
@@ -313,7 +320,6 @@ async function updateRemoteSkillCommand(tail: string, ctx: CommandContext): Prom
     output.log(all ? '当前作用域没有可更新的远程安装技能。' : `未找到远程安装的技能 ${name}。`);
     return;
   }
-  const projectTrusted = isProjectTrusted(ctx.settings, projectRoot);
   for (const target of targets) {
     try {
       const result = await installRemoteSkill({
@@ -324,6 +330,8 @@ async function updateRemoteSkillCommand(tail: string, ctx: CommandContext): Prom
         source: target.locator,
         skill: target.skillName,
         overwrite: true,
+        eventLogger: ctx.eventLogger,
+        sessionId: ctx.session.conversationId,
       });
       const label =
         result.status === 'unchanged'
@@ -358,6 +366,8 @@ async function uninstallRemoteSkillCommand(tail: string, ctx: CommandContext): P
       projectTrusted: isProjectTrusted(ctx.settings, projectRoot),
       scope: project ? 'project' : 'global',
       name,
+      eventLogger: ctx.eventLogger,
+      sessionId: ctx.session.conversationId,
     });
     output.log(result.removed ? `✅ 已卸载 ${name}` : `未找到技能 ${name}`);
   } catch (error) {

@@ -50,6 +50,7 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
   const workspace = path.join(home, '.kapibala', 'workspaces', 'default');
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(path.join(workspace, 'welcome.md'), '# 工作区预览验收\n');
+  fs.writeFileSync(path.join(workspace, 'notes.md'), '# 另一份文档\n');
   const app = await electron.launch({
     args: [entry],
     env: environment(home, path.join(home, 'state')),
@@ -66,6 +67,16 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
     await expect(panel.getByRole('tab')).toHaveCount(1);
     /* 文件与预览已合并：点击文件即在文档画布中渲染预览，不再需要独立「预览」标签。 */
     await panel.getByRole('button', { name: 'welcome.md', exact: true }).click();
+    await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
+    await panel.getByRole('button', { name: 'notes.md', exact: true }).click();
+    const documentTabs = panel.getByRole('tablist', { name: '打开的文档' });
+    const notes = documentTabs.getByRole('tab', { name: 'notes.md', exact: true });
+    const welcome = documentTabs.getByRole('tab', { name: 'welcome.md', exact: true });
+    await notes.focus();
+    await notes.press('ArrowLeft');
+    await expect(welcome).toBeFocused({ timeout: 2_000 });
+    await expect(welcome).toHaveAttribute('aria-selected', 'true');
+    await expect(notes).toHaveAttribute('tabindex', '-1');
     await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
 
     await panel.getByRole('button', { name: '关闭工作台' }).click();
@@ -453,7 +464,12 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
 
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
-    await workbench.getByRole('button', { name: /会话诊断/ }).click();
+    await expect(workbench.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
+    await workbench.getByRole('menuitem', { name: /会话诊断/ }).click();
     const evidenceBoard = page.getByRole('region', { name: '会话证据看板' });
     await expect(evidenceBoard).toBeVisible();
     await expect(evidenceBoard.getByText('2 条')).toBeVisible({ timeout: 10_000 });

@@ -112,7 +112,7 @@ function summarizeServer(
  *
  * 保证：
  * - 与会话装配同源——复用 `resolveCliMcpOptions` 的同一解析管道（信任排除、整项覆盖、诊断）；
- * - 项目未信任时其声明仍以「已排除」形态可见（enabled=false 且携带排除诊断），绝不在摘要中隐藏；
+ * - 项目未信任时仅预览自有配置的有界常规文件，并以已排除状态展示；跳过共享 `.agents` 的声明；
  * - 环境变量与请求头只报存在性，目标摘要经脱敏管道，密钥值不进入快照。
  */
 export function readMcpResourceSnapshot(options: {
@@ -171,24 +171,25 @@ export function readMcpResourceSnapshot(options: {
             file: null,
             path: getProjectMcpConfigPath(options.projectRoot),
           },
-          {
-            source: 'project' as const,
-            provenance: {
-              scope: 'project' as const,
-              origin: 'agents' as const,
-              sourcePath: '.agents/mcp.json',
-            },
-            file: null,
-            path: path.join(options.projectRoot, '.agents', 'mcp.json'),
-          },
         ]
       : []),
   ];
+  if (options.projectRoot && options.isProjectTrusted) {
+    rawFiles.push({
+      source: 'project',
+      provenance: { scope: 'project', origin: 'agents', sourcePath: '.agents/mcp.json' },
+      file: null,
+      path: path.join(options.projectRoot, '.agents', 'mcp.json'),
+    });
+  }
   const rawDiagnostics: McpConfigDiagnostic[] = [];
   for (const item of rawFiles) {
     let file: McpConfigFile | null = null;
     try {
-      file = readMcpConfigFile(item.path);
+      file =
+        item.source === 'project' && !options.isProjectTrusted
+          ? previewUntrustedMcpConfig(item.path)
+          : readMcpConfigFile(item.path);
     } catch (error: unknown) {
       rawDiagnostics.push({
         severity: 'error',
@@ -210,29 +211,29 @@ export function readMcpResourceSnapshot(options: {
         name,
         raw as RawServerConfig,
       );
-      servers.push(
-        summarizeServer(
-          name,
-          item.source,
-          config,
-          [
-            ...diagnostics,
-            ...(item.source === 'project' && projectUntrusted
-              ? [
-                  {
-                    severity: 'info' as const,
-                    code: 'MCP_PROJECT_UNTRUSTED',
-                    serverName: name,
-                    message: '项目未被信任：该声明已从会话装配中排除',
-                  },
-                ]
-              : []),
-          ],
-          Boolean((raw as { required?: boolean } | undefined)?.required),
-          item.source === 'global' || options.isProjectTrusted,
-          item.provenance,
-        ),
+      const excluded = item.source === 'project' && projectUntrusted;
+      const summary = summarizeServer(
+        name,
+        item.source,
+        config,
+        [
+          ...diagnostics,
+          ...(excluded
+            ? [
+                {
+                  severity: 'info' as const,
+                  code: 'MCP_PROJECT_UNTRUSTED',
+                  serverName: name,
+                  message: '项目未被信任：该声明已从会话装配中排除',
+                },
+              ]
+            : []),
+        ],
+        Boolean((raw as { required?: boolean } | undefined)?.required),
+        item.source === 'global' || options.isProjectTrusted,
+        item.provenance,
       );
+      servers.push(excluded ? { ...summary, enabled: false } : summary);
       emitted.add(name);
     }
   }
@@ -243,6 +244,33 @@ export function readMcpResourceSnapshot(options: {
     servers,
     diagnostics: [...resolved.diagnostics, ...rawDiagnostics],
   };
+}
+
+/** 兼容根内 `.kapibala` 配置的只读预览；不跟随链接、不打开非常规文件，正文最多 1 MiB。 */
+function previewUntrustedMcpConfig(file: string): McpConfigFile | null {
+  try {
+    if (!fs.lstatSync(path.dirname(file)).isDirectory() || !fs.lstatSync(file).isFile())
+      return null;
+    const flags =
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const descriptor = fs.openSync(file, flags);
+    try {
+      const maximum = 1024 * 1024;
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile() || stat.size > maximum) return null;
+      const bytes = Buffer.alloc(Math.min(stat.size + 1, maximum));
+      const size = fs.readSync(descriptor, bytes, 0, bytes.length, 0);
+      if (size !== stat.size) return null;
+      const parsed: unknown = JSON.parse(bytes.subarray(0, size).toString('utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as McpConfigFile)
+        : null;
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** 配置事务目标；`project` 作用域还要求项目根与「已信任」，缺失或未信任直接拒绝。 */

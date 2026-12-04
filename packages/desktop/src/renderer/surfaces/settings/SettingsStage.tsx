@@ -121,6 +121,7 @@ export function SettingsStage({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const cancelResetRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mainRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const baseId = useId();
 
@@ -152,6 +153,12 @@ export function SettingsStage({
   const visibleActiveIndex = visibleItems.findIndex((item) => item.id === activeMeta.id);
   const panelId = `${baseId}-panel-${activeMeta.id}`;
   const activeTabDomId = `${baseId}-tab-${activeMeta.id}`;
+  const headingId = `${baseId}-heading-${activeMeta.id}`;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换设置分类时恢复正文顶部，滚动容器会复用。
+  useEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [activeTab]);
 
   function selectTab(nextTab: SettingsTabId): void {
     setUncontrolledTab(nextTab);
@@ -165,6 +172,7 @@ export function SettingsStage({
   }
 
   function handleStageKeyDown(event: KeyboardEvent<HTMLElement>): void {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault();
       searchInputRef.current?.focus();
@@ -174,6 +182,17 @@ export function SettingsStage({
     if (event.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
       event.preventDefault();
       searchInputRef.current?.focus();
+    }
+  }
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'ArrowDown' && visibleItems.length > 0) {
+      event.preventDefault();
+      tabRefs.current[Math.max(visibleActiveIndex, 0)]?.focus();
+    } else if (event.key === 'Escape' && navQuery) {
+      event.preventDefault();
+      setNavQuery('');
     }
   }
 
@@ -228,6 +247,7 @@ export function SettingsStage({
             type="search"
             value={navQuery}
             onChange={(e) => setNavQuery(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
             aria-label={t('settings.searchAria')}
             placeholder={t('settings.searchPlaceholder')}
             className="kpbl-settings-search-input"
@@ -264,6 +284,7 @@ export function SettingsStage({
                       aria-controls={selected ? panelId : undefined}
                       tabIndex={selected || (visibleActiveIndex === -1 && idx === 0) ? 0 : -1}
                       className="kpbl-settings-tab"
+                      title={item.label}
                       onClick={() => selectTab(item.id)}
                     >
                       <Icon name={item.icon} size={16} />
@@ -277,11 +298,13 @@ export function SettingsStage({
         </div>
       </aside>
 
-      <div className="kpbl-settings-main">
+      <div ref={mainRef} className="kpbl-settings-main">
         <div data-wide={activeMeta.wide ? 'true' : undefined} className="kpbl-settings-container">
           <header className="kpbl-settings-page-header">
             <div className="kpbl-settings-page-header-row">
-              <h2 className="kpbl-settings-page-title">{activeMeta.label}</h2>
+              <h2 id={headingId} className="kpbl-settings-page-title">
+                {activeMeta.label}
+              </h2>
               {activeMeta.id === 'general' ? (
                 <Button
                   variant="ghost"
@@ -326,7 +349,11 @@ export function SettingsStage({
             </div>
           ) : null}
 
-          <div role="tabpanel" id={panelId} aria-labelledby={activeTabDomId}>
+          <div
+            role="tabpanel"
+            id={panelId}
+            aria-labelledby={visibleActiveIndex >= 0 ? activeTabDomId : headingId}
+          >
             <SettingsStageContent
               tab={activeMeta.id}
               appInfo={appInfo}

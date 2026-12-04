@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { UnifiedApprovalItem } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
 import { useSessionStore, useShellStore } from '../../stores/index.js';
-import { Badge, Button, Icon, Kbd } from '../../ui/index.js';
+import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
 
 const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const WIN_ABS_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`]+\\)*([^\\\s"'`]+)/g;
@@ -257,15 +257,16 @@ export function ApprovalDeck({
         ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            size="xs"
-            variant="ghost"
-            leadingIcon="info"
+          <IconButton
+            size="sm"
+            icon="info"
             aria-label={t('approval.inspectBtn')}
+            title=""
+            data-tooltip={t('approval.inspectBtn')}
+            data-tip-side="top"
+            className="kpbl-tip"
             onClick={handleInspect}
-          >
-            {t('approval.inspectBtn')}
-          </Button>
+          />
 
           <div className="inline-flex flex-wrap items-center gap-2">
             {topApproval.actions.map((action) => {
@@ -282,11 +283,13 @@ export function ApprovalDeck({
                   size="sm"
                   variant={variant}
                   aria-label={actionText}
+                  title={
+                    action.shortcutHint ? `${actionText}（${action.shortcutHint}）` : actionText
+                  }
                   disabled={effectiveReplying || isExpired}
                   onClick={() => handleAction(action.id)}
                 >
                   <span>{actionText}</span>
-                  {action.shortcutHint ? <Kbd aria-hidden="true">{action.shortcutHint}</Kbd> : null}
                 </Button>
               );
             })}

@@ -200,13 +200,24 @@ export class ProjectMemoryStore implements MemoryFileStore {
     return files;
   }
 
-  /** 原子写入；主索引写入后仍按上限注入，不在磁盘上截断用户原文。 */
-  async write(relative: string, content: string): Promise<{ bytes: number; lines: number }> {
+  /** 原子写入完整正文；仅创建模式若与另一进程同名文件冲突，稳定拒绝覆盖。 */
+  async write(
+    relative: string,
+    content: string,
+    options: { readonly createOnly?: boolean } = {},
+  ): Promise<{ bytes: number; lines: number }> {
     const name = normalizeMemoryPath(relative, this.indexPath);
     assertMemoryContentSafe(content);
     this.ensureRoot();
     const file = this.resolve(name);
-    writeTextFileAtomic(file, content);
+    try {
+      writeTextFileAtomic(file, content, options);
+    } catch (error) {
+      if (options.createOnly && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error('MEMORY_ALREADY_EXISTS');
+      }
+      throw error;
+    }
     return {
       bytes: Buffer.byteLength(content, 'utf8'),
       lines: countMemoryLines(content),

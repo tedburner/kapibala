@@ -8,6 +8,7 @@ import {
   type WorkspaceHierarchyView,
   type WorkspaceHistoryPage,
   type WorkspaceSpace,
+  CONTEXT_TAB_ID,
   buildDraftScopeKey,
   selectSessionWorkbench,
   useConfirmStore,
@@ -138,8 +139,17 @@ export function AppShell({
   const toggleWorkbench = useCallback(
     (key: string) => {
       const shell = useShellStore.getState();
-      if (key === launchpadWorkbenchKey && selectSessionWorkbench(shell, key).tabs.length === 0) {
+      const current = selectSessionWorkbench(shell, key);
+      if (key === launchpadWorkbenchKey && current.tabs.length === 0) {
         shell.openWorkbenchTab(key, { kind: 'files' });
+        return;
+      }
+      /**
+       * 会话内手动展开固定落到常驻「上下文」：历史会话与进行中对话都先看上下文账本；
+       * 文件预览、产物自动弹出与「+」菜单仍由各自动作显式激活目标标签，不受此默认值影响。
+       */
+      if (!current.open && key !== launchpadWorkbenchKey) {
+        shell.setActiveWorkbenchTab(key, CONTEXT_TAB_ID);
         return;
       }
       shell.toggleWorkbench(key);
@@ -356,8 +366,11 @@ export function AppShell({
                   active={rightOpen}
                   aria-label={t('header.toggleWorkbenchAria')}
                   aria-expanded={rightOpen}
-                  title={`${t('header.toggleWorkbenchAria')}（${platform === 'darwin' ? '⌘J' : 'Ctrl+J'}）`}
-                  className="kpbl-launchpad-workbench-toggle"
+                  title=""
+                  data-tooltip={`${t('header.toggleWorkbenchAria')}（${platform === 'darwin' ? '⌘J' : 'Ctrl+J'}）`}
+                  data-tip-side="bottom"
+                  data-tip-align="end"
+                  className="kpbl-launchpad-workbench-toggle kpbl-tip"
                   onClick={() => toggleWorkbench(launchpadWorkbenchKey)}
                 />
                 {leftStage}

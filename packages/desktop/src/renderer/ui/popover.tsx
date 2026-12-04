@@ -211,6 +211,8 @@ export interface ActionMenuProps {
   readonly open?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly placement?: PopoverPlacement;
+  /** 图标面板模式：仅渲染条目图标并以 title 提供悬停名称，用于工作台 `+` 等紧凑入口。 */
+  readonly iconOnly?: boolean;
   readonly renderTrigger: (triggerProps: {
     readonly open: boolean;
     readonly toggle: () => void;
@@ -226,6 +228,7 @@ export function ActionMenu({
   open: controlledOpen,
   onOpenChange,
   placement = 'bottom-end',
+  iconOnly = false,
   renderTrigger,
 }: ActionMenuProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -309,7 +312,13 @@ export function ActionMenu({
         'aria-expanded': isOpen,
       })}
     >
-      <div role="menu" aria-label={label} tabIndex={-1} onKeyDown={handleMenuKeyDown}>
+      <div
+        role="menu"
+        aria-label={label}
+        tabIndex={-1}
+        className={iconOnly ? 'kpbl-menu-icons' : undefined}
+        onKeyDown={handleMenuKeyDown}
+      >
         {items.map((entry, index) => {
           if (entry.type === 'separator') {
             return <hr key={entry.id} className="kpbl-menu-sep" />;
@@ -323,24 +332,34 @@ export function ActionMenu({
               type="button"
               role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
               aria-checked={entry.checked}
+              aria-label={iconOnly ? entry.label : undefined}
               disabled={entry.disabled}
               data-danger={entry.danger ? 'true' : undefined}
-              className="kpbl-menu-item"
+              title={iconOnly ? entry.label : undefined}
+              className={
+                iconOnly ? 'kpbl-menu-item kpbl-menu-item--icon' : 'kpbl-menu-item'
+              }
               onClick={() => {
                 if (entry.disabled) return;
                 setOpen(false);
                 entry.onSelect();
               }}
             >
-              <span className="inline-flex min-w-0 items-center gap-2">
-                {entry.icon ? <Icon name={entry.icon} size={15} /> : null}
-                <span className="truncate">{entry.label}</span>
-              </span>
-              {entry.checked ? (
-                <Icon name="check" size={14} />
-              ) : entry.shortcut ? (
-                <Kbd>{entry.shortcut}</Kbd>
-              ) : null}
+              {iconOnly ? (
+                <Icon name={entry.icon ?? 'circle'} size={16} />
+              ) : (
+                <>
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    {entry.icon ? <Icon name={entry.icon} size={15} /> : null}
+                    <span className="truncate">{entry.label}</span>
+                  </span>
+                  {entry.checked ? (
+                    <Icon name="check" size={14} />
+                  ) : entry.shortcut ? (
+                    <Kbd>{entry.shortcut}</Kbd>
+                  ) : null}
+                </>
+              )}
             </button>
           );
         })}

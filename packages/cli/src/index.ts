@@ -38,10 +38,13 @@ import {
   ExternalSessionService,
   HooksConfigService,
   HostObservabilityHub,
+  LspService,
   PermissionsConfigService,
+  ProjectMemoryStore,
   WatchService,
   WorktreeService,
   attachHooksToSession,
+  attachPostEditDiagnostics,
   createDelegateExternalTool,
   createForkSkillLauncher,
   createWatchTools,
@@ -379,6 +382,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       outboxPath: path.join(projectIdentity.projectRoot, '.kapibala', 'outbox.jsonl'),
       agentRegistry,
     });
+    // 记忆按逻辑项目根选桶，普通会话与绑定的受管 Worktree 共用同一份记忆。
+    const memoryStore = new ProjectMemoryStore({
+      homeDirectory,
+      workspaceRoot: projectIdentity.projectRoot,
+      eventLogger: observability.forDomain('host.memory'),
+    });
     const builtinTools = new ToolRegistry();
     try {
       registerBuiltinTools(builtinTools, {
@@ -386,6 +395,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         shell: preference,
         disableShell: args['disable-shell'] || settings.shell?.enabled === false,
         runtime: agentRuntime,
+        memory: memoryStore,
       });
     } catch (error: unknown) {
       if (preference !== 'auto') throw error;
@@ -484,11 +494,19 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           sessionId: handle.conversationId,
           onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
         });
+        // 重新打开会话时读取最新记忆，旧文件损坏或暂时不可读不阻断启动。
+        let memoryInjection: string | undefined;
+        try {
+          memoryInjection = memoryStore.readInjectionSync();
+        } catch {
+          /* 记忆可通过显式管理入口修复，模型对话仍可继续。 */
+        }
         const created = new AgentSession({
           leaseCoordinator,
           loggingDirectory: path.join(os.homedir(), '.kapibala'),
           auditRecoveryDirectory: path.join(os.homedir(), '.kapibala/audit'),
           eventLogger: observability.logger,
+          ...(memoryInjection ? { projectMemory: memoryInjection } : {}),
           resolveImageBlob: blobStore.createBlobResolver(),
           stageImageBlob: blobStore.createBlobStager(handle.conversationId),
           defaultProfile: models.defaultBinding.profile,
@@ -531,6 +549,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
               shell: preference,
               disableShell: args['disable-shell'] || settings.shell?.enabled === false,
               runtime: agentRuntime,
+              memory: memoryStore,
             });
           } catch (toolErr: unknown) {
             if (preference !== 'auto') throw toolErr;
@@ -571,6 +590,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           shellPreference: preference,
           eventLogger: hookLogger,
         });
+        if (isTrusted) {
+          const lsp = LspService.forProject({
+            homeDirectory,
+            projectRoot: projectIdentity.projectRoot,
+            eventLogger: observability.forDomain('host.lsp'),
+          });
+          attachPostEditDiagnostics(created, lsp, execRoot);
+        }
         models.attach(created, controller ? models.selectedRole : requestedRole);
         try {
           await attachMcpToSession(

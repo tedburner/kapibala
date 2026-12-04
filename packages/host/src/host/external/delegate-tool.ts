@@ -10,6 +10,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { KapibalaError, type Tool, defineTool } from '@kiturone/kapibala';
+import { redactCommonSecrets } from '../redaction.js';
 import type { WorktreeService } from '../worktree/service.js';
 import type { ExternalSessionService } from './service.js';
 
@@ -58,7 +59,7 @@ function extractSummary(messages: ReadonlyArray<{ role?: string; content?: unkno
       .map((block) => block.text)
       .join('\n')
       .trim();
-    if (text) return Array.from(text).slice(0, MAX_SUMMARY_CHARS).join('');
+    if (text) return Array.from(redactCommonSecrets(text)).slice(0, MAX_SUMMARY_CHARS).join('');
   }
   return '';
 }
@@ -73,20 +74,11 @@ function isGitWorktree(projectRoot: string): boolean {
   return result.status === 0;
 }
 
-/** 由任务文本派生受限分支简称；只保留 ASCII 字母数字与连字符。 */
-function slugOf(prompt: string): string {
-  const ascii = prompt
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '-')
-    .replace(/^-+|-+$/gu, '');
-  return (ascii || 'task').slice(0, 24);
-}
-
 /**
  * 创建 `delegate_external` 工具。
  *
- * 权限与确认：声明 `agent:spawn` + `external:call` 并标记 dangerous，
- * 即使本地父会话处于 Auto 模式也会走人工审批；Plan 模式由通用策略直接隐藏/拒绝。
+ * `external:call` 由执行器逐次请求人工确认，Plan 模式由通用策略隐藏并拒绝。
+ * 取消信号传入外部服务，分支名只使用代理身份以免把任务正文写进 Git 引用。
  */
 export function createDelegateExternalTool(
   deps: DelegateExternalDeps,
@@ -120,6 +112,7 @@ export function createDelegateExternalTool(
       required: ['harnessId', 'prompt'],
     },
     async execute(raw, ctx) {
+      ctx.signal?.throwIfAborted();
       const input = raw as unknown as DelegateExternalInput;
       const external = deps.getExternal();
       if (!external)
@@ -150,30 +143,46 @@ export function createDelegateExternalTool(
       active.add(input.harnessId);
       const startedAt = Date.now();
       let externalDispatchWorktreeId: string | undefined;
-      await ctx.eventLogger?.recordAudit({
-        level: 'info',
-        domain: 'host.external',
-        event: 'external.dispatch_started',
-        sessionId: ctx.sessionId ?? 'anonymous',
-        ...(ctx.runId ? { runId: ctx.runId } : {}),
-        ...(ctx.toolCallId ? { toolUseId: ctx.toolCallId } : {}),
-        fields: { toolName: 'delegate_external', status: 'started' },
-      });
       try {
+        await ctx.eventLogger?.recordAudit({
+          level: 'info',
+          domain: 'host.external',
+          event: 'external.dispatch_started',
+          sessionId: ctx.sessionId ?? 'anonymous',
+          ...(ctx.runId ? { runId: ctx.runId } : {}),
+          ...(ctx.toolCallId ? { toolUseId: ctx.toolCallId } : {}),
+          fields: { toolName: 'delegate_external', status: 'started' },
+        });
         const worktree = await deps.worktrees.create({
           projectRoot,
-          name: `delegate-${input.harnessId}-${slugOf(input.prompt)}`,
+          name: `delegate-${input.harnessId}`,
         });
         externalDispatchWorktreeId = worktree.binding.id;
-        const snapshot = await external.startSession({
-          workspaceRoot: projectRoot,
-          projectRoot,
-          worktree: worktree.binding,
-          harnessId: input.harnessId,
-          prompt: input.prompt,
-          ...(input.title ? { title: input.title } : {}),
-          ...(input.modelId ? { modelId: input.modelId } : {}),
-        });
+        ctx.signal?.throwIfAborted();
+        const snapshot = await external.startSession(
+          {
+            workspaceRoot: projectRoot,
+            projectRoot,
+            worktree: worktree.binding,
+            harnessId: input.harnessId,
+            prompt: input.prompt,
+            ...(input.title ? { title: input.title } : {}),
+            ...(input.modelId ? { modelId: input.modelId } : {}),
+          },
+          ctx.signal,
+        );
+        if (ctx.signal?.aborted || snapshot.operation?.result === 'aborted') {
+          throw new KapibalaError('External delegation was cancelled', {
+            code: 'EXTERNAL_DISPATCH_ABORTED',
+            safeMessage: '外部委派已取消，可从受管工作树查看已产生的变更',
+          });
+        }
+        if (snapshot.session.status === 'failed' || snapshot.operation?.result === 'failed') {
+          throw new KapibalaError('External delegation failed', {
+            code: 'EXTERNAL_DISPATCH_FAILED',
+            safeMessage: '外部委派失败，详情见外部会话',
+          });
+        }
         const diff = await deps.worktrees.diff(worktree.binding.id).catch(() => undefined);
         const result: DelegateExternalResult = {
           harnessId: input.harnessId,

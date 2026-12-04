@@ -1,5 +1,5 @@
 import type { ViewArtifact } from '@kiturone/kapibala-host/view-model';
-import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import { classifyPreviewFile } from '../../preview-files.js';
 import type { OpenWorkbenchDocumentInput, WorkbenchDocument } from '../../stores/index.js';
@@ -61,6 +61,9 @@ export function FilesWorkspace({
   const { t } = useI18n();
   const baseId = useId();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const documentTabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const treeToggleRef = useRef<HTMLButtonElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
   const autoCollapsedRef = useRef(false);
   const [treeOpen, setTreeOpen] = useState(true);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -95,6 +98,53 @@ export function FilesWorkspace({
     : -1;
   const activeDocTabId =
     activeDocumentIndex >= 0 ? `${baseId}-doc-${activeDocumentIndex}` : undefined;
+  const selectedDocumentId = activeDocument?.id;
+
+  useEffect(() => {
+    if (!selectedDocumentId) return;
+    const options = { block: 'nearest', inline: 'nearest', container: 'nearest' } as const;
+    documentTabRefs.current.get(selectedDocumentId)?.parentElement?.scrollIntoView(options);
+  }, [selectedDocumentId]);
+
+  useEffect(() => {
+    if (urlBarOpen) urlInputRef.current?.focus();
+  }, [urlBarOpen]);
+
+  const closeDocument = (index: number) => {
+    const document = documents[index]!;
+    const fallback =
+      document.id === selectedDocumentId
+        ? (documents[index + 1] ?? documents[index - 1])
+        : activeDocument;
+    (fallback ? documentTabRefs.current.get(fallback.id) : treeToggleRef.current)?.focus();
+    onCloseDocument(document.id);
+  };
+
+  const handleDocumentKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: WorkbenchDocument | undefined;
+    switch (event.key) {
+      case 'ArrowRight':
+        next = documents[(index + 1) % documents.length];
+        break;
+      case 'ArrowLeft':
+        next = documents[(index - 1 + documents.length) % documents.length];
+        break;
+      case 'Home':
+        next = documents[0];
+        break;
+      case 'End':
+        next = documents.at(-1);
+        break;
+      case 'Delete':
+        event.preventDefault();
+        closeDocument(index);
+        return;
+    }
+    if (!next) return;
+    event.preventDefault();
+    documentTabRefs.current.get(next.id)?.focus();
+    onActivateDocument(next.id);
+  };
 
   const handleUrlSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -186,13 +236,20 @@ export function FilesWorkspace({
                     className="kpbl-files-doctab-slot"
                   >
                     <button
+                      ref={(node) => {
+                        if (node) documentTabRefs.current.set(document.id, node);
+                        else documentTabRefs.current.delete(document.id);
+                      }}
                       id={`${baseId}-doc-${index}`}
                       type="button"
                       role="tab"
                       aria-selected={selected}
                       aria-controls={selected ? `${baseId}-canvas` : undefined}
+                      tabIndex={selected ? 0 : -1}
                       className="kpbl-files-doctab"
+                      title={document.path ?? document.title}
                       onClick={() => onActivateDocument(document.id)}
+                      onKeyDown={(event) => handleDocumentKeyDown(event, index)}
                     >
                       <Icon name={documentIcon(document)} size={13} />
                       <span className="kpbl-files-doctab-title">{document.title}</span>
@@ -202,7 +259,8 @@ export function FilesWorkspace({
                       icon="x"
                       className="kpbl-files-doctab-close"
                       aria-label={t('workbench.doc.closeAria', { name: document.title })}
-                      onClick={() => onCloseDocument(document.id)}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => closeDocument(index)}
                     />
                   </div>
                 );
@@ -217,13 +275,24 @@ export function FilesWorkspace({
               icon="globe"
               aria-label={t('workbench.doc.localServerAria')}
               aria-expanded={urlBarOpen}
+              title=""
+              data-tooltip={t('workbench.doc.localServerAria')}
+              data-tip-side="bottom"
+              data-tip-align="end"
+              className="kpbl-tip"
               onClick={() => setUrlBarOpen((open) => !open)}
             />
             <IconButton
+              ref={treeToggleRef}
               size="xs"
               icon="sidebar"
               aria-label={t('workbench.doc.treeToggleAria')}
               aria-pressed={treeOpen}
+              title=""
+              data-tooltip={t('workbench.doc.treeToggleAria')}
+              data-tip-side="bottom"
+              data-tip-align="end"
+              className="kpbl-tip"
               onClick={() => setTreeOpen((open) => !open)}
             />
           </div>
@@ -232,6 +301,7 @@ export function FilesWorkspace({
         {urlBarOpen ? (
           <form className="kpbl-preview-urlbar" onSubmit={handleUrlSubmit}>
             <TextField
+              ref={urlInputRef}
               mono
               containerClassName="flex-1"
               aria-label={t('preview.urlAria')}

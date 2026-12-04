@@ -32,11 +32,17 @@ export interface SessionToolCall {
   success: boolean;
 }
 
-/** 一次增量扫描产物；`consumedBytes` 是相对本次起始偏移的新增完整字节数。 */
-export interface SessionScanResult {
+/** 与水位一起存储；保留文件头身份与跨扫描边界的未闭合工具事务。 */
+export interface SessionScanState {
   sessionId: string;
   subagent: boolean;
   firstTimestamp: number;
+  pendingCalls: Array<[id: string, call: { name: string; timestamp: number }]>;
+}
+
+/** 一次增量扫描产物；`consumedBytes` 是相对本次起始偏移的新增完整字节数。 */
+export interface SessionScanResult {
+  state: SessionScanState;
   usages: SessionScanUsage[];
   toolCalls: SessionToolCall[];
   consumedBytes: number;
@@ -71,12 +77,14 @@ function costMicros(
  * @param offset 已消费字节位置
  * @param fileKey 文件名（用于缺失 header 时的会话身份）
  * @param resolvePricing 模型单价回查
+ * @param previous 与起始偏移对应的文件头及未闭合工具事务；从头扫描时不传
  */
 export function scanSessionFile(
   file: string,
   offset: number,
   fileKey: string,
   resolvePricing?: (modelId: string) => ModelPricing | undefined,
+  previous?: SessionScanState,
 ): SessionScanResult | undefined {
   let buffer: Buffer;
   try {
@@ -84,17 +92,18 @@ export function scanSessionFile(
   } catch (error) {
     throw new SessionScanError(`Cannot read session file: ${(error as Error).name}`);
   }
-  if (offset > buffer.byteLength) offset = 0;
+  // 索引读取文件大小后若文件被截短，等下次结算从头扫描，避免提交错误的水位。
+  if (offset > buffer.byteLength) return undefined;
   const chunk = buffer.subarray(offset);
   const lastNewline = chunk.lastIndexOf(0x0a);
   if (lastNewline < 0) return undefined;
   const text = chunk.subarray(0, lastNewline + 1).toString('utf8');
   const usages: SessionScanUsage[] = [];
   const toolCalls: SessionToolCall[] = [];
-  const pendingCalls = new Map<string, { name: string; timestamp: number }>();
-  let sessionId: string | undefined;
-  let subagent = false;
-  let firstTimestamp = 0;
+  const pendingCalls = new Map(previous?.pendingCalls);
+  let sessionId = previous?.sessionId;
+  let subagent = previous?.subagent ?? false;
+  let firstTimestamp = previous?.firstTimestamp ?? 0;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let record: { type?: unknown; timestamp?: unknown; payload?: unknown };
@@ -127,6 +136,13 @@ export function scanSessionFile(
         const promptTokens = num(usage.promptTokens);
         const completionTokens = num(usage.completionTokens);
         const cachedTokens = num(usage.cachedPromptTokens);
+        // 会话账本已记录的成本随历史保留；旧记录或摘要没有账单时才按现价估算。
+        const { costMicros: recordedCost, currency } = payload;
+        const hasRecordedCost =
+          typeof recordedCost === 'number' &&
+          Number.isSafeInteger(recordedCost) &&
+          recordedCost >= 0 &&
+          (currency === 'CNY' || currency === 'USD');
         usages.push({
           attemptId,
           modelId,
@@ -134,18 +150,17 @@ export function scanSessionFile(
           promptTokens,
           completionTokens,
           cachedTokens,
-          costMicrosByCurrency: costMicros(
-            resolvePricing?.(modelId),
-            promptTokens,
-            cachedTokens,
-            completionTokens,
-          ),
+          costMicrosByCurrency: hasRecordedCost
+            ? { [currency]: recordedCost }
+            : costMicros(resolvePricing?.(modelId), promptTokens, cachedTokens, completionTokens),
         });
         break;
       }
       case 'message': {
         const role = payload.role;
         const content = Array.isArray(payload.content) ? payload.content : [];
+        // 工具结果只与上一条 assistant 的连续事务配对；中断后进入新轮次即丢弃旧意图。
+        if (role !== 'tool') pendingCalls.clear();
         if (role === 'assistant') {
           for (const block of content) {
             if (
@@ -189,9 +204,12 @@ export function scanSessionFile(
     }
   }
   return {
-    sessionId: sessionId ?? fileKey.replace(/\.jsonl$/u, ''),
-    subagent,
-    firstTimestamp,
+    state: {
+      sessionId: sessionId ?? fileKey.replace(/\.jsonl$/u, ''),
+      subagent,
+      firstTimestamp,
+      pendingCalls: [...pendingCalls],
+    },
     usages,
     toolCalls,
     consumedBytes: lastNewline + 1,

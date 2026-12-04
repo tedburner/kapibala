@@ -233,12 +233,16 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await expect.poll(() => fs.existsSync(path.join(defaultRoot, 'proof.txt'))).toBe(true);
     expect(fs.existsSync(path.join(home, 'proof.txt'))).toBe(false);
     await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
-    // 右侧工作台：展开先显示起始页，从目录进入「会话诊断」四维看板，关闭工作台收起。
+    // 右侧工作台：会话内手动展开先落到常驻「上下文」，再从「+」菜单进入「会话诊断」看板。
     const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     await expect(workbench).toBeVisible();
-    await expect(workbench.getByRole('region', { name: '从这里开始' })).toBeVisible();
-    await workbench.getByRole('button', { name: /会话诊断/ }).click();
+    await expect(workbench.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
+    await workbench.getByRole('menuitem', { name: /会话诊断/ }).click();
     await expect(workbench.getByRole('tab', { name: '详情与证据', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
@@ -428,10 +432,12 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
     await workbench.getByRole('button', { name: '查看源码', exact: true }).click();
     await expect(workbench.getByText('# 统一预览 Markdown', { exact: true })).toBeVisible();
-    /* 关闭再展开后文档栈按会话保留，仍停留在 guide.md 文档。 */
+    /* 关闭再展开：文档栈按会话保留，但手动展开先落到「上下文」，切回文件仍停留在 guide.md。 */
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toBeHidden();
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
+    await expect(workbench.getByRole('tab', { name: '上下文', selected: true })).toBeVisible();
+    await workbench.getByRole('tab', { name: '文件', exact: true }).click();
     await expect(workbench.getByRole('tab', { name: '文件', selected: true })).toBeVisible();
     await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
     await page.screenshot({ path: path.join(artifacts, 'unified-preview.png') });
@@ -462,6 +468,16 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await page.getByRole('button', { name: '打开设置' }).click();
     const settingsStage = page.getByRole('region', { name: '设置中心', exact: true });
     await expect(settingsStage).toBeVisible();
+    const findSettings = settingsStage.getByRole('searchbox', { name: '搜索设置' });
+    await findSettings.fill('mcp');
+    await expect(settingsStage.getByRole('tabpanel', { name: '常规' })).toBeVisible({
+      timeout: 2_000,
+    });
+    await findSettings.press('ArrowDown');
+    await expect(settingsStage.getByRole('tab', { name: 'MCP 服务', exact: true })).toBeFocused({
+      timeout: 2_000,
+    });
+    await findSettings.fill('');
     await expect(settingsStage.getByRole('tab', { name: '常规', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
@@ -1199,11 +1215,17 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
     await expect(chip).toBeVisible();
     await chip.click();
     await expect(dock).toBeVisible();
-    // 页头常驻入口：关闭后不依赖工具行 chip 也能随时重开右侧工作台查看最新预览。
+    // 页头常驻入口：手动重开先落到「上下文」，文档栈仍保留最新预览，可切回文档标签继续查看。
     await dock.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(dock).toBeHidden();
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     await expect(dock).toBeVisible();
+    await expect(dock.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await dock.getByRole('tab', { name: '文件', exact: true }).click();
+    await dock.getByRole('tab', { name: /preview-demo\.png/ }).click();
     await expect(dock.getByRole('tab', { name: /preview-demo\.png/ })).toHaveAttribute(
       'aria-selected',
       'true',

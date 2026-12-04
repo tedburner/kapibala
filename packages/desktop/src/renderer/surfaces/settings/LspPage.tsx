@@ -1,22 +1,42 @@
-import { EmptyState, SettingSection } from '../../ui/index.js';
+import { useI18n } from '../../i18n.js';
+import { SettingRow, SettingSection } from '../../ui/index.js';
 
-/** `LspPage` 入参契约：管理写后被动式轻量 LSP 诊断语言服务器与项目覆写信任批准。 */
+/** 代码诊断说明使用当前工作区上下文，具体状态与摘要批准由 CLI 管理。 */
 export interface LspPageProps {
   readonly workspaceId?: string;
 }
 
-/** 壳内设置中心「代码诊断」独立设置页（M5 被动式 LSP 管理面板挂载入口）。 */
+/** 说明写后诊断反馈并引导用户在项目终端查询或批准语言服务器。 */
 export function LspPage({ workspaceId }: LspPageProps) {
+  const { locale } = useI18n();
+  const english = locale === 'en';
   return (
     <div className="kpbl-settings-stack">
       <SettingSection
-        title="代码诊断（LSP Diagnostics）"
-        description="在写后工具回填阶段被动推送精准编译与类型诊断（零模型工具表膨胀），支持项目自定义服务器 SHA-256 信任门禁与熔断控制。"
+        title={english ? 'Language servers' : '语言服务器'}
+        description={
+          english
+            ? 'Enabled language servers report errors and warnings after an agent edits a file.'
+            : '启用的语言服务器会在智能体修改文件后报告错误和警告。'
+        }
       >
-        <EmptyState
-          icon="file-code"
-          title={workspaceId ? 'LSP 诊断配置入口已就绪' : '暂无可用工作区上下文'}
-          description="内置支持 TypeScript / Python / Rust / Go / C/C++ / Java / Bash / JSON / YAML / Lua，写后诊断面板将在 LSP 模块接入后呈现实时状态。"
+        <SettingRow
+          title={english ? 'Check status in the terminal' : '在终端查看状态'}
+          description={
+            english ? (
+              <>
+                {workspaceId
+                  ? 'In the project terminal, start'
+                  : 'Open the project in a terminal, then start'}{' '}
+                <code>kpbl</code> and run <code>/lsp status</code>.
+              </>
+            ) : (
+              <>
+                {workspaceId ? '在项目终端启动' : '在终端进入项目目录后启动'} <code>kpbl</code>
+                ，运行 <code>/lsp status</code> 查看语言服务器。
+              </>
+            )
+          }
         />
       </SettingSection>
     </div>

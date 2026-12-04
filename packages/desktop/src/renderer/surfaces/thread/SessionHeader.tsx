@@ -1,14 +1,12 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { UnifiedThreadViewModel } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
-import { useShellStore } from '../../stores/index.js';
+import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
 import {
   ActionMenu,
   type ActionMenuEntry,
-  Button,
   HarnessBadge,
   IconButton,
-  Kbd,
 } from '../../ui/index.js';
 
 /**
@@ -159,7 +157,16 @@ export function SessionHeader({
       onToggleWorkbench();
       return;
     }
-    useShellStore.getState().toggleWorkbench(thread.sessionKey);
+    const shell = useShellStore.getState();
+    /**
+     * 会话内手动展开固定先激活常驻「上下文」；文件预览、产物自动弹出与「+」菜单
+     * 不经过本按钮，仍按各自目标标签显式打开。关闭动作保持原状。
+     */
+    if (!shell.workbenchBySession[thread.sessionKey]?.open) {
+      shell.setActiveWorkbenchTab(thread.sessionKey, CONTEXT_TAB_ID);
+      return;
+    }
+    shell.toggleWorkbench(thread.sessionKey);
   };
 
   const menuItems: ActionMenuEntry[] = [
@@ -315,17 +322,19 @@ export function SessionHeader({
           </button>
         ) : null}
 
-        <Button
-          variant="ghost"
+        <IconButton
           size="sm"
-          leadingIcon="split-horizontal"
+          icon="split-horizontal"
+          active={resolvedWorkbenchOpen}
           aria-label={t('header.toggleWorkbenchAria')}
           aria-pressed={resolvedWorkbenchOpen}
-          title={`${t('header.toggleWorkbenchAria')}（${shortcutText}）`}
+          title=""
+          data-tooltip={`${t('header.toggleWorkbenchAria')}（${shortcutText}）`}
+          data-tip-side="bottom"
+          data-tip-align="end"
+          className="kpbl-tip"
           onClick={handleToggleWorkbench}
-        >
-          <Kbd>{shortcutText}</Kbd>
-        </Button>
+        />
 
         <ActionMenu
           label={t('header.sessionMenuAria')}
@@ -338,6 +347,11 @@ export function SessionHeader({
               active={triggerProps.open}
               aria-haspopup={triggerProps['aria-haspopup']}
               aria-expanded={triggerProps['aria-expanded']}
+              title=""
+              data-tooltip={t('header.sessionMenuAria')}
+              data-tip-side="bottom"
+              data-tip-align="end"
+              className="kpbl-tip"
               onClick={triggerProps.toggle}
             />
           )}
