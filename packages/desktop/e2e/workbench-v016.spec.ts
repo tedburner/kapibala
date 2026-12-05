@@ -240,7 +240,19 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
 
     // 4. 从 `+` 目录打开文件工作区：只读检视还原后的源码并一键插入 @文件 引用到输入框
     await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
-    await workbench.getByRole('menuitem', { name: /打开文件/ }).click();
+    const tools = workbench.getByRole('menu', { name: '新建工作台标签' });
+    const openFiles = tools.getByRole('menuitem', { name: '打开文件', exact: true });
+    await expect(openFiles).toBeFocused();
+    await openFiles.press('ArrowRight');
+    const openDiff = tools.getByRole('menuitem', { name: '查看变更', exact: true });
+    await expect(openDiff).toBeFocused({ timeout: 2_000 });
+    await expect(workbench.getByText('查看变更', { exact: true })).toBeVisible();
+    await expect(workbench.getByText(/^(⌘|Ctrl\+)2$/)).toBeVisible();
+    await openDiff.press('ArrowLeft');
+    await expect(openFiles).toBeFocused();
+    await openFiles.press('Enter');
+    await expect(tools).toBeHidden();
+    await expect(workbench.getByRole('tab', { name: '文件', exact: true })).toBeFocused();
     await expect(workbench.getByRole('tab', { name: '文件', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',

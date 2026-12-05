@@ -70,15 +70,13 @@ function truncateIndex(content: string): { text: string; truncated: boolean } {
   return { text: byBytes.text, truncated: truncated || byBytes.truncated };
 }
 
-/** 统计文件条目；不存在返回 undefined。 */
-function statFile(file: string): MemoryFileInfo | undefined {
+/** 读取文件身份；只把缺失转为 undefined，调用方可以区分被拒绝的链接和错误。 */
+function lstatIfPresent(file: string): fs.Stats | undefined {
   try {
-    const stat = fs.statSync(file);
-    if (!stat.isFile()) return undefined;
-    const content = fs.readFileSync(file, 'utf8');
-    return { path: path.basename(file), bytes: stat.size, lines: countMemoryLines(content) };
-  } catch {
-    return undefined;
+    return fs.lstatSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
 }
 
@@ -91,14 +89,16 @@ export class ProjectMemoryStore implements MemoryFileStore {
   readonly maxIndexBytes = MEMORY_MAX_BYTES;
   readonly root: string;
   readonly projectKey: string;
+  private readonly homeDirectory: string;
   private readonly eventLogger?: EventLogger;
 
   constructor(options: ProjectMemoryStoreOptions) {
     const project = resolveSessionProject(options.workspaceRoot, options.projectRootMode);
     this.projectKey = project.projectKey;
     this.eventLogger = options.eventLogger;
+    this.homeDirectory = fs.realpathSync.native(options.homeDirectory);
     this.root = path.join(
-      options.homeDirectory,
+      this.homeDirectory,
       '.kapibala',
       'projects',
       project.projectKey,
@@ -106,19 +106,84 @@ export class ProjectMemoryStore implements MemoryFileStore {
     );
   }
 
-  /** 确保记忆目录存在；首次读取前调用，避免只读路径产生副作用。 */
-  private ensureRoot(): void {
-    fs.mkdirSync(this.root, { recursive: true });
+  /** 逐层建立或验证受管目录，存量路径的任一节点为链接或非常规目录时拒绝访问。 */
+  private checkRoot(create: boolean): boolean {
+    let directory = this.homeDirectory;
+    for (const segment of ['.kapibala', 'projects', this.projectKey, 'memory']) {
+      directory = path.join(directory, segment);
+      if (create && !lstatIfPresent(directory)) {
+        try {
+          fs.mkdirSync(directory, { mode: 0o700 });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      const stat = lstatIfPresent(directory);
+      if (!stat) return false;
+      if (!stat.isDirectory() || path.relative(directory, fs.realpathSync.native(directory)))
+        throw this.pathDenied(directory);
+    }
+    return true;
   }
 
-  /** 解析相对路径并复核物理位置仍在记忆根内；拒绝符号链接逃逸。 */
-  private resolve(relative: string): string {
-    const target = path.join(this.root, relative);
-    const resolvedRoot = path.resolve(this.root);
-    const resolved = path.resolve(target);
-    if (resolved !== resolvedRoot && !resolved.startsWith(`${resolvedRoot}${path.sep}`))
-      throw new Error('Memory path escapes the memory root');
-    return resolved;
+  /** 来源被链接重定向时只审计路径摘要，调用方可稳定把此错误显示为权限拦截。 */
+  private pathDenied(target: string): Error {
+    void this.eventLogger
+      ?.recordAudit({
+        level: 'warn',
+        domain: 'host.memory',
+        event: 'memory.path_blocked',
+        sessionId: 'memory',
+        fields: { pathDigest: digestLogPath(target), status: 'blocked' },
+      })
+      .catch(() => {});
+    return new Error('MEMORY_PATH_UNSAFE: 记忆目录与文件必须为实际路径');
+  }
+
+  /** 只以不可跟随链接的描述符读取受管目录中的常规文件；读到上限即停，行数取已读正文。 */
+  private readPrefix(
+    name: string,
+    maxBytes: number,
+  ): Omit<MemoryReadResult, 'files' | 'path'> | undefined {
+    if (!this.checkRoot(false)) return undefined;
+    const file = path.join(this.root, name);
+    const before = lstatIfPresent(file);
+    if (!before) return undefined;
+    if (!before.isFile()) throw this.pathDenied(file);
+    const flags =
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const fd = fs.openSync(file, flags);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.dev !== before.dev ||
+        stat.ino !== before.ino ||
+        !this.checkRoot(false)
+      )
+        throw this.pathDenied(file);
+      const buffer = Buffer.alloc(maxBytes + 1);
+      let size = 0;
+      while (size < buffer.byteLength) {
+        const bytes = fs.readSync(fd, buffer, size, buffer.byteLength - size, size);
+        if (!bytes) break;
+        size += bytes;
+      }
+      const truncated = size > maxBytes || stat.size > size;
+      const content = new TextDecoder('utf8', { ignoreBOM: true }).decode(
+        buffer.subarray(0, Math.min(size, maxBytes)),
+        { stream: truncated },
+      );
+      const limited = truncateBytes(content, maxBytes);
+      return {
+        content: limited.text,
+        truncated: truncated || limited.truncated,
+        bytes: stat.size,
+        lines: countMemoryLines(limited.text),
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   /** 读取主索引；附带双上限截断与文件清单。 */
@@ -157,28 +222,12 @@ export class ProjectMemoryStore implements MemoryFileStore {
     relative?: string,
   ): Promise<{ content: string; truncated: boolean; bytes: number; lines: number } | undefined> {
     const name = normalizeMemoryPath(relative, this.indexPath);
-    const file = this.resolve(name);
-    let content: string;
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(file);
-      if (!stat.isFile()) return undefined;
-      content = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    }
-    const limited = truncateBytes(content, READ_MAX_BYTES);
-    return {
-      content: limited.text,
-      truncated: limited.truncated,
-      bytes: stat.size,
-      lines: countMemoryLines(content),
-    };
+    return this.readPrefix(name, READ_MAX_BYTES);
   }
 
   /** 列出记忆目录内的 Markdown 文件；主索引排在首位。 */
   async list(): Promise<readonly MemoryFileInfo[]> {
+    if (!this.checkRoot(false)) return [];
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(this.root, { withFileTypes: true });
@@ -188,8 +237,10 @@ export class ProjectMemoryStore implements MemoryFileStore {
     }
     const files = entries
       .filter((entry) => entry.isFile() && MEMORY_PATH_SAFE.test(entry.name))
-      .map((entry) => statFile(path.join(this.root, entry.name)))
-      .filter((file): file is MemoryFileInfo => Boolean(file))
+      .flatMap((entry) => {
+        const note = this.readPrefix(entry.name, READ_MAX_BYTES);
+        return note ? [{ path: entry.name, bytes: note.bytes, lines: note.lines }] : [];
+      })
       .sort((a, b) =>
         a.path === this.indexPath
           ? -1
@@ -208,8 +259,10 @@ export class ProjectMemoryStore implements MemoryFileStore {
   ): Promise<{ bytes: number; lines: number }> {
     const name = normalizeMemoryPath(relative, this.indexPath);
     assertMemoryContentSafe(content);
-    this.ensureRoot();
-    const file = this.resolve(name);
+    if (!this.checkRoot(true)) throw this.pathDenied(this.root);
+    const file = path.join(this.root, name);
+    const stat = lstatIfPresent(file);
+    if (stat && !stat.isFile()) throw this.pathDenied(file);
     try {
       writeTextFileAtomic(file, content, options);
     } catch (error) {
@@ -227,8 +280,13 @@ export class ProjectMemoryStore implements MemoryFileStore {
   /** 删除记忆文件；不存在返回 false。 */
   async remove(relative: string): Promise<boolean> {
     const name = normalizeMemoryPath(relative, this.indexPath);
+    if (!this.checkRoot(false)) return false;
+    const file = path.join(this.root, name);
+    const stat = lstatIfPresent(file);
+    if (!stat) return false;
+    if (!stat.isFile()) throw this.pathDenied(file);
     try {
-      fs.unlinkSync(this.resolve(name));
+      fs.unlinkSync(file);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -247,19 +305,11 @@ export class ProjectMemoryStore implements MemoryFileStore {
 
   /** 同步注入块读取；供 AgentSession 构造期使用（首轮系统提示一次性注入）。 */
   readInjectionSync(): string | undefined {
-    const file = this.resolve(this.indexPath);
-    let content: string;
-    try {
-      const stat = fs.statSync(file);
-      if (!stat.isFile()) return undefined;
-      content = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    }
-    if (!content.trim()) return undefined;
-    const limited = truncateIndex(content);
-    const notice = limited.truncated
+    const raw = this.readPrefix(this.indexPath, MEMORY_MAX_BYTES);
+    if (!raw?.content.trim()) return undefined;
+    const limited = truncateIndex(raw.content);
+    const truncated = raw.truncated || limited.truncated;
+    const notice = truncated
       ? `\n[Memory index truncated to ${MEMORY_MAX_LINES} lines / ${MEMORY_MAX_BYTES} bytes; split long topics into separate .md notes]`
       : '';
     void this.eventLogger?.record({
@@ -271,7 +321,7 @@ export class ProjectMemoryStore implements MemoryFileStore {
         pathDigest: digestLogPath(this.indexPath),
         memoryBytes: Buffer.byteLength(limited.text, 'utf8'),
         memoryLines: countMemoryLines(limited.text),
-        status: limited.truncated ? 'truncated' : 'injected',
+        status: truncated ? 'truncated' : 'injected',
       },
     });
     return `<project-memory>\n${limited.text}${notice}\n</project-memory>`;

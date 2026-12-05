@@ -1,4 +1,4 @@
-import type { CanonicalMessage, ModelRequest } from '../../types/index.js';
+import type { CanonicalMessage, ModelRequest, ToolFileChangeFacts } from '../../types/index.js';
 
 /**
  * 运行时钩子契约：宿主与插件在固定切点观察或调整流程。
@@ -134,7 +134,12 @@ export interface HookHandlers {
   'tool:after'?: (
     ctx: HookContext,
     call: { id: string; name: string; input: Record<string, unknown> },
-    result: { output: string; isError: boolean },
+    result: {
+      output: string;
+      isError: boolean;
+      /** 内置文件工具成功提交后提供的独立副本；缺省时无法从结果确定改动清单。 */
+      fileChanges?: readonly Pick<ToolFileChangeFacts, 'path' | 'operation'>[];
+    },
   ) => ToolAfterFeedback | void | Promise<ToolAfterFeedback | undefined> | Promise<void>;
   'turn:stop'?: (
     ctx: HookContext,

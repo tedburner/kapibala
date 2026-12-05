@@ -682,6 +682,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         cwd: root,
         projectRoot,
         homeDir: homeDirectory,
+        pluginLogger: observability.forDomain('host.plugin', handle.conversationId),
+        sessionId: handle.conversationId,
       }),
       // Fork 技能与 CLI 共用两阶段事务：受理即返回，父提交后异步激活，桌面/本地宿主不再退化为不可用。
       forkSkillLauncher: createForkSkillLauncher({
@@ -749,9 +751,6 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     };
     let mountMcp: ((signal: AbortSignal) => Promise<void>) | undefined;
     if (mcp.enabled && mcp.servers.size) {
-      const servers = Object.fromEntries(
-        [...mcp.servers].map(([name, entry]) => [name, entry.config]),
-      );
       const mcpSession = session;
       const mcpApprovals = new McpServerApprovalStore({
         homeDir: homeDirectory,
@@ -760,19 +759,14 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         sessionId: mcpSession.conversationId,
       });
       mountMcp = async (runSignal) => {
-        mcpPlugin = createMcpPlugin(servers, {
+        mcpPlugin = createMcpPlugin(mcp.servers, {
           eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
           sessionId: mcpSession.conversationId,
           authorizer: createApprovedStartAuthorizer({
             store: mcpApprovals,
             eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
             sessionId: mcpSession.conversationId,
-            entries: new Map(
-              [...mcp.servers].map(([name, entry]) => [
-                name,
-                { source: entry.source, config: entry.config },
-              ]),
-            ),
+            entries: mcp.servers,
             fallback: async (descriptor, signal) => {
               inspectionChanged();
               const choice = await rootApproval.requestApproval(

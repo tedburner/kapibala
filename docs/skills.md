@@ -49,7 +49,7 @@ name 为最多64字符的小写字母/数字及单连字符，缺省回退目录
 
 ### 远程安装与更新（K4）
 
-`/skill install <github:owner/repo[@ref][/subpath]> [--skill <name>] [--project] [--force]`、`/skill update [name|--all] [--project]`、`/skill uninstall <name> [--project]` 使用 `pinned-http` 连接级 IP 固定下载：每跳先校验全部 A/AAAA 记录，再把 socket 连到已校验 IP 并保留 Host/SNI，拒绝私网、云元数据与 HTTPS→HTTP 降级。归档采用双层预算——整仓扫描最多 10 000 条目 / 50 MiB，所选技能提取最多 256 文件、单文件 512 KiB、累计 5 MiB；目标子树内拒绝 `..`、绝对路径、驱动器号、符号链接/硬链接与保留元数据。解压到同卷临时目录并通过 `SKILL.md` 校验后才原子替换；`.imported-from.json` 为 v2 溯源（来源、ref、摘要），摘要一致时返回 `unchanged`。桌面「智能体 → 技能」提供同源的远程安装面板与更新/卸载入口，未信任项目只能安装到全局。
+`/skill install <github:owner/repo[@ref][/subpath]> [--skill <name>] [--project] [--force]` 和 `/skill update [name|--all] [--project]` 使用 `pinned-http` 连接级 IP 固定下载：每跳先校验全部 A/AAAA 记录，再把 socket 连到已校验 IP 并保留 Host/SNI，拒绝私网、云元数据与 HTTPS→HTTP 降级。归档采用双层预算——整仓扫描最多 10 000 条目 / 50 MiB，所选技能提取最多 256 文件、单文件 512 KiB、累计 5 MiB；目标子树内拒绝 `..`、绝对路径、驱动器号、符号链接/硬链接与保留元数据。解压到同卷临时目录并通过 `SKILL.md` 校验后才原子替换；`.imported-from.json` 为 v2 溯源（来源、ref、摘要），摘要一致时返回 `unchanged`。`/skill uninstall <name> [--project]` 仅卸载带有效 v2 远程溯源的技能，并与安装、导入共用目标锁。桌面「智能体 → 技能」提供同源的安装、更新和卸载入口，未信任项目只能安装到全局。
 
 `disable-model-invocation: true` 表示仅供用户显式调用；`user-invocable: false` 禁止用户入口，两者独立。`/skill <name> [task...]` 省略任务时使用宿主约定的启动任务（与桌面端同一常量），否则保留任务引号、空格和换行，不执行 shell 参数插值。
 
@@ -69,7 +69,9 @@ load_skill 成功通过结果钩子和执行审计后立即安装 pending 限制
 
 控制工具以真实定义实例豁免技能白名单，仍受宿主 deny/ask/Plan 等读取权限裁决。`--disable-shell` 只关闭命令工具，文件技能仍可用。脚本执行仍走原命令目标识别、内容摘要及审批流程。
 
-read_skill_resource 只读取本轮已提交技能目录内的相对文本资源，不扩大普通 read_file 沙箱。绝对路径、UNC、盘符、越界、外部 junction、二进制与非法 UTF-8 拒绝。支持 startLine/endLine，每页最多64 KiB UTF-8；超限返回 truncated/nextOffset，用 offset 接续（不可与行范围混用）。发现只列最多20个资源名，不预读资源正文。资源更新可以读取，审计记录本次返回片段摘要、范围与字节数，不记录正文。
+read_skill_resource 只读取本轮已提交技能目录内的相对文本资源，不扩大普通 read_file 沙箱。绝对路径、UNC、盘符、越界、外部 junction、二进制与非法 UTF-8 拒绝。支持 startLine/endLine，每页最多64 KiB UTF-8；超限返回 truncated/nextOffset，用 offset 接续（不可与行范围混用）。目录最多展示20个资源名，不向模型预载资源正文。原生技能资源更新后仍可读取，审计只记录本次返回片段的摘要、范围与字节数。
+
+项目插件技能与会话创建时已批准的整包摘要绑定。清单刷新、技能加载和资源读取都复核包版本与批准状态，实际读取的原字节也须匹配对应资产摘要。插件改动后须批准新摘要并重新打开会话。撤销批准会阻止现有会话继续读取该插件技能和资源。
 
 取消、异常、clear、切换和提前结束迭代都先等工具回收并闭合事务，再清除活动资格及释放锁。新任务必须重新激活，历史 source 字段不恢复权限。
 

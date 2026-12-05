@@ -392,7 +392,7 @@
   /* ---------- CommandPalette（⌘K 命令面板） ---------- */
   .kpbl-palette-results {
     display: flex;
-    max-height: 360px;
+    max-height: min(360px, calc(100dvh - 172px));
     flex-direction: column;
     gap: var(--kpbl-space-2);
     margin-top: var(--kpbl-space-3);
@@ -405,12 +405,11 @@
     gap: 2px;
   }
 
-  .kpbl-palette-tile {
+  .kpbl-palette-tile,
+  .kpbl-palette-row {
     display: inline-flex;
     width: 100%;
-    aspect-ratio: 1;
     align-items: center;
-    justify-content: center;
     border: 0;
     border-radius: var(--kpbl-r-sm);
     background-color: transparent;
@@ -418,10 +417,54 @@
     cursor: pointer;
   }
 
+  .kpbl-palette-tile {
+    aspect-ratio: 1;
+    justify-content: center;
+  }
+
   .kpbl-palette-tile:hover,
+  .kpbl-palette-row:hover,
+  .kpbl-palette-row[data-highlighted="true"],
   .kpbl-palette-tile[data-highlighted="true"] {
     background-color: var(--kpbl-bg-active);
     color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-palette-list,
+  .kpbl-palette-row-label {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .kpbl-palette-row {
+    min-height: var(--kpbl-control-md);
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-1) var(--kpbl-space-2);
+    text-align: start;
+  }
+
+  .kpbl-palette-row > * {
+    flex-shrink: 0;
+  }
+
+  .kpbl-palette-row-label {
+    min-width: 0;
+    flex: 1;
+    font-size: var(--kpbl-text-md);
+  }
+
+  .kpbl-palette-row-subtitle,
+  .kpbl-palette-selection {
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-palette-selection {
+    display: flex;
+    min-height: var(--kpbl-control-sm);
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    padding-inline: var(--kpbl-space-2);
   }
 
   /* ---------- Launchpad：居中欢迎区 + 底部共用输入坞 ---------- */

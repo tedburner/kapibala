@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -457,14 +457,6 @@ export class ResourceService {
   ): Promise<Output<'resources.uninstallRemoteSkill'>> {
     const { root, trusted, home } = this.context(params.workspaceId);
     this.assertImportScope(trusted, params.scope);
-    const skillRoot =
-      params.scope === 'project'
-        ? path.join(root, '.kapibala', 'skills')
-        : path.join(home, '.kapibala', 'skills');
-    const provenance = await readProvenance(
-      path.join(skillRoot, params.name, '.imported-from.json'),
-    );
-    if (!provenance) throw new Error('该技能不是远程安装，拒绝通过远程卸载入口删除');
     const result = await uninstallLocalSkill({
       homeDir: home,
       projectRoot: root,
@@ -656,6 +648,7 @@ export class ResourceService {
     return new ProjectMemoryStore({
       homeDirectory: this.workspaces.home,
       workspaceRoot: root,
+      eventLogger: this.eventLogger,
     });
   }
 
@@ -678,35 +671,65 @@ export class ResourceService {
     };
   }
 
-  /** 仅在受信工作区修改记忆；同名创建冲突与缺失的删除目标均返回可操作错误。 */
+  /**
+   * 仅在受信工作区修改记忆；先持久化审计意图，失败时保持文件原状。
+   * 写入成功后以同一操作 ID 记录结果；结果审计失败时退回运行日志，避免把已生效的修改报成失败。
+   */
   async memoryWrite(params: Params<'memory.write'>): Promise<Output<'memory.write'>> {
     const store = this.memoryStore(params.workspaceId);
     const target = params.path ?? store.indexPath;
+    const deleted = params.delete === true;
+    const content = params.content;
+    if (!deleted && typeof content !== 'string') throw new Error('MEMORY_CONTENT_REQUIRED');
+    const auditContext = {
+      domain: 'host.memory' as const,
+      sessionId: params.sessionId ?? 'desktop-memory',
+      operationId: randomUUID(),
+    };
+    const pathDigest = digestLogPath(target);
+    await this.eventLogger?.recordAudit({
+      ...auditContext,
+      level: 'info',
+      event: 'memory.write_requested',
+      fields: { pathDigest, status: deleted ? 'delete' : params.createOnly ? 'create' : 'write' },
+    });
     let bytes: number;
     let lines: number;
-    if (params.delete === true) {
+    if (deleted) {
       if (!(await store.remove(target))) throw new Error('MEMORY_NOT_FOUND');
       bytes = 0;
       lines = 0;
     } else {
-      if (typeof params.content !== 'string') throw new Error('MEMORY_CONTENT_REQUIRED');
-      ({ bytes, lines } = await store.write(target, params.content, {
+      ({ bytes, lines } = await store.write(target, content ?? '', {
         createOnly: params.createOnly,
       }));
     }
-    await this.eventLogger?.recordAudit({
-      level: 'info',
-      domain: 'host.memory',
-      event: 'memory.written',
-      sessionId: params.sessionId ?? 'desktop-memory',
-      fields: {
-        pathDigest: digestLogPath(target),
-        memoryBytes: bytes,
-        memoryLines: lines,
-        status: params.delete ? 'deleted' : params.createOnly ? 'created' : 'written',
-      },
-    });
-    return { path: target, bytes, lines, deleted: params.delete === true };
+    const fields = {
+      pathDigest,
+      memoryBytes: bytes,
+      memoryLines: lines,
+      status: deleted ? 'deleted' : params.createOnly ? 'created' : 'written',
+    };
+    try {
+      await this.eventLogger?.recordAudit({
+        ...auditContext,
+        event: 'memory.written',
+        level: 'info',
+        fields,
+      });
+    } catch {
+      try {
+        await this.eventLogger?.record({
+          ...auditContext,
+          event: 'memory.write_audit_unavailable',
+          level: 'warn',
+          fields,
+        });
+      } catch {
+        // 审计意图已经持久化，后续日志故障不能撤销磁盘上的成功结果。
+      }
+    }
+    return { path: target, bytes, lines, deleted };
   }
 
   /** 读取单个主题笔记正文；不存在的笔记返回空快照，由页面提示重新创建。 */

@@ -30,7 +30,12 @@ import { TerminalCloseConfirmDialog } from './TerminalCloseConfirmDialog.js';
 import { TerminalTab, type TerminalTabProps } from './TerminalTab.js';
 import { WorkbenchStartPage } from './WorkbenchStartPage.js';
 import { ContextTab, type ContextTabProps } from './context/ContextTab.js';
-import { WORKBENCH_CATALOG, WORKBENCH_TAB_ICONS, workbenchTabLabels } from './workbench-catalog.js';
+import {
+  WORKBENCH_CATALOG,
+  WORKBENCH_TAB_ICONS,
+  workbenchShortcutLabel,
+  workbenchTabLabels,
+} from './workbench-catalog.js';
 
 /**
  * `WorkbenchStage` 入参契约（017 §6.5, §7 & 018 §6）：
@@ -305,7 +310,12 @@ export function WorkbenchStage({
                 id: entry.kind,
                 label: t(entry.labelKey),
                 icon: entry.icon,
-                onSelect: () => openPanel(entry.kind),
+                shortcut: workbenchShortcutLabel(entry.kind),
+                onSelect: () => {
+                  openPanel(entry.kind);
+                  const tabs = selectSessionWorkbench(shellStore.getState(), sessionKey);
+                  requestAnimationFrame(() => tabRefs.current.get(tabs.activeTabId)?.focus());
+                },
               }))}
               renderTrigger={({ toggle, 'aria-expanded': expanded, 'aria-haspopup': hasPopup }) => (
                 <IconButton
@@ -317,7 +327,7 @@ export function WorkbenchStage({
                   title=""
                   data-tooltip={t('workbench.newTabAria')}
                   data-tip-side="bottom"
-                  className="kpbl-tip"
+                  className={expanded ? undefined : 'kpbl-tip'}
                   onClick={toggle}
                 />
               )}

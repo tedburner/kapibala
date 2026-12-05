@@ -9,7 +9,14 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { KapibalaError, type Tool, defineTool } from '@kiturone/kapibala';
+import {
+  type ApprovalChannel,
+  KapibalaError,
+  type SessionWorktreeBinding,
+  type Tool,
+  defineTool,
+} from '@kiturone/kapibala';
+import type { ViewMessage } from '../../view-model/index.js';
 import { redactCommonSecrets } from '../redaction.js';
 import type { WorktreeService } from '../worktree/service.js';
 import type { ExternalSessionService } from './service.js';
@@ -37,31 +44,96 @@ export interface DelegateExternalResult {
 export interface DelegateExternalDeps {
   getExternal: () => ExternalSessionService | undefined;
   worktrees: WorktreeService;
+  /** 独立人工审批通道；缺省或代理仅提供长期授权选项时拒绝该外部动作。 */
+  approvalChannel?: ApprovalChannel;
 }
 
 /** 单条摘要上限；设计规定的 4000 字符硬边界。 */
 const MAX_SUMMARY_CHARS = 4000;
 
 /** 从终态快照提取最后一条助手文本并裁剪。 */
-function extractSummary(messages: ReadonlyArray<{ role?: string; content?: unknown }>): string {
+function extractSummary(messages: readonly ViewMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role !== 'assistant') continue;
-    const blocks = Array.isArray(message.content) ? message.content : [];
-    const text = blocks
-      .filter(
-        (block): block is { type: 'text'; text: string } =>
-          Boolean(block) &&
-          typeof block === 'object' &&
-          (block as { type?: unknown }).type === 'text' &&
-          typeof (block as { text?: unknown }).text === 'string',
-      )
+    const text = message.blocks
+      .filter((block) => block.kind === 'text')
       .map((block) => block.text)
       .join('\n')
       .trim();
     if (text) return Array.from(redactCommonSecrets(text)).slice(0, MAX_SUMMARY_CHARS).join('');
   }
   return '';
+}
+
+/** 逐条转交外部审批；当前轮次结束或取消时打断挂起的终端输入，避免遗留提示。 */
+function relayApprovals(
+  external: ExternalSessionService,
+  sessionId: string,
+  worktree: SessionWorktreeBinding,
+  harnessId: string,
+  channel: ApprovalChannel | undefined,
+  signal: AbortSignal | undefined,
+): () => Promise<void> {
+  const finished = new AbortController();
+  const turnSignal = signal ? AbortSignal.any([signal, finished.signal]) : finished.signal;
+  const pending = new Map<string, AbortController>();
+  let chain = Promise.resolve();
+  const unsubscribe = external.subscribeSession(sessionId, (snapshot) => {
+    const current = new Set(snapshot.approvals.map((approval) => approval.approvalId));
+    for (const [id, controller] of pending) {
+      if (!current.has(id)) {
+        controller.abort();
+        pending.delete(id);
+      }
+    }
+    for (const approval of snapshot.approvals) {
+      if (pending.has(approval.approvalId)) continue;
+      const controller = new AbortController();
+      pending.set(approval.approvalId, controller);
+      chain = chain
+        .then(async () => {
+          const approvalSignal = AbortSignal.any([turnSignal, controller.signal]);
+          if (approvalSignal.aborted) return;
+          const allowOnce = approval.options.find((option) => option.kind === 'allow_once');
+          const choice =
+            allowOnce && channel
+              ? await channel
+                  .requestApproval(
+                    {
+                      toolName: 'delegate_external_approval',
+                      rootDir: worktree.worktreePath,
+                      capabilities: ['external:call'],
+                      input: {
+                        harnessId,
+                        action: approval.toolTitle,
+                        target: approval.target,
+                        warning: approval.warning,
+                      },
+                      sessionAllowed: false,
+                    },
+                    approvalSignal,
+                  )
+                  .catch(() => 'cancel' as const)
+              : 'deny_once';
+          if (approvalSignal.aborted) return;
+          await external.approveSession({
+            sessionId,
+            approvalId: approval.approvalId,
+            expectedWorkspaceRoot: worktree.projectRoot,
+            ...(choice === 'allow_once' && allowOnce
+              ? { optionId: allowOnce.optionId }
+              : { cancel: true }),
+          });
+        })
+        .catch(() => {});
+    }
+  });
+  return async () => {
+    unsubscribe();
+    finished.abort();
+    await chain;
+  };
 }
 
 /** 判断项目根是否位于 Git 工作树内；非 Git 必须在创建 Worktree 前显式报错。 */
@@ -143,6 +215,7 @@ export function createDelegateExternalTool(
       active.add(input.harnessId);
       const startedAt = Date.now();
       let externalDispatchWorktreeId: string | undefined;
+      let sessionOpened = false;
       try {
         await ctx.eventLogger?.recordAudit({
           level: 'info',
@@ -161,16 +234,28 @@ export function createDelegateExternalTool(
         ctx.signal?.throwIfAborted();
         const snapshot = await external.startSession(
           {
-            workspaceRoot: projectRoot,
-            projectRoot,
+            workspaceRoot: worktree.binding.projectRoot,
+            projectRoot: worktree.binding.projectRoot,
             worktree: worktree.binding,
             harnessId: input.harnessId,
             prompt: input.prompt,
             ...(input.title ? { title: input.title } : {}),
             ...(input.modelId ? { modelId: input.modelId } : {}),
+            beforePrompt: ({ session }) => {
+              sessionOpened = true;
+              return relayApprovals(
+                external,
+                session.id,
+                worktree.binding,
+                input.harnessId,
+                deps.approvalChannel,
+                ctx.signal,
+              );
+            },
           },
           ctx.signal,
         );
+        sessionOpened = true;
         if (ctx.signal?.aborted || snapshot.operation?.result === 'aborted') {
           throw new KapibalaError('External delegation was cancelled', {
             code: 'EXTERNAL_DISPATCH_ABORTED',
@@ -213,6 +298,10 @@ export function createDelegateExternalTool(
         });
         return result;
       } catch (error) {
+        // 只回滚尚未交给外部代理的工作树；非强制移除保留任何已存在的变更。
+        if (!sessionOpened && externalDispatchWorktreeId) {
+          await deps.worktrees.remove({ id: externalDispatchWorktreeId }).catch(() => {});
+        }
         await ctx.eventLogger?.recordAudit({
           level: 'warn',
           domain: 'host.external',

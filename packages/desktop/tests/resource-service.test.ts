@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getGlobalMcpConfigPath, getProjectMcpConfigPath } from '@kiturone/kapibala-host/internal';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { ResourceService } from '../src/agent-host/resource-service.js';
 import { Workspaces } from '../src/agent-host/workspaces.js';
 
@@ -16,6 +16,69 @@ function fixture() {
 }
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('无法持久化审计意图时保持磁盘中的记忆文件不变', async () => {
+  const { workspaceId, service, workspaces } = fixture();
+  const saved = { workspaceId, path: 'original.md' };
+  await service.memoryWrite({ ...saved, content: '# 原始正文' });
+  const unavailable = new ResourceService(workspaces, {
+    record: vi.fn().mockResolvedValue(undefined),
+    recordAudit: vi.fn().mockRejectedValue(new Error('audit unavailable')),
+  });
+  await expect(unavailable.memoryWrite({ ...saved, delete: true })).rejects.toThrow(
+    'audit unavailable',
+  );
+  await expect(service.memoryRead(saved)).resolves.toMatchObject({ content: '# 原始正文' });
+  await expect(
+    unavailable.memoryWrite({ workspaceId, path: 'new.md', content: '新笔记', createOnly: true }),
+  ).rejects.toThrow('audit unavailable');
+  await expect(service.memoryState({ workspaceId })).resolves.toMatchObject({
+    files: [expect.objectContaining({ path: 'original.md' })],
+  });
+});
+
+it('完成审计与运行日志接连失败时保留已保存的记忆和成功响应', async () => {
+  const { workspaceId, service, workspaces } = fixture();
+  const recordAudit = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('audit completion unavailable'));
+  const record = vi.fn().mockRejectedValue(new Error('operation log unavailable'));
+  const resource = new ResourceService(workspaces, { recordAudit, record });
+  const note = { workspaceId, path: 'note.md' };
+  await expect(
+    resource.memoryWrite({ ...note, content: '新笔记', createOnly: true }),
+  ).resolves.toMatchObject({
+    path: 'note.md',
+    deleted: false,
+  });
+  await expect(service.memoryRead(note)).resolves.toMatchObject({ content: '新笔记' });
+
+  const operationId = recordAudit.mock.calls[0]?.[0].operationId;
+  expect(operationId).toEqual(expect.any(String));
+  expect(recordAudit).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({
+      event: 'memory.write_requested',
+      operationId,
+      fields: { pathDigest: expect.any(String), status: 'create' },
+    }),
+  );
+  expect(recordAudit).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({
+      event: 'memory.written',
+      operationId,
+      fields: expect.objectContaining({ status: 'created' }),
+    }),
+  );
+  expect(record).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'memory.write_audit_unavailable',
+      operationId,
+    }),
+  );
 });
 
 it('MCP 新增 → 校验拒绝 → 删除全链回读', () => {

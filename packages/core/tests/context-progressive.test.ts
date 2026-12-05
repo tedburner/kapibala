@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToolRegistry } from '../src/capabilities/tools/registry.js';
 import { identifyHistory } from '../src/context/history.js';
 import { ContextManager } from '../src/context/manager.js';
+import { SessionStore } from '../src/context/session-store.js';
 import { HookRegistry } from '../src/extensibility/hooks/registry.js';
 import { OpenAICompatibleProvider } from '../src/models/openai-compatible/index.js';
 import { SimpleModelRouter } from '../src/models/router.js';
@@ -150,6 +151,123 @@ describe('progressive context compression', () => {
     expect(result.request.messages.map((message) => message.id).slice(1)).toEqual(
       history.slice(4).map((message) => message.id),
     );
+  });
+
+  it('keeps a pruned result outside the pending checkpoint across projection and restore', async () => {
+    const file = path.join(directory, 'partial-checkpoint.jsonl');
+    const store = await SessionStore.create(file, {
+      conversationId: 'progressive',
+      projectRoot: directory,
+      initialCwd: directory,
+    });
+    const provider = new ScriptedProvider([
+      [{ type: 'text_delta', text: JSON.stringify(structured) }, { type: 'message_stop' }],
+    ]);
+    const options = {
+      conversationId: 'progressive',
+      router: new SimpleModelRouter({ ...profile, contextWindow: '32K' }, provider),
+      projectRoot: directory,
+      builtInToolNames: () => new Set(['web_fetch']),
+    };
+    const manager = new ContextManager({ ...options, store });
+    const history = historyWith('spawn_agent', 2800);
+    history.splice(
+      5,
+      0,
+      ...identifyHistory(
+        [
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'retained-call',
+                name: 'web_fetch',
+                source: 'builtin',
+                input: {},
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            content: [
+              { type: 'tool_result', toolUseId: 'retained-call', content: '中'.repeat(300) },
+            ],
+          },
+        ],
+        'retained transaction',
+      ),
+    );
+    for (const message of history) await store.append(message);
+    expect(
+      await manager.precomputeSummary(history, { messages: manager.project(history) }, profile),
+    ).toBe(true);
+
+    const extension = identifyHistory(
+      [text('assistant', 'current done'), text('user', 'next request')],
+      'new completed turn',
+    );
+    for (const message of extension) await store.append(message);
+    history.push(...extension);
+    const first = await drain(
+      manager.prepare(history, { messages: manager.project(history) }, profile),
+    );
+    expect(
+      first.events.filter((event) => event.type === 'compaction_finish').map((event) => event.kind),
+    ).toEqual(['prune', 'summary']);
+    const resultFor = (messages: readonly CanonicalMessage[], toolUseId: string) =>
+      messages
+        .flatMap((message) => message.content)
+        .find((block) => block.type === 'tool_result' && block.toolUseId === toolUseId);
+    const pruned = resultFor(first.request.messages, 'retained-call');
+    expect(pruned).toMatchObject({ content: expect.stringContaining('已剪枝') });
+
+    const next = await drain(
+      manager.prepare(history, { messages: manager.project(history) }, profile),
+    );
+    expect(resultFor(next.request.messages, 'retained-call')).toEqual(pruned);
+
+    const subsequent = identifyHistory(
+      [
+        {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'later-call', name: 'web_fetch', source: 'builtin', input: {} },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [{ type: 'tool_result', toolUseId: 'later-call', content: '中'.repeat(2200) }],
+        },
+        text('assistant', 'next done'),
+        text('user', 'most recent completed request'),
+        text('assistant', 'most recent done'),
+        text('user', 'current request'),
+      ],
+      'post-checkpoint transaction',
+    );
+    for (const message of subsequent) await store.append(message);
+    history.push(...subsequent);
+    const afterCheckpoint = await drain(
+      manager.prepare(history, { messages: manager.project(history) }, profile),
+    );
+    const laterPruned = resultFor(afterCheckpoint.request.messages, 'later-call');
+    expect(laterPruned).toMatchObject({ content: expect.stringContaining('已剪枝') });
+    // 升级前各检查点之后首条剪枝从空前驱开始，恢复仍须接受该链。
+    const records = (await store.loadState()).records;
+    expect(
+      records.filter((record) => record.type === 'context_pruned').at(-1)?.payload,
+    ).toMatchObject({
+      baseCheckpointId: manager.getCheckpoint()?.id,
+      previousPruningId: null,
+    });
+    const reopened = await SessionStore.open(file);
+    const restored = new ContextManager({ ...options, store: reopened });
+    const reloadedHistory = await reopened.load();
+    await restored.restore(reloadedHistory);
+    const restoredProjection = restored.project(reloadedHistory);
+    expect(resultFor(restoredProjection, 'retained-call')).toEqual(pruned);
+    expect(resultFor(restoredProjection, 'later-call')).toEqual(laterPruned);
   });
 
   it('skips background pre-summary below the 65% line', async () => {

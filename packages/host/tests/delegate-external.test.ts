@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createDelegateExternalTool } from '../src/host/external/delegate-tool.js';
 import type { ExternalSessionService } from '../src/host/external/service.js';
 import type { WorktreeService } from '../src/host/worktree/service.js';
+import type { ViewExternalSnapshot } from '../src/view-model/external.js';
 
 const repoRoot = path.resolve(__dirname, '../../..');
 
@@ -36,7 +37,21 @@ function fakeExternal(overrides: {
         overrides.snapshot ?? {
           session: { id: 'ext-1', status: 'idle' },
           messages: [
-            { role: 'assistant', content: [{ type: 'text', text: 'done: 3 files changed' }] },
+            {
+              id: 'msg-1',
+              role: 'assistant',
+              state: 'completed',
+              persisted: true,
+              blocks: [
+                {
+                  id: 'text-1',
+                  kind: 'text',
+                  text: 'done: 3 files changed',
+                  state: 'completed',
+                  revision: 1,
+                },
+              ],
+            },
           ],
         }
       );
@@ -152,5 +167,96 @@ describe('delegate_external tool', () => {
         { rootDir: repoRoot, signal: controller.signal },
       ),
     ).rejects.toMatchObject({ code: 'EXTERNAL_DISPATCH_ABORTED' });
+  });
+
+  it('uses the canonical project and requests an explicit, one-time decision during the child turn', async () => {
+    const external = fakeExternal({});
+    const worktrees = fakeWorktrees();
+    const create = worktrees.create;
+    worktrees.create = (options) => create({ ...options, projectRoot: repoRoot });
+    const listener = vi.fn<(snapshot: ViewExternalSnapshot) => void>();
+    external.subscribeSession = (_id, cb) => {
+      listener.mockImplementation(cb);
+      return () => listener.mockReset();
+    };
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const approve = vi.fn(async () => {
+      settle();
+    });
+    external.approveSession = approve;
+    const start = external.startSession;
+    external.startSession = async (input, signal) => {
+      expect(input.projectRoot).toBe(repoRoot);
+      expect(input.workspaceRoot).toBe(repoRoot);
+      const snapshot = await start(input, signal);
+      const stop = await input.beforePrompt?.(snapshot);
+      try {
+        listener({
+          ...snapshot,
+          approvals: [
+            {
+              approvalId: 'approve-1',
+              sessionId: snapshot.session.id,
+              toolCallId: 'tool-1',
+              toolTitle: 'Read fixture',
+              target: 'README.md',
+              expiresAt: Date.now() + 5000,
+              options: [{ optionId: 'yes', label: 'Allow once', kind: 'allow_once' }],
+            },
+          ],
+        });
+        await settled;
+        return snapshot;
+      } finally {
+        await stop?.();
+      }
+    };
+    const ask = vi.fn(async () => 'allow_once' as const);
+    const tool = createDelegateExternalTool({
+      getExternal: () => external,
+      worktrees,
+      approvalChannel: { requestApproval: ask },
+    });
+    await expect(
+      tool.execute(
+        { harnessId: 'claude-code', prompt: 'Summarize the changelog.' },
+        { rootDir: path.join(repoRoot, 'packages') },
+      ),
+    ).resolves.toMatchObject({ summary: 'done: 3 files changed' });
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionAllowed: false,
+        input: expect.objectContaining({ target: 'README.md' }),
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(approve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        approvalId: 'approve-1',
+        optionId: 'yes',
+        expectedWorkspaceRoot: repoRoot,
+      }),
+    );
+  });
+
+  it('rolls back a newly allocated worktree if the external session cannot open', async () => {
+    const external = fakeExternal({});
+    external.startSession = async () => {
+      throw new Error('fixture startup failed');
+    };
+    const worktrees = fakeWorktrees();
+    const remove = vi.fn(async () => ({ removed: true as const, id: 'wt-1' }));
+    worktrees.remove = remove;
+    const tool = createDelegateExternalTool({ getExternal: () => external, worktrees });
+    await expect(
+      tool.execute(
+        { harnessId: 'claude-code', prompt: 'Summarize the changelog.' },
+        { rootDir: repoRoot },
+      ),
+    ).rejects.toThrow('fixture startup failed');
+    expect(remove).toHaveBeenCalledWith({ id: 'wt-1' });
   });
 });

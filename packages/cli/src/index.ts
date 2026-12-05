@@ -513,6 +513,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           skills: getCliSkillOptions(settings, {
             cwd: execCwd,
             projectRoot: projectIdentity.projectRoot,
+            pluginLogger: observability.forDomain('host.plugin', handle.conversationId),
+            sessionId: handle.conversationId,
           }),
           // Fork 技能复用普通派发的两阶段事务：受理即返回，父提交后异步激活。
           forkSkillLauncher: createForkSkillLauncher({
@@ -616,6 +618,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           createDelegateExternalTool({
             getExternal: () => externalService,
             worktrees: worktreeService,
+            approvalChannel,
           }),
         );
         return created;

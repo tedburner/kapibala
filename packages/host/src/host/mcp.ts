@@ -395,24 +395,18 @@ export async function attachMcpToSession(
     sessionId: session.conversationId,
   });
 
-  // 3. 组装 Manager 配置格式
-  const serversConfig: Record<string, import('@kiturone/kapibala-mcp').ServerConfig> = {};
-  for (const [name, entry] of hostOptions.servers) {
-    serversConfig[name] = entry.config;
-  }
-
-  // 4. 创建受管 McpPluginInstance
-  const plugin = createMcpPlugin(serversConfig, {
+  // 透传来源，使 Manager 使用正确的项目凭据告警和授权表身份。
+  const plugin = createMcpPlugin(hostOptions.servers, {
     authorizer,
     startupCache,
     eventLogger,
     sessionId: session.conversationId,
   });
 
-  // 5. 挂载到 AgentSession 并执行 setup
+  // 挂载到 AgentSession 并执行 setup。
   await session.use(plugin);
 
-  // 6. 绑定弱引用，供 CLI 命令交互获取
+  // 绑定弱引用，供 CLI 命令交互获取。
   SESSION_MCP_MAP.set(session, plugin);
 
   return plugin;

@@ -4,11 +4,12 @@
  * 设计取舍：
  * - 启动语言服务器前必须命中已批准摘要；摘要绑定命令、参数与项目真实路径。
  * - 同一文档的并发诊断只有最新序号可回注，旧结果直接丢弃，避免写入后旧诊断误导模型。
- * - 连续 3 次启动/超时/协议失败即熔断到进程结束；只记录安全原因，不记录 stderr 或绝对路径。
+ * - 同语言、同启动摘要连续 3 次启动/超时/协议失败即熔断；重新批准后下一次检查可重试。
+ *   只记录安全原因，不记录 stderr 或绝对路径。
  * - 回注前统一裁剪：最多 20 条、单条 240 字符、总计 4 KiB，防止诊断撑爆上下文。
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EventLogger } from '@kiturone/kapibala';
@@ -41,7 +42,22 @@ const INCOMPLETE_SKIPS: ReadonlySet<LspSkippedReason> = new Set([
 /** 批准文件结构；只保存摘要与展示元数据，不保存服务器输出。 */
 interface ApprovalFile {
   version: number;
-  digests: Record<string, { languageId: string; command: string; approvedAt: number }>;
+  digests: Record<string, LspApproval>;
+}
+
+/** 每次授权都生成新身份；旧账本仅存时间戳，读取时继续认可。 */
+interface LspApproval {
+  languageId: string;
+  command: string;
+  approvedAt: number;
+  id?: string;
+}
+
+/** 熔断状态随批准轮次失效，正在结束的旧诊断只能修改旧轮次内的计数。 */
+interface CircuitState {
+  approvalGeneration: string | number;
+  failures: number;
+  lastFailure?: LspSkippedReason;
 }
 
 /** 构造参数。 */
@@ -62,8 +78,7 @@ export class LspService {
   private readonly eventLogger?: EventLogger;
   private readonly diagnoseTimeoutMs: number;
   private readonly enabled: boolean;
-  private readonly failures = new Map<string, number>();
-  private readonly lastFailure = new Map<string, string>();
+  private readonly circuits = new Map<string, CircuitState>();
   private readonly versions = new Map<string, number>();
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -98,7 +113,7 @@ export class LspService {
     };
   }
 
-  /** 批准指定语言的当前启动摘要；项目路径或命令变化后需要重新批准。 */
+  /** 批准当前启动摘要；每次批准写入新轮次，诊断宿主据此重置同摘要的熔断状态。 */
   approve(languageId: string): LspSnapshot {
     const server = listLanguageServers(this.projectRoot).find(
       (entry) => entry.languageId === languageId,
@@ -109,6 +124,7 @@ export class LspService {
         languageId: server.languageId,
         command: server.command,
         approvedAt: Date.now(),
+        id: randomUUID(),
       };
     });
     void this.eventLogger?.recordAudit({
@@ -117,9 +133,9 @@ export class LspService {
       event: 'lsp.digest_approved',
       sessionId: 'lsp',
       fields: {
-        languageId: server.languageId,
-        digestPrefix: server.digest.slice(0, 16),
-        status: 'approved',
+        lspLanguage: server.languageId,
+        resourceId: server.digest.slice(0, 16),
+        lspStatus: 'approved',
       },
     });
     return this.snapshot();
@@ -139,7 +155,7 @@ export class LspService {
       domain: 'host.lsp',
       event: 'lsp.digest_revoked',
       sessionId: 'lsp',
-      fields: { languageId, status: 'revoked' },
+      fields: { lspLanguage: languageId, lspStatus: 'revoked' },
     });
     return this.snapshot();
   }
@@ -180,17 +196,25 @@ export class LspService {
           return { languageId: server.languageId, diagnostics: [] } satisfies LspDiagnosticsResult;
         const current = resolveLanguageServer(absolute, this.projectRoot);
         if (!current) return { skipped: 'unsupported', diagnostics: [] };
-        const status = this.statusOf(current, this.readApprovals());
-        if (status.disabled) return { skipped: 'circuit-open', diagnostics: [] };
-        if (!status.approved) {
+        const approval = this.readApprovals().digests[current.digest];
+        if (!approval) {
           this.log('info', 'lsp.diagnostic_skipped', current, { skipped: 'not-approved' });
           return { skipped: 'not-approved', diagnostics: [] };
+        }
+        const circuit = this.circuitFor(current, approval) ?? {
+          approvalGeneration: approval.id ?? approval.approvedAt,
+          failures: 0,
+        };
+        if (circuit.failures >= MAX_FAILURES) {
+          this.log('info', 'lsp.diagnostic_skipped', current, { skipped: 'circuit-open' });
+          return { skipped: 'circuit-open', diagnostics: [] };
         }
         const launch = current.launch;
         if (!launch) {
           this.log('info', 'lsp.diagnostic_skipped', current, { skipped: 'binary-missing' });
           return { skipped: 'binary-missing', diagnostics: [] };
         }
+        this.circuits.set(this.circuitKey(current), circuit);
         try {
           const result = await collectDiagnostics({
             binary: launch.executable,
@@ -203,25 +227,24 @@ export class LspService {
             timeoutMs: this.diagnoseTimeoutMs,
             signal: options.signal,
           });
-          this.failures.set(server.languageId, 0);
-          this.lastFailure.delete(server.languageId);
+          circuit.failures = 0;
+          circuit.lastFailure = undefined;
           const diagnostics =
             this.versions.get(absolute) === version ? bound(result.diagnostics) : [];
-          this.log('info', 'lsp.diagnostics', server, {
+          this.log('info', 'lsp.diagnostics', current, {
             skipped: 'none',
             count: diagnostics.length,
             fileDigest: digestPath(absolute).slice(0, 16),
           });
-          return { languageId: server.languageId, diagnostics } satisfies LspDiagnosticsResult;
+          return { languageId: current.languageId, diagnostics } satisfies LspDiagnosticsResult;
         } catch (error) {
           if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
-          const failures = (this.failures.get(server.languageId) ?? 0) + 1;
-          this.failures.set(server.languageId, failures);
+          circuit.failures++;
           const reason = safeFailure(error);
-          this.lastFailure.set(server.languageId, reason);
-          this.log('warn', 'lsp.diagnostic_failed', server, {
+          circuit.lastFailure = reason;
+          this.log('warn', 'lsp.diagnostic_failed', current, {
             skipped: reason,
-            count: failures,
+            count: circuit.failures,
             fileDigest: digestPath(absolute).slice(0, 16),
           });
           return { skipped: reason, diagnostics: [] } satisfies LspDiagnosticsResult;
@@ -260,20 +283,32 @@ export class LspService {
     return `<diagnostics file="${file}" unversioned="true" status="incomplete" reason="${skipped}">\n[LSP 诊断未完成: ${skipped}，不代表检查通过]\n</diagnostics>`;
   }
 
-  /** 组装服务器状态；连续失败达到阈值即熔断。 */
+  /** 语言 ID 区分共享同一启动命令的语言；摘要区分该语言的历次解析目标。 */
+  private circuitKey(server: LanguageServer): string {
+    return `${server.languageId}:${server.digest}`;
+  }
+
+  /** 替换启动目标和重新批准均不继承原失败计数；切回旧目标时仍读取其原授权轮次。 */
+  private circuitFor(server: LanguageServer, approval?: LspApproval): CircuitState | undefined {
+    if (!approval) return undefined;
+    const state = this.circuits.get(this.circuitKey(server));
+    return state?.approvalGeneration === (approval.id ?? approval.approvedAt) ? state : undefined;
+  }
+
+  /** 用当前批准轮次组装服务器状态；连续失败达到阈值即熔断。 */
   private statusOf(server: LanguageServer, approvals: ApprovalFile): LspServerStatus {
-    const failures = this.failures.get(server.languageId) ?? 0;
+    const approval = approvals.digests[server.digest];
+    const circuit = this.circuitFor(server, approval);
+    const failures = circuit?.failures ?? 0;
     return {
       languageId: server.languageId,
       command: server.command,
       digest: server.digest,
       available: server.available,
-      approved: Boolean(approvals.digests[server.digest]),
+      approved: Boolean(approval),
       consecutiveFailures: failures,
       disabled: failures >= MAX_FAILURES,
-      ...(this.lastFailure.has(server.languageId)
-        ? { lastFailure: this.lastFailure.get(server.languageId) }
-        : {}),
+      ...(circuit?.lastFailure ? { lastFailure: circuit.lastFailure } : {}),
     };
   }
 
@@ -317,8 +352,10 @@ export class LspService {
       event,
       sessionId: 'lsp',
       fields: {
-        languageId: server.languageId,
-        ...fields,
+        lspLanguage: server.languageId,
+        lspStatus: fields.skipped,
+        lspErrorCount: fields.count,
+        pathDigest: fields.fileDigest,
       },
     });
   }

@@ -1,8 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { validateAcpMcpServers } from '../src/host/acp-server/mcp.js';
 import { AcpServer } from '../src/host/acp-server/server.js';
 import type { AcpAgentSession } from '../src/host/acp-server/types.js';
+
+const tmpDir = os.tmpdir();
 
 /** 持久行读取器：先到达的帧进入队列，后续读取不会漏帧。 */
 function lineReader(stream: PassThrough): () => Promise<Record<string, unknown> | undefined> {
@@ -54,6 +59,90 @@ function fakeSession(): AcpAgentSession {
 }
 
 describe('acp server', () => {
+  it('requests a new MCP approval in the first active prompt with the real session identity', async () => {
+    const fixtureDir = fs.mkdtempSync(path.join(tmpDir, 'kpbl-acp-cwd-'));
+    const physicalCwd = fs.realpathSync.native(fs.mkdtempSync(path.join(fixtureDir, 'project-')));
+    const requestedCwd = path.join(fixtureDir, 'workspace');
+    fs.symlinkSync(physicalCwd, requestedCwd, 'junction');
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const mountMcpServers = vi.fn(async () => {});
+    const create = vi.fn(async () => ({ ...fakeSession(), mountMcpServers }));
+    const isProjectTrusted = vi.fn((cwd: string) => cwd === physicalCwd);
+    const server = new AcpServer(input, output, {
+      factory: { create },
+      isProjectTrusted,
+    });
+    const send = (value: unknown) => input.write(`${JSON.stringify(value)}\n`);
+    const read = lineReader(output);
+    try {
+      send({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/new',
+        params: {
+          cwd: requestedCwd,
+          mcpServers: [
+            {
+              name: 'fixture',
+              command: '/bin/echo',
+              args: ['fixture-script'],
+              env: [{ name: 'FIXTURE_LABEL', value: 'fixture-value' }],
+            },
+          ],
+        },
+      });
+      expect(await read()).toMatchObject({ id: 1, result: { sessionId: 's-1' } });
+      expect(create).toHaveBeenCalledWith({ cwd: physicalCwd, mcpServers: [] });
+      expect(mountMcpServers).not.toHaveBeenCalled();
+      fs.unlinkSync(requestedCwd);
+
+      send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/prompt',
+        params: { sessionId: 's-1', prompt: [{ type: 'text', text: 'hello' }] },
+      });
+      const request = await read();
+      expect(request).toMatchObject({
+        method: 'session/request_permission',
+        params: { sessionId: 's-1' },
+      });
+      expect(JSON.stringify(request)).toContain('fixture-script');
+      expect(JSON.stringify(request)).toContain('FIXTURE_LABEL');
+      expect(JSON.stringify(request)).not.toContain('fixture-value');
+      send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's-1' } });
+      expect(await read()).toMatchObject({ id: 2, result: { stopReason: 'cancelled' } });
+      expect(mountMcpServers).not.toHaveBeenCalled();
+
+      send({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'session/prompt',
+        params: { sessionId: 's-1', prompt: [{ type: 'text', text: 'retry' }] },
+      });
+      const retry = await read();
+      expect(retry).toMatchObject({
+        method: 'session/request_permission',
+        params: { sessionId: 's-1' },
+      });
+      send({
+        jsonrpc: '2.0',
+        id: retry?.id,
+        result: { outcome: { outcome: 'selected', optionId: 'allow_once' } },
+      });
+      expect(await read()).toMatchObject({ method: 'session/update' });
+      expect(await read()).toMatchObject({ id: 3, result: { stopReason: 'end_turn' } });
+      expect(mountMcpServers).toHaveBeenCalledWith(
+        [expect.objectContaining({ env: { FIXTURE_LABEL: 'fixture-value' } })],
+        expect.any(AbortSignal),
+      );
+    } finally {
+      await server.close();
+      fs.rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
   it('retains the live session when the client tries to load it twice', async () => {
     const input = new PassThrough();
     const output = new PassThrough();
@@ -65,9 +154,9 @@ describe('acp server', () => {
       input.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     const read = lineReader(output);
     try {
-      send(1, 'session/new', { cwd: '/tmp' });
+      send(1, 'session/new', { cwd: tmpDir });
       expect(await read()).toMatchObject({ id: 1, result: { sessionId: 's-1' } });
-      send(2, 'session/load', { cwd: '/tmp', sessionId: 's-1' });
+      send(2, 'session/load', { cwd: tmpDir, sessionId: 's-1' });
       expect(await read()).toMatchObject({ id: 2, error: { code: -32010 } });
       expect(load).not.toHaveBeenCalled();
     } finally {
@@ -98,7 +187,7 @@ describe('acp server', () => {
       },
     });
     input.write(
-      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: '/tmp' } })}\n`,
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: tmpDir } })}\n`,
     );
     await started;
     const closing = server.close();
@@ -120,7 +209,7 @@ describe('acp server', () => {
     const init = await read();
     expect(init).toMatchObject({ id: 1, result: { protocolVersion: 1 } });
 
-    send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp' } });
+    send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: tmpDir } });
     const created = await read();
     expect(created).toMatchObject({ id: 2, result: { sessionId: 's-1' } });
 
@@ -154,7 +243,7 @@ describe('acp server', () => {
         id: 1,
         method: 'session/new',
         params: {
-          cwd: '/tmp',
+          cwd: tmpDir,
           mcpServers: [{ name: 'fs', command: 'node', args: ['server.js'] }],
         },
       })}\n`,
@@ -177,5 +266,19 @@ describe('acp server', () => {
     ]);
     expect(bad.servers).toEqual([]);
     expect(bad.errors).toHaveLength(3);
+  });
+
+  it('preserves ACP header arrays and rejects malformed fields as a whole', () => {
+    const input = { name: 'catalog', type: 'http', url: 'https://example.com/mcp' };
+    expect(
+      validateAcpMcpServers([{ ...input, headers: [{ name: 'X-Locale', value: 'en' }] }]),
+    ).toEqual({
+      servers: [{ ...input, headers: { 'X-Locale': 'en' } }],
+      errors: [],
+    });
+    expect(validateAcpMcpServers([{ ...input, headers: [{ name: 'X-Locale' }] }])).toMatchObject({
+      servers: [],
+      errors: [expect.any(String)],
+    });
   });
 });

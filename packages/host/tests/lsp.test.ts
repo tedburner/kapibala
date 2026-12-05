@@ -52,19 +52,27 @@ describe('lsp registry and service', () => {
     const bin = path.join(root, 'bin');
     fs.mkdirSync(bin);
     const fake = path.join(bin, 'clangd');
-    fs.writeFileSync(fake, '#!/bin/sh\nexit 1\n');
-    fs.chmodSync(fake, 0o755);
+    const windows = process.platform === 'win32';
+    if (windows) {
+      fs.writeFileSync(`${fake}.js`, 'process.exit(1);\n');
+      fs.writeFileSync(
+        `${fake}.cmd`,
+        '@ECHO off\r\nSET dp0=%~dp0\r\n"%_prog%" "%dp0%\\clangd.js" %*\r\n',
+      );
+    } else {
+      fs.writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
     const previous = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${previous ?? ''}`;
     try {
-      const service = new LspService({
-        homeDirectory: root,
-        projectRoot: project,
-        diagnoseTimeoutMs: 800,
-      });
+      // 这里验证子进程提前退出分类，沿用运行时超时，给全量并发测试留出调度余量。
+      const service = new LspService({ homeDirectory: root, projectRoot: project });
       service.approve('c');
       const file = path.join(project, 'a.c');
       fs.writeFileSync(file, 'int main() { return 0; }');
+      const launch = resolveLanguageServer(file, project)?.launch;
+      if (windows) expect(launch?.args).toContain(fs.realpathSync.native(`${fake}.js`));
+      else expect(launch?.executable).toBe(fs.realpathSync.native(fake));
       for (let attempt = 0; attempt < 3; attempt++) {
         const result = await service.diagnose(file, 'int main() { return 0; }');
         expect(result.diagnostics).toEqual([]);

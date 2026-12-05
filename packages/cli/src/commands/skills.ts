@@ -348,7 +348,7 @@ async function updateRemoteSkillCommand(tail: string, ctx: CommandContext): Prom
   }
 }
 
-/** `/skill uninstall <name> [--project]`：只删除自有技能目录内的精确目标。 */
+/** `/skill uninstall <name> [--project]`：只卸载带远程溯源的精确目标，手工技能保留。 */
 async function uninstallRemoteSkillCommand(tail: string, ctx: CommandContext): Promise<void> {
   const output = resolveCommandOutput(ctx);
   const tokens = tail.trim() ? tail.trim().split(/\s+/) : [];

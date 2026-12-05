@@ -152,7 +152,7 @@ describe('remote skill extraction from large archives', () => {
     }
   });
 
-  it('limits skill selection to the declared github subpath', async () => {
+  it('selects the declared github subpath even when an unrelated skill is invalid', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-subpath-'));
     try {
       const archive = zlib.gzipSync(
@@ -166,7 +166,7 @@ describe('remote skill extraction from large archives', () => {
           },
           {
             path: 'repo-main/skills/lint/SKILL.md',
-            content: '---\nname: lint\ndescription: Lint helper\n---\nBody',
+            content: '# Incomplete lint draft',
           },
         ]),
       );
@@ -183,6 +183,27 @@ describe('remote skill extraction from large archives', () => {
       expect(result.provenance.source.subpath).toBe('skills/release');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a same-name manually managed skill when remote provenance is absent', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-skill-manual-'));
+    try {
+      const skill = path.join(homeDir, '.kapibala', 'skills', 'review', 'SKILL.md');
+      fs.mkdirSync(path.dirname(skill), { recursive: true });
+      fs.writeFileSync(skill, '# Local notes');
+      await expect(
+        uninstallLocalSkill({
+          homeDir,
+          projectRoot: homeDir,
+          projectTrusted: true,
+          scope: 'global',
+          name: 'review',
+        }),
+      ).rejects.toThrow(/不是远程安装/u);
+      expect(fs.readFileSync(skill, 'utf8')).toBe('# Local notes');
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
 

@@ -8,7 +8,7 @@ import {
   KapibalaError,
   type PinnedHttpGetOptions,
   type PinnedHttpGetResult,
-  type SkillDocument,
+  SKILL_LIMITS,
   parseSkillDocument,
   pinnedHttpGet,
   readBoundedSkillText,
@@ -322,7 +322,7 @@ async function commitRemoteSkill(
   }
 }
 
-/** 卸载自有目录下的技能；只允许精确目标，不跟随链接删除外部内容。 */
+/** 只卸载有合法远程溯源的自有技能；在同一目标锁下核对来源并删除，手工技能保持原样。 */
 export async function uninstallLocalSkill(options: {
   homeDir: string;
   projectRoot: string;
@@ -347,7 +347,11 @@ export async function uninstallLocalSkill(options: {
     const available =
       (await managedDirectory(kapibalaRoot, false)) && (await managedDirectory(skillRoot, false));
     const exists = available && (await managedDirectory(target, false));
-    if (exists) await fs.rm(target, { recursive: true, force: true });
+    if (exists) {
+      if (!(await readProvenance(path.join(target, PROVENANCE_FILE))))
+        throw new Error('该技能不是远程安装，无法通过远程卸载入口删除');
+      await fs.rm(target, { recursive: true, force: true });
+    }
     return { removed: exists, targetPath: target };
   });
   if (result.removed) {
@@ -378,8 +382,10 @@ export async function readProvenance(filePath: string): Promise<RemoteSkillProve
       !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(parsed.skillName) ||
       parsed.skillName !== path.basename(path.dirname(filePath)) ||
       typeof parsed.source?.locator !== 'string' ||
+      resolveRemoteSkillSource(parsed.source.locator).kind !== parsed.source.kind ||
       !Number.isSafeInteger(parsed.fileCount) ||
-      parsed.fileCount <= 0
+      parsed.fileCount <= 0 ||
+      parsed.fileCount > REMOTE_SKILL_LIMITS.extractFiles
     )
       return undefined;
     return parsed;
@@ -456,29 +462,26 @@ function selectSkillDirectory(
   requested?: string,
   subpath?: string,
 ): { name: string; prefix: string; files: Array<{ path: string; data: Buffer }> } {
-  const candidates = entries
+  const scoped = entries
     .filter((entry) => entry.type === 'file' && path.posix.basename(entry.path) === 'SKILL.md')
-    .map((entry) => {
-      const content = entry.data!.toString('utf8');
-      const document: SkillDocument = parseSkillDocument(content, entry.path);
-      return {
-        name: document.name,
-        prefix: entry.path.slice(0, -'/SKILL.md'.length),
-        document,
-      };
-    })
-    .filter((candidate) => candidate.document.available);
-  if (!candidates.length) throw new Error('归档中未找到可发布的 SKILL.md');
-  const scoped = subpath
-    ? candidates.filter((candidate) => matchesGitHubSubpath(candidate.prefix, subpath))
-    : candidates;
-  if (!scoped.length) throw new Error(`子路径 ${subpath} 下未找到可发布的 SKILL.md`);
+    .map((entry) => ({ entry, prefix: entry.path.slice(0, -'/SKILL.md'.length) }))
+    .filter(({ prefix }) => !subpath || matchesGitHubSubpath(prefix, subpath))
+    .flatMap(({ entry, prefix }) => {
+      try {
+        if (entry.data!.byteLength > SKILL_LIMITS.fileBytes) return [];
+        const document = parseSkillDocument(entry.data!.toString('utf8'), entry.path);
+        return document.available ? [{ name: document.name, prefix }] : [];
+      } catch {
+        return [];
+      }
+    });
+  if (!scoped.length)
+    throw new Error(
+      subpath ? `子路径 ${subpath} 下未找到可发布的 SKILL.md` : '归档中未找到可发布的 SKILL.md',
+    );
   let chosen: (typeof scoped)[number] | undefined;
   if (requested) {
-    chosen = scoped.find(
-      (candidate) =>
-        candidate.name === requested || path.posix.basename(candidate.prefix) === requested,
-    );
+    chosen = scoped.find((candidate) => candidate.name === requested);
     if (!chosen)
       throw new Error(
         `未找到技能 ${requested}；可用：${scoped.map((candidate) => candidate.name).join(', ')}`,

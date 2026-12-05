@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SkillRuntime } from '../../core/src/capabilities/skills/loader.js';
+import { SkillRegistry } from '../../core/src/capabilities/skills/registry.js';
+import { ToolRegistry } from '../../core/src/capabilities/tools/registry.js';
+import type { CanonicalMessage } from '../../core/src/types/index.js';
 import {
   HostObservabilityHub,
   McpServerApprovalStore,
@@ -192,7 +196,7 @@ describe('M1: TrustDigestsStore v2、4 层 .agents 发现与声明式插件包�
     expect(projectAgentRoots).toHaveLength(0);
   });
 
-  it('修改插件贡献的技能后须重新批准摘要', () => {
+  it('已有会话的技能发现和正文加载仍须匹配已批准的插件版本', async () => {
     const homeDir = makeTempDir('kpbl-plug-reapprove-home-');
     const projectRoot = makeTempDir('kpbl-plug-reapprove-project-');
     const root = path.join(projectRoot, '.agents', 'plugins', 'review');
@@ -202,12 +206,93 @@ describe('M1: TrustDigestsStore v2、4 层 .agents 发现与声明式插件包�
     const service = new PluginsService({ homeDir, projectRoot, projectTrusted: true });
     const initial = service.getSnapshot().plugins[0]!;
     expect(service.approveProjectPlugin('review', initial.digest).plugins[0]?.active).toBe(true);
+    const settings: UserSettings = {
+      defaultModel: 'test',
+      profiles: [],
+      trustedProjects: [fs.realpathSync.native(projectRoot)],
+    };
+    const createRegistry = () =>
+      new SkillRegistry(getCliSkillOptions(settings, { homeDir, projectRoot }));
+    const registry = createRegistry();
+    await registry.refresh();
+    expect(await registry.load('review', 'user')).toMatchObject({ description: 'Review helper' });
 
     writeSkill(skill, 'review', 'Updated review helper');
     const updated = service.getSnapshot().plugins[0]!;
     expect(updated.digest).not.toBe(initial.digest);
     expect(updated.approved).toBe(false);
     expect(updated.active).toBe(false);
+    await registry.refresh();
+    expect(registry.list('model')).toHaveLength(0);
+
+    service.approveProjectPlugin('review', updated.digest);
+    await registry.refresh();
+    expect(registry.list('user')).toHaveLength(0);
+    const reopened = createRegistry();
+    await reopened.refresh();
+    expect(await reopened.load('review', 'user')).toMatchObject({
+      description: 'Updated review helper',
+    });
+  });
+
+  it('已激活的插件技能在资源变更或撤销批准后停止返回资源', async () => {
+    const homeDir = makeTempDir('kpbl-plug-resource-home-');
+    const projectRoot = makeTempDir('kpbl-plug-resource-project-');
+    const root = path.join(projectRoot, '.kapibala', 'plugins', 'guide');
+    const skill = path.join(root, 'skills', 'guide');
+    const asset = path.join(skill, 'reference.txt');
+    writeJson(path.join(root, 'plugin.json'), { name: 'guide' });
+    writeSkill(skill, 'guide', 'Guide helper');
+    fs.writeFileSync(asset, 'Example from the approved guide.');
+    const service = new PluginsService({ homeDir, projectRoot, projectTrusted: true });
+    const revision = service.getSnapshot().plugins[0]!.digest;
+    service.approveProjectPlugin('guide', revision);
+    const settings: UserSettings = {
+      defaultModel: 'test',
+      profiles: [],
+      trustedProjects: [fs.realpathSync.native(projectRoot)],
+    };
+    const hub = new HostObservabilityHub({ homeDir, process: 'cli' });
+    const registry = new SkillRegistry(
+      getCliSkillOptions(settings, {
+        homeDir,
+        projectRoot,
+        pluginLogger: hub.forDomain('host.plugin', 'sess-guide'),
+        sessionId: 'sess-guide',
+      }),
+    );
+    await registry.refresh();
+    const runtime = new SkillRuntime(registry, new ToolRegistry());
+    const history: CanonicalMessage[] = [];
+    runtime.begin(
+      'run-guide',
+      () => history,
+      () => 9000,
+    );
+    const prepared = await runtime.prepare('guide', 'user');
+    history.push({
+      id: 'user',
+      role: 'user',
+      content: [{ type: 'text', text: prepared.text, skillSource: prepared.source }],
+    });
+    runtime.acceptUser(prepared);
+    await runtime.commit(async () => {}, 'memory');
+    const input = { name: 'guide', path: 'reference.txt' };
+    expect(await runtime.readResource(input)).toMatchObject({
+      text: 'Example from the approved guide.',
+    });
+
+    fs.writeFileSync(asset, 'Example from the updated guide.');
+    await expect(runtime.readResource(input)).rejects.toMatchObject({ code: 'SKILL_CHANGED' });
+    await expect(registry.load('guide', 'user')).rejects.toMatchObject({ code: 'SKILL_CHANGED' });
+    const audits = await hub.query({ channel: 'audit', domain: 'host.plugin', limit: 20 });
+    expect(audits.filter(({ event }) => event === 'plugin.asset_blocked')).toMatchObject([
+      { sessionId: 'sess-guide', fields: { pluginId: 'guide', pluginDigest: revision } },
+    ]);
+
+    fs.writeFileSync(asset, 'Example from the approved guide.');
+    new TrustDigestsStore({ homeDir }).revoke(projectRoot, 'plugin', 'guide');
+    await expect(runtime.readResource(input)).rejects.toMatchObject({ code: 'SKILL_CHANGED' });
   });
 
   it('4 层 MCP 合并标注 provenance 与 readOnly，并在来源覆盖变化时失效重批', () => {
@@ -238,6 +323,9 @@ describe('M1: TrustDigestsStore v2、4 层 .agents 发现与声明式插件包�
     }).get('shared-mcp')!;
     store.approve({ name: 'shared-mcp', ...entry1 });
     expect(store.status({ name: 'shared-mcp', ...entry1 }).approved).toBe(true);
+    expect(
+      store.status({ name: 'shared-mcp', source: entry1.source, config: entry1.config }).approved,
+    ).toBe(false);
 
     // 现在同配置由 .kapibala/mcp.json（origin: 'kapibala'）覆盖同名服务器
     writeJson(path.join(projectRoot, '.kapibala', 'mcp.json'), {

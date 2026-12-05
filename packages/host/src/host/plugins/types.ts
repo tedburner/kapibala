@@ -40,6 +40,8 @@ export interface DiscoveredPlugin {
   readonly active: boolean;
   readonly skillRoots: readonly string[];
   readonly agentRoots: readonly string[];
+  /** 包内相对路径与原字节摘要；只供宿主绑定运行期资产，禁止下发至摘要视图。 */
+  readonly assetDigests: Readonly<Record<string, string>>;
   readonly skillCount: number;
   readonly agentCount: number;
   readonly mcpServers: Readonly<Record<string, RawServerConfig>>;

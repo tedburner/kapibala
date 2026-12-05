@@ -100,6 +100,24 @@ interface PruningState {
   targets: PruningTarget[];
   timestamp: number;
 }
+
+/** 摘要仅取代已覆盖消息的剪枝；保留未覆盖目标原来的记录身份，兼容已落盘的检查点内剪枝链。 */
+function retainPruningAfterCheckpoint(
+  history: readonly CanonicalMessage[],
+  checkpoint: Checkpoint,
+  pruning: readonly PruningState[],
+): PruningState[] {
+  if (pruning.length === 0) return [];
+  const firstKept = history.findIndex((message) => message.id === checkpoint.firstKeptMessageId);
+  const retainedIds = new Set(history.slice(firstKept).map((message) => message.id));
+  const retained: PruningState[] = [];
+  for (const record of pruning) {
+    const targets = record.targets.filter((target) => retainedIds.has(target.messageId));
+    if (!targets.length) continue;
+    retained.push({ ...record, targets });
+  }
+  return retained;
+}
 /**
  * 压缩瞬间仍在运行的后台工作摘要；只记录可展示的身份与标签，不携带进程参数或输出。
  * 由宿主在检查点提交时通过 `backgroundWork` 回调提供，恢复后随检查点原样保留。
@@ -335,7 +353,7 @@ export class ContextManager {
       );
   }
 
-  /** 恢复交互终态；有 start 无 finish 的运行保持 interrupted，不根据部分输出伪造成功。 */
+  /** 恢复交互终态与压缩链；未结束的运行保留 interrupted，摘要仅淘汰已覆盖的剪枝。 */
   async restore(history: readonly CanonicalMessage[] = []): Promise<void> {
     this.terminals = [];
     this.checkpoint = undefined;
@@ -361,7 +379,7 @@ export class ContextManager {
         const candidate = record.payload as unknown as Checkpoint;
         if (this.validCheckpoint(history, candidate)) {
           this.checkpoint = structuredClone(candidate);
-          this.pruning = [];
+          this.pruning = retainPruningAfterCheckpoint(history, candidate, this.pruning);
           this.failure = { epoch: '', consecutiveFailures: 0 };
           this.summaryCount++;
         } else
@@ -570,7 +588,7 @@ export class ContextManager {
             const record: PruningState = {
               id: createMessageId(),
               baseCheckpointId: this.checkpoint?.id ?? null,
-              previousPruningId: this.pruning.at(-1)?.id ?? null,
+              previousPruningId: this.currentPruningTailId(),
               policyVersion: POLICY_VERSION,
               targets,
               timestamp: Date.now(),
@@ -689,7 +707,7 @@ export class ContextManager {
             throw new Error('Summary source changed before commit');
           await this.commit('checkpoint', { ...checkpoint });
           this.checkpoint = checkpoint;
-          this.pruning = [];
+          this.pruning = retainPruningAfterCheckpoint(history, checkpoint, this.pruning);
           this.failure = { epoch, consecutiveFailures: 0 };
           this.summaryCount++;
           this.pending = undefined;
@@ -999,7 +1017,7 @@ export class ContextManager {
     if (prepared.signal?.aborted) throw new AbortError();
     await this.commit('checkpoint', { ...checkpoint });
     this.checkpoint = checkpoint;
-    this.pruning = [];
+    this.pruning = retainPruningAfterCheckpoint(history, checkpoint, this.pruning);
     this.failure = { epoch, consecutiveFailures: 0 };
     this.summaryCount++;
     this.pending = undefined;
@@ -1299,7 +1317,13 @@ export class ContextManager {
     };
   }
 
-  /** 恢复剪裁必须满足当前来源、策略、前驱与保护范围，摘要覆盖的旧剪裁不会再次使用。 */
+  /** 持久剪枝链在每个检查点后重新开始；上一检查点留下的剪枝只参与投影。 */
+  private currentPruningTailId(): string | null {
+    const tail = this.pruning.at(-1);
+    return tail?.baseCheckpointId === (this.checkpoint?.id ?? null) ? tail.id : null;
+  }
+
+  /** 恢复剪裁必须满足当前来源、策略、检查点内前驱与保护范围，已覆盖目标不会再次使用。 */
   private validPruning(history: readonly CanonicalMessage[], pruning: PruningState): boolean {
     try {
       if (
@@ -1308,7 +1332,7 @@ export class ContextManager {
         !pruning.id ||
         !Array.isArray(pruning.targets) ||
         pruning.baseCheckpointId !== (this.checkpoint?.id ?? null) ||
-        pruning.previousPruningId !== (this.pruning.at(-1)?.id ?? null)
+        pruning.previousPruningId !== this.currentPruningTailId()
       )
         return false;
       const index = indexInteractions(history, this.terminals);

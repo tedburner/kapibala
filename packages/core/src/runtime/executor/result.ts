@@ -72,11 +72,21 @@ export async function closeToolResult(deps: ToolResultCloseDeps): Promise<ToolRe
   // 触发 tool:after hooks（收集可选反馈与附加上下文并拼接回工具结果，供模型下一步修复）
   try {
     const feedbackParts: string[] = [];
+    const files =
+      !deps.output.isError && tool.metadata?.source === 'builtin'
+        ? deps.output.execution?.facts?.files
+        : undefined;
     for (const hook of hooks.get('tool:after')) {
       const feedback = await hook(
         hookCtx,
         { id: call.id, name: call.name, input: finalInput },
-        { output: deps.output.content, isError: deps.output.isError },
+        {
+          output: deps.output.content,
+          isError: deps.output.isError,
+          ...(files
+            ? { fileChanges: files.map(({ path, operation }) => ({ path, operation })) }
+            : {}),
+        },
       );
       if (feedback && typeof feedback === 'object') {
         if (feedback.block && feedback.reason?.trim()) {

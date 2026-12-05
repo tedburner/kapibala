@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  type LocalModelServer,
+  startLocalModelServer,
+} from '../../core/tests/helpers/local-model-server.js';
 
 const cliBin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 
@@ -99,7 +103,7 @@ class AcpProcessClient {
     this.send({
       jsonrpc: '2.0',
       id: frame.id,
-      result: { outcome: { optionId } },
+      result: { outcome: { outcome: 'selected', optionId } },
     });
   }
 
@@ -121,6 +125,7 @@ class AcpProcessClient {
 
 const tempDirs: string[] = [];
 const clients: AcpProcessClient[] = [];
+const models: LocalModelServer[] = [];
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -129,11 +134,34 @@ function makeTempDir(prefix: string): string {
 }
 
 /** 写隔离 HOME 的全局设置；`trustedProjects` 决定项目信任门禁。 */
-function writeHomeSettings(home: string, trustedProjects: string[]): void {
+function writeHomeSettings(
+  home: string,
+  trustedProjects: string[],
+  model?: LocalModelServer,
+): void {
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
   fs.writeFileSync(
     path.join(home, '.kapibala', 'settings.json'),
-    JSON.stringify({ defaultModel: 'deepseek-flash', trustedProjects }),
+    JSON.stringify({
+      defaultModel: model ? 'local-acp-fixture' : 'deepseek-flash',
+      trustedProjects,
+      ...(model
+        ? {
+            profiles: [
+              {
+                id: 'local-acp-fixture',
+                name: 'ACP Fixture',
+                provider: 'openai-compatible',
+                modelName: 'acp-fixture',
+                baseURL: model.baseURL,
+                apiKeyEnv: 'FIXTURE_MODEL_KEY_UNUSED',
+                apiKey: 'fixture-model-key-0001',
+                contextWindow: 128000,
+              },
+            ],
+          }
+        : {}),
+    }),
   );
 }
 
@@ -143,7 +171,7 @@ function writeMarkerServer(workspace: string): { command: string; args: string[]
   const marker = path.join(workspace, 'mcp-started.marker');
   fs.writeFileSync(
     script,
-    `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, 'started');\nprocess.exit(0);\n`,
+    `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ label: process.env.FIXTURE_LABEL, cwd: process.cwd() }));\nprocess.exit(0);\n`,
   );
   return { command: process.execPath, args: [script], marker };
 }
@@ -156,6 +184,7 @@ function spawnClient(workspace: string, home: string): AcpProcessClient {
 
 afterEach(async () => {
   for (const client of clients.splice(0)) await client.close().catch(() => {});
+  for (const model of models.splice(0)) await model.close();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
@@ -186,33 +215,69 @@ describe('kpbl acp 真进程自环回', () => {
     expect(typeof restricted.result?.sessionId).toBe('string');
   });
 
-  it('未批 MCP 服务器经 request_permission 拒绝后跳过，allow_always 落盘摘要并在后续会话静默挂载', async () => {
+  it('首轮用实际会话 ID 审批 MCP，批准后保留标准 env 和会话工作目录', async () => {
     const workspace = makeTempDir('kpbl-acp-trusted-');
+    const daemonDir = makeTempDir('kpbl-acp-daemon-');
     const home = makeTempDir('kpbl-acp-home-');
-    writeHomeSettings(home, [workspace]);
+    const model = await startLocalModelServer();
+    models.push(model);
+    model.script(
+      'chat',
+      { kind: 'text', text: 'Denied fixture' },
+      { kind: 'text', text: 'Approved fixture' },
+    );
+    writeHomeSettings(home, [workspace], model);
     const fakeMcp = writeMarkerServer(workspace);
-    const mcpServers = [{ name: 'demo', command: fakeMcp.command, args: fakeMcp.args }];
-    const client = spawnClient(workspace, home);
+    const mcpServers = [
+      {
+        name: 'demo',
+        command: fakeMcp.command,
+        args: fakeMcp.args,
+        env: [{ name: 'FIXTURE_LABEL', value: 'started with ACP env' }],
+      },
+    ];
+    const client = spawnClient(daemonDir, home);
 
     await client.request('initialize', { clientInfo: { name: 'self-loop' } });
 
-    // 1) 未批准：客户端拒绝 → 会话仍创建，但假服务器不得被拉起。
-    client.onPermission = (frame) => client.respondPermission(frame, 'reject_once');
+    client.onPermission = () => {
+      throw new Error('建会话期间不得请求授权');
+    };
     const rejected = await client.request('session/new', { cwd: workspace, mcpServers });
     expect(typeof rejected.result?.sessionId).toBe('string');
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    client.onPermission = (frame) => {
+      expect(frame.params?.sessionId).toBe(rejected.result?.sessionId);
+      client.respondPermission(frame, 'reject_once');
+    };
+    const rejectedPrompt = await client.request('session/prompt', {
+      sessionId: rejected.result?.sessionId,
+      prompt: [{ type: 'text', text: 'Reply to this fixture.' }],
+    });
+    expect(rejectedPrompt.result?.stopReason).toBe('end_turn');
     expect(fs.existsSync(fakeMcp.marker)).toBe(false);
 
-    // 2) allow_always：会话创建且服务器真的启动，摘要写入 mcp-approvals.json。
-    client.onPermission = (frame) => client.respondPermission(frame, 'allow_always');
+    client.onPermission = () => {
+      throw new Error('建会话期间不得请求授权');
+    };
     const approved = await client.request('session/new', { cwd: workspace, mcpServers });
     expect(typeof approved.result?.sessionId).toBe('string');
-    for (let i = 0; i < 100 && !fs.existsSync(fakeMcp.marker); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    expect(fs.existsSync(fakeMcp.marker)).toBe(true);
+    client.onPermission = (frame) => {
+      expect(frame.params?.sessionId).toBe(approved.result?.sessionId);
+      client.respondPermission(frame, 'allow_always');
+    };
+    const approvedPrompt = await client.request('session/prompt', {
+      sessionId: approved.result?.sessionId,
+      prompt: [{ type: 'text', text: 'Reply to this fixture.' }],
+    });
+    expect(approvedPrompt.result?.stopReason).toBe('end_turn');
+    const started = JSON.parse(fs.readFileSync(fakeMcp.marker, 'utf8')) as {
+      label: string;
+      cwd: string;
+    };
+    expect(started.label).toBe('started with ACP env');
+    expect(fs.realpathSync.native(started.cwd)).toBe(workspace);
     const approvals = JSON.parse(
-      fs.readFileSync(path.join(home, '.kapibala', 'mcp-approvals.json'), 'utf8'),
+      fs.readFileSync(path.join(home, '.kapibala', 'acp-mcp-approvals.json'), 'utf8'),
     ) as { approvals?: Record<string, { digest?: string; serverName?: string }> };
     expect(
       Object.values(approvals.approvals ?? {}).some(
@@ -231,5 +296,6 @@ describe('kpbl acp 真进程自环回', () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     expect(fs.existsSync(fakeMcp.marker)).toBe(true);
+    model.assertConsumed();
   });
 });

@@ -36,9 +36,9 @@ export interface AcpPromptContent {
   readonly images: readonly AcpPromptImage[];
 }
 
-/** 流式更新：只暴露文本增量与工具调用预览。 */
+/** 流式更新：只暴露对话文本、工具调用预览及相同调用的状态变更。 */
 export interface AcpSessionUpdate {
-  sessionUpdate: 'agent_message_chunk' | 'tool_call';
+  sessionUpdate: 'user_message_chunk' | 'agent_message_chunk' | 'tool_call' | 'tool_call_update';
   content?: { type: 'text'; text: string };
   toolCallId?: string;
   title?: string;
@@ -59,6 +59,8 @@ export type AcpPermissionOutcome = 'allow_once' | 'allow_always' | 'reject_once'
 /** 宿主会话适配器；由 CLI 用 AgentSession/ManagedSession 实现。 */
 export interface AcpAgentSession {
   readonly id: string;
+  /** 首轮开始前挂载刚获得批准的 MCP；取消时由适配器回收未就绪的启动资源。 */
+  mountMcpServers?(servers: readonly AcpMcpServer[], signal: AbortSignal): Promise<void>;
   /** 执行一次提示并流式回调增量；`signal` 取消必须尽快返回 `cancelled`。 */
   prompt(
     prompt: AcpPromptContent,

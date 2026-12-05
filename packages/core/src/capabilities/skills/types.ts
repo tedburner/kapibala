@@ -83,11 +83,18 @@ export interface SkillMetadata extends Omit<SkillDocument, 'body' | 'frontmatter
 export interface SkillDefinition extends SkillMetadata {
   body: string;
 }
+/** 已批准资产的物理路径及原字节摘要；读取必须在字节上复核，并受宿主的包大小预算限制。 */
+export interface SkillApprovedAssets {
+  readonly digests: ReadonlyMap<string, string>;
+  readonly maxFileBytes: number;
+}
 /** 会话技能选项；无根即不扫描 home，disabled 名称不能由项目配置重新启用。 */
 export interface SkillOptions {
   roots: readonly SkillRoot[];
   enabled?: boolean;
   disabled?: readonly string[];
+  /** 宿主复核受摘要批准的扫描根；键为绝对扫描路径，null 表示批准失效，缺键表示无需摘要批准。 */
+  readAssetApprovals?: () => Promise<ReadonlyMap<string, SkillApprovedAssets | null>>;
 }
 /** 技能正文持久来源；只追踪事实，历史来源不恢复授权。 */
 export interface SkillContentSource {

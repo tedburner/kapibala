@@ -37,6 +37,7 @@ export function validateAcpMcpServers(input: unknown): AcpMcpValidation {
   if (input.length > 16) return { servers: [], errors: ['mcpServers accepts at most 16 entries'] };
   const servers: AcpMcpServer[] = [];
   const errors: string[] = [];
+  const names = new Set<string>();
   for (const raw of input) {
     if (!raw || typeof raw !== 'object') {
       errors.push('mcpServers entries must be objects');
@@ -48,23 +49,41 @@ export function validateAcpMcpServers(input: unknown): AcpMcpValidation {
       errors.push('mcp server name must match [A-Za-z0-9._-]{1,64}');
       continue;
     }
-    const explicitType = record.type === 'http' || record.type === 'sse' ? 'http' : 'stdio';
+    if (names.has(name.toLowerCase())) {
+      errors.push(`${name}: duplicate MCP server name`);
+      continue;
+    }
+    names.add(name.toLowerCase());
+    if (record.type !== undefined && record.type !== 'stdio' && record.type !== 'http') {
+      errors.push(`${name}: unsupported MCP transport`);
+      continue;
+    }
+    const explicitType = record.type === 'http' ? 'http' : 'stdio';
     if (explicitType === 'stdio') {
       const command = typeof record.command === 'string' ? record.command.trim() : '';
       if (!command || hasControlCharacters(command)) {
         errors.push(`${name}: stdio command is required and must not contain control characters`);
         continue;
       }
-      const args = Array.isArray(record.args)
-        ? record.args.filter((arg): arg is string => typeof arg === 'string')
-        : [];
-      const env = sanitizeEnv(record.env);
+      const args: unknown = record.args ?? [];
+      if (
+        !Array.isArray(args) ||
+        !args.every((arg): arg is string => typeof arg === 'string' && !arg.includes('\0'))
+      ) {
+        errors.push(`${name}: stdio args must be an array of strings without NUL characters`);
+        continue;
+      }
+      const env = parseNamedFields(record.env, /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, 8192);
+      if (!env) {
+        errors.push(`${name}: invalid stdio environment entries`);
+        continue;
+      }
       servers.push({
         name,
         type: 'stdio',
         command,
         ...(args.length ? { args } : {}),
-        ...(env ? { env } : {}),
+        ...(Object.keys(env).length ? { env } : {}),
       });
       continue;
     }
@@ -80,40 +99,53 @@ export function validateAcpMcpServers(input: unknown): AcpMcpValidation {
       errors.push(`${name}: only http(s) endpoints are supported`);
       continue;
     }
+    if (parsed.username || parsed.password) {
+      errors.push(`${name}: use HTTP headers for credentials`);
+      continue;
+    }
     if (isPrivateHost(parsed.hostname.toLowerCase())) {
       errors.push(`${name}: private or loopback endpoints are blocked`);
       continue;
     }
-    const headers = sanitizeHeaders(record.headers);
-    servers.push({ name, type: 'http', url, ...(headers ? { headers } : {}) });
+    const headers = parseNamedFields(record.headers, /^[A-Za-z0-9-]{1,64}$/u, 4096, true);
+    if (!headers) {
+      errors.push(`${name}: invalid HTTP header entries`);
+      continue;
+    }
+    servers.push({ name, type: 'http', url, ...(Object.keys(headers).length ? { headers } : {}) });
   }
   return { servers, errors };
 }
 
-/** 只保留字符串键值对；键名限制为 HTTP 令牌字符。 */
-function sanitizeHeaders(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const result: Record<string, string> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (/^[A-Za-z0-9-]{1,64}$/u.test(key) && typeof item === 'string' && item.length <= 4096)
-      result[key] = item;
-  }
-  return Object.keys(result).length ? result : undefined;
-}
-
-/** 环境变量键名限制，值只做长度上限。 */
-function sanitizeEnv(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const result: Record<string, string> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+/** 同时识别 ACP 标准的名称／值数组和旧版对象形状；字段非法时整组拒绝，避免悄悄改变认证配置。 */
+function parseNamedFields(
+  value: unknown,
+  validName: RegExp,
+  valueLimit: number,
+  headers = false,
+): Record<string, string> | undefined {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object') return undefined;
+  const entries = Array.isArray(value)
+    ? value.map((entry) => [entry?.name, entry?.value])
+    : Object.entries(value);
+  const seen = new Set<string>();
+  const pairs: [string, string][] = [];
+  for (const [key, item] of entries) {
     if (
-      /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(key) &&
-      typeof item === 'string' &&
-      item.length <= 8192
+      typeof key !== 'string' ||
+      !validName.test(key) ||
+      typeof item !== 'string' ||
+      item.length > valueLimit ||
+      (headers ? /[\0\r\n]/u.test(item) : item.includes('\0'))
     )
-      result[key] = item;
+      return undefined;
+    const canonical = headers || process.platform === 'win32' ? key.toLowerCase() : key;
+    if (seen.has(canonical)) return undefined;
+    seen.add(canonical);
+    pairs.push([key, item]);
   }
-  return Object.keys(result).length ? result : undefined;
+  return Object.fromEntries(pairs);
 }
 
 /** 判断字符串是否含 C0 控制字符或 DEL；stdin 命令必须是单行可执行串。 */

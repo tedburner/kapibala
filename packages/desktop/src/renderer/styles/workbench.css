@@ -472,6 +472,23 @@
     padding: 0;
   }
 
+  .kpbl-menu-item--icon[data-current="true"] {
+    background-color: var(--kpbl-bg-active);
+    color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-menu-caption {
+    display: flex;
+    min-height: var(--kpbl-control-sm);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-2);
+    margin-top: var(--kpbl-space-1);
+    padding-inline: var(--kpbl-space-1);
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-xs);
+  }
+
   .kpbl-menu-item:hover:not(:disabled),
   .kpbl-option:hover:not([aria-disabled="true"]),
   .kpbl-option[data-highlighted="true"] {

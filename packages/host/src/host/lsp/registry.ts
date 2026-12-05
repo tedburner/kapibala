@@ -137,9 +137,19 @@ export function resolveLanguageServer(
   filePath: string,
   projectRoot: string,
 ): LanguageServer | undefined {
-  const extension = path.extname(filePath).toLowerCase();
-  const definition = DEFINITIONS.find((entry) => entry.extensions.includes(extension));
+  const definition = findDefinition(filePath);
   return definition ? resolveDefinition(definition, projectRoot) : undefined;
+}
+
+/** 不查找二进制即可筛出支持的扩展名，非代码文件不占用写后诊断预算。 */
+export function supportsLanguageServer(filePath: string): boolean {
+  return findDefinition(filePath) !== undefined;
+}
+
+/** 按扩展名查询静态语言定义，供诊断筛选与实际解析共同使用。 */
+function findDefinition(filePath: string): LanguageServerDefinition | undefined {
+  const extension = path.extname(filePath).toLowerCase();
+  return DEFINITIONS.find((entry) => entry.extensions.includes(extension));
 }
 
 /** 文件路径转 `file://` URI；编码空格与非 ASCII。 */

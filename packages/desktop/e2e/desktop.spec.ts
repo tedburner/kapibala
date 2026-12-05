@@ -619,9 +619,14 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
     const convBtn = page.getByRole('button', { name: '归档内容验收会话', exact: true });
     await expect(convBtn).toBeVisible();
 
-    // 1. 侧栏归档该会话，确认从活跃列表收起（默认归档确认关闭，点击即刻归档）
-    await convBtn.hover();
-    await page.getByRole('button', { name: '会话操作：归档内容验收会话', exact: true }).click();
+    // 1. 通过键盘从会话标题进入行操作菜单，确认归档后从活跃列表收起。
+    await convBtn.press('Tab');
+    const conversationActions = page.getByRole('button', {
+      name: '会话操作：归档内容验收会话',
+      exact: true,
+    });
+    await expect(conversationActions).toBeFocused();
+    await conversationActions.press('Enter');
     await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
     await expect(convBtn).toHaveCount(0);
 
@@ -925,11 +930,20 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     const page = await firstWindow(app);
     await page.getByRole('button', { name: '搜索或运行命令' }).click();
     const palette = page.getByRole('dialog', { name: '命令面板', exact: true });
-    const search = palette.getByRole('searchbox', { name: '搜索会话或命令' });
+    const search = palette.getByRole('combobox', { name: '搜索会话或命令' });
+    // 近期会话的名字直接可见；键盘切换结果时同一选择也有文字反馈和可访问焦点。
+    await expect(palette.getByText(/^分页对话 \d+$/).nth(1)).toBeVisible({ timeout: 2_000 });
+    await search.press('ArrowDown');
+    const activeChoice = palette.locator('[data-highlighted="true"]');
+    await expect(activeChoice.getByText(/^分页对话 \d+$/)).toBeVisible();
+    await expect(search).toBeFocused();
+    const activeId = await activeChoice.getAttribute('id');
+    expect(activeId).toBeTruthy();
+    await expect(search).toHaveAttribute('aria-activedescendant', activeId!);
     await search.fill('test-only-offline-key');
     await expect(palette.getByText('没有匹配的会话或命令。')).toBeVisible();
     await search.fill('长历史滚动验收');
-    await expect(palette.getByRole('button', { name: /长历史滚动验收/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /长历史滚动验收/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
     await page.getByRole('button', { name: '下一页', exact: true }).click();

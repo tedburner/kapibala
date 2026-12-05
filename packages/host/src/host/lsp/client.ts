@@ -134,7 +134,7 @@ function summarize(diagnostics: ReadonlyArray<Record<string, unknown>>): LspDiag
 }
 
 /**
- * 启动语言服务器、打开文档并等待首次 `publishDiagnostics`。
+ * 启动语言服务器、打开文档并等待首次 `publishDiagnostics`。stdout 关闭后不再等待无法抵达的诊断。
  *
  * @throws 服务器缺失、超时、协议损坏或提前退出时抛错；由服务层统一熔断。
  */
@@ -177,11 +177,13 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
       Math.max(500, request.timeoutMs),
     );
     const onAbort = () => finish(new Error('LSP diagnostics cancelled'));
+    const onServerClosed = () =>
+      finish(new Error('LSP server exited before publishing diagnostics'));
     request.signal?.addEventListener('abort', onAbort, { once: true });
     child.on('error', (error) => finish(error));
-    child.on('exit', () => {
-      if (!settled) finish(new Error('LSP server exited before publishing diagnostics'));
-    });
+    // exit 可能早于 stdout 上最后一帧；以读取端结束为准，也覆盖仅关闭 stdout 的启动器。
+    child.stdout.once('end', onServerClosed);
+    child.once('close', onServerClosed);
     child.stderr.on('data', () => {
       /* 诊断日志不进入上下文。 */
     });
@@ -235,7 +237,7 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
       }
     });
     child.stdin.on('error', () => {
-      /* 服务器提前关闭 stdin 时由 exit/timeout 收口。 */
+      /* 服务器提前关闭 stdin 时由 stdout 结束或超时收口。 */
     });
     child.stdin.write(
       encodeFrame({

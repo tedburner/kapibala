@@ -1,7 +1,7 @@
 import type { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { terminateProcessTree } from '../src/host/lsp/client.js';
+import { collectDiagnostics, terminateProcessTree } from '../src/host/lsp/client.js';
 import { toFileUri } from '../src/host/lsp/registry.js';
 
 describe('lsp windows spawn hardening', () => {
@@ -45,4 +45,19 @@ describe('lsp windows spawn hardening', () => {
     terminateProcessTree(child as never, 'win32', runTaskkill);
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
+});
+
+it('detects a closed diagnostic stream even while the server process stays alive', async () => {
+  const root = process.cwd();
+  await expect(
+    collectDiagnostics({
+      binary: process.execPath,
+      args: ['-e', "require('node:fs').closeSync(1); setTimeout(() => {}, 30_000);"],
+      projectRoot: root,
+      filePath: path.join(root, 'fixture.ts'),
+      languageId: 'typescript',
+      content: 'const value = 1;',
+      timeoutMs: 2500,
+    }),
+  ).rejects.toThrow('LSP server exited before publishing diagnostics');
 });

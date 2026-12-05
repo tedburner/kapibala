@@ -104,6 +104,8 @@ export class McpServerApprovalStore {
   constructor(options: {
     homeDir?: string;
     projectRoot?: string;
+    /** ACP 客户端带入的服务使用独立账本，避免复用或覆盖同名项目服务的授权。 */
+    namespace?: 'acp';
     eventLogger?: EventLogger;
     sessionId?: string;
   }) {
@@ -111,7 +113,11 @@ export class McpServerApprovalStore {
     this.projectRoot = options.projectRoot;
     this.eventLogger = options.eventLogger;
     this.sessionId = options.sessionId;
-    this.file = path.join(this.homeDir, '.kapibala', MCP_APPROVAL_FILE);
+    this.file = path.join(
+      this.homeDir,
+      '.kapibala',
+      options.namespace === 'acp' ? 'acp-mcp-approvals.json' : MCP_APPROVAL_FILE,
+    );
   }
 
   /** 计算目标当前配置摘要。 */
@@ -119,7 +125,7 @@ export class McpServerApprovalStore {
     return digestServerConfig(target.config);
   }
 
-  /** 查询批准状态；配置摘要或来源载体不一致即视为待批准，但保留 `approvedAt` 供界面提示「配置已变化」。 */
+  /** 配置与来源均须匹配；存量记录的缺省来源只兼容自有配置，不向共享或插件声明转移批准。 */
   status(target: McpApprovalTarget): McpApprovalStatus {
     const digest = digestServerConfig(target.config);
     const record = this.read()[this.keyOf(target.name, target.source)];
@@ -128,8 +134,7 @@ export class McpServerApprovalStore {
     const recordOrigin = record?.provenance?.origin ?? 'kapibala';
     const recordResourceId = record?.provenance?.resourceId;
     const provenanceMatches =
-      !target.provenance ||
-      (recordOrigin === expectedOrigin && recordResourceId === expectedResourceId);
+      recordOrigin === expectedOrigin && recordResourceId === expectedResourceId;
     return {
       approved: record?.digest === digest && provenanceMatches,
       digest,

@@ -128,6 +128,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   memory: {
     kind: 'subsystem',
     domain: 'host.memory',
+    auditEvents: ['memory.path_blocked', 'memory.write_requested', 'memory.written'],
     description: '用户级项目持久记忆 MEMORY.md 双上限注入、主题笔记原子写入与明显凭证拦截',
   },
   insights: {

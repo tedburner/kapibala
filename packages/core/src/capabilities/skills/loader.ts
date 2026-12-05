@@ -7,12 +7,7 @@ import { escapeSkillXml, estimateSkillTokens } from './catalog.js';
 import { findSkillContent } from './content.js';
 import { intersectSkillTools, normalizeSkillTools } from './policy.js';
 import type { SkillRegistry } from './registry.js';
-import {
-  type SkillResourceInput,
-  type SkillResourcePage,
-  listSkillResources,
-  readSkillResource,
-} from './resources.js';
+import type { SkillResourceInput, SkillResourcePage } from './resources.js';
 import { skillDigest, skillFailure } from './scanner.js';
 import type { SkillActivation, SkillContentSource, SkillDefinition } from './types.js';
 
@@ -363,7 +358,7 @@ export class SkillRuntime {
         }),
       };
     }
-    const resources = await listSkillResources(definition, signal);
+    const resources = await this.registry.listResources(definition, signal);
     const text = `<skill_content name="${escapeSkillXml(definition.name)}">\nScope: ${definition.scope}\nContent digest: ${definition.contentDigest}\nCompatibility: ${definition.compatibility ?? 'unspecified'}\nSkill directory: ${definition.baseDir}\nRead relative references with read_skill_resource; script execution still requires normal permissions.\nEffective business tools: ${combined === undefined ? 'host policy' : [...combined].sort().join(', ') || 'none'}\n\n${definition.body}\n<skill_resources>\n${resources.files.map((file) => `<file>${escapeSkillXml(file)}</file>`).join('\n')}\n</skill_resources>\nResources truncated: ${resources.truncated}\n</skill_content>`;
     const source: SkillContentSource = {
       version: 1,
@@ -480,8 +475,7 @@ export class SkillRuntime {
     const activation = this.active.get(input.name);
     if (!activation || activation.state !== 'committed')
       throw skillFailure('SKILL_NOT_COMMITTED', '技能尚未在本轮完整提交，请加载后在下一步读取');
-    await this.registry.verify(activation.definition, signal);
-    const page = await readSkillResource(activation.definition, input, signal);
+    const page = await this.registry.readResource(activation.definition, input, signal);
     await this.onResourceRead?.(activation.source, input, page);
     return page;
   }

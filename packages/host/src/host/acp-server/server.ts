@@ -3,16 +3,18 @@
  *
  * 生命周期与安全边界：
  * - 单连接最多 64 会话；每个会话同一时刻只允许一轮 prompt，重复提交返回 busy；
- * - `session/new` / `session/load` 的 `mcpServers` 先做形状与 SSRF 校验，再走逐服务器审批；
+ * - `session/new` / `session/load` 的 `mcpServers` 先做形状与 SSRF 校验，未批准服务待首轮再询问；
  *   未信任项目携带非空 mcpServers 直接返回可操作错误，绝不静默丢弃；
  * - 权限请求经 `session/request_permission` 阻塞等待，超时/断连/非法响应一律按 reject 收口；
  * - 流式文本与工具预览在发送前裁剪，单条工具预览不超过 4000 字符。
  */
 
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { NdjsonChannel } from '../external/ndjson-channel.js';
+import { redactCommonSecrets } from '../redaction.js';
 import { validateAcpMcpServers } from './mcp.js';
 import {
   ACP_MAX_SESSIONS,
@@ -44,6 +46,8 @@ interface SessionEntry {
   cwd: string;
   controller?: AbortController;
   prompting: boolean;
+  pendingMcp: readonly AcpMcpServer[];
+  settled?: Promise<void>;
 }
 
 /** ACP v1 Server；构造后立即监听输入流。 */
@@ -79,7 +83,10 @@ export class AcpServer {
     for (const entry of entries) entry.controller?.abort();
     this.closing = Promise.allSettled([
       ...this.opening,
-      ...entries.map((entry) => entry.session.dispose()),
+      ...entries.map(async (entry) => {
+        await entry.settled;
+        await entry.session.dispose();
+      }),
     ]).then(() => {});
     return this.closing;
   }
@@ -87,6 +94,7 @@ export class AcpServer {
   /** 容量覆盖正在审批或打开的会话；连接关闭后到达的句柄立即释放。 */
   private async openSession(
     cwd: string,
+    pendingMcp: readonly AcpMcpServer[],
     create: () => Promise<AcpAgentSession | undefined>,
   ): Promise<AcpAgentSession> {
     if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
@@ -103,7 +111,7 @@ export class AcpServer {
         if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
         throw new AcpError(-32010, 'Session is already open', { code: 'ACP_SESSION_BUSY' });
       }
-      this.sessions.set(session.id, { session, cwd, prompting: false });
+      this.sessions.set(session.id, { session, cwd, prompting: false, pendingMcp });
       return session;
     });
     this.opening.add(attempt);
@@ -150,6 +158,7 @@ export class AcpServer {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: Boolean(this.options.factory.load),
+        mcpCapabilities: { http: true },
         promptCapabilities: { image: true, embeddedContext: false },
       },
       agentInfo: {
@@ -160,17 +169,29 @@ export class AcpServer {
     };
   }
 
-  /** 解析并校验 cwd；缺省回退到 CLI `--cwd`，两者都缺失时要求客户端显式提供。 */
+  /** 会话固定物理 cwd；信任查询、审批和启动复用该目录，避免后续轮次重新跟随目录别名。 */
   private parseCwd(params: Record<string, unknown>): string {
     const requested = typeof params.cwd === 'string' ? params.cwd.trim() : '';
     const cwd = requested || (this.options.defaultCwd ?? '').trim();
     if (!cwd || !path.isAbsolute(cwd))
       throw new AcpError(-32602, 'cwd must be an absolute path', { code: 'ACP_CWD_INVALID' });
-    return cwd;
+    try {
+      const physical = fs.realpathSync.native(cwd);
+      if (fs.statSync(physical).isDirectory()) return physical;
+    } catch {
+      /* 解析失败只回传协议错误，避免向客户端暴露宿主文件系统细节。 */
+    }
+    throw new AcpError(-32602, 'cwd must be an accessible directory', { code: 'ACP_CWD_INVALID' });
   }
 
-  /** 校验 mcpServers、信任门禁与逐服务器审批；返回可挂载列表。 */
-  private async prepareMcp(params: Record<string, unknown>, cwd: string): Promise<AcpMcpServer[]> {
+  /** 校验配置并区分已批准与待询问服务；建会话时客户端还没有可承载审批的轮次。 */
+  private prepareMcp(
+    params: Record<string, unknown>,
+    cwd: string,
+  ): {
+    approved: AcpMcpServer[];
+    pending: AcpMcpServer[];
+  } {
     const validation = validateAcpMcpServers(params.mcpServers);
     if (validation.errors.length)
       throw new AcpError(-32602, 'Invalid mcpServers', {
@@ -178,39 +199,57 @@ export class AcpServer {
         details: validation.errors.slice(0, 5),
       });
     const servers = validation.servers;
-    if (servers.length === 0) return servers;
-    if (this.options.isProjectTrusted && !this.options.isProjectTrusted(cwd))
+    if (servers.length > 0 && this.options.isProjectTrusted?.(cwd) !== true)
       throw new AcpError(
         -32001,
         'Project is not trusted. Trust this workspace in Kapibala (desktop or `kpbl`) and approve the MCP servers, or remove mcpServers from the request and start in restricted mode.',
         { code: 'ACP_PROJECT_UNTRUSTED', mcpCount: servers.length },
       );
     const approved: AcpMcpServer[] = [];
+    const pending: AcpMcpServer[] = [];
     for (const server of servers) {
+      const status = this.options.mcpServerStatus?.(server, cwd) ?? 'ask';
+      if (status === 'approved') approved.push(server);
+      else if (status === 'ask') pending.push(server);
+    }
+    return { approved, pending };
+  }
+
+  /** 连接、审计与真实会话 ID 一起约束授权；取消时保留待审批配置，供下次轮次重新确认。 */
+  private async activatePendingMcp(entry: SessionEntry, signal: AbortSignal): Promise<void> {
+    const { cwd, session, pendingMcp } = entry;
+    if (pendingMcp.length === 0) return;
+    if (this.options.isProjectTrusted?.(cwd) !== true) return;
+    const approved: AcpMcpServer[] = [];
+    for (const server of pendingMcp) {
+      if (signal.aborted) return;
       const status = this.options.mcpServerStatus?.(server, cwd) ?? 'ask';
       if (status === 'approved') {
         approved.push(server);
         continue;
       }
       if (status === 'rejected') continue;
-      const target = server.type === 'http' ? server.url : server.command;
-      const outcome = await this.requestPermission({
-        sessionId: 'session/new',
-        title: `Allow MCP server "${server.name}" (${server.type}${target ? `: ${truncateForDisplay(target, 240)}` : ''}) for this ACP session?`,
-        options: [
-          { optionId: 'allow_once', name: 'Allow once' },
-          { optionId: 'allow_always', name: 'Always allow for this project' },
-          { optionId: 'reject_once', name: 'Reject' },
-        ],
-      });
+      const outcome = await this.requestPermission(
+        {
+          sessionId: session.id,
+          title: describeMcpApproval(server),
+          options: [
+            { optionId: 'allow_once', name: 'Allow once' },
+            { optionId: 'allow_always', name: 'Always allow for this project' },
+            { optionId: 'reject_once', name: 'Reject' },
+          ],
+        },
+        signal,
+      );
+      if (signal.aborted || this.options.isProjectTrusted?.(cwd) !== true) return;
       await this.options.eventLogger?.recordAudit({
         level: 'info',
         domain: 'host.acp-server',
         event: 'acp.mcp_approval_decided',
-        sessionId: 'acp',
+        sessionId: session.id,
         fields: {
-          acpMethod: 'session/new',
-          acpMcpCount: servers.length,
+          acpMethod: 'session/prompt',
+          acpMcpCount: pendingMcp.length,
           status: outcome === 'reject_once' ? 'rejected' : 'approved',
         },
       });
@@ -221,23 +260,28 @@ export class AcpServer {
       }
       if (outcome !== 'reject_once') approved.push(server);
     }
-    return approved;
+    if (signal.aborted || this.options.isProjectTrusted?.(cwd) !== true) return;
+    // 按单一批次挂载；取消时不记入会话内成功水位。
+    if (approved.length > 0) {
+      if (!session.mountMcpServers) throw new AcpError(-32000, 'MCP startup is unavailable');
+      await session.mountMcpServers(approved, signal);
+    }
+    if (!signal.aborted) entry.pendingMcp = [];
   }
 
   /** `session/new`。 */
   private async newSession(params: unknown): Promise<unknown> {
     const record = (params ?? {}) as Record<string, unknown>;
     const cwd = this.parseCwd(record);
-    const session = await this.openSession(cwd, async () => {
-      const mcpServers = await this.prepareMcp(record, cwd);
-      if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
-      return this.options.factory.create({
+    const { approved, pending } = this.prepareMcp(record, cwd);
+    const session = await this.openSession(cwd, pending, () =>
+      this.options.factory.create({
         cwd,
-        mcpServers,
+        mcpServers: approved,
         ...(typeof record.modelId === 'string' ? { modelId: record.modelId } : {}),
         ...(typeof record.modeId === 'string' ? { modeId: record.modeId } : {}),
-      });
-    });
+      }),
+    );
     void this.options.eventLogger?.record({
       level: 'info',
       domain: 'host.acp-server',
@@ -246,6 +290,7 @@ export class AcpServer {
       fields: {
         acpClientName: this.clientName,
         acpMethod: 'session/new',
+        acpMcpCount: approved.length + pending.length,
         status: 'created',
       },
     });
@@ -264,15 +309,14 @@ export class AcpServer {
       throw new AcpError(-32010, 'Session is already open or loading', {
         code: 'ACP_SESSION_BUSY',
       });
+    const { approved, pending } = this.prepareMcp(record, cwd);
     this.loadingIds.add(sessionId);
     const load = this.options.factory.load.bind(this.options.factory);
     let session: AcpAgentSession;
     try {
-      session = await this.openSession(cwd, async () => {
-        const mcpServers = await this.prepareMcp(record, cwd);
-        if (this.closed) throw new AcpError(-32000, 'ACP connection closed');
-        return load({ sessionId, cwd, mcpServers });
-      });
+      session = await this.openSession(cwd, pending, () =>
+        load({ sessionId, cwd, mcpServers: approved }),
+      );
     } finally {
       this.loadingIds.delete(sessionId);
     }
@@ -297,7 +341,13 @@ export class AcpServer {
     const controller = new AbortController();
     entry.controller?.abort();
     entry.controller = controller;
+    let settle!: () => void;
+    entry.settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
     try {
+      await this.activatePendingMcp(entry, controller.signal);
+      if (controller.signal.aborted) return { stopReason: 'cancelled' };
       const result = await entry.session.prompt(
         content,
         (update) => this.notifyUpdate(sessionId, update),
@@ -305,9 +355,14 @@ export class AcpServer {
         (request) => this.requestPermission({ ...request, sessionId }, controller.signal),
       );
       return { stopReason: result.stopReason };
+    } catch (error) {
+      if (controller.signal.aborted) return { stopReason: 'cancelled' };
+      throw error;
     } finally {
       entry.prompting = false;
       if (entry.controller === controller) entry.controller = undefined;
+      settle();
+      entry.settled = undefined;
     }
   }
 
@@ -324,7 +379,7 @@ export class AcpServer {
   private notifyUpdate(sessionId: string, update: AcpSessionUpdate): void {
     if (this.closed) return;
     const bounded: AcpSessionUpdate =
-      update.sessionUpdate === 'tool_call'
+      update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'
         ? {
             ...update,
             ...(update.title
@@ -383,6 +438,20 @@ export class AcpServer {
     });
     return outcome;
   }
+}
+
+/** 展示命令、参数和变量名；凭据值留在挂载配置里，HTTP 查询参数不进入审批卡。 */
+function describeMcpApproval(server: AcpMcpServer): string {
+  if (server.type === 'http') {
+    const url = new URL(server.url!);
+    const headers = Object.keys(server.headers ?? {});
+    return `Connect MCP ${server.name} to ${url.origin}${url.pathname}${headers.length ? ` · Headers: ${headers.join(', ')}` : ''}`;
+  }
+  const command = [server.command!, ...(server.args ?? [])]
+    .map((arg) => JSON.stringify(redactCommonSecrets(arg)))
+    .join(' ');
+  const env = Object.keys(server.env ?? {});
+  return `Start MCP ${server.name}: ${truncateForDisplay(command, ACP_TOOL_PREVIEW_CHARS)}${env.length ? ` · Env: ${env.join(', ')}` : ''}`;
 }
 
 /** 提取 ACP prompt 数组中的文本与图片；未知块忽略，图片只保留 ACP 标准字段。 */

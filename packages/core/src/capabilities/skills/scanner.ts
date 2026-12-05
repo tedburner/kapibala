@@ -3,7 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { KapibalaError } from '../../errors/index.js';
 import { parseSkillDocument } from './frontmatter.js';
-import { SKILL_LIMITS, type SkillDiagnostic, type SkillMetadata, type SkillRoot } from './types.js';
+import {
+  SKILL_LIMITS,
+  type SkillApprovedAssets,
+  type SkillDiagnostic,
+  type SkillMetadata,
+  type SkillRoot,
+} from './types.js';
 
 /** 技能错误仅返回受控文案；retryPolicy 不触发工具内部重试。 */
 export function skillFailure(code: string, message: string): KapibalaError {
@@ -85,6 +91,16 @@ export function skillDigest(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
+/** 仅接受已列入批准包的原始路径；链接无法借用其它批准文件的身份或摘要。 */
+export function approvedSkillFileDigest(
+  assets: SkillApprovedAssets,
+  lexicalPath: string,
+  actualPath: string,
+): string | undefined {
+  const key = skillPathKey(lexicalPath);
+  return key === skillPathKey(actualPath) ? assets.digests.get(key) : undefined;
+}
+
 /** 单根发现结果；诊断可包含无效候选，扫描结束后只保留元数据，不常驻正文。 */
 export interface SkillScanResult {
   skills: SkillMetadata[];
@@ -118,10 +134,15 @@ function ignoreExpression(pattern: string): RegExp {
 export async function scanSkillRoot(
   root: SkillRoot,
   signal?: AbortSignal,
+  approvedAssets?: SkillApprovedAssets | null,
 ): Promise<SkillScanResult> {
   const result: SkillScanResult = { skills: [], diagnostics: [] };
   const diagnose = (code: string, target: string, message: string) =>
     result.diagnostics.push({ code, path: target, level: 'warn', message });
+  if (approvedAssets === null) {
+    diagnose('SKILL_CHANGED', root.path, '插件已离开本会话批准的版本，请重新打开会话');
+    return result;
+  }
   let realRoot: string;
   let boundary: string;
   try {
@@ -196,6 +217,11 @@ export async function scanSkillRoot(
       const realIgnore = await fs.realpath(ignoreFile);
       if (!isWithinSkillRoot(boundary, realIgnore)) throw new Error('outside');
       const text = await readBoundedSkillText(realIgnore, SKILL_LIMITS.frontmatterBytes, signal);
+      if (
+        approvedAssets &&
+        approvedSkillFileDigest(approvedAssets, ignoreFile, realIgnore) !== skillDigest(text)
+      )
+        throw new Error('changed');
       for (let line of text.split(/\r?\n/)) {
         line = line.trim();
         if (!line || line.startsWith('#')) continue;
@@ -246,6 +272,14 @@ export async function scanSkillRoot(
           return;
         }
         const raw = await readBoundedSkillText(actualFile, SKILL_LIMITS.fileBytes, signal);
+        const contentDigest = skillDigest(raw);
+        if (
+          approvedAssets &&
+          approvedSkillFileDigest(approvedAssets, lexicalFile, actualFile) !== contentDigest
+        ) {
+          diagnose('SKILL_CHANGED', lexicalFile, '插件技能文件已离开本会话批准的版本');
+          return;
+        }
         const document = parseSkillDocument(raw, actualFile);
         result.diagnostics.push(...document.diagnostics);
         if (!trusted) diagnose('SKILL_UNTRUSTED', lexicalFile, '项目技能尚未获得宿主信任');
@@ -264,7 +298,7 @@ export async function scanSkillRoot(
           discoveryRoot: path.resolve(root.path),
           discoveryPath: path.resolve(lexicalFile),
           baseDir: path.dirname(actualFile),
-          contentDigest: skillDigest(raw),
+          contentDigest,
           priority,
           disabled: false,
           available: document.available && trusted,

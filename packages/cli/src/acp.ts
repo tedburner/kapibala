@@ -77,7 +77,7 @@ class AcpApprovalBridge implements ApprovalChannel {
     this.handler = handler;
   }
 
-  /** `allow_always` 仅在请求允许会话级缓存时映射为 `allow_session`，否则退化为单次放行。 */
+  /** 只有声明了会话缓存的请求才可提供持续批准选项。 */
   async requestApproval(request: ApprovalRequest, _signal?: AbortSignal): Promise<ApprovalChoice> {
     if (!this.handler) return 'deny_once';
     const optionId = await this.handler({
@@ -85,18 +85,20 @@ class AcpApprovalBridge implements ApprovalChannel {
       title: `Allow ${request.toolName}?`,
       options: [
         { optionId: 'allow_once', name: 'Allow once' },
-        { optionId: 'allow_always', name: 'Allow for this session' },
+        ...(request.sessionAllowed
+          ? [{ optionId: 'allow_always' as const, name: 'Allow for this session' }]
+          : []),
         { optionId: 'reject_once', name: 'Reject' },
       ],
     });
     if (optionId === 'allow_once') return 'allow_once';
-    if (optionId === 'allow_always') return request.sessionAllowed ? 'allow_session' : 'allow_once';
+    if (optionId === 'allow_always' && request.sessionAllowed) return 'allow_session';
     return 'deny_once';
   }
 }
 
-/** ACP `mcpServers` → MCP 宿主配置；只映射 ACP 标准字段，不落盘任何凭证。 */
-function toServerConfig(server: AcpMcpServer): ServerConfig {
+/** stdio 使用 ACP 会话的物理工作目录，启动和审批摘要共用同一份配置。 */
+function toServerConfig(server: AcpMcpServer, cwd: string): ServerConfig {
   if (server.type === 'http') {
     return {
       type: 'http',
@@ -107,6 +109,7 @@ function toServerConfig(server: AcpMcpServer): ServerConfig {
   return {
     type: 'stdio',
     command: server.command ?? '',
+    cwd,
     ...(server.args ? { args: server.args } : {}),
     ...(server.env ? { env: server.env } : {}),
   };
@@ -119,14 +122,60 @@ class CliAcpSession implements AcpAgentSession {
 
   constructor(
     private readonly resources: Awaited<ReturnType<typeof createManagedSessionResources>>,
+    private readonly cwd: string,
     private readonly bridge: AcpApprovalBridge,
     private readonly eventLogger: EventLogger,
+    private readonly mcpLogger: EventLogger,
     private readonly stageImage: (
       bytes: Uint8Array,
       meta: { name?: string },
     ) => Promise<ImageBlock>,
   ) {
     this.id = resources.conversationId;
+  }
+
+  /** 挂载已经通过当前 ACP 会话审批的配置；取消时关闭半途启动的服务并清理本批工具。 */
+  async mountMcpServers(servers: readonly AcpMcpServer[], signal?: AbortSignal): Promise<void> {
+    if (servers.length === 0) return;
+    signal?.throwIfAborted();
+    const config = Object.fromEntries(
+      servers.map((server) => [server.name, toServerConfig(server, this.cwd)]),
+    );
+    const plugin = createMcpPlugin(config, {
+      name: 'acp-mcp',
+      signal,
+      authorizer: async (descriptor) =>
+        Object.hasOwn(config, descriptor.serverName) ? 'allow_once' : 'deny_once',
+      startupCache: new ServerStartupApprovalCache(),
+      eventLogger: this.mcpLogger,
+      sessionId: this.id,
+    });
+    try {
+      await this.resources.managed.session.use({
+        ...plugin,
+        async setup(ctx) {
+          await plugin.setup(ctx);
+          if (signal?.aborted) {
+            await plugin.teardown?.();
+            for (const server of servers) ctx.tools.unregisterSource(`mcp:${server.name}`);
+            signal.throwIfAborted();
+          }
+        },
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      await this.mcpLogger
+        .record({
+          level: 'warn',
+          event: 'acp.mcp_mount_failed',
+          sessionId: this.id,
+          fields: {
+            acpMcpCount: servers.length,
+            error: error instanceof Error ? error.name : 'unknown',
+          },
+        })
+        .catch(() => {});
+    }
   }
 
   async prompt(
@@ -190,7 +239,7 @@ class CliAcpSession implements AcpAgentSession {
         }
         if (event.type === 'tool_finish') {
           onUpdate({
-            sessionUpdate: 'tool_call',
+            sessionUpdate: 'tool_call_update',
             toolCallId: event.id,
             title: event.name,
             status: event.isError ? 'failed' : 'completed',
@@ -217,7 +266,7 @@ class CliAcpSession implements AcpAgentSession {
     void this.resources.managed.cancel().catch(() => {});
   }
 
-  /** 回放历史中的助手文本，供 `session/load` 恢复编辑器视图。 */
+  /** 依历史顺序回放已脱敏的问答正文；管理器的内部控制记录不进入编辑器对话。 */
   replay(): readonly AcpSessionUpdate[] {
     const updates: AcpSessionUpdate[] = [];
     const history = this.resources.history() as Array<{
@@ -225,11 +274,11 @@ class CliAcpSession implements AcpAgentSession {
       blocks?: Array<{ kind?: string; text?: string }>;
     }>;
     for (const message of history) {
-      if (message.role !== 'assistant') continue;
+      if (message.role !== 'assistant' && message.role !== 'user') continue;
       for (const block of message.blocks ?? []) {
         if (block.kind === 'text' && block.text) {
           updates.push({
-            sessionUpdate: 'agent_message_chunk',
+            sessionUpdate: message.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
             content: { type: 'text', text: block.text },
           });
         }
@@ -254,7 +303,6 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
   const homeDir = os.homedir();
   const defaultCwd = fs.realpathSync.native(path.resolve(options.cwd ?? process.cwd()));
   const defaultMode = parseAcpMode(options.mode);
-  const settings = loadSettings({ cwd: defaultCwd, homeDir }).settings;
   const observability = new HostObservabilityHub({
     homeDir,
     process: 'cli',
@@ -273,6 +321,7 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
     const created = new McpServerApprovalStore({
       homeDir,
       projectRoot,
+      namespace: 'acp',
       eventLogger: mcpLogger,
       sessionId: 'acp',
     });
@@ -289,6 +338,7 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
   }): Promise<AcpAgentSession> => {
     const cwd = fs.realpathSync.native(input.cwd);
     const projectRoot = detectProjectRoot(cwd);
+    const mode = parseAcpMode(input.modeId ?? options.mode) ?? defaultMode;
     const blobStore = new BlobStore({
       homeDir,
       eventLogger: observability.forDomain('core.media'),
@@ -297,7 +347,7 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
     const bridge = new AcpApprovalBridge();
     const created = await createManagedSessionResources({
       projectRoot,
-      workspaceRoot: projectRoot,
+      workspaceRoot: cwd,
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...((input.modelId ?? options.model)
         ? { initialProfileId: (input.modelId ?? options.model) as string }
@@ -309,43 +359,18 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
       process: 'cli',
       blobStore,
     });
-    const mode = parseAcpMode(input.modeId ?? options.mode) ?? defaultMode;
-    if (mode) await created.managed.configure({ mode });
-
-    if (input.mcpServers.length) {
-      const serversConfig: Record<string, ServerConfig> = {};
-      for (const server of input.mcpServers) serversConfig[server.name] = toServerConfig(server);
-      const allowed = new Set(input.mcpServers.map((server) => server.name));
-      const plugin = createMcpPlugin(serversConfig, {
-        name: 'acp-mcp',
-        authorizer: async (descriptor) =>
-          allowed.has(descriptor.serverName) ? 'allow_once' : 'deny_once',
-        startupCache: new ServerStartupApprovalCache(),
-        eventLogger: mcpLogger,
-        sessionId: created.conversationId,
-      });
-      try {
-        await created.managed.session.use(plugin);
-      } catch (error) {
-        await mcpLogger
-          .record({
-            level: 'warn',
-            event: 'acp.mcp_mount_failed',
-            sessionId: created.conversationId,
-            fields: {
-              acpMethod: 'session/new',
-              acpMcpCount: input.mcpServers.length,
-              error: error instanceof Error ? error.name : 'unknown',
-            },
-          })
-          .catch(() => {});
-      }
-    }
-
     const stager = blobStore.createBlobStager(created.conversationId);
-    return new CliAcpSession(created, bridge, acpLogger, (bytes, meta) =>
+    const session = new CliAcpSession(created, cwd, bridge, acpLogger, mcpLogger, (bytes, meta) =>
       Promise.resolve(stager(bytes, meta)),
     );
+    try {
+      if (mode) await created.managed.configure({ mode });
+      await session.mountMcpServers(input.mcpServers);
+      return session;
+    } catch (error) {
+      await session.dispose().catch(() => {});
+      throw error;
+    }
   };
 
   const factory: AcpSessionFactory = {
@@ -374,19 +399,19 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
     eventLogger: acpLogger,
     isProjectTrusted: (cwd) => {
       try {
-        return isProjectTrusted(settings, detectProjectRoot(fs.realpathSync.native(cwd)));
+        const root = detectProjectRoot(fs.realpathSync.native(cwd));
+        return isProjectTrusted(loadSettings({ homeDir, includeProject: false }).settings, root);
       } catch {
         return false;
       }
     },
     mcpServerStatus: (mcpServer, cwd) => {
-      const target = {
-        name: mcpServer.name,
-        source: 'project' as const,
-        config: toServerConfig(mcpServer),
-      };
       try {
-        return approvalStoreFor(cwd).status(target).approved ? 'approved' : 'ask';
+        const config = toServerConfig(mcpServer, fs.realpathSync.native(cwd));
+        return approvalStoreFor(cwd).status({ name: mcpServer.name, source: 'project', config })
+          .approved
+          ? 'approved'
+          : 'ask';
       } catch {
         return 'ask';
       }
@@ -396,7 +421,7 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
       approvalStoreFor(cwd).approve({
         name: mcpServer.name,
         source: 'project',
-        config: toServerConfig(mcpServer),
+        config: toServerConfig(mcpServer, fs.realpathSync.native(cwd)),
       });
     },
   });
