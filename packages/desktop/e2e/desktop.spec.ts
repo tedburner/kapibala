@@ -1098,6 +1098,8 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
       log.evaluate((element) => {
         // 同一事件循环完成滚轮意图与位移，避免待处理的贴底事件在两次 IPC 间重启自动跟随。
         element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+        // 贴底校准已排队的滚动事件可能晚于滚轮输入，不能重新打开自动跟随。
+        element.dispatchEvent(new Event('scroll'));
         element.scrollTop = 0;
       });
     await scrollHistoryToStart();

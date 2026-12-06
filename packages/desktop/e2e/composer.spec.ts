@@ -163,8 +163,8 @@ test.describe
       const secondOption = page.getByRole('button', { name: /sub[/\\]update\.sh/ });
       await expect(secondOption).toBeVisible();
 
-      // 回归守卫 2：鼠标直接按下第 2 项，必须插入被点击项而非停留在 index=0 的首项。
-      await secondOption.dispatchEvent('mousedown');
+      // 回归守卫 2：真实鼠标点击第 2 项，必须插入被点击项而非停留在 index=0 的首项。
+      await secondOption.click();
       await expect(page.getByLabel('发送消息')).toHaveValue(/@sub[\\/]update\.sh $/);
 
       // 回归守卫 3：侧栏左下角不再展示常驻版本号。
