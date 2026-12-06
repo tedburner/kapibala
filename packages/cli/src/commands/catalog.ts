@@ -152,7 +152,7 @@ const delegate = (args: string[]) => {
   if (parsed.flagError) return parsed.flagError;
   return parsed.task
     ? undefined
-    : '用法: /delegate <任务描述> [--role <角色>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]';
+    : '用法: /delegate <任务描述> [--role <角色> | --agent <代理名>] [--model <模型 id>] [--name <名称>] [--worktree [--branch <分支名>]]';
 };
 
 const delegations = (args: string[]) => {
@@ -335,7 +335,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     interactionLevel: 'none',
     usage:
       '/skill <name> [task...] | /skill import [...] | /skill install <source> [--skill <name>] [--project] [--force] | /skill update [name|--all] [--project] | /skill uninstall <name> [--project]',
-    description: '显式加载技能；import 跨工具拷贝；install/uninstall 管理远程 GitHub 技能',
+    description: '显式加载技能；import 跨工具拷贝；install/update/uninstall 管理远程 GitHub 技能',
     group: 'session',
     rawTail: true,
     mutates: (args) => {
@@ -352,7 +352,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
         const parsed = parseSkillImportArgs(raw.slice('import'.length).trim());
         return parsed.value ? undefined : parsed.error;
       }
-      if (/^(install|uninstall)(\s|$)/.test(raw)) return undefined;
+      if (/^(install|update|uninstall)(\s|$)/.test(raw)) return undefined;
       return args.length === 1 && parseSkillTask(raw) ? undefined : '请输入合法技能名';
     },
   },
@@ -451,7 +451,13 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
       '/agents [show <id> | cancel <id> | collect <id> | list | inspect <name> | import [harness/name]]',
     description: '查看后台子代理任务树、声明式自定义代理目录，或跨生态导入代理',
     group: 'diagnostic',
-    mutates: (args) => args[0] === 'cancel' || args[0] === 'collect' || args[0] === 'import',
+    mutates: (args) => {
+      if (args[0] === 'cancel' || args[0] === 'collect') return true;
+      if (args[0] === 'import') {
+        return args.slice(1).some((token) => !token.startsWith('--'));
+      }
+      return false;
+    },
     validate: agents,
   },
   {

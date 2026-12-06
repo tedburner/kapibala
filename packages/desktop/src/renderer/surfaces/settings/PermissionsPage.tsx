@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Workspace } from '../../../shared/contracts.js';
+import { useI18n } from '../../i18n.js';
 import { useWorkspaceStore } from '../../stores/index.js';
 import {
   Badge,
@@ -93,6 +94,7 @@ export function PermissionsPage({
   onEnableFullAccess,
   report,
 }: PermissionsPageProps) {
+  const { t } = useI18n();
   const storeSpaces = useWorkspaceStore((s) => s.spaces);
   const resolvedSpaces: readonly Workspace[] = propSpaces ?? storeSpaces;
   const [savingMode, setSavingMode] = useState(false);
@@ -186,10 +188,7 @@ export function PermissionsPage({
         </output>
       ) : null}
 
-      <SettingSection
-        title="新建会话默认审批档位"
-        description="与 CLI 共用全局配置，保存立即写盘；已打开的活跃会话保留各自上次选择的档位。"
-      >
+      <SettingSection title={t('perm.defaultModeTitle')} description={t('perm.defaultModeDesc')}>
         {DEFAULT_MODES.map((option) => {
           const isCurrent = activeDefaultMode === option.mode;
           return (
@@ -199,7 +198,7 @@ export function PermissionsPage({
               description={option.hint}
               control={
                 isCurrent ? (
-                  <Badge tone="info">当前默认</Badge>
+                  <Badge tone="info">{t('perm.currentDefault')}</Badge>
                 ) : (
                   <Button
                     variant="outline"
@@ -208,7 +207,7 @@ export function PermissionsPage({
                     disabled={savingMode || hostDown}
                     onClick={() => void selectDefaultMode(option.mode)}
                   >
-                    设为{option.label}
+                    {t('perm.setAs', { label: option.label })}
                   </Button>
                 )
               }
@@ -219,21 +218,27 @@ export function PermissionsPage({
         <SettingRow
           title={
             <span className="kpbl-row-title-line">
-              <span>完全访问（FullAccess · 仅当前会话）</span>
+              <span>{t('perm.fullAccessTitle')}</span>
               {currentSessionMode === 'FullAccess' ? (
-                <Badge tone="danger">本会话已开启</Badge>
+                <Badge tone="danger">{t('perm.fullAccessActiveBadge')}</Badge>
               ) : null}
             </span>
           }
-          description="跳过常规工具审批，永不写入全局默认配置；仅限在完全可信的隔离仓库内按需单次开启。"
+          description={t('perm.fullAccessDesc')}
           control={
             <Button
               variant="danger"
               size="sm"
-              disabled={hostDown || currentSessionMode === 'FullAccess'}
+              disabled={
+                hostDown ||
+                currentSessionMode === 'FullAccess' ||
+                (!activeSessionScope && !onEnableFullAccess)
+              }
               onClick={() => setFullAccessDialogOpen(true)}
             >
-              {currentSessionMode === 'FullAccess' ? '已启用完全访问' : '启用完全访问'}
+              {currentSessionMode === 'FullAccess'
+                ? t('perm.fullAccessEnabled')
+                : t('perm.fullAccessEnable')}
             </Button>
           }
         />

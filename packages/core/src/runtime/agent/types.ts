@@ -284,6 +284,8 @@ export interface AgentTaskRecord {
   agentBody?: string;
   /** 代理声明的启动预加载技能名；由宿主子会话装配消费。 */
   agentSkills?: readonly string[];
+  /** 代理声明的推理强度覆盖；当前提供方无对应通道时由宿主记录降级诊断。 */
+  agentEffort?: 'low' | 'medium' | 'high' | 'inherit';
   /** 普通派生是否省略项目指令；Fork 路径恒为 false。 */
   omitProjectInstructions?: boolean;
   /** 是否缓存复用 Fork 派生。 */

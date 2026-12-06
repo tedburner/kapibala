@@ -154,7 +154,10 @@ describe('delegate_external tool', () => {
     });
     const startSession = external.startSession;
     external.startSession = (input, signal) => {
-      expect(signal).toBe(controller.signal);
+      expect(signal).toBeDefined();
+      expect(signal?.aborted).toBe(false);
+      controller.abort();
+      expect(signal?.aborted).toBe(true);
       return startSession(input, signal);
     };
     const tool = createDelegateExternalTool({

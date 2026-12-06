@@ -7,6 +7,8 @@
  * - 环境变量与请求头只做键值形状校验，绝不写入日志或错误消息。
  */
 
+import { isIP } from 'node:net';
+import { checkIpRestricted } from '@kiturone/kapibala';
 import type { AcpMcpServer } from './types.js';
 
 /** 校验结果；`errors` 已是可安全回显的短句。 */
@@ -17,13 +19,18 @@ export interface AcpMcpValidation {
 
 /** 名称语法。 */
 const NAME = /^[A-Za-z0-9._-]{1,64}$/;
-/** 私网/本机主机名或 IP 字面量。 */
-const PRIVATE_HOST =
-  /^(?:localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|\[::1?\])/iu;
 
-/** 判断 URL 主机是否命中私网/本机拦截。 */
+/** 判断 URL 主机是否命中私网、回环、云元数据或保留网段拦截（与 Core SSRF 防线同源）。 */
 function isPrivateHost(hostname: string): boolean {
-  return PRIVATE_HOST.test(hostname) || hostname.endsWith('.local');
+  const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!bare) return true;
+  if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local')) {
+    return true;
+  }
+  if (isIP(bare) !== 0) {
+    return checkIpRestricted(bare).restricted;
+  }
+  return false;
 }
 
 /**

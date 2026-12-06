@@ -277,7 +277,13 @@ export function AppShell({
     onCreateProject,
     onToggleWorkspace,
     onSelectWorkspace,
-    onNewInWorkspace,
+    onNewInWorkspace: onNewInWorkspace
+      ? (space: WorkspaceSpace) => {
+          useShellStore.getState().returnToWorkspace();
+          onNewInWorkspace(space);
+        }
+      : undefined,
+    insightsActive: activeSurface === 'insights',
     onRenameSession,
     onTogglePinSession,
     onArchiveSession,
@@ -291,17 +297,32 @@ export function AppShell({
         <NavigationRail
           {...baseRailProps}
           collapsed={inlineCollapsed}
-          onNewConversation={onNewConversation}
+          onNewConversation={() => {
+            useShellStore.getState().returnToWorkspace();
+            onNewConversation();
+          }}
           onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
           onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
           onOpenSettings={() => openSettingsTab()}
-          onOpenInsights={onOpenInsights}
-          onSelectInboxSession={onSelectInboxSession}
-          onSelectTreeSession={onSelectTreeSession}
+          onOpenInsights={() => {
+            if (activeSurface === 'insights') {
+              useShellStore.getState().returnToWorkspace();
+            } else {
+              onOpenInsights();
+            }
+          }}
+          onSelectInboxSession={(key, wsId) => {
+            useShellStore.getState().returnToWorkspace();
+            onSelectInboxSession(key, wsId);
+          }}
+          onSelectTreeSession={(node) => {
+            useShellStore.getState().returnToWorkspace();
+            onSelectTreeSession(node);
+          }}
         />
       ) : null}
 
-      {isWorkspace && tier === 'minimal' && narrowRailDrawerOpen ? (
+      {showRail && tier === 'minimal' && narrowRailDrawerOpen ? (
         <>
           <button
             type="button"
@@ -328,7 +349,11 @@ export function AppShell({
             }}
             onOpenInsights={() => {
               closeDrawer();
-              onOpenInsights();
+              if (activeSurface === 'insights') {
+                useShellStore.getState().returnToWorkspace();
+              } else {
+                onOpenInsights();
+              }
             }}
             onSelectInboxSession={(key, wsId) => {
               closeDrawer();
@@ -401,7 +426,7 @@ export function AppShell({
           onNewConversation();
         }}
         onToggleRail={
-          isWorkspace ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
+          showRail ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
         }
         onToggleWorkbench={() => {
           if (workbenchKey) toggleWorkbench(workbenchKey);

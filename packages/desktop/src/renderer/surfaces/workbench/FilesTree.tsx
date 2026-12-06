@@ -36,8 +36,9 @@ export function FilesTree({
   const [query, setQuery] = useState(initialQuery);
   const [remoteResult, setRemoteResult] = useState<{
     query: string;
-    files: readonly string[];
+    files?: readonly string[];
     truncated?: boolean;
+    failed?: true;
   }>();
 
   useEffect(() => {
@@ -48,11 +49,11 @@ export function FilesTree({
       .then((outcome) => {
         if (!current) return;
         setRemoteResult(
-          outcome && ('files' in outcome ? { query, ...outcome } : { query, files: outcome }),
+          outcome && 'files' in outcome ? { query, ...outcome } : { query, files: outcome },
         );
       })
       .catch(() => {
-        if (current) setRemoteResult(undefined);
+        if (current) setRemoteResult({ query, failed: true });
       });
     return () => {
       current = false;
@@ -60,14 +61,18 @@ export function FilesTree({
   }, [query, onSearchFiles]);
 
   const matchingRemote = remoteResult?.query === query ? remoteResult : undefined;
+  const remoteFiles = matchingRemote?.files;
   const visibleFiles = useMemo(() => {
-    if (matchingRemote) return matchingRemote.files;
+    if (remoteFiles) return remoteFiles;
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) return files;
     return files.filter((item) => item.toLowerCase().includes(trimmed));
-  }, [files, query, matchingRemote]);
+  }, [files, query, remoteFiles]);
 
-  const isTruncatedList = matchingRemote ? (matchingRemote.truncated ?? false) : filesTruncated;
+  const isTruncatedList = remoteFiles ? (matchingRemote?.truncated ?? false) : filesTruncated;
+  const searchingFiles = onSearchFiles && query.trim() && !matchingRemote;
+  const showSearchProgress = searchingFiles && visibleFiles.length === 0;
+  const noResults = query.trim() ? t('files.noMatchTitle') : t('files.emptyTitle');
 
   return (
     <div className="kpbl-files-tree">
@@ -95,16 +100,19 @@ export function FilesTree({
         </div>
       ) : null}
 
-      {loadingFiles ? (
+      {loadingFiles || showSearchProgress ? (
         <div className="p-4">
-          <EmptyState icon="spinner" title={t('files.loadingIndex')} />
+          <EmptyState
+            icon="spinner"
+            title={<output>{t(loadingFiles ? 'files.loadingIndex' : 'files.searching')}</output>}
+          />
         </div>
       ) : visibleFiles.length === 0 ? (
         <div className="p-4">
           <EmptyState
             icon="folder-open"
-            title={query.trim() ? t('files.noMatchTitle') : t('files.emptyTitle')}
-            description={t('files.emptyDesc')}
+            title={matchingRemote?.failed ? t('files.searchFailed') : noResults}
+            description={matchingRemote?.failed ? undefined : t('files.emptyDesc')}
           />
         </div>
       ) : (

@@ -163,6 +163,13 @@ export function OmniComposer(props: OmniComposerProps) {
       } else {
         updateDraft(`${draft.slice(0, trig.atIndex)}${entry.insertText} `);
       }
+    } else if (entry.kind === 'agent' && trig.mode === 'at') {
+      const prefix = draft.slice(0, trig.atIndex);
+      updateDraft(
+        prefix.trim().length === 0 && !isExternalHarness
+          ? `/delegate --agent ${entry.agentName} `
+          : `${prefix}@${entry.agentName} `,
+      );
     } else if (entry.kind === 'session_ref' && trig.mode === 'at') {
       if (props.onAddReferenceChip) props.onAddReferenceChip(entry.chip);
       else store.addReferenceChip(scopeKey, entry.chip);

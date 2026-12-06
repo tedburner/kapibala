@@ -319,6 +319,7 @@ export function AgentsPage({
             <Button
               variant={importScope === 'global' ? 'solid' : 'outline'}
               size="sm"
+              disabled={importBusy}
               onClick={() => scanImports('global')}
             >
               导入到全局
@@ -326,7 +327,7 @@ export function AgentsPage({
             <Button
               variant={importScope === 'project' ? 'solid' : 'outline'}
               size="sm"
-              disabled={catalog ? !catalog.projectTrusted : false}
+              disabled={importBusy || (catalog ? !catalog.projectTrusted : false)}
               onClick={() => scanImports('project')}
             >
               导入到项目

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Output } from '../../../shared/contracts.js';
 import { type ResolvedDesktopLocale, type TranslationKey, useI18n } from '../../i18n.js';
 import { Button, EmptyState, Segmented, SettingSection } from '../../ui/index.js';
@@ -16,7 +16,13 @@ type InsightsModel = InsightsSnapshot['models'][number];
 type InsightsTool = InsightsSnapshot['tools'][number];
 type Translate = ReturnType<typeof useI18n>['t'];
 type WindowDays = '7' | '30';
-type QueryResult = { days: WindowDays } & ({ snapshot: InsightsSnapshot } | { error: true });
+type QueryResult = {
+  days: WindowDays;
+  workspaceId: string;
+  sessionId?: string;
+} & ({ snapshot: InsightsSnapshot } | { error: true });
+
+const REBUILD_TIMEOUT_MS = 30_000;
 
 function formatCompact(value: number, locale: ResolvedDesktopLocale): string {
   return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(
@@ -106,44 +112,93 @@ export function InsightsStage({ workspaceId, sessionId, hostDown = false }: Insi
   const [result, setResult] = useState<QueryResult>();
   const [busy, setBusy] = useState(false);
   const [rebuildFailed, setRebuildFailed] = useState(false);
+  const skipFetchRef = useRef(false);
+  const scopeRef = useRef({ workspaceId, sessionId, mounted: true });
+  scopeRef.current.workspaceId = workspaceId;
+  scopeRef.current.sessionId = sessionId;
+
+  useEffect(() => {
+    scopeRef.current.mounted = true;
+    return () => {
+      scopeRef.current.mounted = false;
+    };
+  }, []);
 
   const available = Boolean(workspaceId) && !hostDown;
   const { days } = request;
-  const currentResult = result?.days === days ? result : undefined;
+  const currentResult =
+    result &&
+    result.days === days &&
+    result.workspaceId === workspaceId &&
+    result.sessionId === sessionId
+      ? result
+      : undefined;
   const snapshot =
     currentResult && 'snapshot' in currentResult ? currentResult.snapshot : undefined;
   const queryFailed = currentResult && 'error' in currentResult;
 
   useEffect(() => {
-    if (!workspaceId || hostDown || busy || !window.kapibala) return;
+    if (!workspaceId || hostDown || !window.kapibala) return;
+    if (skipFetchRef.current) {
+      skipFetchRef.current = false;
+      return;
+    }
     let current = true;
     const { days } = request;
     void window.kapibala.insights
       .snapshot(workspaceId, Number(days), sessionId)
       .then((value) => {
-        if (current) setResult({ days, snapshot: value });
+        if (current) setResult({ days, workspaceId, sessionId, snapshot: value });
       })
       .catch(() => {
-        if (current) setResult({ days, error: true });
+        if (current) setResult({ days, workspaceId, sessionId, error: true });
       });
     return () => {
       current = false;
     };
-  }, [busy, hostDown, request, sessionId, workspaceId]);
+  }, [hostDown, request, sessionId, workspaceId]);
 
   function rebuild(): void {
-    if (!workspaceId || hostDown || busy) return;
+    if (!workspaceId || hostDown || busy || !window.kapibala) return;
+    const targetWorkspaceId = workspaceId;
+    const targetSessionId = sessionId;
     setBusy(true);
     setRebuildFailed(false);
-    void window.kapibala.insights
-      .rebuild(workspaceId, sessionId)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('INSIGHTS_REBUILD_TIMEOUT')), REBUILD_TIMEOUT_MS);
+    });
+    void Promise.race([
+      window.kapibala.insights.rebuild(targetWorkspaceId, targetSessionId),
+      timeout,
+    ])
       .then((value) => {
-        // 重建固定返回 7 天窗口；同步切换开关，避免标签与数据窗口不一致。
+        if (
+          !scopeRef.current.mounted ||
+          scopeRef.current.workspaceId !== targetWorkspaceId ||
+          scopeRef.current.sessionId !== targetSessionId
+        ) {
+          return;
+        }
+        // 重建固定返回 7 天窗口；同步切换开关并跳过下一轮重复拉取。
+        skipFetchRef.current = true;
         setRequest({ days: '7' });
-        setResult({ days: '7', snapshot: value });
+        setResult({
+          days: '7',
+          workspaceId: targetWorkspaceId,
+          sessionId: targetSessionId,
+          snapshot: value,
+        });
       })
-      .catch(() => setRebuildFailed(true))
-      .finally(() => setBusy(false));
+      .catch(() => {
+        if (scopeRef.current.mounted && scopeRef.current.workspaceId === targetWorkspaceId) {
+          setRebuildFailed(true);
+        }
+      })
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        if (scopeRef.current.mounted) setBusy(false);
+      });
   }
 
   const unavailableTitle: TranslationKey = workspaceId
@@ -185,6 +240,7 @@ export function InsightsStage({ workspaceId, sessionId, hostDown = false }: Insi
               variant="outline"
               size="sm"
               leadingIcon="arrow-clockwise"
+              loading={busy}
               disabled={!available || busy}
               onClick={rebuild}
             >
@@ -268,7 +324,7 @@ export function InsightsStage({ workspaceId, sessionId, hostDown = false }: Insi
                   aria-label={t('insights.heatmapAria')}
                   className="kpbl-insights-heatmap"
                   style={{
-                    gridTemplateColumns: `repeat(${snapshot.heatmap.length}, minmax(0, 1fr))`,
+                    gridTemplateColumns: `repeat(${Math.max(1, snapshot.heatmap.length)}, minmax(0, 1fr))`,
                   }}
                 >
                   {snapshot.heatmap.map((day) => {

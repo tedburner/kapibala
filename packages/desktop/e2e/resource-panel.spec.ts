@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -22,13 +23,6 @@ async function stop(app: ElectronApplication) {
   await closed;
 }
 
-/** 统一按减少动效启动；库浮层入场位移会让自动化点击落在移动前的坐标。 */
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  return page;
-}
-
 test.describe
   .serial('资源管理面板', () => {
     let home: string;
@@ -40,7 +34,7 @@ test.describe
       home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-resource-'));
       userData = path.join(home, 'desktop-state');
       execFileSync('git', ['init', '--quiet', home]);
-      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByRole('button', { name: '打开设置' })).toBeVisible();
     });

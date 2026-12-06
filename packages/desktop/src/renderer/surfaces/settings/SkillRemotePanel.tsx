@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Output } from '../../../shared/contracts.js';
+import { useI18n } from '../../i18n.js';
 import { Button, Select, SettingRow, Switch, TextField } from '../../ui/index.js';
 
 /** `SkillRemotePanel` 入参契约：远程安装抽屉的受控表单与结果回显。 */
@@ -42,6 +43,7 @@ export function SkillRemotePanel({
   onForceChange,
   onRun,
 }: SkillRemotePanelProps) {
+  const { t } = useI18n();
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -50,47 +52,47 @@ export function SkillRemotePanel({
   }, []);
 
   return (
-    <section aria-label="远程安装技能" className="kpbl-setting-section">
+    <section aria-label={t('skillRemote.title')} className="kpbl-setting-section">
       <div className="kpbl-setting-box">
         <SettingRow
           title={
             <h4 ref={titleRef} tabIndex={-1}>
-              远程安装技能
+              {t('skillRemote.title')}
             </h4>
           }
-          description="从 GitHub 仓库或 codeload.github.com 的 tar.gz 安装技能；下载与解压均在宿主完成。"
+          description={t('skillRemote.desc')}
           control={
             <Button variant="ghost" size="xs" disabled={busy} onClick={onClose}>
-              关闭安装
+              {t('skillRemote.close')}
             </Button>
           }
         />
         <SettingRow
-          title="目标作用域"
-          description="项目级写入需要当前项目已信任；未信任时只能安装到全局。"
+          title={t('skillRemote.scopeTitle')}
+          description={t('skillRemote.scopeDesc')}
           control={
             <Select
-              aria-label="远程安装目标作用域"
+              aria-label={t('skillRemote.scopeAria')}
               size="sm"
               value={scope}
               disabled={busy || !projectTrusted}
               options={[
-                { value: 'global', label: '全局' },
-                { value: 'project', label: '项目（需信任）' },
+                { value: 'global', label: t('skillRemote.scopeGlobal') },
+                { value: 'project', label: t('skillRemote.scopeProject') },
               ]}
               onValueChange={(next) => onScopeChange(next === 'project' ? 'project' : 'global')}
             />
           }
         />
         <SettingRow
-          title={<span>来源</span>}
-          description="例如 github:owner/repo@main/skills/my-skill，或已确认域名的 HTTPS tar.gz 直链。"
+          title={<span>{t('skillRemote.sourceTitle')}</span>}
+          description={t('skillRemote.sourceDesc')}
           align="start"
           control={<span />}
         >
           <TextField
             mono
-            aria-label="远程技能来源"
+            aria-label={t('skillRemote.sourceAria')}
             placeholder="github:owner/repo[@ref][/subpath]"
             value={source}
             disabled={busy}
@@ -98,13 +100,13 @@ export function SkillRemotePanel({
           />
         </SettingRow>
         <SettingRow
-          title={<span>技能名（可选）</span>}
-          description="归档包含多个技能时用于精确选择；留空则要求归档内只有一个技能。"
+          title={<span>{t('skillRemote.nameTitle')}</span>}
+          description={t('skillRemote.nameDesc')}
           align="start"
         >
           <TextField
             mono
-            aria-label="远程技能名称"
+            aria-label={t('skillRemote.nameAria')}
             placeholder="my-skill"
             value={skill}
             disabled={busy}
@@ -112,14 +114,14 @@ export function SkillRemotePanel({
           />
         </SettingRow>
         <SettingRow
-          title="覆盖同名技能"
-          description="仅覆盖带远程溯源的自动更新场景；默认遇到同名跳过，不触碰手工技能。"
+          title={t('skillRemote.overwriteTitle')}
+          description={t('skillRemote.overwriteDesc')}
           control={
             <Switch
               size="sm"
               checked={force}
               disabled={busy}
-              aria-label="覆盖同名技能"
+              aria-label={t('skillRemote.overwriteTitle')}
               onCheckedChange={onForceChange}
             />
           }
@@ -138,18 +140,24 @@ export function SkillRemotePanel({
             title={
               <output>
                 {result.status === 'installed'
-                  ? `已安装 ${result.skillName}（${result.fileCount} 个文件）`
+                  ? t('skillRemote.installed', {
+                      name: result.skillName,
+                      count: result.fileCount,
+                    })
                   : result.status === 'unchanged'
-                    ? `${result.skillName} 已是最新（${result.fileCount} 个文件）`
-                    : `${result.skillName} 已存在，未覆盖`}
+                    ? t('skillRemote.unchanged', {
+                        name: result.skillName,
+                        count: result.fileCount,
+                      })
+                    : t('skillRemote.conflict', { name: result.skillName })}
               </output>
             }
             description={result.message}
           />
         ) : null}
         <SettingRow
-          title={<span>开始安装</span>}
-          description="安装成功后技能清单会自动刷新，新会话生效。"
+          title={<span>{t('skillRemote.runTitle')}</span>}
+          description={t('skillRemote.runDesc')}
           control={
             <Button
               variant="solid"
@@ -158,7 +166,7 @@ export function SkillRemotePanel({
               disabled={!source.trim() || (scope === 'project' && !projectTrusted)}
               onClick={onRun}
             >
-              安装
+              {t('skillRemote.installBtn')}
             </Button>
           }
         />

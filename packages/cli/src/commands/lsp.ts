@@ -42,8 +42,14 @@ export const lspCommand: CommandHandler = (args, ctx) => {
       const snapshot = sub === 'approve' ? service.approve(languageId) : service.revoke(languageId);
       output.log(`${sub === 'approve' ? '已批准' : '已撤销'} ${languageId}。`);
       printSnapshot(output, snapshot);
-    } catch {
-      output.log(`未知语言: ${languageId}`);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'LSP_LANGUAGE_UNSUPPORTED') {
+        output.log(`未知语言: ${languageId}`);
+      } else {
+        output.error(
+          `${sub === 'approve' ? '批准' : '撤销'} ${languageId} 失败: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     return;
   }

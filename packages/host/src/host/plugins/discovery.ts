@@ -163,7 +163,11 @@ export function discoverPluginsSnapshot(options: {
         });
         continue;
       }
-      if (!rootLstat.isDirectory()) continue;
+      const rootIsDirectory =
+        root.scope === 'global' && rootLstat.isSymbolicLink()
+          ? fs.statSync(root.dir).isDirectory()
+          : rootLstat.isDirectory();
+      if (!rootIsDirectory) continue;
       rootReal = fs.realpathSync.native(root.dir);
       if (root.boundary && !isInsideDirectory(root.boundary, rootReal)) {
         diagnostics.push({

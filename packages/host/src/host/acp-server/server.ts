@@ -134,6 +134,12 @@ export class AcpServer {
         return this.newSession(params);
       case 'session/load':
         return this.loadSession(params);
+      case 'session/list':
+        return this.listSessions(params);
+      case 'session/set_mode':
+        return this.setSessionMode(params);
+      case 'session/set_config_option':
+        return this.setSessionConfigOption(params);
       case 'session/prompt':
         return this.prompt(params);
       default:
@@ -322,6 +328,83 @@ export class AcpServer {
     }
     for (const update of session.replay?.() ?? []) this.notifyUpdate(session.id, update);
     return { sessionId: session.id };
+  }
+
+  /** `session/list`：只读枚举当前工作区可见历史会话，不重放工具执行。 */
+  private async listSessions(params: unknown): Promise<unknown> {
+    if (!this.options.factory.list) throw new AcpError(-32601, 'Method not found: session/list');
+    const record = (params ?? {}) as Record<string, unknown>;
+    const cwd = this.parseCwd(record);
+    const cursor =
+      typeof record.cursor === 'string' && record.cursor.trim() ? record.cursor : undefined;
+    const rawLimit =
+      typeof record.limit === 'number' && Number.isSafeInteger(record.limit)
+        ? record.limit
+        : undefined;
+    const limit = rawLimit ? Math.max(1, Math.min(rawLimit, 50)) : undefined;
+    const result = await this.options.factory.list({
+      cwd,
+      ...(cursor ? { cursor } : {}),
+      ...(limit ? { limit } : {}),
+    });
+    return {
+      sessions: result.sessions,
+      ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+    };
+  }
+
+  /** `session/set_mode`：允许切换 approval / plan / auto，严禁经 ACP 静默切入 FullAccess。 */
+  private async setSessionMode(params: unknown): Promise<unknown> {
+    const record = (params ?? {}) as Record<string, unknown>;
+    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
+    const modeId = typeof record.modeId === 'string' ? record.modeId.trim() : '';
+    const entry = this.sessions.get(sessionId);
+    if (!entry) throw new AcpError(-32002, 'Session not found', { code: 'ACP_SESSION_NOT_FOUND' });
+    if (!entry.session.setMode) throw new AcpError(-32601, 'Method not found: session/set_mode');
+    if (entry.prompting)
+      throw new AcpError(-32010, 'Session is busy', { code: 'ACP_SESSION_BUSY' });
+    const normalized = modeId.toLowerCase();
+    if (
+      normalized === 'fullaccess' ||
+      normalized === 'full-access' ||
+      normalized === 'full_access'
+    ) {
+      throw new AcpError(-32602, 'FullAccess cannot be enabled silently via ACP', {
+        code: 'ACP_MODE_FORBIDDEN',
+      });
+    }
+    if (!normalized || !['approval', 'plan', 'auto'].includes(normalized)) {
+      throw new AcpError(-32602, `Unsupported modeId: ${modeId}`, { code: 'ACP_PARAM_INVALID' });
+    }
+    await entry.session.setMode(normalized);
+    return {};
+  }
+
+  /** `session/set_config_option`：切换会话级模型或权限模式。 */
+  private async setSessionConfigOption(params: unknown): Promise<unknown> {
+    const record = (params ?? {}) as Record<string, unknown>;
+    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : '';
+    const configId = typeof record.configId === 'string' ? record.configId.trim() : '';
+    const value = typeof record.value === 'string' ? record.value.trim() : '';
+    const entry = this.sessions.get(sessionId);
+    if (!entry) throw new AcpError(-32002, 'Session not found', { code: 'ACP_SESSION_NOT_FOUND' });
+    if (!entry.session.setConfigOption)
+      throw new AcpError(-32601, 'Method not found: session/set_config_option');
+    if (entry.prompting)
+      throw new AcpError(-32010, 'Session is busy', { code: 'ACP_SESSION_BUSY' });
+    if (!configId || !value) {
+      throw new AcpError(-32602, 'configId and value are required', { code: 'ACP_PARAM_INVALID' });
+    }
+    if (
+      configId === 'mode' &&
+      ['fullaccess', 'full-access', 'full_access'].includes(value.toLowerCase())
+    ) {
+      throw new AcpError(-32602, 'FullAccess cannot be enabled silently via ACP', {
+        code: 'ACP_MODE_FORBIDDEN',
+      });
+    }
+    await entry.session.setConfigOption(configId, value);
+    return { configOptions: [] };
   }
 
   /** `session/prompt`：串行执行一轮并流式发送 `session/update`。 */

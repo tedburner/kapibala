@@ -8,6 +8,8 @@
  */
 
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { buildExternalLaunchEnv } from '../external/env.js';
 import { toFileUri } from './registry.js';
 import type { LspDiagnostic } from './types.js';
@@ -93,6 +95,31 @@ function readFrame(buffer: Buffer): { body: string; rest: Buffer } | undefined {
 function encodeFrame(message: unknown): Buffer {
   const body = Buffer.from(JSON.stringify(message), 'utf8');
   return Buffer.concat([Buffer.from(`Content-Length: ${body.byteLength}\r\n\r\n`, 'ascii'), body]);
+}
+
+/**
+ * 核对 LSP 推送的文档 URI 是否指向本次请求文件。
+ *
+ * Windows 上部分语言服务器会输出小写盘符或百分号编码冒号（`file:///c%3A/...`），
+ * 仅做字符串等值会误判失配并导致诊断超时；此处通过 `fileURLToPath` + `realpathSync.native` 归一比对。
+ */
+function matchesFileUri(candidateUri: string, expectedUri: string, expectedPath: string): boolean {
+  if (candidateUri === expectedUri) return true;
+  try {
+    const candidatePath = fileURLToPath(candidateUri);
+    const normalize = (p: string): string => {
+      let resolved: string;
+      try {
+        resolved = fs.realpathSync.native(p);
+      } catch {
+        resolved = p;
+      }
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    return normalize(candidatePath) === normalize(expectedPath);
+  } catch {
+    return false;
+  }
 }
 
 /** 把 LSP 诊断压缩为协议安全的摘要；丢弃源码片段与未知字段。 */
@@ -226,7 +253,10 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
             const params = message.params as
               | { uri?: unknown; diagnostics?: ReadonlyArray<Record<string, unknown>> }
               | undefined;
-            if (params?.uri === uri) {
+            if (
+              typeof params?.uri === 'string' &&
+              matchesFileUri(params.uri, uri, request.filePath)
+            ) {
               finish(undefined, summarize(params.diagnostics ?? []));
               return;
             }

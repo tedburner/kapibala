@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -79,7 +80,7 @@ test('任务面板：pill 进度、浮层四态与底栏状态条', async () => 
   });
   await handle.release();
 
-  const app = await electron.launch({
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'desktop-state')),
   });
@@ -207,7 +208,7 @@ test('后续轮次自动收起已完成任务看板，且继续历史会话支�
   });
   await handle.release();
 
-  const app = await electron.launch({
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'desktop-state')),
   });

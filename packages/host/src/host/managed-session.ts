@@ -42,6 +42,7 @@ import {
 import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
+import { createDelegateExternalTool } from './external/delegate-tool.js';
 import { createForkSkillLauncher } from './fork-skill-launcher.js';
 import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
 import { LspService, attachPostEditDiagnostics } from './lsp/index.js';
@@ -197,6 +198,8 @@ export interface ManagedSessionOptions {
   checkpoints?: CheckpointService;
   /** 宿主级受管 Git Worktree 服务；注入后解锁 `spawn_agent(isolation: 'worktree')` 与工作树回链验真。 */
   worktrees?: WorktreeService;
+  /** 可选外部代理服务惰性解析器；与 `worktrees` 同时就位时自动向本地会话注册 `delegate_external`。 */
+  getExternal?: () => import('./external/service.js').ExternalSessionService | undefined;
   /** 横跨本地与外部代理会话的物理执行根互斥与移除门闩协调器；缺省复用 `worktrees?.coordinator`。 */
   executionCoordinator?: ExecutionRootCoordinator;
   /** 宿主共享的可观测性中枢；注入后本会话的 Core、Watch、MCP 与子代理统一复用同一实例与 `process` 标签。 */
@@ -702,6 +705,15 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         runtime,
         memory: memoryStore,
       });
+      if (options.getExternal && options.worktrees) {
+        session.tools.register(
+          createDelegateExternalTool({
+            getExternal: options.getExternal,
+            worktrees: options.worktrees,
+            approvalChannel: rootApproval,
+          }),
+        );
+      }
       const hookLogger = observability.forDomain('host.hook', handle.conversationId);
       const hooksConfig = new HooksConfigService({
         homeDir: homeDirectory,
@@ -1438,8 +1450,13 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
         // 提前结束迭代也会等待 Core 的 return/finally，随后才宣告展示空闲。
         try {
-          if (!current.isBusy())
+          if (!current.isBusy()) {
             projected?.settle(combinedSignal.aborted ? 'aborted' : undefined, failure);
+            if (!failure && !combinedSignal.aborted) {
+              // 轮次正常收尾后触发 L2 空闲预摘要；失败不阻断或污染主会话状态。
+              void current.prewarmContextSummary().catch(() => {});
+            }
+          }
         } finally {
           execRunHandle?.release();
           activeProjection = undefined;

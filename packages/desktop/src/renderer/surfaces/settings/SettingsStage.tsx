@@ -173,13 +173,24 @@ export function SettingsStage({
 
   function handleStageKeyDown(event: KeyboardEvent<HTMLElement>): void {
     if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault();
       searchInputRef.current?.focus();
       return;
     }
-    const tag = (event.target as HTMLElement | null)?.tagName;
-    if (event.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (
+      event.key === '/' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      tag !== 'INPUT' &&
+      tag !== 'TEXTAREA' &&
+      tag !== 'SELECT' &&
+      !target?.isContentEditable
+    ) {
       event.preventDefault();
       searchInputRef.current?.focus();
     }
@@ -187,7 +198,11 @@ export function SettingsStage({
 
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'ArrowDown' && visibleItems.length > 0) {
+    if (event.key === 'Enter' && visibleItems.length > 0) {
+      event.preventDefault();
+      const first = visibleItems[0];
+      if (first) selectTab(first.id);
+    } else if (event.key === 'ArrowDown' && visibleItems.length > 0) {
       event.preventDefault();
       tabRefs.current[Math.max(visibleActiveIndex, 0)]?.focus();
     } else if (event.key === 'Escape' && navQuery) {
@@ -199,7 +214,11 @@ export function SettingsStage({
   function handleTabListKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     const total = visibleItems.length;
     if (total === 0) return;
-    const current = visibleActiveIndex >= 0 ? visibleActiveIndex : 0;
+    const focusedIdx =
+      typeof document !== 'undefined'
+        ? tabRefs.current.findIndex((el) => el === document.activeElement)
+        : -1;
+    const current = focusedIdx >= 0 ? focusedIdx : visibleActiveIndex >= 0 ? visibleActiveIndex : 0;
     let nextIdx = -1;
     if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
       nextIdx = (current + 1) % total;

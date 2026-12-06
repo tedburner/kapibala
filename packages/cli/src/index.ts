@@ -94,6 +94,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     string: [
       'model',
       'role',
+      'agent',
       'base-url',
       'api-key',
       'prompt',
@@ -127,6 +128,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 选项:
   -m, --model <id>       指定要使用的模型 profile id (如 deepseek-flash, claude-opus-5)
   --role <role>          主任务角色: default|planning|execution|fast；必须已有可用绑定
+  --agent <name>         指定后续委派默认使用的自定义代理名称（非 primary）
   -p, --prompt <text>    直接执行问答并输出结果 (单次模式)
   --base-url <url>       临时覆盖当前角色 API 端点
   --api-key <key>        临时指定当前角色 API 密钥
@@ -361,6 +363,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     );
     await agentRegistry.refresh();
     // `--agent` 只改变后续委派的默认代理，不改变根会话模型、工具或系统提示词。
+    if ('agent' in args) {
+      const rawAgent = typeof args.agent === 'string' ? args.agent.trim() : '';
+      if (!rawAgent) {
+        throw new Error('选项 --agent 需要指定自定义代理名称（请用 /agents list 查看可用代理）');
+      }
+    }
     const startupAgentName =
       typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : undefined;
     if (startupAgentName) {

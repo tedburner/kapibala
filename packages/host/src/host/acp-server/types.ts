@@ -72,10 +72,22 @@ export interface AcpAgentSession {
   cancel(): void;
   /** 回放历史更新；load 时使用。 */
   replay?(): readonly AcpSessionUpdate[];
+  /** 切换会话权限模式（仅允许 approval / plan / auto，严禁经 ACP 静默切入 FullAccess）。 */
+  setMode?(modeId: string): Promise<void> | void;
+  /** 调整会话级配置项（如 model / mode）。 */
+  setConfigOption?(configId: string, value: string): Promise<void> | void;
   dispose(): Promise<void>;
 }
 
-/** 会话工厂；`session/new` 与 `session/load` 共用。 */
+/** `session/list` 单条摘要。 */
+export interface AcpSessionSummary {
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly title?: string;
+  readonly updatedAt?: string;
+}
+
+/** 会话工厂；`session/new`、`session/load` 与 `session/list` 共用。 */
 export interface AcpSessionFactory {
   create(input: {
     cwd: string;
@@ -88,6 +100,11 @@ export interface AcpSessionFactory {
     cwd: string;
     mcpServers: readonly AcpMcpServer[];
   }): Promise<AcpAgentSession | undefined>;
+  list?(input: {
+    cwd: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ sessions: AcpSessionSummary[]; nextCursor?: string | null }>;
 }
 
 /** 服务端构造参数；所有宿主能力显式注入，便于自环回测试。 */

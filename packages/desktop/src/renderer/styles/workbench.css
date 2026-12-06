@@ -178,6 +178,11 @@
     font-size: var(--kpbl-text-base);
   }
 
+  /* 应用清空按钮出现时隐藏 Chromium 同位操作，其他原生搜索框保留浏览器控件。 */
+  .kpbl-input[type="search"][data-custom-clear]::-webkit-search-cancel-button {
+    display: none;
+  }
+
   .kpbl-input[data-mono="true"],
   .kpbl-textarea[data-mono="true"] {
     font-family: var(--kpbl-font-mono);

@@ -98,6 +98,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
     case 'agents':
       return (
         <AgentsPage
+          key={props.workspaceId ?? ''}
           active
           workspaceId={props.workspaceId}
           hostDown={props.hostDown}
@@ -107,6 +108,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
     case 'skills':
       return (
         <SkillsPage
+          key={props.workspaceId ?? ''}
           active
           workspaceId={props.workspaceId}
           hostDown={props.hostDown}
@@ -118,6 +120,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
     case 'mcp':
       return (
         <McpPage
+          key={props.workspaceId ?? ''}
           active
           workspaceId={props.workspaceId}
           inspection={props.inspection}
@@ -129,6 +132,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
     case 'plugins':
       return (
         <PluginsPage
+          key={props.workspaceId ?? ''}
           active
           workspaceId={props.workspaceId}
           hostDown={props.hostDown}
@@ -139,6 +143,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
     case 'external':
       return (
         <ExternalHarnessesPage
+          key={props.workspaceId ?? ''}
           active
           workspaceId={props.workspaceId}
           hostDown={props.hostDown}
@@ -168,6 +173,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
     case 'hooks':
       return (
         <HooksPage
+          key={props.policyWorkspaceId ?? props.workspaceId ?? ''}
           workspaceId={props.policyWorkspaceId ?? props.workspaceId}
           hostDown={props.hostDown}
           report={props.report}

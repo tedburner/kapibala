@@ -1816,6 +1816,7 @@ export class DesktopHost {
         ...(allocatedWorktree ? { worktree: allocatedWorktree.binding } : {}),
         checkpoints: this.checkpoints,
         worktrees: this.worktrees,
+        getExternal: () => this.external,
         executionCoordinator: this.executionCoordinator,
         observability: this.observability,
         blobStore: this.blobStore,
@@ -2923,7 +2924,8 @@ export class DesktopHost {
     // /skill <名称> 无任务直发：与 CLI 同样使用宿主合成启动任务满足 core 的非空 userInput 约束，
     // 在此提前进入 start 收据管线，确保忙碌门禁与同步拒绝直接呈现为命令反馈。
     const skillOnly = /^\/skill\s+(\S+)\s*$/.exec(trimmed);
-    if (skillOnly) {
+    const skillSubcommands = new Set(['import', 'install', 'update', 'uninstall']);
+    if (skillOnly && !skillSubcommands.has(skillOnly[1].toLowerCase())) {
       const kickoff = EXPLICIT_SKILL_KICKOFF;
       try {
         await this.start(
@@ -3045,6 +3047,7 @@ export class DesktopHost {
       homeDir: this.workspaces.home,
       settingsPath: loaded.sourcePath,
       projectRoot: workspace.root,
+      eventLogger: this.observability.logger,
       watches: {
         list: () => slot.handle.watches(),
         cancel: (watchId) => slot.handle.cancelWatch(watchId),

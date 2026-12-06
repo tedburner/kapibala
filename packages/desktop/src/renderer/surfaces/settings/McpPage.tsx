@@ -142,51 +142,65 @@ export function McpPage({
           title="暂无可用工作区上下文"
           description="请先打开默认空间或受信项目工作区以读取 MCP 清单。"
         />
-      ) : null}
+      ) : (
+        <>
+          {resError && !mcpDraft ? (
+            <div role="alert" className="kpbl-settings-banner" data-tone="danger">
+              <span>{resError}</span>
+            </div>
+          ) : null}
 
-      {resError && !mcpDraft ? (
-        <div role="alert" className="kpbl-settings-banner" data-tone="danger">
-          <span>{resError}</span>
-        </div>
-      ) : null}
-
-      <McpServerSection
-        workspaceId={workspaceId}
-        resMcp={resMcp}
-        inspection={inspection}
-        busy={resBusy}
-        hostDown={hostDown}
-        onOpenImport={() => {
-          setMcpImportOpen(true);
-          setMcpImportScope('global');
-          setMcpImportOverwrite(false);
-          scanMcpImport('global');
-        }}
-        onOpenCreate={() =>
-          setMcpDraft({ scope: 'global', name: '', type: 'stdio', command: '', args: '', url: '' })
-        }
-        onOpenEdit={setMcpDraft}
-        onApprove={(name) =>
-          runAction((wsId) =>
-            window.kapibala.resources.approveMcpServer({ workspaceId: wsId, name }),
-          )
-        }
-        onRevoke={(name) =>
-          runAction((wsId) =>
-            window.kapibala.resources.revokeMcpServer({ workspaceId: wsId, name }),
-          )
-        }
-        onToggle={(scope, name, enabled) =>
-          runAction((wsId) =>
-            window.kapibala.resources.toggleMcpServer({ workspaceId: wsId, scope, name, enabled }),
-          )
-        }
-        onDelete={(scope, name) =>
-          runAction((wsId) =>
-            window.kapibala.resources.deleteMcpServer({ workspaceId: wsId, scope, name }),
-          )
-        }
-      />
+          <McpServerSection
+            workspaceId={workspaceId}
+            resMcp={resMcp}
+            inspection={inspection}
+            busy={resBusy}
+            hostDown={hostDown}
+            onOpenImport={() => {
+              setMcpImportOpen(true);
+              setMcpImportScope('global');
+              setMcpImportOverwrite(false);
+              scanMcpImport('global');
+            }}
+            onOpenCreate={() =>
+              setMcpDraft({
+                scope: 'global',
+                name: '',
+                type: 'stdio',
+                command: '',
+                args: '',
+                url: '',
+              })
+            }
+            onOpenEdit={setMcpDraft}
+            onApprove={(name) =>
+              runAction((wsId) =>
+                window.kapibala.resources.approveMcpServer({ workspaceId: wsId, name }),
+              )
+            }
+            onRevoke={(name) =>
+              runAction((wsId) =>
+                window.kapibala.resources.revokeMcpServer({ workspaceId: wsId, name }),
+              )
+            }
+            onToggle={(scope, name, enabled) =>
+              runAction((wsId) =>
+                window.kapibala.resources.toggleMcpServer({
+                  workspaceId: wsId,
+                  scope,
+                  name,
+                  enabled,
+                }),
+              )
+            }
+            onDelete={(scope, name) =>
+              runAction((wsId) =>
+                window.kapibala.resources.deleteMcpServer({ workspaceId: wsId, scope, name }),
+              )
+            }
+          />
+        </>
+      )}
 
       {mcpImportOpen ? (
         <McpImportPanel

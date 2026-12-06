@@ -412,6 +412,8 @@ export const EN_MESSAGES = {
   'files.truncatedBanner':
     'File count exceeds initial listing limit; type a keyword to search on the host.',
   'files.loadingIndex': 'Loading workspace file index…',
+  'files.searching': 'Searching workspace files…',
+  'files.searchFailed': 'Workspace file search is temporarily unavailable.',
   'files.noMatchTitle': 'No Matching Files',
   'files.emptyTitle': 'No Browsable Files',
   'files.emptyDesc':
@@ -506,6 +508,8 @@ export const EN_MESSAGES = {
   'palette.searchAria': 'Search chats or commands',
   'palette.searchPlaceholder': 'Search chats, external agents, or workbench commands…',
   'palette.empty': 'No matching chats or commands.',
+  'palette.searching': 'Searching chats…',
+  'palette.searchFailed': 'Chat history search is temporarily unavailable.',
   'palette.groupRecent': 'Recent & Active Chats',
   'palette.groupExternal': 'New External Agent Chat',
   'palette.groupActions': 'Workspace Actions',
@@ -840,4 +844,119 @@ export const EN_MESSAGES = {
   'hooks.loadFailed': 'Failed to load lifecycle hooks.',
   'hooks.toggleFailed': 'Failed to toggle lifecycle hook.',
   'hooks.approveFailed': 'Failed to approve project hooks digest.',
+
+  'refPop.slashAria': 'Commands and skills completion',
+  'refPop.atAria': 'Reference completion',
+  'refPop.slashEmpty': 'No matching commands or skills.',
+  'refPop.groupCommands': 'Commands',
+  'refPop.groupSkills': 'Skills',
+  'refPop.skillsDisabledHint':
+    'All skills are disabled or unavailable; configure them in Settings → Skills.',
+  'refPop.skillsMissingHint': 'No skills installed; manage skills in Settings → Skills.',
+  'refPop.footerHint': '↑↓ Navigate · Tab/Enter Complete · Esc Dismiss',
+  'refPop.tabFiles': 'Files',
+  'refPop.tabSessions': 'Sessions & Messages',
+  'refPop.tabAgents': 'Agents',
+  'refPop.atBadge': '@ Reference',
+  'refPop.filesTruncated': 'Large workspace: list is truncated; type more to narrow results.',
+  'refPop.filesEmptyTruncated':
+    'No match in the first 5,000 scanned files; you can type a relative path directly.',
+  'refPop.filesEmpty': 'No matching files in this workspace.',
+  'refPop.agentsLoading': 'Loading available custom agents…',
+  'refPop.agentsEmpty': 'No custom agents available; discover or import them in Settings → Agents.',
+  'refPop.sessionsLoading': 'Searching workspace sessions and messages…',
+  'refPop.sessionsEmpty': 'No matching historical sessions or messages in this project.',
+
+  'plugins.noWorkspaceTitle': 'No workspace context available',
+  'plugins.noWorkspaceDesc':
+    'Open the default space or a trusted project workspace to scan declarative plugin bundles.',
+  'plugins.sectionTitle': 'Declarative Plugins',
+  'plugins.sectionDesc':
+    'Scans `.kapibala/plugins`, `.agents/plugins`, `~/.kapibala/plugins`, and `~/.agents/plugins` in 4-tier priority. Plugins may only contribute skills, custom agents, and MCP declarations; executable fields are stripped automatically.',
+  'plugins.untrustedBanner':
+    'Current project is untrusted: project-level `.kapibala/plugins` and `.agents/plugins` are skipped.',
+  'plugins.loadingTitle': 'Scanning declarative plugin bundles…',
+  'plugins.emptyTitle': 'No declarative plugin bundles found.',
+  'plugins.emptyDesc':
+    'Place plugin bundles under `~/.kapibala/plugins/<id>/plugin.json`, `~/.agents/plugins/`, or a trusted project’s `.kapibala/plugins/` / `.agents/plugins/`.',
+  'plugins.loadTimeout': 'Timed out loading plugin list',
+  'plugins.loadFailed': 'Failed to load plugins.',
+  'plugins.actionTimeout': 'Plugin operation timed out',
+  'plugins.actionFailed': 'Plugin operation failed.',
+  'plugins.approveBtn': 'Approve Digest',
+  'plugins.strippedHint': 'Sandboxed: ignored executable fields ({fields})',
+  'plugins.diagLevel': 'Level: {severity}',
+  'plugins.toggleAria': 'Toggle plugin {name}',
+
+  'memory.createTitle': 'New Topic Note',
+  'memory.createDesc':
+    'Use letters, digits, dots, underscores, or hyphens; .md is appended by default.',
+  'memory.cancel': 'Cancel',
+  'memory.createBtn': 'Create Note',
+  'memory.fileNameLabel': 'File Name',
+  'memory.fileNamePlaceholder': 'e.g. deployment-notes.md',
+  'memory.bodyLabel': 'Content',
+  'memory.sectionTitle': 'Persistent Project Memory (MEMORY.md)',
+  'memory.sectionDesc':
+    '{workspace}Stored in your user directory and shared across worktrees of the same repository. Sessions inject the first 200 lines (up to 25 KB) of the main index.',
+  'memory.workspacePrefix': 'Workspace: {name}. ',
+  'memory.noWorkspace': 'No workspace selected',
+  'memory.untrusted': 'Workspace not trusted',
+  'memory.hostDown': 'Host disconnected',
+  'memory.unavailableDesc': 'Connect the host and trust this workspace to manage project memory.',
+  'memory.overwriteTitle': 'Overwrite MEMORY.md beyond budget?',
+  'memory.overwriteDesc':
+    'Disk file is {lines} lines / {bytes} bytes; the editor only holds the first 200 lines / 25 KB.',
+  'memory.overwriteBody':
+    'Confirming overwrites the entire disk file with the truncated editor content; content beyond the budget cannot be recovered.',
+  'memory.overwriteConfirm': 'Confirm Overwrite',
+  'memory.deleteTitle': 'Delete topic note?',
+  'memory.deleteDesc':
+    'Permanently delete {path} ({lines} lines / {bytes} bytes). This action cannot be undone.',
+  'memory.deleteBody': 'To restore later, you would need to recreate the note manually.',
+  'memory.deleteConfirm': 'Confirm Delete',
+
+  'skillRemote.title': 'Install Remote Skill',
+  'skillRemote.desc':
+    'Install a skill from a GitHub repository or codeload.github.com tar.gz; download and bounded extraction run in the host.',
+  'skillRemote.close': 'Close',
+  'skillRemote.scopeTitle': 'Target Scope',
+  'skillRemote.scopeDesc':
+    'Project scope requires a trusted workspace; untrusted workspaces install globally only.',
+  'skillRemote.scopeAria': 'Remote skill install scope',
+  'skillRemote.scopeGlobal': 'Global',
+  'skillRemote.scopeProject': 'Project (requires trust)',
+  'skillRemote.sourceTitle': 'Source',
+  'skillRemote.sourceDesc':
+    'e.g. github:owner/repo@main/skills/my-skill, or a direct HTTPS tar.gz URL on codeload.github.com.',
+  'skillRemote.sourceAria': 'Remote skill source',
+  'skillRemote.nameTitle': 'Skill Name (Optional)',
+  'skillRemote.nameDesc':
+    'Select a specific skill when an archive contains multiple; leave empty for single-skill archives.',
+  'skillRemote.nameAria': 'Remote skill name',
+  'skillRemote.overwriteTitle': 'Overwrite Existing Skill',
+  'skillRemote.overwriteDesc':
+    'Only overwrites remotely tracked skills; skips conflicts by default and never touches manual skills.',
+  'skillRemote.installed': 'Installed {name} ({count} files)',
+  'skillRemote.unchanged': '{name} is already up to date ({count} files)',
+  'skillRemote.conflict': '{name} already exists (skipped)',
+  'skillRemote.runTitle': 'Start Installation',
+  'skillRemote.runDesc': 'The skill list refreshes automatically and takes effect in new sessions.',
+  'skillRemote.installBtn': 'Install',
+  'skillRemote.uninstallTitle': 'Uninstall Remote Skill',
+  'skillRemote.uninstallDesc':
+    'Uninstall remotely installed skill {name}? Its local directory will be removed and cannot be undone.',
+  'skillRemote.uninstallConfirm': 'Confirm Uninstall',
+
+  'perm.defaultModeTitle': 'Default Approval Mode for New Sessions',
+  'perm.defaultModeDesc':
+    'Shared with CLI global settings and saved immediately; already open sessions keep their current mode.',
+  'perm.currentDefault': 'Current Default',
+  'perm.setAs': 'Set to {label}',
+  'perm.fullAccessTitle': 'Full Access (Current Session Only)',
+  'perm.fullAccessActiveBadge': 'Active in this session',
+  'perm.fullAccessDesc':
+    'Skips routine tool approvals and is never persisted as global default; use only inside fully trusted isolated repositories.',
+  'perm.fullAccessEnabled': 'Full Access Enabled',
+  'perm.fullAccessEnable': 'Enable Full Access',
 } as const satisfies Record<TranslationKey, string>;

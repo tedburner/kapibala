@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -21,12 +22,6 @@ async function stop(app: ElectronApplication) {
   const closed = app.waitForEvent('close', { timeout: 30_000 });
   await app.evaluate(({ app }) => app.quit()).catch(() => {});
   await closed;
-}
-
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  return page;
 }
 
 test.describe
@@ -98,7 +93,7 @@ test.describe
           `---\nname: ${name}\ndescription: 补全滚动验收\n---\n演示正文。`,
         );
       }
-      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByLabel('发送消息')).toBeVisible();
       await expect(page.getByLabel('发送消息')).toBeEnabled({ timeout: 15_000 });

@@ -86,6 +86,8 @@ const isolated = testPaths(buildInfo, {
   home: process.env.KPBL_DESKTOP_HOME,
   userData: process.env.KPBL_DESKTOP_USER_DATA,
 });
+const backgroundTest = Boolean(isolated) && process.env.KPBL_DESKTOP_E2E_BACKGROUND === '1';
+if (backgroundTest && process.platform === 'darwin') app.setActivationPolicy('accessory');
 const requestedUserData = app.commandLine.getSwitchValue('user-data-dir');
 if (requestedUserData && !path.isAbsolute(requestedUserData))
   throw new Error('USER_DATA_PATH_REQUIRED');
@@ -144,6 +146,13 @@ let startup: Promise<void> = Promise.resolve();
 let window: BrowserWindow | undefined;
 let tray: Tray | undefined;
 let preferences: Preferences;
+
+/** 所有显示入口遵守隔离测试的后台模式，避免启动、重开或通知点击把测试窗口带到前台。 */
+function revealWindow(target = window): void {
+  if (backgroundTest || !target || target.isDestroyed()) return;
+  target.show();
+}
+
 const currentResolvedLocale = () => {
   const pref = preferences?.read().locale ?? 'system';
   if (Boolean(isolated) && pref === 'system') {
@@ -152,7 +161,7 @@ const currentResolvedLocale = () => {
   return resolveDesktopLocale(pref, app.getLocale());
 };
 const notices = new NativeNotices(
-  () => Boolean(window && (!window.isVisible() || !window.isFocused())),
+  () => Boolean(!backgroundTest && window && (!window.isVisible() || !window.isFocused())),
   (title, body, click) => {
     if (!ElectronNotification.isSupported()) return () => {};
     const notification = new ElectronNotification({ title, body, silent: false });
@@ -163,10 +172,7 @@ const notices = new NativeNotices(
       notification.close();
     };
   },
-  () => {
-    window?.show();
-    window?.focus();
-  },
+  revealWindow,
   () => (preferences ? preferences.read().general.desktopNotifications : true),
   currentResolvedLocale,
 );
@@ -780,6 +786,7 @@ function createWindow(): void {
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
+      backgroundThrottling: !backgroundTest,
       additionalArguments: [`--kpbl-mode=${mode}`],
     },
   });
@@ -878,7 +885,7 @@ function createWindow(): void {
     // 页内锚点跳转（inPlace = true）不改变物理文档与安全上下文，只有真实跨页导航才关闭控制通道。
     if (mainFrame && !inPlace) renderer?.peer.close('RENDERER_NAVIGATED');
   });
-  win.on('ready-to-show', () => win.show());
+  win.on('ready-to-show', () => revealWindow(win));
   win.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
@@ -954,8 +961,7 @@ function syncNativeMenus(): void {
         {
           label: lang === 'en' ? 'Show Kapibala' : '显示 Kapibala',
           click: () => {
-            window?.show();
-            window?.focus();
+            revealWindow();
           },
         },
         {
@@ -980,8 +986,7 @@ if (!app.isPackaged && process.send && process.env.KPBL_DESKTOP_DEV_TOKEN) {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => {
-    window?.show();
-    window?.focus();
+    revealWindow();
   });
   app.on('before-quit', (event) => {
     if (!quitting) {
@@ -990,7 +995,8 @@ else {
     }
   });
   app.on('activate', () => {
-    if (window) window.show();
+    if (backgroundTest) return;
+    if (window) revealWindow();
     else createWindow();
   });
   void app.whenReady().then(async () => {
@@ -1065,23 +1071,27 @@ else {
           .sendEvent({ type: 'theme.changed', mode: displayMode() }, 'control')
           .catch(() => {});
     });
-    if (process.platform !== 'darwin') {
+    if (!backgroundTest && process.platform !== 'darwin') {
       try {
         tray = new Tray(
           nativeImage.createFromPath(brandIconFile).resize({ width: 20, height: 20 }),
         );
         tray.setToolTip('Kapibala');
         syncNativeMenus();
-        tray.on('click', () => {
-          window?.show();
-          window?.focus();
-        });
+        tray.on('click', () => revealWindow());
       } catch {
         tray = undefined;
       }
     }
     installPreviewProtocol(previews);
     createWindow();
+    if (backgroundTest) {
+      recordMainEvent({
+        level: 'info',
+        event: 'main.e2e_background',
+        fields: { status: 'hidden' },
+      });
+    }
     if (!blocked)
       startup = startHost().catch(() => {
         unavailable();

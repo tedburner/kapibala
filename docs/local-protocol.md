@@ -9,7 +9,7 @@
 1. 服务端接受连接后分配 `clientId`；客户端**第一条**请求必须是 `initialize`，5 秒内未完成握手即关闭连接。重复 `initialize` 直接 `UNAUTHORIZED`。
 2. 服务端配置了 token 时，`initialize.params.token` 必须等长且时序安全比较通过；token 不进 argv、日志、历史或错误响应，凭证文件模式为 POSIX 0600、运行目录 0700。
 3. 版本协商：整数 `protocolVersion` 必须严格等于 2，不接受区间协商，也不承诺字段级降级。v0.1.3 及更早的 `{major, minMinor, maxMinor}` 报价已废弃，初始化参数白名单直接判定 `INVALID_PARAMS`（不再有“放行到协商层”的兼容分支）。
-4. 能力协商：`capabilities` 声明本次真正依赖的能力，当前集合为 `sessions`、`approval`、`cancel`、`watch`、`evidence`、`external-session`、`references`、`retry`、`checkpoint`、`worktree`、`logs`、`context-inspect`、`question`、`multimodal`、`permission-rules`、`hooks`。任一项不被支持都返回 `PROTOCOL_MISMATCH`，不做静默降级；未知能力拼写一律拒绝而不是忽略；客户端未声明使用的能力，服务端不推送对应事件（服务端对 `session/event` 采用按连接能力位掩码分流的独立序列发生器，未声明 `'retry'` 或 `'question'` 的旧客户端不会收到对应新增事件且 `seq` 仍严格连续无缺口）。
+4. 能力协商：`capabilities` 声明本次真正依赖的能力，当前集合为 `sessions`、`approval`、`cancel`、`watch`、`process-watch`、`evidence`、`external-session`、`references`、`retry`、`checkpoint`、`worktree`、`logs`、`context-inspect`、`question`、`multimodal`、`permission-rules`、`hooks`、`plugins`、`custom-agents`。任一项不被支持都返回 `PROTOCOL_MISMATCH`，不做静默降级；未知能力拼写一律拒绝而不是忽略；客户端未声明使用的能力，服务端不推送对应事件（服务端对 `session/event` 采用按连接能力位掩码分流的独立序列发生器，未声明 `'retry'` 或 `'question'` 的旧客户端不会收到对应新增事件且 `seq` 仍严格连续无缺口）。
 5. 服务端返回 `limits`（全部正值整数）。客户端校验任何字段都不得大于自身硬上限，随后调用 `LocalTransport.setLimits()` 在握手后同步收紧帧大小与发送队列；现存缓冲超限时传输关闭并抛错。缺少 `setLimits` 能力的自定义传输在连接期失败，不静默使用默认值。
 
 `DEFAULT_LIMITS`（服务端下发即采用值）：
@@ -91,10 +91,17 @@
 | `external/approve` | `{ sessionId, approvalId, optionId?, cancel? }`（须为当前控制连接） | `{ resolved: true }` |
 | `external/cancel` / `external/close` | `{ sessionId }`（须为当前控制连接） | `{ cancellationRequested: true }` / `{ closed: true }` |
 | `external/delete` | `{ sessionId }`（须为当前控制连接；运行中自动先关闭再删除归档） | `{ deleted: boolean }` |
+| `plugins/list` | `{ workspaceRoot?, sessionId? }`（能力 `plugins`） | `WirePluginsSnapshot`（四层声明式插件清单、摘要批准态、启停态与诊断） |
+| `plugins/toggle` | `{ pluginId, scope, enabled, workspaceRoot?, sessionId? }`（能力 `plugins`） | `WirePluginsSnapshot` |
+| `plugins/approveProject` | `{ pluginId, sha256, workspaceRoot?, projectRoot?, sessionId? }`（能力 `plugins`；逐插件写入 `trust-digests.json` 并记审计） | `WirePluginsSnapshot` |
+| `agents/list` | `{ workspaceRoot?, sessionId? }`（能力 `custom-agents`） | `WireCustomAgentsSnapshot`（四层及插件贡献的自定义代理清单与诊断） |
+| `agents/inspect` | `{ name, workspaceRoot?, sessionId? }`（能力 `custom-agents`） | `WireCustomAgentDetail` |
+| `agents/importScan` | `{ scope, workspaceRoot?, sessionId? }`（能力 `custom-agents`） | `WireAgentImportScan`（跨生态候选扫描预览） |
+| `agents/importRun` | `{ scope, items, overwrite?, workspaceRoot?, sessionId? }`（能力 `custom-agents`） | `WireAgentImportRunResult` |
 | `memory/state` | `{ sessionId?, workspaceRoot? }`（二者至少其一；优先按 `sessionId` 解析项目根，裸 `workspaceRoot` 须已信任） | `WireMemoryState`（`path`/`content`/`bytes`/`lines`/`truncated`/`maxLines`/`maxBytes`/`files`） |
-| `memory/write` | `{ sessionId?, workspaceRoot?, path, content?, delete? }`（`path` 仅接受 `MEMORY.md` 或 `notes/*.md`；`content` 与 `delete` 二选一；明显凭证形状直接拒绝） | `WireMemoryWriteResult`（`path`/`bytes`/`lines`/`deleted`） |
-| `insights/snapshot` | `{ sessionId?, workspaceRoot?, days? }`（`days` 仅 7 或 30，缺省 7；先结算增量再读派生索引） | `WireInsightsSnapshot`（热力图、Token/会话/子代理总量、缓存命中率、分币种费用微单位、模型与工具排行） |
-| `insights/rebuild` | `{ sessionId?, workspaceRoot?, days? }`（强制重扫 `~/.kapibala/sessions` 并原子替换索引；跨进程文件锁） | `WireInsightsSnapshot` |
+| `memory/write` | `{ sessionId?, workspaceRoot?, path?, content?, delete? }`（`path` 缺省为 `MEMORY.md`，仅接受同级单层 `.md` 文件名；`content` 与 `delete` 二选一；明显凭证形状直接拒绝） | `WireMemoryWriteResult`（`path`/`bytes`/`lines`/`deleted`） |
+| `insights/snapshot` | `{ sessionId?, workspaceRoot?, days? }`（`days` 为 `1..90` 整数，缺省 7；先结算增量再读派生索引） | `WireInsightsSnapshot`（热力图、Token/会话/子代理总量、缓存命中率、分币种费用微单位、模型与工具排行） |
+| `insights/rebuild` | `{ sessionId?, workspaceRoot? }`（强制重扫 `~/.kapibala/sessions` 并原子替换索引；跨进程文件锁） | `WireInsightsSnapshot` |
 | `lsp/status` | `{ sessionId?, workspaceRoot? }`（工作区须已信任；只读注册表与摘要批准态） | `WireLspSnapshot`（`projectRootDigest`、`enabled`、`servers: WireLspServer[]`） |
 | `lsp/approve` | `{ languageId, sessionId?, workspaceRoot? }`（写入 `~/.kapibala/lsp/approvals.json` 并记强制审计） | `WireLspSnapshot` |
 | `lsp/revoke` | `{ languageId, sessionId?, workspaceRoot? }`（撤销后该语言服务器立即停用） | `WireLspSnapshot` |

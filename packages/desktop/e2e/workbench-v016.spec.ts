@@ -5,8 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -22,17 +23,6 @@ async function stop(app: ElectronApplication) {
   const closed = app.waitForEvent('close', { timeout: 30_000 });
   await app.evaluate(({ app }) => app.quit()).catch(() => {});
   await closed;
-}
-
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await app.evaluate(({ app, BrowserWindow }) => {
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    BrowserWindow.getAllWindows()[0]?.focus();
-  });
-  await page.bringToFront();
-  return page;
 }
 
 function initGitRepoWithCommit(repoDir: string, relFile: string, content: string): void {
@@ -51,7 +41,7 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(path.join(workspace, 'welcome.md'), '# 工作区预览验收\n');
   fs.writeFileSync(path.join(workspace, 'notes.md'), '# 另一份文档\n');
-  const app = await electron.launch({
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'state')),
   });
@@ -65,6 +55,29 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
     await toggle.click();
     await expect(panel.getByRole('tab', { name: '文件', selected: true })).toBeVisible();
     await expect(panel.getByRole('tab')).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: 'welcome.md', exact: true })).toBeVisible();
+    fs.writeFileSync(path.join(workspace, 'added-after-index.md'), '# 新增文件\n');
+    const fileSearch = panel.getByRole('searchbox', { name: '搜索工作区文件' });
+    // 记录检索发出后的首个反馈，避免快速 IPC 返回掩盖错误空态。
+    const feedback = await panel.locator('.kpbl-files-tree').evaluateHandle((tree) => ({
+      first: new Promise<string>((resolve) => {
+        const observer = new MutationObserver(() => {
+          const text = tree.querySelector('.kpbl-empty-state .kpbl-setting-row-title')?.textContent;
+          if (text) {
+            observer.disconnect();
+            resolve(text);
+          }
+        });
+        observer.observe(tree, { childList: true, subtree: true });
+      }),
+    }));
+    await fileSearch.fill('added-after-index');
+    await expect(
+      panel.getByRole('button', { name: 'added-after-index.md', exact: true }),
+    ).toBeVisible();
+    expect(await feedback.evaluate(({ first }) => first)).toBe('正在搜索工作区文件…');
+    await feedback.dispose();
+    await fileSearch.fill('');
     /* 文件与预览已合并：点击文件即在文档画布中渲染预览，不再需要独立「预览」标签。 */
     await panel.getByRole('button', { name: 'welcome.md', exact: true }).click();
     await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
@@ -176,7 +189,7 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -440,7 +453,7 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });
@@ -575,7 +588,7 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();

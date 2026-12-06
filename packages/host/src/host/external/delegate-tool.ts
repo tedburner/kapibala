@@ -27,6 +27,8 @@ export interface DelegateExternalInput {
   prompt: string;
   title?: string;
   modelId?: string;
+  /** 可选墙钟超时秒数（默认 900 秒，范围 15..3600 秒），防止挂起的外部代理无限阻塞父轮。 */
+  timeoutSeconds?: number;
 }
 
 /** 工具输出；摘要已截断为 4000 字符预览。 */
@@ -50,6 +52,10 @@ export interface DelegateExternalDeps {
 
 /** 单条摘要上限；设计规定的 4000 字符硬边界。 */
 const MAX_SUMMARY_CHARS = 4000;
+/** 外部派发默认墙钟超时（15 分钟）与上下界。 */
+const DEFAULT_TIMEOUT_SECONDS = 900;
+const MIN_TIMEOUT_SECONDS = 15;
+const MAX_TIMEOUT_SECONDS = 3600;
 
 /** 从终态快照提取最后一条助手文本并裁剪。 */
 function extractSummary(messages: readonly ViewMessage[]): string {
@@ -180,6 +186,10 @@ export function createDelegateExternalTool(
         },
         title: { type: 'string', description: 'Optional short session title.' },
         modelId: { type: 'string', description: 'Optional external model override.' },
+        timeoutSeconds: {
+          type: 'number',
+          description: 'Optional wall-clock timeout in seconds (15-3600, default 900).',
+        },
       },
       required: ['harnessId', 'prompt'],
     },
@@ -232,6 +242,17 @@ export function createDelegateExternalTool(
         });
         externalDispatchWorktreeId = worktree.binding.id;
         ctx.signal?.throwIfAborted();
+        const timeoutSec =
+          typeof input.timeoutSeconds === 'number' && Number.isFinite(input.timeoutSeconds)
+            ? Math.min(
+                MAX_TIMEOUT_SECONDS,
+                Math.max(MIN_TIMEOUT_SECONDS, Math.floor(input.timeoutSeconds)),
+              )
+            : DEFAULT_TIMEOUT_SECONDS;
+        const timeoutSignal = AbortSignal.timeout(timeoutSec * 1000);
+        const dispatchSignal = ctx.signal
+          ? AbortSignal.any([ctx.signal, timeoutSignal])
+          : timeoutSignal;
         const snapshot = await external.startSession(
           {
             workspaceRoot: worktree.binding.projectRoot,
@@ -249,13 +270,19 @@ export function createDelegateExternalTool(
                 worktree.binding,
                 input.harnessId,
                 deps.approvalChannel,
-                ctx.signal,
+                dispatchSignal,
               );
             },
           },
-          ctx.signal,
+          dispatchSignal,
         );
         sessionOpened = true;
+        if (timeoutSignal.aborted && !ctx.signal?.aborted) {
+          throw new KapibalaError('External delegation timed out', {
+            code: 'EXTERNAL_DISPATCH_TIMEOUT',
+            safeMessage: `外部委派超过 ${timeoutSec} 秒超时，已中止并保留受管工作树供核查`,
+          });
+        }
         if (ctx.signal?.aborted || snapshot.operation?.result === 'aborted') {
           throw new KapibalaError('External delegation was cancelled', {
             code: 'EXTERNAL_DISPATCH_ABORTED',
@@ -300,7 +327,7 @@ export function createDelegateExternalTool(
       } catch (error) {
         // 只回滚尚未交给外部代理的工作树；非强制移除保留任何已存在的变更。
         if (!sessionOpened && externalDispatchWorktreeId) {
-          await deps.worktrees.remove({ id: externalDispatchWorktreeId }).catch(() => {});
+          await deps.worktrees.remove?.({ id: externalDispatchWorktreeId }).catch(() => {});
         }
         await ctx.eventLogger?.recordAudit({
           level: 'warn',

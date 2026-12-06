@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Output } from '../../../shared/contracts.js';
+import { useI18n } from '../../i18n.js';
 import {
   Badge,
   Button,
@@ -9,7 +10,7 @@ import {
   SettingSection,
   TextArea,
 } from '../../ui/index.js';
-import { MemoryCreateNoteDialog } from './MemoryCreateNoteDialog.js';
+import { MemoryCreateNoteDialog, MemoryDangerDialogs } from './MemoryCreateNoteDialog.js';
 import { INDEX_PATH, NOTE_NAME_RE, formatCount, usageTone } from './memory-helpers.js';
 
 /** `MemoryPage` 入参契约：查看与维护用户主目录下按项目哈希隔离的 `MEMORY.md`。 */
@@ -34,6 +35,7 @@ export function MemoryPage({
   sessionId,
   hostDown = false,
 }: MemoryPageProps) {
+  const { t } = useI18n();
   const [state, setState] = useState<MemoryState>();
   const [draft, setDraft] = useState('');
   const [creating, setCreating] = useState(false);
@@ -181,6 +183,14 @@ export function MemoryPage({
   }
 
   const pendingFile = state?.files.find((file) => file.path === pendingDelete);
+  const closeOverwrite = () => {
+    setConfirmOverwrite(false);
+    setError('');
+  };
+  const closeDelete = () => {
+    setPendingDelete(undefined);
+    setError('');
+  };
   const errorFeedback = error ? (
     <p className="kpbl-field-error p-3" role="alert">
       {error}
@@ -190,8 +200,10 @@ export function MemoryPage({
   return (
     <div className="kpbl-settings-stack">
       <SettingSection
-        title="项目持久化记忆（MEMORY.md）"
-        description={`${workspaceName ? `工作区：${workspaceName}。 ` : ''}记忆保存在用户目录中，并在同一仓库的工作树间共享。会话读取主索引的前 200 行，最多 25 KB。`}
+        title={t('memory.sectionTitle')}
+        description={t('memory.sectionDesc', {
+          workspace: workspaceName ? t('memory.workspacePrefix', { name: workspaceName }) : '',
+        })}
         actions={
           <Button
             variant="outline"
@@ -203,7 +215,7 @@ export function MemoryPage({
               setNewNoteOpen(true);
             }}
           >
-            新建主题笔记
+            {t('memory.createTitle')}
           </Button>
         }
       >
@@ -211,9 +223,13 @@ export function MemoryPage({
           <EmptyState
             icon="brain"
             title={
-              !workspaceId ? '未选择工作区' : !workspaceTrusted ? '工作区尚未信任' : '宿主未连接'
+              !workspaceId
+                ? t('memory.noWorkspace')
+                : !workspaceTrusted
+                  ? t('memory.untrusted')
+                  : t('memory.hostDown')
             }
-            description="连接宿主并信任当前工作区后，即可管理项目记忆。"
+            description={t('memory.unavailableDesc')}
           />
         ) : !state ? (
           <EmptyState
@@ -381,59 +397,35 @@ export function MemoryPage({
         content={newNoteContent}
         busy={busy}
         error={error}
-        onOpenChange={setNewNoteOpen}
+        onOpenChange={(open) => {
+          setNewNoteOpen(open);
+          if (!open) setError('');
+        }}
         onNameChange={setNewNoteName}
         onContentChange={setNewNoteContent}
         onCreate={createNote}
       />
 
-      <ModalDialog
-        open={confirmOverwrite}
-        onOpenChange={setConfirmOverwrite}
-        title="覆盖超出预算的 MEMORY.md？"
-        description={`当前磁盘水位 ${formatCount(state?.lines ?? 0)} 行 / ${formatCount(state?.bytes ?? 0)} 字节，编辑区只包含前 200 行 / 25 KB。`}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setConfirmOverwrite(false)}>
-              取消
-            </Button>
-            <Button variant="solid" disabled={busy} onClick={() => saveIndex(true)}>
-              确认覆盖
-            </Button>
-          </>
-        }
-      >
-        <p className="kpbl-field-hint">
-          确认后会用编辑区中的截断内容整体覆盖磁盘原文，超出部分无法恢复。
-        </p>
-        {errorFeedback}
-      </ModalDialog>
-
-      <ModalDialog
-        open={Boolean(pendingDelete)}
-        onOpenChange={(open) => {
-          if (!open) setPendingDelete(undefined);
-        }}
-        title="删除主题笔记？"
-        description={
+      <MemoryDangerDialogs
+        confirmOverwrite={confirmOverwrite}
+        overwriteLines={formatCount(state?.lines ?? 0)}
+        overwriteBytes={formatCount(state?.bytes ?? 0)}
+        pendingFile={
           pendingFile
-            ? `将永久删除 ${pendingFile.path}（${formatCount(pendingFile.lines)} 行 / ${formatCount(pendingFile.bytes)} 字节），此操作不可撤销。`
+            ? {
+                path: pendingFile.path,
+                lines: formatCount(pendingFile.lines),
+                bytes: formatCount(pendingFile.bytes),
+              }
             : undefined
         }
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setPendingDelete(undefined)}>
-              取消
-            </Button>
-            <Button variant="solid" disabled={busy} onClick={deleteNote}>
-              确认删除
-            </Button>
-          </>
-        }
-      >
-        <p className="kpbl-field-hint">删除后如需恢复，只能重新创建同名笔记。</p>
-        {errorFeedback}
-      </ModalDialog>
+        busy={busy}
+        errorFeedback={errorFeedback}
+        onCloseOverwrite={closeOverwrite}
+        onConfirmOverwrite={() => saveIndex(true)}
+        onCloseDelete={closeDelete}
+        onConfirmDelete={deleteNote}
+      />
     </div>
   );
 }

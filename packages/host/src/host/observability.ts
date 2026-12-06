@@ -50,7 +50,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'external.dispatch_started',
       'external.dispatch_finished',
     ],
-    description: '外部代理进程生命周期、额度查询结果分类、人工审批与跨引擎派发安全审计',
+    description: '外部代理连接探测与进程生命周期、额度查询结果分类、人工审批与跨引擎派发安全审计',
   },
   resource: {
     kind: 'subsystem',

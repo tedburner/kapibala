@@ -5,8 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { captureClipboard, firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 const artifacts = path.resolve('../../.workbuddy/desktop-stage-e');
@@ -22,17 +23,6 @@ async function stop(app: ElectronApplication) {
   const closed = app.waitForEvent('close', { timeout: 30_000 });
   await app.evaluate(({ app }) => app.quit()).catch(() => {});
   await closed;
-}
-/** 统一按减少动效启动；库浮层 150ms 入场位移会让自动化点击落在移动前的坐标。 */
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await app.evaluate(({ app, BrowserWindow }) => {
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    BrowserWindow.getAllWindows()[0]?.focus();
-  });
-  await page.bringToFront();
-  return page;
 }
 test('隔离默认空间的真实窗口、发送与清理', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-'));
@@ -151,7 +141,7 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       defaultModel: 'unconfigured-fixture',
     }),
   );
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -613,7 +603,7 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
   });
   await seeded.release();
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     const convBtn = page.getByRole('button', { name: '归档内容验收会话', exact: true });
@@ -719,7 +709,7 @@ test('默认目录不可用时保持阻断且可使用项目入口，不回退�
   fs.writeFileSync(path.join(home, '.kapibala/workspaces'), 'occupied');
   const project = path.join(home, 'project');
   fs.mkdirSync(project);
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('alert')).toContainText('无法使用默认空间');
@@ -754,7 +744,7 @@ test('默认目录不可用时保持阻断且可使用项目入口，不回退�
 test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-crash-'));
   const userData = path.join(home, 'desktop-state');
-  let app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  let app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     let page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -770,7 +760,7 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     });
     await stop(app);
-    app = await electron.launch({ args: [entry], env: environment(home, userData) });
+    app = await launchDesktop({ args: [entry], env: environment(home, userData) });
     page = await firstWindow(app);
     await expect(page.getByRole('alert')).toContainText('上次执行未确认完成清理');
     expect(
@@ -791,7 +781,7 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
 test('Host 端口失联后可清理旧进程并重新连接', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-port-loss-'));
   const userData = path.join(home, 'desktop-state');
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -922,7 +912,7 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     });
     await other.release();
   }
-  const app = await electron.launch({
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'desktop-state')),
   });
@@ -942,8 +932,23 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     await expect(search).toHaveAttribute('aria-activedescendant', activeId!);
     await search.fill('test-only-offline-key');
     await expect(palette.getByText('没有匹配的会话或命令。')).toBeVisible();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1_000));
     await search.fill('长历史滚动验收');
+    try {
+      await expect(palette.getByRole('status')).toHaveText('正在搜索会话…', {
+        timeout: 2_000,
+      });
+    } finally {
+      await page.clock.resume();
+    }
     await expect(palette.getByRole('option', { name: /长历史滚动验收/ })).toBeVisible();
+    const clearSearch = palette.getByRole('button', { name: '清空搜索', exact: true });
+    await search.press('Tab');
+    await expect(clearSearch).toBeFocused();
+    await clearSearch.press('Enter');
+    await expect(search).toHaveValue('');
+    await expect(search).toBeFocused({ timeout: 2_000 });
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
     await page.getByRole('button', { name: '下一页', exact: true }).click();
@@ -961,10 +966,9 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     await page.screenshot({ path: path.join(artifacts, 'diff-preview.png') });
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toBeHidden();
+    const readClipboard = await captureClipboard(app, page);
     await page.getByRole('button', { name: '复制代码', exact: true }).click();
-    await expect
-      .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-      .toBe('const answer = 42;');
+    await expect.poll(readClipboard).toBe('const answer = 42;');
     expect(await page.evaluate(() => 'forbidden' in window)).toBe(false);
     await page.getByRole('button', { name: /当前会话模型/ }).click();
     const roleSection = page.getByRole('region', { name: '会话角色', exact: true });
@@ -1090,20 +1094,20 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     await page.getByRole('button', { name: '查看详情', exact: true }).click();
     await expect(workbench).toBeVisible();
     const log = page.getByRole('log', { name: '对话内容' });
-    await log.dispatchEvent('wheel', { deltaY: -100, bubbles: true });
-    await log.evaluate((element) => {
-      element.scrollTop = 0;
-    });
+    const scrollHistoryToStart = () =>
+      log.evaluate((element) => {
+        // 同一事件循环完成滚轮意图与位移，避免待处理的贴底事件在两次 IPC 间重启自动跟随。
+        element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+        element.scrollTop = 0;
+      });
+    await scrollHistoryToStart();
     await expect(page.getByRole('button', { name: '查看详情', exact: true })).toHaveCount(0);
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toBeHidden();
     await page.getByRole('button', { name: '新建对话', exact: true }).first().click();
     await page.getByRole('button', { name: '长历史滚动验收', exact: true }).click();
     await expect(page.getByRole('textbox', { name: '发送消息' })).toHaveValue('切换后保留的草稿');
-    await log.dispatchEvent('wheel', { deltaY: -100, bubbles: true });
-    await log.evaluate((element) => {
-      element.scrollTop = 0;
-    });
+    await scrollHistoryToStart();
     await expect(page.getByRole('button', { name: '返回底部', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '返回底部', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Markdown 验收', exact: true })).toBeVisible();
@@ -1118,7 +1122,7 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
 test('渲染层异常由错误边界兜底，恢复界面可重载回正常会话', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-boundary-'));
   const userData = path.join(home, 'desktop-state');
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -1190,7 +1194,7 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
       defaultModel: 'fixture',
     }),
   );
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();

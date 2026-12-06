@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -15,18 +16,6 @@ function environment(home: string, userData: string): Record<string, string> {
     KPBL_DESKTOP_HOME: home,
     KPBL_DESKTOP_USER_DATA: userData,
   });
-}
-
-/** 按减少动效启动，避免布局位移让自动化点击落在移动前坐标。 */
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await app.evaluate(({ app, BrowserWindow }) => {
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    BrowserWindow.getAllWindows()[0]?.focus();
-  });
-  await page.bringToFront();
-  return page;
 }
 
 test('洞察大盘读取真实会话派生索引并支持窗口切换与重建', async () => {
@@ -69,7 +58,7 @@ test('洞察大盘读取真实会话派生索引并支持窗口切换与重建',
   });
   await seeded.release();
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));

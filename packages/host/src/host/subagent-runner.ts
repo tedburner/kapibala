@@ -33,6 +33,7 @@ import {
   type ScopedPermissionRuleEntry,
   type SessionManager,
   type SessionMode,
+  SkillRegistry,
   type SubagentRunnerContext,
   type SubagentSessionResumer,
   type SubagentSessionRunner,
@@ -57,6 +58,7 @@ import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
 import { ProjectMemoryStore } from './memory/store.js';
 import { type CliModelBindings, createModelBinding } from './model-bindings.js';
 import { BUILTIN_PROFILES, type UserSettings } from './settings.js';
+import { getCliSkillOptions } from './skills.js';
 import { type SessionApprovalHub, createSubagentApprovalChannel } from './subagent-approval.js';
 import { registerBuiltinTools } from './tool-registration.js';
 import type { ExecutionRootCoordinator } from './worktree/index.js';
@@ -394,8 +396,10 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     const preferredRole: PrimaryModelRole =
       task.forkContext && task.forkSnapshot
         ? options.models.resolveForkRole(task.forkSnapshot.modelId, task.forkSnapshot.modelRole)
-        : ((task.effectivePolicy as { preferredRole?: PrimaryModelRole } | undefined)
-            ?.preferredRole ?? 'default');
+        : task.modelOverride
+          ? 'default'
+          : ((task.effectivePolicy as { preferredRole?: PrimaryModelRole } | undefined)
+              ?.preferredRole ?? 'default');
     const targetRole: PrimaryModelRole =
       preferredRole !== 'default' && options.models.hasRole(preferredRole)
         ? preferredRole
@@ -403,10 +407,53 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     options.models.attach(subSession, targetRole, false);
     await subSession.init();
 
+    if (task.agentEffort && task.agentEffort !== 'inherit') {
+      void options.eventLogger?.record({
+        level: 'info',
+        domain: 'core.agent',
+        event: 'agent.effort_unsupported',
+        sessionId: handle.conversationId,
+        fields: { agentName: task.agentName ?? task.role, status: 'ignored' },
+      });
+    }
+
+    let preloadedSkillPrefix = '';
+    if (!task.forkContext && task.agentSkills && task.agentSkills.length > 0) {
+      const skillOpts = getCliSkillOptions(options.settings, {
+        cwd: task.executionCwd,
+        projectRoot: subagentProjectRoot,
+        ...(options.homeDirectory ? { homeDir: options.homeDirectory } : {}),
+      });
+      if (skillOpts.enabled !== false) {
+        const skillRegistry = new SkillRegistry(skillOpts);
+        await skillRegistry.refresh(signal);
+        const loadedBlocks: string[] = [];
+        for (const skillName of task.agentSkills) {
+          try {
+            const loaded = await skillRegistry.load(skillName, 'model', signal);
+            loadedBlocks.push(
+              `<preloaded-skill name="${loaded.name}">\n${loaded.body}\n</preloaded-skill>`,
+            );
+          } catch {
+            void options.eventLogger?.record({
+              level: 'warn',
+              domain: 'core.agent',
+              event: 'agent.skill_preload_skipped',
+              sessionId: handle.conversationId,
+              fields: { agentName: task.agentName ?? task.role, status: 'skipped' },
+            });
+          }
+        }
+        if (loadedBlocks.length > 0) {
+          preloadedSkillPrefix = `${loadedBlocks.join('\n\n')}\n\n`;
+        }
+      }
+    }
+
     let summary = 'Task completed without text output';
     const childPrompt = task.forkContext
       ? `${prompt}\n\n<kpbl-fork-guard>\nFork 子会话禁止再次派生 Fork；直接在当前上下文继续完成任务。\n</kpbl-fork-guard>`
-      : prompt;
+      : `${preloadedSkillPrefix}${prompt}`;
     for await (const event of subSession.run(childPrompt, { signal })) {
       if (event.type === 'message_stop' && event.message.role === 'assistant') {
         for (const block of event.message.content) {

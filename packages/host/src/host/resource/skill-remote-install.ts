@@ -50,6 +50,8 @@ export interface RemoteSkillProvenance {
   };
   installedAt: string;
   archiveDigest: string;
+  /** 服务端返回的 ETag（如存在），后续更新携带 `If-None-Match` 短路 304。 */
+  etag?: string;
   skillName: string;
   fileCount: number;
   totalBytes: number;
@@ -85,8 +87,9 @@ export interface RemoteSkillInstallResult {
 
 interface TarEntry {
   path: string;
-  type: 'file' | 'directory';
+  type: 'file' | 'directory' | 'link' | 'unsupported';
   data?: Buffer;
+  rawType?: string;
 }
 
 /** 远程来源解析结果；`ref` / `subpath` 用于 GitHub 展示、筛选与溯源。 */
@@ -197,27 +200,45 @@ async function prepareRemoteSkillInstall(
 ): Promise<RemoteSkillInstallResult> {
   if (options.scope === 'project' && !options.projectTrusted)
     throw new Error('项目尚未信任，不能写入项目级技能目录');
-  const resolved = resolveRemoteSkillSource(options.source);
-  const download = options.download ?? pinnedHttpGet;
-  const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  const response = await download(resolved.url, {
-    signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
-    maxBytes: REMOTE_SKILL_LIMITS.downloadBytes,
-    headers: { accept: 'application/gzip' },
-  });
-  if (response.status !== 200) throw new Error(`远程技能下载失败：HTTP ${response.status}`);
-  const archiveDigest = createHash('sha256').update(response.body).digest('hex');
-  const entries = parseTarArchive(gunzipBounded(response.body));
-  const selected = selectSkillDirectory(entries, options.skill, resolved.subpath);
-  if (options.skill && selected.name !== options.skill)
-    throw new Error(`技能名称不匹配：期望 ${options.skill}，实际 ${selected.name}`);
-
   const scopeRoot = realpathSync.native(
     options.scope === 'global' ? options.homeDir : options.projectRoot,
   );
   const kapibalaRoot = path.join(scopeRoot, '.kapibala');
   const targetRoot = path.join(kapibalaRoot, 'skills');
+  const existingForEtag = options.skill
+    ? await readProvenance(path.join(targetRoot, options.skill, PROVENANCE_FILE))
+    : undefined;
+  const resolved = resolveRemoteSkillSource(options.source);
+  const download = options.download ?? pinnedHttpGet;
+  const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const requestHeaders: Record<string, string> = { accept: 'application/gzip' };
+  if (existingForEtag?.etag) {
+    requestHeaders['if-none-match'] = existingForEtag.etag;
+  }
+  const response = await download(resolved.url, {
+    signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+    maxBytes: REMOTE_SKILL_LIMITS.downloadBytes,
+    headers: requestHeaders,
+  });
+  if (response.status === 304 && existingForEtag && options.skill) {
+    return {
+      status: 'unchanged',
+      skillName: existingForEtag.skillName,
+      targetPath: path.join(targetRoot, options.skill),
+      fileCount: existingForEtag.fileCount,
+      provenance: existingForEtag,
+      message: '远程 ETag 未变化（304），已短路跳过重复安装',
+    };
+  }
+  if (response.status !== 200) throw new Error(`远程技能下载失败：HTTP ${response.status}`);
+  const archiveDigest = createHash('sha256').update(response.body).digest('hex');
+  const entries = parseTarArchive(gunzipBounded(response.body), { deferNonFileCheck: true });
+  const selected = selectSkillDirectory(entries, options.skill, resolved.subpath);
+  if (options.skill && selected.name !== options.skill)
+    throw new Error(`技能名称不匹配：期望 ${options.skill}，实际 ${selected.name}`);
+
   const targetDir = path.join(targetRoot, selected.name);
+  const responseEtag = response.headers.etag?.trim();
   const provenance: RemoteSkillProvenance = {
     version: 2,
     source: {
@@ -229,6 +250,7 @@ async function prepareRemoteSkillInstall(
     },
     installedAt: new Date().toISOString(),
     archiveDigest,
+    ...(responseEtag ? { etag: responseEtag } : {}),
     skillName: selected.name,
     fileCount: selected.files.length,
     totalBytes: selected.files.reduce((total, file) => total + file.data.byteLength, 0),
@@ -407,7 +429,15 @@ function gunzipBounded(buffer: Buffer): Buffer {
 }
 
 /** 零依赖 USTAR 解析；只接受普通文件与目录，拒绝链接、设备与保留元数据。 */
-export function parseTarArchive(buffer: Buffer): TarEntry[] {
+/**
+ * 零依赖解析 USTAR tar 归档并执行条目数与解压总量预算控制。
+ * 默认立即拒绝符号链接、硬链接与非常规条目；传入 `deferNonFileCheck: true` 时记录并在技能子树选定后拦截，
+ * 以便从含无关软链的大型多技能仓库中安全提取目标子目录。
+ */
+export function parseTarArchive(
+  buffer: Buffer,
+  options: { deferNonFileCheck?: boolean } = {},
+): TarEntry[] {
   const entries: TarEntry[] = [];
   let offset = 0;
   let pendingPath: string | undefined;
@@ -440,7 +470,12 @@ export function parseTarArchive(buffer: Buffer): TarEntry[] {
     const rawPath = pendingPath ?? (prefix ? `${prefix}/${rawName}` : rawName);
     pendingPath = undefined;
     if (!rawPath) continue;
-    if (linkName) throw new Error('拒绝包含链接的远程技能归档');
+    if (linkName || type === '1' || type === '2') {
+      if (!options.deferNonFileCheck) throw new Error('拒绝包含链接的远程技能归档');
+      const normalizedLink = normalizeArchivePath(rawPath.replace(/\/+$/, '') || rawPath);
+      entries.push({ path: normalizedLink, type: 'link' });
+      continue;
+    }
     if (type === '5') {
       // 目录条目按 USTAR 约定以尾斜杠结尾；先剥离再走同一套穿越校验，
       // 否则 GitHub codeload 归档的首个目录条目就会触发空路径段拒绝。
@@ -451,7 +486,11 @@ export function parseTarArchive(buffer: Buffer): TarEntry[] {
       continue;
     }
     const normalized = normalizeArchivePath(rawPath);
-    if (type !== '0' && type !== '\0') throw new Error(`不支持的归档条目类型：${type}`);
+    if (type !== '0' && type !== '\0') {
+      if (!options.deferNonFileCheck) throw new Error(`不支持的归档条目类型：${type}`);
+      entries.push({ path: normalized, type: 'unsupported', rawType: type });
+      continue;
+    }
     entries.push({ path: normalized, type: 'file', data });
   }
   return entries;
@@ -498,6 +537,13 @@ function selectSkillDirectory(
   }
   if (!chosen) throw new Error('归档中未找到可发布的 SKILL.md');
   const prefix = chosen.prefix;
+  for (const entry of entries) {
+    const inSelected = prefix ? entry.path === prefix || entry.path.startsWith(`${prefix}/`) : true;
+    if (!inSelected) continue;
+    if (entry.type === 'link') throw new Error('拒绝包含链接的远程技能归档');
+    if (entry.type === 'unsupported')
+      throw new Error(`不支持的归档条目类型：${entry.rawType ?? 'unknown'}`);
+  }
   const files = entries
     .filter((entry) => {
       if (entry.type !== 'file') return false;

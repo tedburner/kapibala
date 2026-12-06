@@ -161,6 +161,7 @@
   }
 
   .kpbl-nav-rail[data-collapsed="true"] .kpbl-rail-footer {
+    flex-direction: column;
     justify-content: center;
     padding: var(--kpbl-space-2) 0;
   }

@@ -6,6 +6,7 @@
  * - `/stats` 读取全局派生索引并即时增量结算；`--rebuild` 从会话 JSONL 重建，不修改会话原文。
  */
 
+import os from 'node:os';
 import path from 'node:path';
 import {
   BUILTIN_PROFILES,
@@ -19,7 +20,7 @@ import type { CommandHandler } from './dispatcher.js';
 /** 优先按宿主登记的逻辑项目根读取，避免受管 Worktree 另建记忆桶。 */
 function createMemoryStore(ctx: Parameters<CommandHandler>[1]): ProjectMemoryStore {
   return new ProjectMemoryStore({
-    homeDirectory: ctx.homeDir ?? process.env.HOME ?? '',
+    homeDirectory: ctx.homeDir ?? os.homedir(),
     workspaceRoot: ctx.projectRoot ?? ctx.session.rootDir,
   });
 }
@@ -89,7 +90,7 @@ export const statsCommand: CommandHandler = async (args, ctx) => {
       return;
     }
   }
-  const home = ctx.homeDir ?? process.env.HOME ?? '';
+  const home = ctx.homeDir ?? os.homedir();
   const { settings } = loadSettings({ homeDir: home });
   const pricing = new Map(
     [...BUILTIN_PROFILES, ...settings.profiles]
@@ -101,7 +102,7 @@ export const statsCommand: CommandHandler = async (args, ctx) => {
     sessionsDirectory: path.join(home, '.kapibala', 'sessions'),
     resolvePricing: (modelId) => pricing.get(modelId),
   });
-  const snapshot = rebuild ? service.rebuild() : service.snapshot(days);
+  const snapshot = rebuild ? service.rebuild(days) : service.snapshot(days);
   if (json) {
     output.log(JSON.stringify(snapshot, null, 2));
     return;

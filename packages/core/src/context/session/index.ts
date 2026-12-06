@@ -2683,6 +2683,15 @@ export class AgentSession {
             .map((t) => t.name),
         ),
       onSummaryUsage: async (attemptId, usage) => this.accountSummaryUsage(attemptId, usage),
+      backgroundWork: () =>
+        this.processRegistry
+          .list()
+          .filter((handle) => handle.status === 'running')
+          .map((handle) => ({
+            kind: 'process' as const,
+            id: handle.handleId,
+            label: 'running background process',
+          })),
     });
   }
 

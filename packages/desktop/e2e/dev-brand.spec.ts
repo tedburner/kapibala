@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { developmentExecutable } from '../scripts/dev-runtime.mjs';
+import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { launchDesktop } from './desktop-app.js';
 
 test('macOS 开发应用包使用 Kapibala 名称且不改变原 Electron 包', async () => {
   test.skip(process.platform !== 'darwin', '仅 macOS 通过应用包提供菜单栏与 Dock 名称');
@@ -28,16 +30,14 @@ test('macOS 开发应用包使用 Kapibala 名称且不改变原 Electron 包', 
       ).toBe('Electron');
     }
     expect(developmentExecutable(electronExecutable, cache)).toBe(executable);
-    const app = await electron.launch({
+    const app = await launchDesktop({
       executablePath: executable,
       args: [path.resolve('.')],
-      env: {
-        PATH: process.env.PATH ?? '',
-        TMPDIR: process.env.TMPDIR ?? os.tmpdir(),
+      env: desktopLaunchEnv(process.env, {
         KPBL_DESKTOP_E2E: '1',
         KPBL_DESKTOP_HOME: home,
         KPBL_DESKTOP_USER_DATA: path.join(home, 'state'),
-      },
+      }),
     });
     try {
       const window = await app.firstWindow();

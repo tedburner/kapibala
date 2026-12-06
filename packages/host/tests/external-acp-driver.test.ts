@@ -249,6 +249,37 @@ describe('ACP Flavor 与线格式宽容层', () => {
 });
 
 describe('AcpStdioDriver 真实子进程契约测试', () => {
+  it('Gemini 复用已配置的凭据与模型目录，缺凭据时返回登录提示且不发起 OAuth', async () => {
+    const cwd = makeTempWorkspace('kpbl-gemini-acp-');
+    const def = makeFakeHarness('gemini', { flavor: 'gemini', envFrom: ['GEMINI_API_KEY'] });
+    const withoutKey = new AcpStdioDriver({
+      hostEnv: { ...process.env, GEMINI_API_KEY: undefined },
+    });
+    const input = { def, workspaceRoot: cwd, onEvent: () => {} };
+    await expect(withoutKey.inspect(def, cwd)).resolves.toMatchObject({
+      status: 'needs_login',
+      agentName: 'gemini-cli',
+      loadSupported: true,
+      reason: '已完成协议握手，但尚未完成登录鉴权',
+      loginHint: expect.stringContaining('GEMINI_API_KEY'),
+    });
+    await expect(withoutKey.open(input)).rejects.toMatchObject({ code: 'EXTERNAL_AUTH_REQUIRED' });
+
+    const withKey = new AcpStdioDriver({
+      hostEnv: { ...process.env, GEMINI_API_KEY: 'test-only-gemini-acp-fixture' },
+    });
+    await expect(withKey.inspect(def, cwd)).resolves.toMatchObject({
+      status: 'ready',
+      configOptions: [expect.objectContaining({ category: 'model', currentValue: 'auto' })],
+    });
+    const opened = await withKey.open({
+      ...input,
+      initialConfig: [{ category: 'model', value: 'gemini-fixture' }],
+    });
+    openHandles.push(() => opened.handle.close());
+    expect(opened).toMatchObject({ nativeSessionId: 'ses_gemini_1', modelLabel: 'Gemini Fixture' });
+  });
+
   it('inspect 识别 loadSession 与 DSH sessionCapabilities.resume，以及 Antigravity 自动 authenticate 与登录提示', async () => {
     const cwd = makeTempWorkspace('kpbl-acp-inspect-');
     const driver = new AcpStdioDriver();

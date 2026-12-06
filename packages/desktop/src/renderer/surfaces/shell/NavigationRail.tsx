@@ -32,6 +32,8 @@ export interface NavigationRailProps {
   readonly onOpenSettings: () => void;
   /** 打开一级洞察大盘；与设置中心同级互斥，左栏保持可见。 */
   readonly onOpenInsights: () => void;
+  /** 洞察大盘当前是否处于活动态，用于底栏图标高亮反馈。 */
+  readonly insightsActive?: boolean;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
   readonly onSelectWorkspace: (space: WorkspaceSpace) => void;
@@ -65,6 +67,7 @@ export function NavigationRail({
   onOpenCommandPalette,
   onOpenSettings,
   onOpenInsights,
+  insightsActive = false,
   onCreateProject,
   onToggleWorkspace,
   onSelectWorkspace,
@@ -94,6 +97,7 @@ export function NavigationRail({
       <IconButton
         size="sm"
         icon="pulse"
+        active={insightsActive}
         aria-label={t('rail.insightsAria')}
         title=""
         data-tooltip={t('rail.insightsLabel')}

@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { type Locator, _electron as electron, expect, test } from '@playwright/test';
+import { type Locator, expect, test } from '@playwright/test';
+import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { launchDesktop, showTestWindows } from './desktop-app.js';
 
 test('全局浮层密度在常规、最窄、最低和最小窗口下保持边界与可操作性', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-visual-'));
@@ -27,24 +29,12 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       defaultModel: 'fixture',
     }),
   );
-  const env: Record<string, string> = {
+  const env = desktopLaunchEnv(process.env, {
     KPBL_DESKTOP_E2E: '1',
     KPBL_DESKTOP_HOME: home,
     KPBL_DESKTOP_USER_DATA: path.join(home, 'state'),
-  };
-  for (const key of [
-    'PATH',
-    'TMPDIR',
-    'TEMP',
-    'TMP',
-    'SystemRoot',
-    'WINDIR',
-    'DISPLAY',
-    'XAUTHORITY',
-    'LANG',
-  ])
-    if (process.env[key]) env[key] = process.env[key]!;
-  const app = await electron.launch({ args: [path.resolve('.')], env });
+  });
+  const app = await launchDesktop({ args: [path.resolve('.')], env });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const measurements: unknown[] = [];
@@ -196,6 +186,15 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       460,
     );
     await page.getByRole('button', { name: '取消完全访问', exact: true }).click();
+    if (!showTestWindows) {
+      const windowState = await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map((window) => ({
+          visible: window.isVisible(),
+          focused: window.isFocused(),
+        })),
+      );
+      expect(windowState).toEqual([{ visible: false, focused: false }]);
+    }
     // 标题栏的常驻审批计数已移除，空审批队列没有可触达的打开路径；500px 宽度基线
     // 改由 desktop.spec 在真实审批弹出时断言，这里不再截空队列。
     const closed = app.waitForEvent('close');

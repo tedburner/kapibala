@@ -434,6 +434,12 @@ export class AgentRuntime {
         safeMessage: '子代理运行时已关闭，无法受理新任务',
       });
     }
+    if (context.parentPolicy?.mode === 'Plan') {
+      throw new KapibalaError('Spawning subagents is disabled in Plan mode', {
+        code: 'PERMISSION_DENIED',
+        safeMessage: 'Plan 模式下禁止派生子代理或 Fork 技能',
+      });
+    }
 
     // 幂等优先于一切校验与容量检查：同 requestId 同参直接重放原回执，不再预留槽位。
     const requestId = params.requestId?.trim();
@@ -735,6 +741,7 @@ export class AgentRuntime {
             agentMode: agent.mode,
             agentBody: agent.body,
             ...(agent.skills ? { agentSkills: [...agent.skills] } : {}),
+            ...(agent.effort ? { agentEffort: agent.effort } : {}),
           }
         : {}),
       omitProjectInstructions,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Output } from '../../../shared/contracts.js';
-import { EmptyState } from '../../ui/index.js';
+import { useI18n } from '../../i18n.js';
+import { Button, EmptyState, ModalDialog } from '../../ui/index.js';
 import { SkillsSection } from './McpServerSection.js';
 import {
   SkillImportPanel,
@@ -30,6 +31,7 @@ export function SkillsPage({
   initialMcp,
   initialSkills,
 }: SkillsPageProps) {
+  const { t } = useI18n();
   const [resMcp, setResMcp] = useState<McpCatalog | undefined>(initialMcp);
   const [resSkills, setResSkills] = useState<SkillsCatalog | undefined>(initialSkills);
   const [resBusy, setResBusy] = useState(false);
@@ -52,6 +54,18 @@ export function SkillsPage({
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteError, setRemoteError] = useState('');
   const [remoteResult, setRemoteResult] = useState<Output<'resources.installRemoteSkill'>>();
+  const [pendingUninstall, setPendingUninstall] = useState<{
+    name: string;
+    scope: 'global' | 'project';
+  } | null>(null);
+  const cancelUninstallRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (resMcp && !resMcp.projectTrusted) {
+      setRemoteScope('global');
+      setSkillImportScope('global');
+    }
+  }, [resMcp]);
 
   const loadSkills = useCallback(() => {
     if (!workspaceId || hostDown || typeof window === 'undefined' || !window.kapibala) return;
@@ -213,28 +227,32 @@ export function SkillsPage({
     [hostDown, loadSkills, remoteBusy, report, workspaceId],
   );
 
-  const uninstallRemoteSkill = useCallback(
+  const requestUninstallRemoteSkill = useCallback(
     (name: string, scope: 'global' | 'project') => {
       if (!workspaceId || remoteBusy || hostDown) return;
-      if (typeof window === 'undefined' || !window.kapibala) return;
-      if (!window.confirm(`确定卸载远程安装的技能 ${name}？本地目录会被删除，无法撤销。`)) return;
-      setRemoteBusy(true);
-      void withSettingsWatchdog(
-        window.kapibala.resources.uninstallRemoteSkill({ workspaceId, name, scope }),
-        '远程技能卸载超时',
-        30_000,
-      )
-        .then((result) => {
-          report?.(result.removed ? `已卸载 ${name}` : `未找到技能 ${name}`);
-          loadSkills();
-        })
-        .catch((err: unknown) =>
-          report?.(err instanceof Error ? err.message : '远程技能卸载失败。'),
-        )
-        .finally(() => setRemoteBusy(false));
+      setPendingUninstall({ name, scope });
     },
-    [hostDown, loadSkills, remoteBusy, report, workspaceId],
+    [hostDown, remoteBusy, workspaceId],
   );
+
+  const confirmUninstallRemoteSkill = useCallback(() => {
+    if (!pendingUninstall || !workspaceId || remoteBusy || hostDown) return;
+    if (typeof window === 'undefined' || !window.kapibala) return;
+    const { name, scope } = pendingUninstall;
+    setPendingUninstall(null);
+    setRemoteBusy(true);
+    void withSettingsWatchdog(
+      window.kapibala.resources.uninstallRemoteSkill({ workspaceId, name, scope }),
+      '远程技能卸载超时',
+      30_000,
+    )
+      .then((result) => {
+        report?.(result.removed ? `已卸载 ${name}` : `未找到技能 ${name}`);
+        loadSkills();
+      })
+      .catch((err: unknown) => report?.(err instanceof Error ? err.message : '远程技能卸载失败。'))
+      .finally(() => setRemoteBusy(false));
+  }, [hostDown, loadSkills, pendingUninstall, remoteBusy, report, workspaceId]);
 
   const skillImportPanel = skillImportOpen ? (
     <SkillImportPanel
@@ -295,53 +313,90 @@ export function SkillsPage({
           title="暂无可用工作区上下文"
           description="请先打开默认空间或受信项目工作区以读取技能清单。"
         />
-      ) : null}
+      ) : (
+        <>
+          {resError ? (
+            <div role="alert" className="kpbl-settings-banner" data-tone="danger">
+              <span>{resError}</span>
+            </div>
+          ) : null}
 
-      {resError ? (
-        <div role="alert" className="kpbl-settings-banner" data-tone="danger">
-          <span>{resError}</span>
-        </div>
-      ) : null}
+          <SkillsSection
+            workspaceId={workspaceId}
+            resSkills={resSkills}
+            busy={resBusy}
+            hostDown={hostDown}
+            importOpen={skillImportOpen}
+            importPanel={remoteOpen ? remotePanel : skillImportPanel}
+            importBusy={skillImportBusy}
+            importTriggerRef={skillImportTriggerRef}
+            remoteInstallOpen={remoteOpen}
+            remoteBusy={remoteBusy}
+            onToggleImport={() => {
+              if (skillImportOpen) {
+                closeSkillImport();
+                return;
+              }
+              setRemoteOpen(false);
+              setSkillImportOpen(true);
+              setSkillImportScope('global');
+              scanSkillImport('global');
+            }}
+            onToggleRemoteInstall={() => {
+              setSkillImportOpen(false);
+              setRemoteOpen((prev) => !prev);
+            }}
+            onUpdateRemoteSkill={updateRemoteSkill}
+            onUninstallRemoteSkill={requestUninstallRemoteSkill}
+            onToggleMaster={(checked) =>
+              runAction((wsId) =>
+                window.kapibala.resources.setSkillsEnabled({ workspaceId: wsId, enabled: checked }),
+              )
+            }
+            onToggleSkill={(name, checked) =>
+              runAction((wsId) =>
+                window.kapibala.resources.setSkillDisabled({
+                  workspaceId: wsId,
+                  name,
+                  disabled: !checked,
+                }),
+              )
+            }
+          />
+        </>
+      )}
 
-      <SkillsSection
-        workspaceId={workspaceId}
-        resSkills={resSkills}
-        busy={resBusy}
-        hostDown={hostDown}
-        importPanel={remoteOpen ? remotePanel : skillImportPanel}
-        importBusy={skillImportBusy}
-        importTriggerRef={skillImportTriggerRef}
-        remoteInstallOpen={remoteOpen}
-        remoteBusy={remoteBusy}
-        onToggleImport={() => {
-          if (skillImportOpen) {
-            closeSkillImport();
-            return;
-          }
-          setRemoteOpen(false);
-          setSkillImportOpen(true);
-          setSkillImportScope('global');
-          scanSkillImport('global');
+      <ModalDialog
+        open={Boolean(pendingUninstall)}
+        onOpenChange={(open) => {
+          if (!open) setPendingUninstall(null);
         }}
-        onToggleRemoteInstall={() => {
-          setSkillImportOpen(false);
-          setRemoteOpen((prev) => !prev);
-        }}
-        onUpdateRemoteSkill={updateRemoteSkill}
-        onUninstallRemoteSkill={uninstallRemoteSkill}
-        onToggleMaster={(checked) =>
-          runAction((wsId) =>
-            window.kapibala.resources.setSkillsEnabled({ workspaceId: wsId, enabled: checked }),
-          )
+        title={t('skillRemote.uninstallTitle')}
+        description={
+          pendingUninstall
+            ? t('skillRemote.uninstallDesc', { name: pendingUninstall.name })
+            : undefined
         }
-        onToggleSkill={(name, checked) =>
-          runAction((wsId) =>
-            window.kapibala.resources.setSkillDisabled({
-              workspaceId: wsId,
-              name,
-              disabled: !checked,
-            }),
-          )
+        initialFocusRef={cancelUninstallRef}
+        footer={
+          <>
+            <Button
+              ref={cancelUninstallRef}
+              variant="outline"
+              size="sm"
+              onClick={() => setPendingUninstall(null)}
+            >
+              {t('memory.cancel')}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={remoteBusy}
+              onClick={confirmUninstallRemoteSkill}
+            >
+              {t('skillRemote.uninstallConfirm')}
+            </Button>
+          </>
         }
       />
     </div>

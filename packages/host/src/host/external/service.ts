@@ -503,6 +503,11 @@ export class ExternalSessionService {
           );
         }
       }
+      await this.logExternal('info', 'external.connection_probed', `probe:${def.id}`, {
+        harnessId: def.id,
+        driverKind: def.transport,
+        probeStatus: result.status,
+      });
       return probe;
     } finally {
       signal?.removeEventListener('abort', onParentAbort);

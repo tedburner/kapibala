@@ -60,7 +60,7 @@ export function McpServerSection({
   onToggle,
   onDelete,
 }: McpServerSectionProps) {
-  const [confirmDeleteName, setConfirmDeleteName] = useState<string>();
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string>();
   const servers = resMcp?.servers ?? [];
 
   return (
@@ -90,7 +90,9 @@ export function McpServerSection({
         </div>
       }
     >
-      {servers.length === 0 ? (
+      {typeof window !== 'undefined' && !resMcp && workspaceId && !hostDown ? (
+        <EmptyState icon="plugs-connected" title="正在读取 MCP 服务器清单…" />
+      ) : servers.length === 0 ? (
         <EmptyState
           icon="plugs-connected"
           title="未配置任何 MCP 服务器。"
@@ -192,25 +194,35 @@ export function McpServerSection({
                         >
                           编辑
                         </Button>
-                        {confirmDeleteName === server.name ? (
-                          <Button
-                            variant="danger"
-                            size="xs"
-                            disabled={busy || hostDown}
-                            onClick={() => {
-                              setConfirmDeleteName(undefined);
-                              onDelete(server.source, server.name);
-                            }}
-                          >
-                            确认删除
-                          </Button>
+                        {confirmDeleteKey === `${server.source}:${server.name}` ? (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={busy || hostDown}
+                              onClick={() => setConfirmDeleteKey(undefined)}
+                            >
+                              取消
+                            </Button>
+                            <Button
+                              variant="danger"
+                              size="xs"
+                              disabled={busy || hostDown}
+                              onClick={() => {
+                                setConfirmDeleteKey(undefined);
+                                onDelete(server.source, server.name);
+                              }}
+                            >
+                              确认删除
+                            </Button>
+                          </>
                         ) : (
                           <Button
                             variant="ghost"
                             size="xs"
                             aria-label={`删除 ${server.name}`}
                             disabled={busy || hostDown}
-                            onClick={() => setConfirmDeleteName(server.name)}
+                            onClick={() => setConfirmDeleteKey(`${server.source}:${server.name}`)}
                           >
                             删除
                           </Button>
@@ -261,6 +273,7 @@ export interface SkillsSectionProps {
   readonly resSkills?: SkillsCatalog;
   readonly busy: boolean;
   readonly hostDown: boolean;
+  readonly importOpen?: boolean;
   readonly importPanel?: ReactNode;
   readonly importBusy: boolean;
   readonly importTriggerRef: Ref<HTMLButtonElement>;
@@ -283,6 +296,7 @@ export function SkillsSection({
   resSkills,
   busy,
   hostDown,
+  importOpen = false,
   importPanel,
   importBusy,
   importTriggerRef,
@@ -308,8 +322,8 @@ export function SkillsSection({
             ref={importTriggerRef}
             variant="outline"
             size="xs"
-            aria-expanded={Boolean(importPanel)}
-            aria-controls={importPanel ? importPanelId : undefined}
+            aria-expanded={importOpen}
+            aria-controls={importOpen ? importPanelId : undefined}
             disabled={!workspaceId || busy || hostDown || importBusy}
             onClick={onToggleImport}
           >
@@ -348,7 +362,7 @@ export function SkillsSection({
         const remoteScope = skill.scope === 'project' ? 'project' : 'global';
         return (
           <SettingRow
-            key={skill.name}
+            key={`${skill.scope}:${skill.provenance?.origin ?? 'kapibala'}:${skill.name}`}
             title={
               <span className="kpbl-row-title-line">
                 <span>{skill.name}</span>

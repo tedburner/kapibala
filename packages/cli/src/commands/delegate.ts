@@ -97,12 +97,18 @@ export function parseDelegateInput(raw: string): {
       role = token.slice('--role='.length);
       continue;
     }
-    if (token === '--agent' && tokens[index + 1]) {
-      agent = tokens[++index];
+    if (token === '--agent') {
+      if (!tokens[index + 1] || tokens[index + 1]!.startsWith('--')) {
+        flagError = '选项 --agent 需要提供自定义代理名称';
+      } else {
+        agent = tokens[++index];
+      }
       continue;
     }
     if (token.startsWith('--agent=')) {
-      agent = token.slice('--agent='.length);
+      const val = token.slice('--agent='.length).trim();
+      if (!val) flagError = '选项 --agent 需要提供自定义代理名称';
+      else agent = val;
       continue;
     }
     if (token === '--model' && tokens[index + 1]) {

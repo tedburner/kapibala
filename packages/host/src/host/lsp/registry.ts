@@ -96,15 +96,25 @@ const DEFINITIONS: ReadonlyArray<LanguageServerDefinition> = [
   },
 ];
 
-/** 计算启动摘要；路径由调用方先做 realpath 归一。 */
+/** 计算启动摘要；路径由调用方先做 realpath 归一，纳入 `languageId` 防共用二进制的语言串权。 */
 export function languageServerDigest(
   command: string,
   args: readonly string[],
   projectRoot: string,
   launch?: ResolvedExternalCommand,
+  languageId?: string,
 ): string {
   return createHash('sha256')
-    .update(JSON.stringify([command, args, projectRoot, launch?.executable, launch?.args]))
+    .update(
+      JSON.stringify([
+        languageId ?? '',
+        command,
+        args,
+        projectRoot,
+        launch?.executable,
+        launch?.args,
+      ]),
+    )
     .digest('hex');
 }
 
@@ -121,7 +131,13 @@ function resolveDefinition(
   }
   return {
     ...definition,
-    digest: languageServerDigest(definition.command, definition.args, projectRoot, launch),
+    digest: languageServerDigest(
+      definition.command,
+      definition.args,
+      projectRoot,
+      launch,
+      definition.languageId,
+    ),
     available: Boolean(launch),
     ...(launch ? { launch } : {}),
   };

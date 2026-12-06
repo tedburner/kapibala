@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type EventLogger,
   type ImageBlock,
+  SessionManager,
   type SessionMode,
   WorkspaceLeaseCoordinator,
 } from '@kiturone/kapibala';
@@ -287,6 +288,24 @@ class CliAcpSession implements AcpAgentSession {
     return updates;
   }
 
+  async setMode(modeId: string): Promise<void> {
+    const mode = parseAcpMode(modeId);
+    if (!mode) throw new Error(`Unsupported ACP mode: ${modeId}`);
+    await this.resources.managed.configure({ mode });
+  }
+
+  async setConfigOption(configId: string, value: string): Promise<void> {
+    if (configId === 'mode') {
+      await this.setMode(value);
+      return;
+    }
+    if (configId === 'model') {
+      await this.resources.managed.configure({ profileId: value });
+      return;
+    }
+    throw new Error(`Unsupported ACP config option: ${configId}`);
+  }
+
   async dispose(): Promise<void> {
     this.bridge.setHandler(undefined);
     await this.resources.dispose();
@@ -388,6 +407,24 @@ export async function runAcpCommand(options: AcpCommandOptions = {}): Promise<vo
         if ((error as { code?: string })?.code === 'SESSION_NOT_FOUND') return undefined;
         throw error;
       }
+    },
+    async list(input) {
+      const cwd = fs.realpathSync.native(input.cwd);
+      const projectRoot = detectProjectRoot(cwd);
+      const manager = new SessionManager({
+        workspaceRoot: projectRoot,
+        homeDirectory: homeDir,
+        projectRootMode: 'exact',
+      });
+      const { items } = await manager.list();
+      const limit = input.limit ?? 20;
+      const sessions = items.slice(0, limit).map((item) => ({
+        sessionId: item.conversationId,
+        cwd,
+        ...(item.title ? { title: item.title } : {}),
+        ...(item.lastActivityAt ? { updatedAt: new Date(item.lastActivityAt).toISOString() } : {}),
+      }));
+      return { sessions, nextCursor: null };
     },
   };
 

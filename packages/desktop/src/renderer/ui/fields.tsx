@@ -209,9 +209,10 @@ export interface SearchFieldProps extends Omit<TextFieldProps, 'type' | 'leading
 }
 
 /**
- * 搜索框原语：基于原生 `type="search"`（暴露 `searchbox` 角色），当受控 `value` 非空时展示无障碍清空钮。
+ * 保留原生搜索语义；受控值可清空时由应用按钮接管，清空后焦点回到输入框以继续检索。
  */
 export function SearchField({
+  id,
   value,
   clearLabel = '清空搜索',
   onClear,
@@ -219,12 +220,16 @@ export function SearchField({
   trailingAddon,
   ...rest
 }: SearchFieldProps) {
+  const autoId = useId();
+  const inputId = id ?? autoId;
   const hasValue = typeof value === 'string' ? value.length > 0 : Boolean(value);
   const canClear = hasValue && Boolean(onClear || onValueChange) && !rest.disabled;
 
   return (
     <TextField
+      id={inputId}
       type="search"
+      data-custom-clear={canClear || undefined}
       value={value}
       onValueChange={onValueChange}
       leadingAddon={<Icon name="magnifying-glass" size={15} />}
@@ -235,7 +240,8 @@ export function SearchField({
               size="xs"
               icon="x"
               aria-label={clearLabel}
-              onClick={() => {
+              onClick={(event) => {
+                event.currentTarget.ownerDocument.getElementById(inputId)?.focus();
                 onClear?.();
                 onValueChange?.('');
               }}

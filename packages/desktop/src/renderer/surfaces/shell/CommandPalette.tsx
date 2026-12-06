@@ -35,6 +35,7 @@ export interface CommandPaletteProps {
   readonly recentSessions?: readonly WorkspaceHierarchyNode[];
   readonly enabledHarnesses?: readonly Pick<ViewExternalHarness, 'id' | 'name' | 'transport'>[];
   readonly canToggleWorkbench?: boolean;
+  /** 查询宿主原生会话历史；近期外部会话由面板在本地匹配。 */
   readonly onSearchSessions?: (query: string) => Promise<readonly WorkspaceHierarchyNode[]>;
   readonly onSelectSession?: (node: WorkspaceHierarchyNode) => void;
   readonly onLaunchExternalHarness?: (harnessId: string) => void;
@@ -84,14 +85,15 @@ export function CommandPalette({
   const [activeItemId, setActiveItemId] = useState<string>();
   const [remoteResult, setRemoteResult] = useState<{
     query: string;
-    items: readonly WorkspaceHierarchyNode[];
+    items: readonly WorkspaceHierarchyNode[] | null;
   }>();
   const listId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const mod = platform === 'darwin' ? '⌘' : 'Ctrl+';
   const trimmedQuery = query.trim();
-  const remoteSessions = remoteResult?.query === trimmedQuery ? remoteResult.items : undefined;
+  const currentResult = remoteResult?.query === trimmedQuery ? remoteResult : undefined;
+  const remoteSessions = currentResult?.items;
 
   useEffect(() => {
     if (open) {
@@ -110,7 +112,7 @@ export function CommandPalette({
           if (!cancelled) setRemoteResult({ query: trimmedQuery, items });
         })
         .catch(() => {
-          if (!cancelled) setRemoteResult(undefined);
+          if (!cancelled) setRemoteResult({ query: trimmedQuery, items: null });
         });
     }, 80);
     return () => {
@@ -121,7 +123,17 @@ export function CommandPalette({
 
   const allItems = useMemo<readonly CommandPaletteActionItem[]>(() => {
     const entries: CommandPaletteActionItem[] = [];
-    const sessionSource = remoteSessions ?? recentSessions.slice(0, 12);
+    const recent = recentSessions.slice(0, 12);
+    const remoteKeys = new Set(remoteSessions?.map((session) => session.sessionKey));
+    // 宿主只查原生历史；返回后仍须保留近期外部会话并继续按本地关键词过滤。
+    const sessionSource = remoteSessions
+      ? [
+          ...remoteSessions,
+          ...recent.filter(
+            (session) => session.kind === 'external' && !remoteKeys.has(session.sessionKey),
+          ),
+        ]
+      : recent;
 
     for (const session of sessionSource) {
       entries.push({
@@ -132,7 +144,7 @@ export function CommandPalette({
         badge: session.statusText,
         icon: session.kind === 'external' ? 'plugs-connected' : 'file-text',
         keywords: `${session.title} ${session.harnessLabel ?? ''} ${session.worktree?.branch ?? ''}`,
-        prefiltered: remoteSessions !== undefined,
+        prefiltered: remoteKeys.has(session.sessionKey),
         onSelect: () => onSelectSession?.(session),
       });
     }
@@ -236,6 +248,12 @@ export function CommandPalette({
   );
   const activeItem = orderedItems[activeIndex];
   const activeOptionId = activeItem ? `${listId}-${activeItem.id}` : undefined;
+  let emptyMessage = t('palette.empty');
+  if (trimmedQuery && onSearchSessions && !currentResult) {
+    emptyMessage = t('palette.searching');
+  } else if (remoteSessions === null) {
+    emptyMessage = t('palette.searchFailed');
+  }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 结果排序或选项改变后，将对应高亮滚入视口。
   useEffect(() => {
@@ -287,6 +305,7 @@ export function CommandPalette({
         placeholder={t('palette.searchPlaceholder')}
         value={query}
         onValueChange={(next) => {
+          if (next.trim() !== trimmedQuery) setRemoteResult(undefined);
           setQuery(next);
           setActiveItemId(undefined);
         }}
@@ -361,7 +380,7 @@ export function CommandPalette({
           className="block py-6 text-center text-xs"
           style={{ color: 'var(--kpbl-ink-subtle)' }}
         >
-          {t('palette.empty')}
+          {emptyMessage}
         </output>
       ) : null}
       {orderedItems.some((item) => item.compact) ? (
