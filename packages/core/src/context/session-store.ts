@@ -49,6 +49,34 @@ export type SessionRecordType =
   | 'worktree_binding';
 
 /**
+ * 会话记录类型到归属类别的唯一真源：新增 `SessionRecordType` 成员时 TypeScript 编译器
+ * 强制要求在此登记 `'global'` 或 `'branch'`，同步驱动运行时合法类型集合与全局控制记录判定。
+ */
+const SESSION_RECORD_KIND = {
+  header: 'global',
+  message: 'branch',
+  run_started: 'branch',
+  run_finished: 'branch',
+  message_state: 'branch',
+  history_repair: 'branch',
+  usage: 'global',
+  checkpoint: 'branch',
+  context_pruned: 'branch',
+  compaction_state: 'branch',
+  title: 'global',
+  reset: 'branch',
+  legacy_import: 'global',
+  branch_created: 'global',
+  branch_selected: 'global',
+  branch_summary: 'branch',
+  archive_state: 'global',
+  pin_state: 'global',
+  mode_state: 'global',
+  watch_state: 'global',
+  worktree_binding: 'global',
+} as const satisfies Record<SessionRecordType, 'global' | 'branch'>;
+
+/**
  * 判断指定记录类型是否属于全局控制记录。
  *
  * 保证：
@@ -56,19 +84,7 @@ export type SessionRecordType =
  * - 其余记录为分支记录，必须有合法的前驱因果 parentId 并推进对应分支的叶子。
  */
 export function isGlobalControlRecordType(type: SessionRecordType): boolean {
-  return (
-    type === 'header' ||
-    type === 'branch_created' ||
-    type === 'branch_selected' ||
-    type === 'title' ||
-    type === 'archive_state' ||
-    type === 'pin_state' ||
-    type === 'mode_state' ||
-    type === 'watch_state' ||
-    type === 'worktree_binding' ||
-    type === 'usage' ||
-    type === 'legacy_import'
-  );
+  return SESSION_RECORD_KIND[type] === 'global';
 }
 
 /** 当前实现支持的触发源集合；与 `WatchKind` 联合保持同步，未知类型按残缺数据处理。 */
@@ -258,29 +274,7 @@ export interface StatefulMessageStore extends MessageStore {
   loadState(options?: { branchId?: string }): Promise<SessionState>;
 }
 
-const types = new Set<SessionRecordType>([
-  'header',
-  'message',
-  'run_started',
-  'run_finished',
-  'message_state',
-  'history_repair',
-  'usage',
-  'checkpoint',
-  'context_pruned',
-  'compaction_state',
-  'title',
-  'reset',
-  'legacy_import',
-  'branch_created',
-  'branch_selected',
-  'branch_summary',
-  'archive_state',
-  'pin_state',
-  'mode_state',
-  'watch_state',
-  'worktree_binding',
-]);
+const types = new Set<SessionRecordType>(Object.keys(SESSION_RECORD_KIND) as SessionRecordType[]);
 
 /** 允许落盘的会话模式白名单；未知值一律拒绝，避免手工改文件绕过审批边界。 */
 const SESSION_MODES: readonly SessionMode[] = ['Approval', 'Plan', 'Auto', 'FullAccess'];

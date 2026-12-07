@@ -109,7 +109,7 @@ function findExecutables(name: string, pathEnv: string, platform: NodeJS.Platfor
     const candidate = path.join(directory, name + extension);
     try {
       if (!fs.statSync(candidate).isFile()) continue;
-      const real = fs.realpathSync(candidate);
+      const real = fs.realpathSync.native(candidate);
       const key = platform === 'win32' ? real.toLowerCase() : real;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -214,7 +214,7 @@ function tryKind(
 
 /** 用户显式提供的解释器全路径：按文件名选族，bash/wsl 再以 uname 精确分类。 */
 function detectExplicitPath(preference: string, cwd: string, platform: NodeJS.Platform) {
-  const executable = fs.realpathSync(preference);
+  const executable = fs.realpathSync.native(preference);
   if (!fs.statSync(executable).isFile()) {
     throw new Error(`Requested interpreter path is not a file: ${preference}`);
   }
@@ -247,7 +247,7 @@ function detectExplicitPath(preference: string, cwd: string, platform: NodeJS.Pl
  */
 export function detectShell(options: ShellDetectOptions): ShellEnvironment {
   const platform = options.platform ?? os.platform();
-  const cwd = fs.realpathSync(options.cwd);
+  const cwd = fs.realpathSync.native(options.cwd);
   if (!fs.statSync(cwd).isDirectory()) {
     throw new Error(`Shell working directory is not a directory: ${options.cwd}`);
   }
