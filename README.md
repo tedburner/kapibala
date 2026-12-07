@@ -1,22 +1,24 @@
+**English** | [简体中文](README.zh-CN.md)
+
 <div align="center">
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png" />
-    <img src="assets/logo.png" width="440" alt="卡皮巴拉" />
+    <img src="assets/logo.png" width="440" alt="Kapibala" />
   </picture>
 
-  **心如止水，稳定如初 —— AI Agent Harness**
+  **Still waters, steady as ever — AI Agent Harness**
 
-  <p>把 Claude Code、Codex、Pi、Antigravity、OpenCode 与自研多协议 Agent 放进同一个桌面工作台与终端。</p>
+  <p>Bring Claude Code, Codex, Pi, Antigravity, OpenCode, and your own multi-protocol agents into one desktop workbench and terminal.</p>
 
   <p>
-    <a href="https://github.com/tedburner/kapibala/releases/latest"><strong>下载桌面客户端</strong></a> ·
-    <a href="#客户端核心体验">核心体验</a> ·
-    <a href="#支持的外部代理与模型生态">支持代理</a> ·
-    <a href="#安装与快速开始">快速安装</a> ·
-    <a href="#2-命令行与守护进程">CLI 终端</a> ·
-    <a href="#文档与路线图">文档</a> ·
-    <a href="https://github.com/tedburner/kapibala/releases">更新日志</a>
+    <a href="https://github.com/tedburner/kapibala/releases/latest"><strong>Download Desktop App</strong></a> ·
+    <a href="#core-desktop-experience">Core Experience</a> ·
+    <a href="#supported-external-agents-and-model-ecosystem">Supported Agents</a> ·
+    <a href="#installation-and-quick-start">Quick Start</a> ·
+    <a href="#2-cli-and-daemon">CLI</a> ·
+    <a href="#documentation-and-roadmap">Docs</a> ·
+    <a href="https://github.com/tedburner/kapibala/releases">Changelog</a>
   </p>
 
   <p>
@@ -32,79 +34,79 @@
 
 ---
 
-**卡皮巴拉**（命令行入口 `kpbl`）是面向桌面与终端的开源多代理编码工作台。打开桌面客户端，在同一个界面里既能直接驱动本机已经安装登录的外部编码代理（Claude Code、Codex、Pi、Antigravity、OpenCode 以及任意兼容 ACP 的 CLI），也能运行内置的零依赖多协议 Agent 引擎，流式查看思考过程、工具操作、任务清单与变更证据，就地完成风险审批。
+**Kapibala** (CLI entry `kpbl`) is an open-source multi-agent coding workbench for desktop and terminal. In one window you can drive external coding agents already installed and signed in on your machine (Claude Code, Codex, Pi, Antigravity, OpenCode, and any ACP-compatible CLI), or run the built-in zero-dependency multi-protocol agent engine — streaming thoughts, tool calls, task lists, and change evidence, and approving risky actions in place.
 
-外部代理直接复用你本机已有的订阅和登录态（比如 `claude auth login`、`codex login`、`agy acp --login`），不转售 Token，也不在应用内重复保管第三方明文密钥。你熟悉哪个代理就用哪个，需要切模型或换代理时不用离开当前工作区。
+External agents reuse your existing subscriptions and login state (for example `claude auth login`, `codex login`, or `agy acp --login`). Tokens are never resold, and the app never keeps a second copy of third-party plaintext keys. Use whichever agent you know best, and switch models or agents without leaving the current workspace.
 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workbench-dark.png" />
-    <img src="assets/screenshots/workbench-light.png" width="100%" alt="卡皮巴拉桌面工作台与实时变更 Diff 预览" />
+    <img src="assets/screenshots/workbench-light.png" width="100%" alt="Kapibala desktop workbench with live change diff preview" />
   </picture>
-  <p><sub>UI 2.0「墨工坊」桌面工作台：流式思考、工具调用、实时变更 Diff 与检查点回滚（自动随深浅主题切换）</sub></p>
+  <p><sub>UI 2.0 "Ink Atelier" desktop workbench: streaming thoughts, tool calls, live change diffs, and checkpoint rollback (follows light/dark theme automatically)</sub></p>
 </div>
 
-## 客户端核心体验
+## Core desktop experience
 
-### 一个窗口统管所有本地代理
+### One window for all local agents
 
-宿主层内置 `claude-cli`、`codex-app-server`、`pi-rpc` 与通用 `acp` 四套零外部 SDK 的原生管道。新建对话与本地、外部历史会话共用统一三栏选择器，可按代理浏览或搜索模型、按具体模型联动筛选推理强度（Effort）与运行模式（切换在下一轮发送时生效，不打断在途生成；跨代理切换自动携带当前对话上下文接力新建会话）。设置页提供全图形化的「外部代理」中心，支持一键握手探测、手动刷新本地模型缓存、从官方 ACP 模板填充参数、按变量名透传环境变量（`envFrom`），并在子进程空闲回收或重启后保留有界脱敏只读快照，打开历史会话不会白屏。
+The host layer ships four native pipelines without external SDKs: `claude-cli`, `codex-app-server`, `pi-rpc`, and generic `acp`. New conversations and local/external history share a unified three-column picker: browse or search models by agent, filter effort and run mode for the selected model (changes take effect on the next send without interrupting an in-flight run; switching agents carries the current conversation context into a new session). Settings provides a fully graphical "External Agents" center with one-click handshake probes, manual refresh of the local model cache, parameter filling from official ACP templates, environment passthrough by variable name (`envFrom`), and a bounded, redacted read-only snapshot that survives idle reclamation or restarts so history never opens blank.
 
-桌面端自 `v0.1.7` 支持通过默认接入的 Antigravity 预设查询额度。选中该代理后点击发送按钮左侧的圆环，即可查看模型组的 5 小时与周额度及重置时间。首次打开会查询本机 CLI 当前登录账号，浮层内可手动刷新。详见[外部代理额度](docs/design/017-ui-v2-workbench.md#外部代理额度)。
+Since `v0.1.7` the desktop app can query usage through the built-in Antigravity preset. Select that agent and click the ring left of the send button to view the model group's 5-hour and weekly quotas with reset times. The first open queries the currently signed-in account of the local CLI, and the popover can be refreshed manually. See [external agent quotas](docs/design/017-ui-v2-workbench.md#外部代理额度).
 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/external-agents-dark.png" />
-    <img src="assets/screenshots/external-agents-light.png" width="100%" alt="卡皮巴拉外部代理管理中心" />
+    <img src="assets/screenshots/external-agents-light.png" width="100%" alt="Kapibala external agent management center" />
   </picture>
-  <p><sub>外部代理管理中心：一键启停、连接探测、模型缓存拉取与自定义 ACP 模板接入</sub></p>
+  <p><sub>External agent center: one-click enable/disable, connection probes, model cache fetching, and custom ACP template onboarding</sub></p>
 </div>
 
-### 六标签工程工作台、工作树隔离与检查点回滚
+### Six-tab engineering workbench, worktree isolation, and checkpoint rollback
 
-桌面端采用 UI 2.0「墨工坊」架构。检视代码变更、产物、命令或上下文构成时，右侧打开可调宽的六标签工作台（**变更** / **预览** / **文件** / **终端** / **详情与证据** / **上下文**，`Ctrl+6` / `⌘6`）。HTML、SVG、图片和 Markdown 共用「预览」，可点击对话里的文件引用打开，也可在右侧按文件名切换；终端在切换标签时保持运行；「上下文」面板实时呈现 8 维 Token 构成、耗时与吞吐率、Prompt Cache 命中率、父子编队分币种费用与 DNA/分类内容浏览器。
+The desktop app uses the UI 2.0 "Ink Atelier" architecture. When inspecting code changes, artifacts, commands, or context composition, open the resizable six-tab workbench on the right (**Changes** / **Preview** / **Files** / **Terminal** / **Details & Evidence** / **Context**, `Ctrl+6` / `⌘6`). HTML, SVG, images, and Markdown share **Preview**; open it from file references in the conversation or switch by filename on the right. The terminal keeps running across tab switches. The **Context** panel shows real-time 8-dimension token composition, latency and throughput, prompt cache hit rate, per-currency costs across parent/child squads, and a DNA/category content browser.
 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/context-dark.png" />
-    <img src="assets/screenshots/context-light.png" width="100%" alt="卡皮巴拉上下文解剖与成本账本面板" />
+    <img src="assets/screenshots/context-light.png" width="100%" alt="Kapibala context anatomy and cost ledger panel" />
   </picture>
-  <p><sub>右侧「上下文」标签：8 维 Token 构成、Prompt Cache 命中率、执行耗时分布与分币种成本账本</sub></p>
+  <p><sub>Right-side Context tab: 8-dimension token composition, prompt cache hit rate, latency distribution, and per-currency cost ledger</sub></p>
 </div>
 
-新建本地会话、`/delegate` 与外部代理均支持创建受管 **Git Worktree**，在同一仓库中隔离多 Agent 的改动，并先在工作树内处理合并冲突。**Shadow Git 检查点**提供本地与外部代理的整轮文件 Diff，也支持按归因路径回滚。
+New local sessions, `/delegate`, and external agents can all create managed **Git Worktrees** to isolate multiple agents' changes in one repository, resolving merge conflicts inside the worktree first. **Shadow Git checkpoints** provide whole-turn file diffs for local and external agents, with rollback by attributed path.
 
-### 委派审批冒泡、`@` 跨会话引用、条件监视与断流自愈
+### Delegation approval bubbling, `@` cross-session references, conditional watches, and stream self-healing
 
-除了后台子代理任务树（`spawn_agent`）与可续聊委派会话（`/delegate`），嵌套子代理触发人工审批时会自动携最内层身份向父会话内联审批叠卡冒泡并暂停超时计时。输入框 `@` 支持同面板双模检索工作区文件（含光栅图片挂载）与同空间历史会话/消息快照胶囊，配合 `/branch --summary` 跨分支摘要与压缩溯源索引，长会话切换上下文不断档。内置会话级条件监视（`watch_start` / `/watches`）支持文件变化、本地端口就绪与后台子进程退出（`process_exit`）自动唤醒续跑；模型调用内置有限指数退避、`Retry-After` 解析、配额耗尽快速失败与流中瞬时断连 `stream_reset` 无痕自愈（已完成工具结果不重复执行）。
+Beyond the background subagent task tree (`spawn_agent`) and resumable delegation sessions (`/delegate`), when a nested subagent triggers manual approval, the request bubbles into the parent conversation as an inline approval card carrying the innermost identity, and the approval timeout pauses. The composer's `@` supports dual-mode retrieval in one panel: workspace files (including raster image attachments) and same-space historical conversations/message snapshot capsules, paired with `/branch --summary` cross-branch summaries and a compaction provenance index so long conversations never lose context. Built-in session-level conditional watches (`watch_start` / `/watches`) wake and resume on file changes, local port readiness, and background process exit (`process_exit`). Model calls include bounded exponential backoff, `Retry-After` parsing, fast failure on quota exhaustion, and seamless `stream_reset` recovery on transient mid-stream disconnects (completed tool results are never re-executed).
 
-### 桌面、终端与本地守护进程同源
+### Desktop, terminal, and local daemon share one source
 
-Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl daemon` 共享同一套私有宿主层与 `~/.kapibala/` 配置。每个内置会话保存为独立的 Schema v2 JSONL 因果树，支持回答级无损重试、任意历史节点分叉（`/branch` / `/fork`）、`↑/↓` 历史问句召回与跨项目全文检索，千条长会话通过虚拟列表保持顺滑滚动。
+The Electron desktop app, interactive terminal `kpbl`, and local daemon `kpbl daemon` share the same private host layer and `~/.kapibala/` configuration. Every built-in session is stored as an independent Schema v2 JSONL causal tree, supporting lossless answer-level retries, forking at any historical node (`/branch` / `/fork`), `↑/↓` prompt recall, and cross-project full-text search. Thousand-message conversations stay smooth through a virtualized list.
 
-### 风险分级权限、声明式钩子与跨信任域隔离
+### Risk-tiered permissions, declarative hooks, and cross-trust-domain isolation
 
-内置引擎提供 `Approval`、`Plan`、`Auto`、`FullAccess` 四档权限与 `session / project / global` 三级持久化规则（`maxClass` 防跨类越权、项目规则 SHA-256 摘要确认与低危同类并发合并），Shell 命令经词法分析划分为 7 类风险（干净工作区内的构建测试在 `Auto` 下直接放行，未跟踪或已改动的本地脚本绑定内容摘要重审），`.git/**`、`.env*`、`.envrc`、`.kapibala/**` 与 `.agents/**` 设为硬禁区直接拒绝写入；支持独立 `~/.kapibala/hooks.json` 与项目 `.kapibala/hooks.json` 四事件声明式生命周期钩子。外部代理发起敏感操作时，消息流底部会弹出带倒计时的内联审批卡，本地的 `Auto` 与 `FullAccess` 绝不跨信任域自动放行外部代理请求。
+The built-in engine provides four permission tiers (`Approval`, `Plan`, `Auto`, `FullAccess`) and three-level persisted rules (`session / project / global`) with `maxClass` preventing cross-class escalation, SHA-256 digest confirmation for project rules, and concurrent merging of low-risk identical requests. Shell commands are lexically analyzed into 7 risk classes (builds/tests in a clean workspace pass directly under `Auto`; untracked or modified local scripts are re-reviewed against a content digest). `.git/**`, `.env*`, `.envrc`, `.kapibala/**`, and `.agents/**` are hard-blocked from writes. Declarative lifecycle hooks support four events in both `~/.kapibala/hooks.json` and project `.kapibala/hooks.json`. When an external agent initiates a sensitive operation, a countdown inline approval card appears below the message stream; local `Auto` and `FullAccess` never auto-approve external agent requests across trust domains.
 
-### 受控 MCP 与跨工具技能导入
+### Controlled MCP and cross-tool skill import
 
-内置 Stdio 与 Streamable HTTP 双传输 MCP 客户端，每次启动服务绑定完整配置摘要逐个批准，配置一旦改动即重新待批。图形界面与 CLI 均支持从 Claude Desktop、Claude Code、Codex、Cursor、OpenCode 一键扫描脱敏预览，将已有的技能包（`SKILL.md`）与 MCP 服务配置一次性导入自有目录。
+Built-in MCP client with both Stdio and Streamable HTTP transports: each server launch is bound to a full configuration digest and approved individually, and any configuration change requires re-approval. The GUI and CLI can scan Claude Desktop, Claude Code, Codex, Cursor, and OpenCode with redacted previews, importing existing skill packages (`SKILL.md`) and MCP server configurations into the app's own directories in one pass.
 
-**开箱即用的细节：**
+**Details that work out of the box:**
 
-- **原生多协议、缓存计费与多模态视觉**：内置 **8 家厂商 / 20 款模型**（目录 v6 含官方定价与视觉能力位），原生实现 Anthropic Messages（含自动 `cache_control` 断点）、OpenAI Responses 与 Chat Completions 兼容层，支持角色路由、同厂商共用单份密钥、分币种缓存计费，以及 `png/jpeg/gif/webp` 剪贴板粘贴/拖拽/`@图片`/`read_file` 看图闭环（非视觉模型自动降级占位不报错）。
-- **高频编码与澄清工具**：按模型族自动路由暴露共享原子编辑底座的 `apply_patch`（V4A 模糊补丁）或 `edit_file` + `multi_edit`，内置零依赖 SSRF 防护只读 `web_fetch`、全模式可用的内联结构化提问卡 `ask_question`（`QuestionDeck`），以及后台受管进程句柄（`run_command(run_in_background)` / `process_output` / `process_kill`）。
-- **全栈系统日志与诊断监控台**：覆盖 Core、Host、MCP、CLI 与桌面三进程的脱敏结构化运行日志与 `fsync` 永久审计日志，支持 CLI `/logs` 多维过滤与桌面「设置 → 诊断」实时检索和脱敏诊断包导出。
-- **输入框 `@` 文件补全、`/` 技能直发与逐轮元信息尾栏**：在桌面与终端输入 `@` 即时检索沙箱内文件，输入 `/skill <名称>` 回车即可运行技能；已完成任务清单在新轮次自动收起，每轮回答正文尾部常驻显示当轮实际使用的代理、模型、推理强度与 Token 消耗。
-- **确定性事务闭合与两级上下文压缩**：`tool_use` 与 `tool_result` 强制成对落盘，崩溃重启只补写 `OUTCOME_UNKNOWN` 占位而不重放写操作；长对话先剪裁旧读取结果（含图像附件），再做增量滚动摘要。
-- **Windows 无 Shell 安全解包与进程树回收**：全程 `shell: false`，自动探测 GUI 受限 `PATH` 常见目录并静态解包 `.cmd` 垫片；关闭或超时取消时先走 `stdin.end()` 优雅收尾，超时自动升级进程树强杀，不留孤儿进程。
-- **失焦通知与校验更新**：后台会话完成、失败或待审批时自动发送系统通知，设置页支持检查 GitHub Releases 新版本并校验 `SHA256SUMS.txt` 后下载。
+- **Native multi-protocol, cached billing, and multimodal vision**: Built in **8 vendors / 20 models** (catalog v6 with official pricing and vision capability flags). Native Anthropic Messages (with automatic `cache_control` breakpoints), OpenAI Responses, and Chat Completions compatibility layers, plus role routing, one shared key per vendor, per-currency cached billing, and a `png/jpeg/gif/webp` paste/drag/`@image`/`read_file` vision loop (non-vision models degrade gracefully to a placeholder instead of erroring).
+- **High-frequency coding and clarification tools**: Model-family-aware routing exposes `apply_patch` (V4A fuzzy patches) or `edit_file` + `multi_edit` on a shared atomic edit base, a zero-dependency SSRF-protected read-only `web_fetch`, an inline structured question card `ask_question` (`QuestionDeck`) available in every mode, and managed background process handles (`run_command(run_in_background)` / `process_output` / `process_kill`).
+- **Full-stack logging and diagnostics console**: Redacted structured runtime logs across Core, Host, MCP, CLI, and the desktop's three processes plus `fsync` durable audit logs, with CLI `/logs` multi-dimensional filtering and real-time search plus redacted diagnostic bundle export in desktop "Settings → Diagnostics".
+- **Composer `@` file completion, direct `/` skill runs, and per-turn metadata footer**: Type `@` in the desktop or terminal to search sandboxed files instantly, and run a skill by typing `/skill <name>` and pressing Enter. Completed task lists collapse automatically on the next turn, and every answer footer persistently shows the agent, model, effort, and token usage for that turn.
+- **Deterministic transaction closure and two-stage context compaction**: `tool_use` and `tool_result` are always persisted in pairs; after a crash restart, only an `OUTCOME_UNKNOWN` placeholder is appended, never a replayed write. Long conversations first trim old read results (including image attachments), then apply incremental rolling summaries.
+- **Shell-free secure unpacking and process tree reclamation on Windows**: `shell: false` throughout, automatically probing common GUI-restricted `PATH` directories and statically unpacking `.cmd` shims. On close or timeout cancellation, `stdin.end()` is tried first for graceful shutdown, then escalated to a process-tree force kill so no orphans remain.
+- **Unfocused notifications and verified updates**: Background sessions send system notifications on completion, failure, or pending approval. Settings can check GitHub Releases for new versions and download after verifying `SHA256SUMS.txt`.
 
 ---
 
-## 支持的外部代理与模型生态
+## Supported external agents and model ecosystem
 
-本机终端能跑的编码代理，都能直接接入卡皮巴拉（未安装的内置预设默认保持停用，不污染选择菜单）：
+Every coding agent that runs in your terminal can plug into Kapibala (built-in presets for tools you have not installed stay disabled by default and do not pollute the picker):
 
 <p>
   <kbd>Claude Code</kbd> &nbsp;
@@ -125,76 +127,76 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
   <kbd>Goose</kbd> &nbsp;
   <kbd>Mistral Vibe</kbd> &nbsp;
   <kbd>Auggie</kbd> &nbsp;
-  <kbd>+ 任意本地 ACP 命令</kbd>
+  <kbd>+ any local ACP command</kbd>
 </p>
 
-内置自研 Harness 原生对接 **DeepSeek**、**OpenAI**、**Anthropic**、**Google Gemini**、**通义千问**、**Kimi**、**智谱 GLM**、**本地 Ollama** 及任意自定义网关。
+The built-in harness natively supports **DeepSeek**, **OpenAI**, **Anthropic**, **Google Gemini**, **Qwen**, **Kimi**, **Zhipu GLM**, **local Ollama**, and any custom gateway.
 
 ---
 
-## 安装与快速开始
+## Installation and quick start
 
-运行环境（CLI 与 SDK）：Node.js 20+。桌面客户端自带运行时，开箱即用。
+Runtime (CLI and SDK): Node.js 20+. The desktop app bundles its own runtime and works out of the box.
 
-### 1. 桌面客户端（推荐）
+### 1. Desktop app (recommended)
 
-前往 [GitHub Releases](https://github.com/tedburner/kapibala/releases/latest) 下载对应平台安装包（macOS Apple Silicon / Intel、Windows x64、Linux AppImage），打开后宿主进程随应用自动启动。
+Download the installer for your platform from [GitHub Releases](https://github.com/tedburner/kapibala/releases/latest) (macOS Apple Silicon / Intel, Windows x64, Linux AppImage). The host process starts automatically with the app.
 
 > [!NOTE]
-> **关于预构建桌面测试包**：默认发布流程构建四个平台的未签名测试包，实际可下载的平台以对应 Release 的附件为准。macOS 首次打开需右键打开或执行 `xattr -dr com.apple.quarantine`，Windows 首次运行可能出现 SmartScreen 提示。校验方式与发布边界见 [桌面发布说明](docs/desktop-release.md)。
+> **About prebuilt desktop test builds**: The default release pipeline builds unsigned test packages for four platforms; available platforms are determined by the attachments of each Release. On macOS, right-click to open on first launch or run `xattr -dr com.apple.quarantine`. On Windows, SmartScreen may appear on first run. See [Desktop release notes](docs/desktop-release.md) for verification and release boundaries.
 
-### 2. 命令行与守护进程
+### 2. CLI and daemon
 
-在终端免安装体验或全局安装 `kpbl`：
+Try it without installing, or install `kpbl` globally:
 
 ```bash
-# 免安装直接启动（首次运行若无可用密钥会自动进入两步配置向导）
+# Launch without installing (first run without available keys enters a two-step setup wizard)
 npx @kiturone/kapibala-cli
 
-# 或全局安装后在任意项目目录运行
+# Or install globally and run in any project directory
 npm install -g @kiturone/kapibala-cli
 kpbl
 ```
 
-桌面客户端里能做的事，在终端里同样顺手：
+Everything you can do in the desktop app also works in the terminal:
 
 ```bash
-kpbl                                         # 启动交互式会话终端
-kpbl -p "梳理当前仓库的模块依赖与入口"          # 免交互单次问答并退出
-kpbl --continue                              # 接续当前项目最近一次会话
-kpbl -m claude-sonnet-5 --role planning      # 指定模型与场景角色启动
-kpbl daemon start                            # 启动本地受控守护进程（支持 kpbl connect 接入）
+kpbl                                         # Start the interactive session terminal
+kpbl -p "Map the module dependencies and entry points of this repo"  # One-shot non-interactive Q&A, then exit
+kpbl --continue                              # Continue the most recent session in this project
+kpbl -m claude-sonnet-5 --role planning      # Start with a specific model and scenario role
+kpbl daemon start                            # Start the local managed daemon (connect with kpbl connect)
 ```
 
-在交互终端内可直接管理外部代理、委派任务、权限规则、钩子与条件监视（完整 Slash 命令见 [CLI 使用指南](docs/cli.md)）：
+Inside the interactive terminal you can manage external agents, delegations, permission rules, hooks, and conditional watches (see the [CLI guide](docs/cli.md) for the full slash command set):
 
 ```text
-/external harnesses                          # 查看内置与自定义外部代理状态
-/external harness test                       # 对已启用代理执行真实握手与版本探测
-/external start --model gpt-6.1-sol codex 检查并修复失败单测
-/external config <sessionId> mode plan       # 空闲态切换外部代理模式或模型
-/delegate 巡检 docs/ 链接完整性 --name 文档巡检
-/quote --search "权限裁决"                    # 检索并跨会话挂载脱敏历史片段
-/watches                                     # 查看文件变化、本地端口就绪与后台进程退出监视
-/permissions list                            # 查看三级权限规则与项目摘要审核状态
-/hooks list                                  # 查看全局/项目生命周期钩子与摘要审核状态
-/logs 50 --level warn --audit                # 多维检索系统运行与永久安全审计日志
+/external harnesses                          # Show built-in and custom external agent status
+/external harness test                       # Run a real handshake and version probe against enabled agents
+/external start --model gpt-6.1-sol codex fix the failing unit tests
+/external config <sessionId> mode plan       # Switch an idle external agent's mode or model
+/delegate inspect docs/ link integrity --name doc-audit
+/quote --search "permission decision"        # Search and mount redacted historical snippets across sessions
+/watches                                     # View file-change, local-port, and background-process watches
+/permissions list                            # View three-level permission rules and project digest review status
+/hooks list                                  # View global/project lifecycle hooks and digest review status
+/logs 50 --level warn --audit                # Multi-dimensional search over runtime and durable security audit logs
 ```
 
-### 3. 登录外部代理或配置模型密钥
+### 3. Sign in external agents or configure model keys
 
-- **使用外部代理**：确保本机已安装至少一款代理 CLI 并完成其自有登录（如 `claude auth login`、`codex login`、`pi` 内 `/login` 或 `agy acp --login`），打开卡皮巴拉即可在输入框选用。
-- **使用内置自研引擎**：首次启动按向导填入任一厂商 API Key，或直接设置环境变量（`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 等）。
+- **Use external agents**: Make sure at least one agent CLI is installed and signed in to its own account (for example `claude auth login`, `codex login`, `/login` inside `pi`, or `agy acp --login`). Kapibala then offers it in the composer.
+- **Use the built-in engine**: On first launch, follow the wizard and enter any vendor API key, or set environment variables directly (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, etc.).
 
 ---
 
 ## Headless SDK
 
-核心包 `@kiturone/kapibala` 保持 **0 外部运行时依赖**，不绑定任何终端或 GUI，可直接嵌入评测流水线、后端服务或自定义前端：
+The core package `@kiturone/kapibala` keeps **0 external runtime dependencies** and is not tied to any terminal or GUI, so it can be embedded in evaluation pipelines, backend services, or custom front ends:
 
 ```bash
-npm install @kiturone/kapibala          # 零运行时依赖 Headless Core
-npm install @kiturone/kapibala-mcp      # 可选：MCP 协议扩展包（CLI 与桌面端已内置）
+npm install @kiturone/kapibala          # Zero-runtime-dependency Headless Core
+npm install @kiturone/kapibala-mcp      # Optional: MCP protocol extension (already bundled in CLI and desktop)
 ```
 
 ```typescript
@@ -229,7 +231,7 @@ for (const tool of builtinTools) session.tools.register(tool);
 
 try {
   await session.init();
-  for await (const event of session.run('请梳理当前目录下的模块入口')) {
+  for await (const event of session.run('Map the module entry points in this directory')) {
     if (event.type === 'text_delta') process.stdout.write(event.text);
   }
 } finally {
@@ -237,53 +239,53 @@ try {
 }
 ```
 
-自定义工具（`defineTool`）、生命周期钩子（`HookRegistry`）与原生多协议接入见 [SDK 使用指南](docs/sdk.md)，公开导出兼容承诺见 [SDK 兼容性说明](docs/sdk-compatibility.md)。
+See the [SDK guide](docs/sdk.md) for custom tools (`defineTool`), lifecycle hooks (`HookRegistry`), and native multi-protocol integration, and [SDK compatibility](docs/sdk-compatibility.md) for public export guarantees.
 
 ---
 
-## 架构与本地开发
+## Architecture and local development
 
-仓库采用 pnpm workspace 管理，包边界、可观测性与进程隔离由门禁脚本（`check-architecture`、`check-desktop`、`check-observability`、`check-protocol-contract`、`check-public-api`）静态强制：
+The repository is a pnpm workspace. Package boundaries, observability, and process isolation are statically enforced by gate scripts (`check-architecture`, `check-desktop`, `check-observability`, `check-protocol-contract`, `check-public-api`):
 
-| 路径 | 包名 | 发布形态 | 职责边界 |
+| Path | Package | Distribution | Responsibility boundary |
 |---|---|---|---|
-| `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron 桌面工作台：Main / Preload / `utilityProcess` Agent Host / 沙箱 Renderer 四层隔离 |
-| `packages/cli` | [`@kiturone/kapibala-cli`](https://www.npmjs.com/package/@kiturone/kapibala-cli) | npm 公共包 | 命令行工具 `kpbl`：交互式 REPL、完整 Slash 命令集、本地守护进程与客户端子路径出口 |
-| `packages/host` | `@kiturone/kapibala-host` | 私有共享层 | 跨端宿主真源：Wire v2 协议、0 Node 依赖纯 `ViewModel`、受管会话装配、外部代理编排与监视 |
-| `packages/core` | [`@kiturone/kapibala`](https://www.npmjs.com/package/@kiturone/kapibala) | npm 公共包 | Headless 核心：Agent 循环、工具与风险权限裁决、JSONL 因果会话、两级压缩与多协议 Provider（0 依赖） |
-| `packages/mcp` | [`@kiturone/kapibala-mcp`](https://www.npmjs.com/package/@kiturone/kapibala-mcp) | npm 公共包 | MCP 客户端插件：Stdio / Streamable HTTP 传输、进程树回收与受控 Prompt |
+| `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron desktop workbench: four-layer isolation across Main / Preload / `utilityProcess` Agent Host / sandboxed Renderer |
+| `packages/cli` | [`@kiturone/kapibala-cli`](https://www.npmjs.com/package/@kiturone/kapibala-cli) | npm public package | CLI tool `kpbl`: interactive REPL, full slash command set, local daemon, and client subpath exports |
+| `packages/host` | `@kiturone/kapibala-host` | Private shared layer | Cross-surface host source of truth: Wire v2 protocol, zero-Node-dependency pure `ViewModel`, managed session assembly, external agent orchestration, and watches |
+| `packages/core` | [`@kiturone/kapibala`](https://www.npmjs.com/package/@kiturone/kapibala) | npm public package | Headless core: agent loop, tools and risk permission decisions, JSONL causal sessions, two-stage compaction, and multi-protocol providers (0 dependencies) |
+| `packages/mcp` | [`@kiturone/kapibala-mcp`](https://www.npmjs.com/package/@kiturone/kapibala-mcp) | npm public package | MCP client plugin: Stdio / Streamable HTTP transports, process tree reclamation, and controlled prompts |
 
-从源码启动开发或运行完整门禁：
+Start development from source or run the full gate:
 
 ```bash
 git clone https://github.com/tedburner/kapibala.git
 cd kapibala
 
-pnpm dev:desktop     # 启动桌面客户端开发模式（热重载）
-pnpm try:desktop     # 打包测试版桌面应用并以隔离临时目录启动（不触碰个人 ~/.kapibala）
-pnpm dev             # 依赖自愈 → 全包构建 → 门禁校验 → 启动 CLI 交互终端
-pnpm verify          # 全仓门禁：typecheck → build + vitest → 架构/协议/可观测性/密钥/Biome 检查
-pnpm verify:desktop  # 桌面完整门禁：生产构建 → 类型与产物边界检查 → 桌面单测 → Playwright 真 Electron E2E
+pnpm dev:desktop     # Start the desktop app in development mode (hot reload)
+pnpm try:desktop     # Build a test desktop app and launch it with an isolated temp directory (does not touch your ~/.kapibala)
+pnpm dev             # Dependency self-heal → full build → gate checks → launch the CLI terminal
+pnpm verify          # Full-repo gate: typecheck → build + vitest → architecture/protocol/observability/secrets/Biome checks
+pnpm verify:desktop  # Full desktop gate: production build → type and artifact boundary checks → desktop unit tests → Playwright real-Electron E2E
 ```
 
 ---
 
-## 文档与路线图
+## Documentation and roadmap
 
-每个版本的详细特性速览与分组变更记录见 **[GitHub Releases 更新日志](https://github.com/tedburner/kapibala/releases)**。
+See the **[GitHub Releases changelog](https://github.com/tedburner/kapibala/releases)** for per-version feature highlights and grouped changes.
 
-| 文档 | 内容 |
+| Document | Contents |
 |---|---|
-| [版本发布与路线图](docs/RELEASES.md) | 历次版本交付明细与后续规划（`v0.1.7` 全栈日志/上下文看板/多模态/权限 P1/Hooks 及 `v0.1.8–v0.1.9` 路线图） |
-| [桌面开发指南](docs/desktop-development.md) | 桌面四进程边界、开发调试与 [桌面发布流程](docs/desktop-release.md) |
-| [CLI 使用指南](docs/cli.md) | 命令行参数、全量 Slash 命令与终端快捷键 |
-| [配置系统](docs/configuration.md) | 配置文件层级、`$schema` 补全、内置模型目录与自动迁移 |
-| [本地宿主与协议](docs/local-host.md) | `daemon` / `connect` / `serve --stdio` 与 [Wire v2 协议规范](docs/local-protocol.md) |
-| [MCP 使用指南](docs/mcp.md) | MCP 服务器配置、逐服务配置摘要批准与跨工具导入 |
-| [技能体系](docs/skills.md) | `SKILL.md` 规范、信任边界、按需加载与跨工具导入诊断 |
-| [架构设计](docs/architecture.md) | 核心六领域分层、工具事务闭合不变量与宿主复用边界 |
-| [SDK 使用指南](docs/sdk.md) | Headless 接入、自定义工具、Hooks 与 [SDK 兼容性说明](docs/sdk-compatibility.md) |
+| [Releases and roadmap](docs/RELEASES.md) | Delivery details for each version and future plans (`v0.1.7` full-stack logging/context dashboard/multimodal/permissions P1/Hooks and the `v0.1.8–v0.1.9` roadmap) |
+| [Desktop development guide](docs/desktop-development.md) | Desktop four-process boundaries, development debugging, and the [desktop release process](docs/desktop-release.md) |
+| [CLI guide](docs/cli.md) | Command-line options, full slash command set, and terminal shortcuts |
+| [Configuration](docs/configuration.md) | Configuration layers, `$schema` completion, built-in model catalog, and automatic migration |
+| [Local host and protocol](docs/local-host.md) | `daemon` / `connect` / `serve --stdio` and the [Wire v2 protocol spec](docs/local-protocol.md) |
+| [MCP guide](docs/mcp.md) | MCP server configuration, per-server digest approval, and cross-tool import |
+| [Skills](docs/skills.md) | `SKILL.md` spec, trust boundaries, on-demand loading, and cross-tool import diagnostics |
+| [Architecture](docs/architecture.md) | Core six-domain layering, tool transaction closure invariants, and host reuse boundaries |
+| [SDK guide](docs/sdk.md) | Headless integration, custom tools, hooks, and [SDK compatibility](docs/sdk-compatibility.md) |
 
-## 开源协议
+## License
 
-本项目基于 [MIT License](LICENSE) 开源。
+This project is open-sourced under the [MIT License](LICENSE).
