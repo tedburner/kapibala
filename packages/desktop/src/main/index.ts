@@ -152,10 +152,13 @@ function revealWindow(target = window): void {
   if (!target || target.isDestroyed()) return;
   if (backgroundTest) {
     // 完全隐藏的窗口会被 Chromium 判定为被遮挡并节流合成，Windows 上 Playwright 的可操作性检查
-    // 因此每次点击多等约 2 秒；移到屏幕外并 showInactive 既不抢焦点，也让渲染循环保持满速。
-    target.setSkipTaskbar(true);
-    target.setPosition(-32000, -32000);
-    target.showInactive();
+    // 因此每次点击多等约 2 秒；仅 Windows 需要把窗口移到屏幕外并 showInactive，既不抢焦点也保持满速渲染。
+    // macOS/Linux 隐藏窗口不会触发该节流，保持完全不显示以免干扰既有 e2e 契约。
+    if (process.platform === 'win32') {
+      target.setSkipTaskbar(true);
+      target.setPosition(-32000, -32000);
+      target.showInactive();
+    }
     return;
   }
   target.show();

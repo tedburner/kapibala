@@ -193,9 +193,9 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
           focused: window.isFocused(),
         })),
       );
-      // 后台模式为规避 Chromium 对隐藏窗口的合成节流，会把窗口移到屏幕外并 showInactive；
-      // 真正要守的契约是「不抢焦点、不进任务栏」，而不是 window.isVisible()。
-      expect(windowState).toEqual([{ visible: true, focused: false }]);
+      // Windows 后台模式为规避 Chromium 对隐藏窗口的合成节流，会把窗口移到屏幕外并 showInactive；
+      // 其他平台仍保持完全隐藏。两种形态都必须不抢焦点，这才是要守的契约。
+      expect(windowState).toEqual([{ visible: process.platform === 'win32', focused: false }]);
     }
     // 标题栏的常驻审批计数已移除，空审批队列没有可触达的打开路径；500px 宽度基线
     // 改由 desktop.spec 在真实审批弹出时断言，这里不再截空队列。
