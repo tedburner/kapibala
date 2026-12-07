@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { ResourceProvenance } from '@kiturone/kapibala';
 import {
   type HttpServerConfig,
   type McpConfigDiagnostic,
@@ -20,6 +21,10 @@ export interface McpServerSummary {
   name: string;
   /** 声明来源；项目侧仅在项目已信任时可写，未信任只做只读展示。 */
   source: 'global' | 'project';
+  /** 三维来源身份（区分自有 `.kapibala` / 开放 `.agents` / 声明式插件）。 */
+  provenance?: ResourceProvenance;
+  /** `.agents` 与插件来源声明在面板中只读，写回操作一律落在自有 `.kapibala/mcp.json`。 */
+  readOnly?: boolean;
   type: 'stdio' | 'http' | 'disabled';
   /** 目标摘要（命令行或端点 URL），经既有脱敏管道处理。 */
   target: string;
@@ -64,7 +69,10 @@ function summarizeServer(
   diagnostics: McpConfigDiagnostic[],
   required: boolean,
   editable: boolean,
+  provenance?: ResourceProvenance,
 ): McpServerSummary {
+  const isOwnedKapibala = !provenance || provenance.origin === 'kapibala';
+  const effectiveEditable = editable && isOwnedKapibala;
   const type = !config || config.enabled === false ? 'disabled' : (config.type ?? 'stdio');
   const effectiveType = config ? (config.type ?? 'stdio') : undefined;
   let target = '';
@@ -72,13 +80,12 @@ function summarizeServer(
   if (effectiveType === 'http') {
     const url = (config as HttpServerConfig | undefined)?.url;
     target = url ?? '';
-    // 编辑面只给可写来源（全局或已信任项目）且原始值不触发脱敏的声明：脱敏意味着目标串内嵌了密钥，
-    // 回填编辑框会把掩码文本写回配置文件。
-    if (url && editable && redactCommonSecrets(url) === url) edit = { url };
+    // 编辑面只给可写来源（全局或已信任项目自有 .kapibala）且原始值不触发脱敏的声明
+    if (url && effectiveEditable && redactCommonSecrets(url) === url) edit = { url };
   } else if (effectiveType === 'stdio') {
     const stdio = config as StdioServerConfig | undefined;
     target = [stdio?.command, ...(stdio?.args ?? [])].filter(Boolean).join(' ');
-    if (stdio?.command && editable && redactCommonSecrets(target) === target)
+    if (stdio?.command && effectiveEditable && redactCommonSecrets(target) === target)
       edit = { command: stdio.command, args: stdio.args ?? [] };
   }
   const stdioEnv = (config as StdioServerConfig | undefined)?.env;
@@ -86,6 +93,8 @@ function summarizeServer(
   return {
     name,
     source,
+    ...(provenance ? { provenance } : {}),
+    ...(!isOwnedKapibala ? { readOnly: true } : {}),
     type,
     target: redactCommonSecrets(target),
     ...(edit ? { edit } : {}),
@@ -103,7 +112,7 @@ function summarizeServer(
  *
  * 保证：
  * - 与会话装配同源——复用 `resolveCliMcpOptions` 的同一解析管道（信任排除、整项覆盖、诊断）；
- * - 项目未信任时其声明仍以「已排除」形态可见（enabled=false 且携带排除诊断），绝不在摘要中隐藏；
+ * - 项目未信任时仅预览自有配置的有界常规文件，并以已排除状态展示；跳过共享 `.agents` 的声明；
  * - 环境变量与请求头只报存在性，目标摘要经脱敏管道，密钥值不进入快照。
  */
 export function readMcpResourceSnapshot(options: {
@@ -132,6 +141,7 @@ export function readMcpResourceSnapshot(options: {
         entry.diagnostics,
         Boolean((entry.config as { required?: boolean } | undefined)?.required),
         entry.source === 'global' || options.isProjectTrusted,
+        entry.provenance,
       ),
     );
     emitted.add(entry.name);
@@ -139,19 +149,47 @@ export function readMcpResourceSnapshot(options: {
   // 被 trust/禁用规则排除的声明也要可见：重新读原始文件，补齐未进入 resolved 集合的名称。
   const rawFiles: Array<{
     source: 'global' | 'project';
+    provenance: ResourceProvenance;
     file: McpConfigFile | null;
     path: string;
   }> = [
-    { source: 'global', file: null, path: globalConfigPath },
-    ...(projectConfigPath
-      ? [{ source: 'project' as const, file: null, path: projectConfigPath }]
+    {
+      source: 'global',
+      provenance: { scope: 'global', origin: 'kapibala', sourcePath: '~/.kapibala/mcp.json' },
+      file: null,
+      path: globalConfigPath,
+    },
+    ...(options.projectRoot
+      ? [
+          {
+            source: 'project' as const,
+            provenance: {
+              scope: 'project' as const,
+              origin: 'kapibala' as const,
+              sourcePath: '.kapibala/mcp.json',
+            },
+            file: null,
+            path: getProjectMcpConfigPath(options.projectRoot),
+          },
+        ]
       : []),
   ];
+  if (options.projectRoot && options.isProjectTrusted) {
+    rawFiles.push({
+      source: 'project',
+      provenance: { scope: 'project', origin: 'agents', sourcePath: '.agents/mcp.json' },
+      file: null,
+      path: path.join(options.projectRoot, '.agents', 'mcp.json'),
+    });
+  }
   const rawDiagnostics: McpConfigDiagnostic[] = [];
   for (const item of rawFiles) {
     let file: McpConfigFile | null = null;
     try {
-      file = readMcpConfigFile(item.path);
+      file =
+        item.source === 'project' && !options.isProjectTrusted
+          ? previewUntrustedMcpConfig(item.path)
+          : readMcpConfigFile(item.path);
     } catch (error: unknown) {
       rawDiagnostics.push({
         severity: 'error',
@@ -163,7 +201,8 @@ export function readMcpResourceSnapshot(options: {
     item.file = file;
   }
   const projectUntrusted =
-    projectConfigPath !== undefined && rawFiles[1]?.file?.mcpServers && !options.isProjectTrusted;
+    !options.isProjectTrusted &&
+    rawFiles.some((item) => item.source === 'project' && Boolean(item.file?.mcpServers));
   for (const item of rawFiles) {
     for (const [name, raw] of Object.entries(item.file?.mcpServers ?? {})) {
       if (emitted.has(name)) continue;
@@ -172,28 +211,29 @@ export function readMcpResourceSnapshot(options: {
         name,
         raw as RawServerConfig,
       );
-      servers.push(
-        summarizeServer(
-          name,
-          item.source,
-          config,
-          [
-            ...diagnostics,
-            ...(item.source === 'project' && projectUntrusted
-              ? [
-                  {
-                    severity: 'info' as const,
-                    code: 'MCP_PROJECT_UNTRUSTED',
-                    serverName: name,
-                    message: '项目未被信任：该声明已从会话装配中排除',
-                  },
-                ]
-              : []),
-          ],
-          Boolean((raw as { required?: boolean } | undefined)?.required),
-          item.source === 'global' || options.isProjectTrusted,
-        ),
+      const excluded = item.source === 'project' && projectUntrusted;
+      const summary = summarizeServer(
+        name,
+        item.source,
+        config,
+        [
+          ...diagnostics,
+          ...(excluded
+            ? [
+                {
+                  severity: 'info' as const,
+                  code: 'MCP_PROJECT_UNTRUSTED',
+                  serverName: name,
+                  message: '项目未被信任：该声明已从会话装配中排除',
+                },
+              ]
+            : []),
+        ],
+        Boolean((raw as { required?: boolean } | undefined)?.required),
+        item.source === 'global' || options.isProjectTrusted,
+        item.provenance,
       );
+      servers.push(excluded ? { ...summary, enabled: false } : summary);
       emitted.add(name);
     }
   }
@@ -204,6 +244,33 @@ export function readMcpResourceSnapshot(options: {
     servers,
     diagnostics: [...resolved.diagnostics, ...rawDiagnostics],
   };
+}
+
+/** 兼容根内 `.kapibala` 配置的只读预览；不跟随链接、不打开非常规文件，正文最多 1 MiB。 */
+function previewUntrustedMcpConfig(file: string): McpConfigFile | null {
+  try {
+    if (!fs.lstatSync(path.dirname(file)).isDirectory() || !fs.lstatSync(file).isFile())
+      return null;
+    const flags =
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const descriptor = fs.openSync(file, flags);
+    try {
+      const maximum = 1024 * 1024;
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile() || stat.size > maximum) return null;
+      const bytes = Buffer.alloc(Math.min(stat.size + 1, maximum));
+      const size = fs.readSync(descriptor, bytes, 0, bytes.length, 0);
+      if (size !== stat.size) return null;
+      const parsed: unknown = JSON.parse(bytes.subarray(0, size).toString('utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as McpConfigFile)
+        : null;
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** 配置事务目标；`project` 作用域还要求项目根与「已信任」，缺失或未信任直接拒绝。 */
@@ -235,18 +302,18 @@ export function resolveMcpConfigTarget(options: McpConfigTarget): {
   return { scope, file: getGlobalMcpConfigPath(options.homeDir) };
 }
 
-/** 批准条目：来源层级 + 解析后的配置；摘要只由配置本身决定。 */
+/** 批准条目：来源层级 + 三维来源身份 + 解析后的配置；摘要只由配置本身决定。 */
 export interface McpApprovalEntry {
   source: 'global' | 'project';
+  provenance?: ResourceProvenance;
   config: ServerConfig;
 }
 
 /**
- * 从磁盘重读配置构造批准条目表（全局 + 已信任项目）。
+ * 从磁盘重读配置构造批准条目表（四层 `.kapibala` / `.agents` + 已启用且授信插件）。
  *
  * 与运行期快照刻意分离：配置命令或桌面编辑之后无需重启会话就能批准新配置。
  * 未信任项目不读取项目级声明；损坏文件跳过（批准不是修复入口）。
- * 项目条目后写覆盖同名全局条目，与 `resolveCliMcpOptions` 的覆盖顺序一致。
  */
 export function readMcpApprovalEntries(options: {
   homeDir?: string;
@@ -254,21 +321,18 @@ export function readMcpApprovalEntries(options: {
   projectTrusted?: boolean;
 }): Map<string, McpApprovalEntry> {
   const entries = new Map<string, McpApprovalEntry>();
-  const load = (file: string, source: 'global' | 'project'): void => {
-    let parsed: McpConfigFile | null;
-    try {
-      parsed = readMcpConfigFile(file);
-    } catch {
-      return;
-    }
-    for (const [name, raw] of Object.entries(parsed?.mcpServers ?? {})) {
-      const { config } = validateAndNormalizeServerConfig(name, raw);
-      if (config) entries.set(name, { source, config });
-    }
-  };
-  load(getGlobalMcpConfigPath(options.homeDir), 'global');
-  if (options.projectRoot && options.projectTrusted)
-    load(getProjectMcpConfigPath(options.projectRoot), 'project');
+  const resolved = resolveCliMcpOptions({
+    homeDir: options.homeDir,
+    projectRoot: options.projectRoot ?? getGlobalMcpConfigPath(options.homeDir),
+    isProjectTrusted: Boolean(options.projectRoot && options.projectTrusted),
+  });
+  for (const [name, entry] of resolved.servers) {
+    entries.set(name, {
+      source: entry.source,
+      provenance: entry.provenance,
+      config: entry.config,
+    });
+  }
   return entries;
 }
 

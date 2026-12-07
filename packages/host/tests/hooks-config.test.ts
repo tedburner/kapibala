@@ -57,7 +57,7 @@ describe('Host M6.1 HooksConfigService & runner', () => {
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   });
 
@@ -256,7 +256,9 @@ console.log(JSON.stringify({ additionalContext: 'injected-from-hook' }));`,
               },
               {
                 id: 'global-timeout',
-                timeoutMs: 300,
+                // 300ms 在 Windows 上可能早于 PowerShell 拉起 node 子进程就开始强杀，
+                // 残留孤儿进程会占住项目目录导致清理 EPERM；给足启动窗口再验超时终止。
+                timeoutMs: 1_500,
                 command: timeoutCmd,
               },
             ],

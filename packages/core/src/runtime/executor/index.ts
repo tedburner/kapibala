@@ -88,6 +88,8 @@ export class ToolExecutor {
   private readonly stageImageBlob?: ImageBlobStager;
   private readonly approvalCache: SessionApprovalCache;
   private readonly processRegistry?: ChildProcessRegistry;
+  private readonly forkSnapshot?: ExecutorOptions['forkSnapshot'];
+  private readonly onFilesMutated?: ExecutorOptions['onFilesMutated'];
   private readonly policy = new PermissionPolicy();
   private readonly neverFailures = new Set<string>();
   private readonly cancellation = new AbortController();
@@ -125,6 +127,8 @@ export class ToolExecutor {
     this.stageImageBlob = options.stageImageBlob;
     this.approvalCache = options.approvalCache ?? new SessionApprovalCache();
     this.processRegistry = options.processRegistry;
+    this.forkSnapshot = options.forkSnapshot;
+    this.onFilesMutated = options.onFilesMutated;
   }
 
   /**
@@ -663,6 +667,7 @@ export class ToolExecutor {
         ],
         ...(this.supportsVision !== undefined ? { supportsVision: this.supportsVision } : {}),
         ...(this.stageImageBlob ? { stageImageBlob: this.stageImageBlob } : {}),
+        ...(this.onFilesMutated ? { onFilesMutated: this.onFilesMutated } : {}),
         ...(this.questionHandler
           ? {
               askQuestion: async (request, signal) => {
@@ -702,6 +707,7 @@ export class ToolExecutor {
         depth: this.depth,
         agentId: this.agentId,
         parentPolicy: this.deriveParentPolicySnapshot(),
+        ...(this.forkSnapshot ? { forkSnapshot: this.forkSnapshot } : {}),
         onCommitted: (action) => this.committedActions.push(action),
         onRollback: (action) => this.rollbackActions.push(action),
         onProgress: (progress) => onProgress?.({ id: call.id, name: call.name, ...progress }),

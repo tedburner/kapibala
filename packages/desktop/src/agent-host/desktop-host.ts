@@ -504,6 +504,66 @@ export class DesktopHost {
         const p = PARAMS[method].parse(params);
         return await this.resources.importSkills(p);
       }
+      case 'resources.installRemoteSkill': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.installRemoteSkill(p);
+      }
+      case 'resources.updateRemoteSkill': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.updateRemoteSkill(p);
+      }
+      case 'resources.uninstallRemoteSkill': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.uninstallRemoteSkill(p);
+      }
+      case 'resources.readPlugins': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.readPlugins(p.workspaceId);
+      }
+      case 'resources.togglePlugin': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.togglePlugin(p);
+      }
+      case 'resources.approveProjectPlugin': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.approveProjectPlugin(p);
+      }
+      case 'resources.readAgents': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.readAgents(p.workspaceId);
+      }
+      case 'resources.inspectAgent': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.inspectAgent(p);
+      }
+      case 'resources.scanAgentImports': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.scanAgentImports(p);
+      }
+      case 'resources.importAgents': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.importAgents(p);
+      }
+      case 'memory.state': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.memoryState(p);
+      }
+      case 'memory.write': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.memoryWrite(p);
+      }
+      case 'memory.read': {
+        const p = PARAMS[method].parse(params);
+        return await this.resources.memoryRead(p);
+      }
+      case 'insights.snapshot': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.insightsSnapshot(p);
+      }
+      case 'insights.rebuild': {
+        const p = PARAMS[method].parse(params);
+        return this.resources.rebuildInsights(p);
+      }
       case 'run.command':
         return await this.command(PARAMS[method].parse(params));
       case 'run.commandList':
@@ -1756,6 +1816,7 @@ export class DesktopHost {
         ...(allocatedWorktree ? { worktree: allocatedWorktree.binding } : {}),
         checkpoints: this.checkpoints,
         worktrees: this.worktrees,
+        getExternal: () => this.external,
         executionCoordinator: this.executionCoordinator,
         observability: this.observability,
         blobStore: this.blobStore,
@@ -2863,7 +2924,8 @@ export class DesktopHost {
     // /skill <名称> 无任务直发：与 CLI 同样使用宿主合成启动任务满足 core 的非空 userInput 约束，
     // 在此提前进入 start 收据管线，确保忙碌门禁与同步拒绝直接呈现为命令反馈。
     const skillOnly = /^\/skill\s+(\S+)\s*$/.exec(trimmed);
-    if (skillOnly) {
+    const skillSubcommands = new Set(['import', 'install', 'update', 'uninstall']);
+    if (skillOnly && !skillSubcommands.has(skillOnly[1].toLowerCase())) {
       const kickoff = EXPLICIT_SKILL_KICKOFF;
       try {
         await this.start(
@@ -2985,6 +3047,7 @@ export class DesktopHost {
       homeDir: this.workspaces.home,
       settingsPath: loaded.sourcePath,
       projectRoot: workspace.root,
+      eventLogger: this.observability.logger,
       watches: {
         list: () => slot.handle.watches(),
         cancel: (watchId) => slot.handle.cancelWatch(watchId),

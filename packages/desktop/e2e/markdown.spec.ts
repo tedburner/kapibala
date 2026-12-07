@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { captureClipboard, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -118,7 +119,7 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const pageErrors: string[] = [];
@@ -183,15 +184,28 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
     await expect(
       codeShell.getByRole('button', { name: '取消自动换行', exact: true }),
     ).toHaveAttribute('aria-pressed', 'true');
+    const readClipboard = await captureClipboard(app, page);
     await codeShell.getByRole('button', { name: '复制代码', exact: true }).click();
-    await expect
-      .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-      .toContain('let greeting = "hello kapibala";');
+    await expect.poll(readClipboard).toContain('let greeting = "hello kapibala";');
 
     // Mermaid 代码块基于 IntersectionObserver 懒渲染出 SVG 流程图：先滚入视口，避免小屏 CI（macOS）落在折叠线外；
     // 点击带 `click A "#details"` 的节点后主进程不得误断控制通道。
     const mermaidBlock = reply.locator('[data-streamdown="mermaid-block"]');
-    await mermaidBlock.scrollIntoViewIfNeeded();
+    // 静态模式重挂载可能恰好落在「定位」与「滚动」之间，直接滚动会撞上已分离节点；
+    // 用带重试的滚动，等重挂载后的新节点稳定再交给 IntersectionObserver。
+    await expect
+      .poll(
+        async () => {
+          try {
+            await mermaidBlock.scrollIntoViewIfNeeded({ timeout: 1_000 });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
     const mermaidImg = mermaidBlock.getByRole('img', { name: 'Mermaid 图表' });
     await expect(mermaidImg.locator('svg')).toBeVisible({
       timeout: 15_000,

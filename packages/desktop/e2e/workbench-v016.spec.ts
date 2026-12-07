@@ -5,8 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -24,17 +25,6 @@ async function stop(app: ElectronApplication) {
   await closed;
 }
 
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await app.evaluate(({ app, BrowserWindow }) => {
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    BrowserWindow.getAllWindows()[0]?.focus();
-  });
-  await page.bringToFront();
-  return page;
-}
-
 function initGitRepoWithCommit(repoDir: string, relFile: string, content: string): void {
   fs.mkdirSync(path.dirname(path.join(repoDir, relFile)), { recursive: true });
   execFileSync('git', ['init', '--quiet', repoDir]);
@@ -50,7 +40,8 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
   const workspace = path.join(home, '.kapibala', 'workspaces', 'default');
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(path.join(workspace, 'welcome.md'), '# 工作区预览验收\n');
-  const app = await electron.launch({
+  fs.writeFileSync(path.join(workspace, 'notes.md'), '# 另一份文档\n');
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'state')),
   });
@@ -63,9 +54,42 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
     await expect(panel).toBeHidden();
     await toggle.click();
     await expect(panel.getByRole('tab', { name: '文件', selected: true })).toBeVisible();
-    await expect(panel.getByRole('tab')).toHaveCount(2);
+    await expect(panel.getByRole('tab')).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: 'welcome.md', exact: true })).toBeVisible();
+    fs.writeFileSync(path.join(workspace, 'added-after-index.md'), '# 新增文件\n');
+    const fileSearch = panel.getByRole('searchbox', { name: '搜索工作区文件' });
+    // 记录检索发出后的首个反馈，避免快速 IPC 返回掩盖错误空态。
+    const feedback = await panel.locator('.kpbl-files-tree').evaluateHandle((tree) => ({
+      first: new Promise<string>((resolve) => {
+        const observer = new MutationObserver(() => {
+          const text = tree.querySelector('.kpbl-empty-state .kpbl-setting-row-title')?.textContent;
+          if (text) {
+            observer.disconnect();
+            resolve(text);
+          }
+        });
+        observer.observe(tree, { childList: true, subtree: true });
+      }),
+    }));
+    await fileSearch.fill('added-after-index');
+    await expect(
+      panel.getByRole('button', { name: 'added-after-index.md', exact: true }),
+    ).toBeVisible();
+    expect(await feedback.evaluate(({ first }) => first)).toBe('正在搜索工作区文件…');
+    await feedback.dispose();
+    await fileSearch.fill('');
+    /* 文件与预览已合并：点击文件即在文档画布中渲染预览，不再需要独立「预览」标签。 */
     await panel.getByRole('button', { name: 'welcome.md', exact: true }).click();
-    await panel.getByRole('button', { name: '预览', exact: true }).click();
+    await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
+    await panel.getByRole('button', { name: 'notes.md', exact: true }).click();
+    const documentTabs = panel.getByRole('tablist', { name: '打开的文档' });
+    const notes = documentTabs.getByRole('tab', { name: 'notes.md', exact: true });
+    const welcome = documentTabs.getByRole('tab', { name: 'welcome.md', exact: true });
+    await notes.focus();
+    await notes.press('ArrowLeft');
+    await expect(welcome).toBeFocused({ timeout: 2_000 });
+    await expect(welcome).toHaveAttribute('aria-selected', 'true');
+    await expect(notes).toHaveAttribute('tabindex', '-1');
     await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
 
     await panel.getByRole('button', { name: '关闭工作台' }).click();
@@ -165,7 +189,7 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -227,8 +251,25 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
       'export const version = 1;\n',
     );
 
-    // 4. 切换至「文件」标签：只读检视还原后的源码并一键插入 @文件 引用到输入框
-    await workbench.getByRole('tab', { name: '文件', exact: true }).click();
+    // 4. 从 `+` 目录打开文件工作区：只读检视还原后的源码并一键插入 @文件 引用到输入框
+    await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
+    const tools = workbench.getByRole('menu', { name: '新建工作台标签' });
+    const openFiles = tools.getByRole('menuitem', { name: '打开文件', exact: true });
+    await expect(openFiles).toBeFocused();
+    await openFiles.press('ArrowRight');
+    const openDiff = tools.getByRole('menuitem', { name: '查看变更', exact: true });
+    await expect(openDiff).toBeFocused({ timeout: 2_000 });
+    await expect(workbench.getByText('查看变更', { exact: true })).toBeVisible();
+    await expect(workbench.getByText(/^(⌘|Ctrl\+)2$/)).toBeVisible();
+    await openDiff.press('ArrowLeft');
+    await expect(openFiles).toBeFocused();
+    await openFiles.press('Enter');
+    await expect(tools).toBeHidden();
+    await expect(workbench.getByRole('tab', { name: '文件', exact: true })).toBeFocused();
+    await expect(workbench.getByRole('tab', { name: '文件', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     await workbench
       .getByRole('region', { name: '工作区文件列表' })
       .getByRole('button', { name: /src[/\\]app\.ts/ })
@@ -237,8 +278,9 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     await workbench.getByRole('button', { name: '插入 @文件 引用', exact: true }).click();
     await expect(composer).toHaveValue(/@src[\\/]app\.ts $/);
 
-    // 5. 切换至「终端」标签：验证真实 node-pty 收发回显，且切去其它标签时保持 DOM hidden 保活
-    await workbench.getByRole('tab', { name: '终端', exact: true }).click();
+    // 5. 从 `+` 目录新建终端：验证真实 node-pty 收发回显，且切去其它标签时保持 DOM hidden 保活
+    await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
+    await workbench.getByRole('menuitem', { name: /新建终端/ }).click();
     const keepalivePane = workbench.locator('[data-keepalive="terminal"]');
     await expect(keepalivePane).toBeVisible();
     const ptyRoundtrip = await page.evaluate(async () => {
@@ -294,23 +336,24 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
       expect(viewportBg).not.toBe('rgb(0, 0, 0)');
       expect(viewportBg).not.toBe('rgba(0, 0, 0, 0)');
     }
-    await workbench.getByRole('tab', { name: '详情与证据', exact: true }).click();
+    await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
+    await workbench.getByRole('menuitem', { name: /会话诊断/ }).click();
     await expect(keepalivePane).toHaveCount(1);
     await expect(keepalivePane).toHaveAttribute('hidden', '');
     await workbench.getByRole('tab', { name: '终端', exact: true }).click();
     await expect(keepalivePane).toBeVisible();
 
-    // 6. 切换至「预览」标签：允许本机回环开发端口预览，阻断 RFC1918 私网地址内嵌
-    await workbench.getByRole('tab', { name: '预览', exact: true }).click();
+    // 6. 回到文件工作区打开本地服务：允许本机回环开发端口预览，阻断 RFC1918 私网地址内嵌
+    await workbench.getByRole('tab', { name: '文件', exact: true }).click();
     const urlInput = workbench.getByRole('textbox', { name: '本地服务或网页地址', exact: true });
     await expect(urlInput).toBeHidden();
-    await workbench.getByRole('button', { name: '更多预览操作', exact: true }).click();
-    await workbench.getByRole('menuitem', { name: '打开本地服务', exact: true }).click();
+    await workbench.getByRole('button', { name: '打开本地服务', exact: true }).click();
     await urlInput.fill(`http://127.0.0.1:${previewPort}`);
     await workbench.getByRole('button', { name: '前往', exact: true }).click();
     await expect(
       page.frameLocator('iframe[title="本地服务预览"]').getByText('KPBL_LOOPBACK_PREVIEW_OK'),
     ).toBeVisible({ timeout: 10_000 });
+    await workbench.getByRole('button', { name: '打开本地服务', exact: true }).click();
     await urlInput.fill('http://192.168.1.1:8080');
     await workbench.getByRole('button', { name: '前往', exact: true }).click();
     await expect(workbench.getByRole('alert')).toBeVisible();
@@ -410,7 +453,7 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });
@@ -445,6 +488,13 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
     await expect(userTurn.getByText('<session-reference')).toHaveCount(0);
 
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
+    const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
+    await expect(workbench.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await workbench.getByRole('button', { name: '新建工作台标签', exact: true }).click();
+    await workbench.getByRole('menuitem', { name: /会话诊断/ }).click();
     const evidenceBoard = page.getByRole('region', { name: '会话证据看板' });
     await expect(evidenceBoard).toBeVisible();
     await expect(evidenceBoard.getByText('2 条')).toBeVisible({ timeout: 10_000 });
@@ -538,7 +588,7 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();

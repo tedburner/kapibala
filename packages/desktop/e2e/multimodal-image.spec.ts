@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -26,17 +27,6 @@ async function stop(app: ElectronApplication) {
   const closed = app.waitForEvent('close', { timeout: 30_000 });
   await app.evaluate(({ app }) => app.quit()).catch(() => {});
   await closed;
-}
-
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await app.evaluate(({ app, BrowserWindow }) => {
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    BrowserWindow.getAllWindows()[0]?.focus();
-  });
-  await page.bringToFront();
-  return page;
 }
 
 test('多模态图片输入闭环：选图/粘贴挂载缩略图胶囊、非视觉模型琥珀色提示一键切模型并随消息发送展示', async () => {
@@ -123,7 +113,7 @@ test('多模态图片输入闭环：选图/粘贴挂载缩略图胶囊、非视�
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });

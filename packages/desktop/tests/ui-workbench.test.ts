@@ -41,7 +41,9 @@ interface LoadedWorkbenchModule {
   readonly WorkbenchStage: FunctionComponent<Record<string, unknown>>;
   readonly DiffTab: FunctionComponent<Record<string, unknown>>;
   readonly PreviewTab: FunctionComponent<Record<string, unknown>>;
-  readonly FilesTab: FunctionComponent<Record<string, unknown>>;
+  readonly FilesWorkspace: FunctionComponent<Record<string, unknown>>;
+  readonly FilesTree: FunctionComponent<Record<string, unknown>>;
+  readonly FileSourceView: FunctionComponent<Record<string, unknown>>;
   readonly TerminalTab: FunctionComponent<Record<string, unknown>>;
   readonly InspectorTab: FunctionComponent<Record<string, unknown>>;
   readonly MAX_SESSION_TERMINALS: number;
@@ -69,20 +71,42 @@ interface LoadedWorkbenchModule {
   readonly emitTerminalStreamData: (sessionKey: string, terminalId: string, chunk: string) => void;
 }
 
+interface SessionWorkbenchSnapshot {
+  readonly tabs: readonly {
+    readonly id: string;
+    readonly kind: string;
+    readonly payload?: Readonly<Record<string, unknown>>;
+  }[];
+  readonly activeTabId: string;
+  readonly documents: readonly { readonly id: string; readonly path?: string }[];
+  readonly activeDocumentId: string;
+}
+
 interface LoadedShellStoreModule {
   readonly createShellStore: () => {
-    readonly getState: () => {
+    readonly getState: () => SessionWorkbenchSnapshot & {
       readonly openWorkbenchTab: (
         sessionKey: string,
         input: {
-          readonly kind: 'diff' | 'preview' | 'files' | 'terminal' | 'inspector';
+          readonly kind: 'diff' | 'preview' | 'files' | 'terminal' | 'inspector' | 'context';
           readonly targetKey?: string;
+          readonly payload?: Readonly<Record<string, unknown>>;
+        },
+      ) => void;
+      readonly openWorkbenchDocument: (
+        sessionKey: string,
+        input: {
+          readonly id?: string;
+          readonly kind?: 'file' | 'url' | 'inline';
+          readonly title?: string;
+          readonly path?: string;
           readonly payload?: Readonly<Record<string, unknown>>;
         },
       ) => void;
       readonly activateTabByIndex: (sessionKey: string, index: number) => void;
       readonly closeWorkbenchTab: (sessionKey: string, tabId: string) => void;
       readonly setWorkbenchOpen: (sessionKey: string, open: boolean) => void;
+      readonly workbenchBySession: Readonly<Record<string, SessionWorkbenchSnapshot>>;
     };
   };
 }
@@ -167,7 +191,7 @@ describe('Unified / Split Diff 补丁解析器（diff-parser）', () => {
 });
 
 describe('WorkbenchStage 无障碍选择器契约与 TerminalTab 跨标签保活（017 §7 & 018 §6.2）', () => {
-  it('严格输出 complementary[name="工作台面板"]、五大精确标签无障碍名与关闭工作台按钮', () => {
+  it('严格输出 complementary[name="工作台面板"]、常驻上下文钉子标签、起始页目录与关闭工作台按钮', () => {
     const shellStore = stores.createShellStore();
     const sessionKey = 'native:ws-1:conv-1';
     shellStore.getState().setWorkbenchOpen(sessionKey, true);
@@ -176,11 +200,40 @@ describe('WorkbenchStage 无障碍选择器契约与 TerminalTab 跨标签保活
 
     expect(html).toContain('<aside aria-label="工作台面板"');
     expect(html).toContain('role="tablist"');
-    for (const tabName of ['变更', '预览', '文件', '终端', '详情与证据']) {
-      expect(html).toContain(`role="tab" aria-label="${tabName}"`);
-      expect(html).toContain(`<span>${tabName}</span>`);
+    /* 上下文常驻且无关闭按钮；未打开工具标签时展示起始页而非固定六槽位。 */
+    expect(html).toContain('role="tab" aria-label="上下文"');
+    expect(html).toContain('<span>上下文</span>');
+    expect(html).not.toContain('关闭上下文标签');
+    for (const entry of ['打开文件', '查看变更', '新建终端', '聚焦上下文', '会话诊断']) {
+      expect(html).toContain(entry);
     }
+    expect(html).toContain('aria-label="新建工作台标签"');
     expect(html).toContain('aria-label="关闭工作台"');
+  });
+
+  it('打开预览载荷时折叠为文件文档而不是独立预览标签，并按会话保留文档栈', () => {
+    const shellStore = stores.createShellStore();
+    const sessionKey = 'native:ws-1:conv-preview';
+    shellStore.getState().openWorkbenchTab(sessionKey, {
+      kind: 'preview',
+      payload: { filePath: 'src/index.ts' },
+    });
+    const state = shellStore.getState().workbenchBySession[sessionKey]!;
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['files']);
+    expect(state.documents.map((document) => document.path)).toEqual(['src/index.ts']);
+    expect(state.activeDocumentId).toBe('src/index.ts');
+
+    shellStore.getState().openWorkbenchDocument(sessionKey, {
+      kind: 'file',
+      path: 'src/utils.ts',
+    });
+    const next = shellStore.getState().workbenchBySession[sessionKey]!;
+    expect(next.tabs.map((tab) => tab.kind)).toEqual(['files']);
+    expect(next.documents.map((document) => document.path)).toEqual([
+      'src/index.ts',
+      'src/utils.ts',
+    ]);
+    expect(next.activeDocumentId).toBe('src/utils.ts');
   });
 
   it('打开终端标签后切回「变更」标签时，TerminalTab 保持挂载并通过 hidden 属性隐藏而不卸载', () => {
@@ -209,8 +262,8 @@ describe('WorkbenchStage 无障碍选择器契约与 TerminalTab 跨标签保活
     expect(activeTermHtml).toContain('KPBL_PTY_LIVE_OUTPUT');
     expect(activeTermHtml).not.toMatch(/<div[^>]*data-keepalive="terminal"[^>]*hidden=""/);
 
-    /* 切换到索引 0（「变更」标签）：DiffTab 激活渲染，同时 TerminalTab 仍留在 DOM 内且带 hidden=""。 */
-    shellStore.getState().activateTabByIndex(sessionKey, 0);
+    /* 切换到「变更」标签：DiffTab 激活渲染，同时 TerminalTab 仍留在 DOM 内且带 hidden=""。 */
+    shellStore.getState().openWorkbenchTab(sessionKey, { kind: 'diff' });
     const switchedDiffHtml = renderToStaticMarkup(
       createElement(wb.WorkbenchStage, {
         sessionKey,
@@ -465,12 +518,17 @@ describe('PreviewTab 沙箱隔离与 URL 白名单分类渲染（embed_loopback 
   });
 });
 
-describe('FilesTab、TerminalTab 与 InspectorTab 核心交互契约', () => {
-  it('FilesTab 提供搜索框、行号源码只读视图、二进制安全提示及 @文件 引用/复制动作', () => {
+describe('FilesTree、FileSourceView、FilesWorkspace、TerminalTab 与 InspectorTab 核心交互契约', () => {
+  it('FilesTree 提供检索、FileSourceView 提供行号源码/二进制提示/@引用，FilesWorkspace 保留多文档标签', () => {
+    const treeHtml = renderToStaticMarkup(
+      createElement(wb.FilesTree, { files: ['src/index.ts', 'src/utils.ts'] }),
+    );
+    expect(treeHtml).toContain('aria-label="搜索工作区文件"');
+    expect(treeHtml).toContain('src/index.ts');
+
     const textHtml = renderToStaticMarkup(
-      createElement(wb.FilesTab, {
-        files: ['src/index.ts', 'src/utils.ts'],
-        selectedPath: 'src/index.ts',
+      createElement(wb.FileSourceView, {
+        path: 'src/index.ts',
         fileContent: {
           path: 'src/index.ts',
           content: 'export const version = 1;\nexport const ready = true;',
@@ -478,7 +536,6 @@ describe('FilesTab、TerminalTab 与 InspectorTab 核心交互契约', () => {
         },
       }),
     );
-    expect(textHtml).toContain('aria-label="搜索工作区文件"');
     expect(textHtml).toContain('52 B');
     expect(textHtml).toContain('插入 @文件 引用');
     expect(textHtml).toContain('复制文件内容');
@@ -486,9 +543,8 @@ describe('FilesTab、TerminalTab 与 InspectorTab 核心交互契约', () => {
     expect(textHtml).toContain('kpbl-code-lineno');
 
     const binaryHtml = renderToStaticMarkup(
-      createElement(wb.FilesTab, {
-        files: ['assets/icon.png'],
-        selectedPath: 'assets/icon.png',
+      createElement(wb.FileSourceView, {
+        path: 'assets/icon.png',
         fileContent: {
           path: 'assets/icon.png',
           content: '',
@@ -498,6 +554,36 @@ describe('FilesTab、TerminalTab 与 InspectorTab 核心交互契约', () => {
       }),
     );
     expect(binaryHtml).toContain('二进制文件不支持文本预览');
+
+    const workspaceHtml = renderToStaticMarkup(
+      createElement(wb.FilesWorkspace, {
+        documents: [
+          {
+            id: 'src/index.ts',
+            kind: 'file',
+            path: 'src/index.ts',
+            title: 'index.ts',
+            openedAt: 1,
+          },
+          {
+            id: 'src/utils.ts',
+            kind: 'file',
+            path: 'src/utils.ts',
+            title: 'utils.ts',
+            openedAt: 2,
+          },
+        ],
+        activeDocumentId: 'src/utils.ts',
+        onOpenDocument: () => {},
+        onActivateDocument: () => {},
+        onCloseDocument: () => {},
+        filesProps: { files: ['src/index.ts', 'src/utils.ts'] },
+      }),
+    );
+    expect(workspaceHtml).toContain('aria-label="打开的文档"');
+    expect(workspaceHtml).toContain('index.ts');
+    expect(workspaceHtml).toContain('utils.ts');
+    expect(workspaceHtml).toContain('aria-label="关闭 utils.ts 文档"');
   });
 
   it('TerminalTab 强控单会话 3 终端上限、进程退出重拉横幅、TERMINAL_UNAVAILABLE 降级与自定义视口适配', () => {
@@ -853,7 +939,7 @@ describe('C-1 / H-10 / H-12 / M-5 工作台终端主题采样、焦点守卫、�
     expect(shortcuts.isEditableElement(plainDiv)).toBe(false);
   });
 
-  it('[H-12 & M-5] FilesTab 响应 codeWordWrap 自动折行属性，且英文语言下工作台全标签完整英文化', async () => {
+  it('[H-12 & M-5] FileSourceView 响应 codeWordWrap 自动折行属性，且英文语言下工作台起始页完整英文化', async () => {
     const settingsStorePath = '../src/renderer/stores/settings-store.js';
     const { useSettingsStore } = (await import(settingsStorePath)) as {
       readonly useSettingsStore: {
@@ -896,14 +982,20 @@ describe('C-1 / H-10 / H-12 / M-5 工作台终端主题采样、焦点守卫、�
         createElement(wb.WorkbenchStage, { sessionKey, shellStore }),
       );
       expect(stageEnHtml).toContain('aria-label="Workbench Panel"');
-      for (const tabLabel of ['Diff', 'Preview', 'Files', 'Terminal', 'Inspector']) {
-        expect(stageEnHtml).toContain(`aria-label="${tabLabel}"`);
+      expect(stageEnHtml).toContain('aria-label="Context"');
+      for (const entry of [
+        'Open File',
+        'Review Changes',
+        'New Terminal',
+        'Focus Context',
+        'Session Diagnostics',
+      ]) {
+        expect(stageEnHtml).toContain(entry);
       }
 
       const filesWrapHtml = renderToStaticMarkup(
-        createElement(wb.FilesTab, {
-          files: ['src/long.ts'],
-          selectedPath: 'src/long.ts',
+        createElement(wb.FileSourceView, {
+          path: 'src/long.ts',
           fileContent: { path: 'src/long.ts', content: 'const line = 1;', byteLength: 15 },
         }),
       );

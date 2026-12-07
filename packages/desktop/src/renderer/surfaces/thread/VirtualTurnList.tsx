@@ -110,6 +110,7 @@ export function VirtualTurnList({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(!defaultShowScrollToBottom);
   const userScrolledRef = useRef(false);
+  const upwardIntentRef = useRef(false);
   const rafRef = useRef<number | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(!defaultShowScrollToBottom);
   const [trackedSessionKey, setTrackedSessionKey] = useState(sessionKey);
@@ -118,6 +119,7 @@ export function VirtualTurnList({
     setTrackedSessionKey(sessionKey);
     followingRef.current = !defaultShowScrollToBottom;
     userScrolledRef.current = false;
+    upwardIntentRef.current = false;
     setAtBottom(!defaultShowScrollToBottom);
   }
 
@@ -174,6 +176,7 @@ export function VirtualTurnList({
   const scrollToBottom = () => {
     followingRef.current = true;
     userScrolledRef.current = false;
+    upwardIntentRef.current = false;
     setAtBottom(true);
     if (turns.length > 0) {
       virtualizer.scrollToIndex(turns.length - 1, { align: 'end' });
@@ -196,21 +199,31 @@ export function VirtualTurnList({
         onWheel={(event) => {
           userScrolledRef.current = true;
           if (event.deltaY < 0) {
+            // 向上滚动优先于已排队的贴底校准和接近底部的旧滚动事件。
+            upwardIntentRef.current = true;
+            virtualizer.cancelScroll();
             followingRef.current = false;
             setAtBottom(false);
+          } else if (event.deltaY > 0) {
+            upwardIntentRef.current = false;
           }
         }}
         onPointerDown={() => {
           userScrolledRef.current = true;
+          upwardIntentRef.current = false;
         }}
         onKeyDown={(event) => {
           if (['PageUp', 'Home', 'ArrowUp', 'PageDown', 'End', 'ArrowDown'].includes(event.key)) {
             userScrolledRef.current = true;
+            if (['PageDown', 'End', 'ArrowDown'].includes(event.key))
+              upwardIntentRef.current = false;
           }
         }}
         onScroll={(event) => {
           const el = event.currentTarget;
           const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+          if (!nearBottom) upwardIntentRef.current = false;
+          if (nearBottom && upwardIntentRef.current) return;
           if (nearBottom || userScrolledRef.current) {
             followingRef.current = nearBottom;
             setAtBottom(nearBottom);

@@ -2,6 +2,7 @@ import type { ViewExternalHarness } from '@kiturone/kapibala-host/view-model';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
+  CONTEXT_TAB_ID,
   type InboxItem,
   type SettingsTabId,
   type WorkspaceHierarchyNode,
@@ -56,6 +57,9 @@ export interface AppShellProps {
   readonly launchpadStage: ReactNode;
   readonly workbenchStage?: ReactNode;
   readonly settingsStage?: ReactNode;
+  /** 一级洞察大盘；与设置中心同级互斥，左栏保持可见。 */
+  readonly insightsStage?: ReactNode;
+  readonly onOpenInsights: () => void;
   readonly onNewConversation: () => void;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
@@ -93,6 +97,8 @@ export function AppShell({
   launchpadStage,
   workbenchStage,
   settingsStage,
+  insightsStage,
+  onOpenInsights,
   onNewConversation,
   onCreateProject,
   onToggleWorkspace,
@@ -133,8 +139,17 @@ export function AppShell({
   const toggleWorkbench = useCallback(
     (key: string) => {
       const shell = useShellStore.getState();
-      if (key === launchpadWorkbenchKey && selectSessionWorkbench(shell, key).tabs.length === 0) {
+      const current = selectSessionWorkbench(shell, key);
+      if (key === launchpadWorkbenchKey && current.tabs.length === 0) {
         shell.openWorkbenchTab(key, { kind: 'files' });
+        return;
+      }
+      /**
+       * 会话内手动展开固定落到常驻「上下文」：历史会话与进行中对话都先看上下文账本；
+       * 文件预览、产物自动弹出与「+」菜单仍由各自动作显式激活目标标签，不受此默认值影响。
+       */
+      if (!current.open && key !== launchpadWorkbenchKey) {
+        shell.setActiveWorkbenchTab(key, CONTEXT_TAB_ID);
         return;
       }
       shell.toggleWorkbench(key);
@@ -232,12 +247,17 @@ export function AppShell({
 
   const inlineCollapsed = tier === 'minimal' ? true : !railOpen;
   const isWorkspace = activeSurface === 'workspace';
+  const isSettings = activeSurface === 'settings';
+  const isInsights = activeSurface === 'insights';
+  // 设置中心独占窗口宽度；工作区与洞察大盘都保留左侧导航轨。
+  const showRail = !isSettings;
   const rightOpen =
     isWorkspace && Boolean(workbenchKey) && workbench.open && Boolean(workbenchStage);
 
-  const leftStage =
-    activeSurface === 'settings'
-      ? (settingsStage ?? launchpadStage)
+  const leftStage = isSettings
+    ? (settingsStage ?? launchpadStage)
+    : isInsights
+      ? (insightsStage ?? launchpadStage)
       : activeSessionKey
         ? sessionStage
         : launchpadStage;
@@ -257,7 +277,13 @@ export function AppShell({
     onCreateProject,
     onToggleWorkspace,
     onSelectWorkspace,
-    onNewInWorkspace,
+    onNewInWorkspace: onNewInWorkspace
+      ? (space: WorkspaceSpace) => {
+          useShellStore.getState().returnToWorkspace();
+          onNewInWorkspace(space);
+        }
+      : undefined,
+    insightsActive: activeSurface === 'insights',
     onRenameSession,
     onTogglePinSession,
     onArchiveSession,
@@ -267,20 +293,36 @@ export function AppShell({
 
   return (
     <div data-viewport={tier} className="kpbl-app-shell">
-      {isWorkspace ? (
+      {showRail ? (
         <NavigationRail
           {...baseRailProps}
           collapsed={inlineCollapsed}
-          onNewConversation={onNewConversation}
+          onNewConversation={() => {
+            useShellStore.getState().returnToWorkspace();
+            onNewConversation();
+          }}
           onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
           onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
           onOpenSettings={() => openSettingsTab()}
-          onSelectInboxSession={onSelectInboxSession}
-          onSelectTreeSession={onSelectTreeSession}
+          onOpenInsights={() => {
+            if (activeSurface === 'insights') {
+              useShellStore.getState().returnToWorkspace();
+            } else {
+              onOpenInsights();
+            }
+          }}
+          onSelectInboxSession={(key, wsId) => {
+            useShellStore.getState().returnToWorkspace();
+            onSelectInboxSession(key, wsId);
+          }}
+          onSelectTreeSession={(node) => {
+            useShellStore.getState().returnToWorkspace();
+            onSelectTreeSession(node);
+          }}
         />
       ) : null}
 
-      {isWorkspace && tier === 'minimal' && narrowRailDrawerOpen ? (
+      {showRail && tier === 'minimal' && narrowRailDrawerOpen ? (
         <>
           <button
             type="button"
@@ -304,6 +346,14 @@ export function AppShell({
             onOpenSettings={() => {
               closeDrawer();
               openSettingsTab();
+            }}
+            onOpenInsights={() => {
+              closeDrawer();
+              if (activeSurface === 'insights') {
+                useShellStore.getState().returnToWorkspace();
+              } else {
+                onOpenInsights();
+              }
             }}
             onSelectInboxSession={(key, wsId) => {
               closeDrawer();
@@ -341,8 +391,11 @@ export function AppShell({
                   active={rightOpen}
                   aria-label={t('header.toggleWorkbenchAria')}
                   aria-expanded={rightOpen}
-                  title={`${t('header.toggleWorkbenchAria')}（${platform === 'darwin' ? '⌘J' : 'Ctrl+J'}）`}
-                  className="kpbl-launchpad-workbench-toggle"
+                  title=""
+                  data-tooltip={`${t('header.toggleWorkbenchAria')}（${platform === 'darwin' ? '⌘J' : 'Ctrl+J'}）`}
+                  data-tip-side="bottom"
+                  data-tip-align="end"
+                  className="kpbl-launchpad-workbench-toggle kpbl-tip"
                   onClick={() => toggleWorkbench(launchpadWorkbenchKey)}
                 />
                 {leftStage}
@@ -373,7 +426,7 @@ export function AppShell({
           onNewConversation();
         }}
         onToggleRail={
-          isWorkspace ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
+          showRail ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
         }
         onToggleWorkbench={() => {
           if (workbenchKey) toggleWorkbench(workbenchKey);

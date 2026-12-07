@@ -8,6 +8,7 @@
  * - dsh-resume: 模拟 DSH 0.2.0-rc.2 仅声明 sessionCapabilities.resume: {} 而不声明 loadSession: true
  * - agy-auth-ok: 模拟 Antigravity 声明 oauth-personal 且必须先调 authenticate 才允许建会话
  * - agy-auth-fail: 模拟 Antigravity 未登录（authenticate 返回 -32000 Authentication required）
+ * - gemini: 模拟 Gemini CLI 0.72 的认证方式声明、API Key 会话与旧式模型目录
  * - tui-flood: 模拟误配交互式 TUI 命令持续刷非 JSON 文本
  */
 import readline from 'node:readline';
@@ -156,6 +157,22 @@ if (mode === 'tui-flood') {
     }
 
     if (msg.method === 'initialize') {
+      if (mode === 'gemini') {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: 1,
+            agentInfo: { name: 'gemini-cli', version: '0.72.0' },
+            authMethods: [
+              { id: 'oauth-personal', name: 'Log in with Google' },
+              { id: 'gemini-api-key', name: 'Gemini API key' },
+            ],
+            agentCapabilities: { loadSession: true },
+          },
+        });
+        return;
+      }
       if (mode === 'agy-auth-ok' || mode === 'agy-auth-fail') {
         send({
           jsonrpc: '2.0',
@@ -209,6 +226,14 @@ if (mode === 'tui-flood') {
     }
 
     if (msg.method === 'authenticate') {
+      if (mode === 'gemini') {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32603, message: 'Unexpected Gemini authenticate request' },
+        });
+        return;
+      }
       if (mode === 'agy-auth-fail') {
         send({
           jsonrpc: '2.0',
@@ -236,6 +261,26 @@ if (mode === 'tui-flood') {
           jsonrpc: '2.0',
           id: msg.id,
           error: { code: -32602, message: 'mcpServers array is required' },
+        });
+        return;
+      }
+      if (mode === 'gemini') {
+        const result = {
+          sessionId: 'ses_gemini_1',
+          models: {
+            currentModelId: 'auto',
+            availableModels: [
+              { modelId: 'auto', name: 'Auto' },
+              { modelId: 'gemini-fixture', name: 'Gemini Fixture' },
+            ],
+          },
+        };
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          ...(process.env.GEMINI_API_KEY
+            ? { result }
+            : { error: { code: -32000, message: 'Gemini API key is missing or not configured.' } }),
         });
         return;
       }
@@ -272,6 +317,11 @@ if (mode === 'tui-flood') {
           ],
         },
       });
+      return;
+    }
+
+    if (mode === 'gemini' && msg.method === 'session/set_model') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
       return;
     }
 

@@ -5,6 +5,21 @@
 import type { SkillContentSource } from '../capabilities/skills/types.js';
 import type { ModelErrorCategory, ModelErrorInfo } from '../errors/index.js';
 
+/**
+ * 资源来源三维身份（技能、自定义代理、MCP、插件包统一归属描述）。
+ *
+ * 约束与边界：
+ * - `scope` 决定是否受项目信任边界与项目摘要门禁约束；
+ * - `origin` 区分自有 `.kapibala`、开放标准 `.agents` 与声明式 `plugin`；
+ * - 仅当 `origin === 'plugin'` 时提供规范化插件标识 `resourceId`，确保同项目多插件来源彼此独立。
+ */
+export interface ResourceProvenance {
+  readonly scope: 'project' | 'global';
+  readonly origin: 'kapibala' | 'agents' | 'plugin';
+  readonly resourceId?: string;
+  readonly sourcePath?: string;
+}
+
 /** 原生协议内容的来源；仅同一次运行、同模型和端点允许回传私有状态。 */
 export interface ProtocolOrigin {
   version: 1;

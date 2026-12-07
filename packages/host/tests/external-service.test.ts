@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AcpStdioDriver } from '../src/host/external/drivers/acp/acp-driver.js';
 import { ExternalSessionRegistry } from '../src/host/external/registry.js';
 import { ExternalSessionService } from '../src/host/external/service.js';
@@ -249,8 +249,10 @@ describe('ExternalSessionService 会话编排、审批、空闲回收与 configD
     const workspaceRoot = makeTempDir('kpbl-ext-svc-flow-ws-');
     trustProject(createUserSettingsSkeleton(), workspaceRoot, { homeDir });
 
+    const record = vi.fn(async () => {});
     const service = new ExternalSessionService({
       homeDir,
+      eventLogger: { record, recordAudit: vi.fn(async () => {}) },
       idleTimeoutMs: 120,
       approvalTimeoutMs: 5_000,
     });
@@ -268,6 +270,13 @@ describe('ExternalSessionService 会话编排、审批、空闲回收与 configD
     const probe = await service.testHarness('fake-opencode', workspaceRoot);
     expect(probe.status).toBe('ready');
     expect(probe.version).toBe('1.19.3');
+    expect(record).toHaveBeenCalledWith({
+      level: 'info',
+      domain: 'host.external',
+      event: 'external.connection_probed',
+      sessionId: 'probe:fake-opencode',
+      fields: { harnessId: 'fake-opencode', driverKind: 'acp', probeStatus: 'ready' },
+    });
 
     const snapshots: string[] = [];
     const started = await service.openSession({

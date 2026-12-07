@@ -13,6 +13,7 @@ import {
   skillDigest,
 } from '@kiturone/kapibala';
 import { type UserSettings, mutateGlobalSettings } from '../settings.js';
+import { withFileLock } from './file-lock.js';
 
 /**
  * 跨 Harness 技能导入服务。
@@ -634,55 +635,60 @@ async function importCandidate(context: ImportCandidateContext): Promise<{
     const copied = await copyPackage(candidate.sourceRef, tempDir, normalized.content, signal);
     const installed = await collectPackageDigests(tempDir, signal);
     const installedDigest = `sha256:${digestFromFiles(installed)}`;
-    const targetExists = await pathExists(targetDir);
-    const existing = targetExists
-      ? await collectPackageDigests(targetDir, signal).catch(() => undefined)
-      : undefined;
-    if (targetExists && existing && digestFromFiles(existing) === digestFromFiles(installed))
-      return {
-        item: { ...base, status: 'unchanged', targetPath: targetDir },
+    // 与远程安装及卸载复用同一个物理目标锁，防止旧溯源检查与本次替换交叉。
+    const targetLock = path.join(realpathSync.native(targetRoot), candidate.name);
+    return await withFileLock(targetLock, async () => {
+      signal?.throwIfAborted();
+      const targetExists = await pathExists(targetDir);
+      const existing = targetExists
+        ? await collectPackageDigests(targetDir, signal).catch(() => undefined)
+        : undefined;
+      if (targetExists && existing && digestFromFiles(existing) === digestFromFiles(installed))
+        return {
+          item: { ...base, status: 'unchanged', targetPath: targetDir },
+        };
+      if (targetExists && !context.overwrite)
+        return {
+          item: {
+            ...base,
+            status: 'skipped-conflict',
+            targetPath: targetDir,
+            message: '目标已存在同名技能；如需替换请显式选择覆盖',
+          },
+        };
+      const provenance: ImportedSkillProvenance = {
+        version: 1,
+        harness: candidate.harness,
+        sourceRef: candidate.sourceRef,
+        installedAt: new Date().toISOString(),
+        installedDigest,
+        strippedFields: [...candidate.strippedFields],
       };
-    if (targetExists && !context.overwrite)
+      await fs.writeFile(
+        path.join(tempDir, SKILL_PROVENANCE_FILE),
+        `${JSON.stringify(provenance, null, 2)}\n`,
+        'utf8',
+      );
+      const backupPath = await replaceTarget({
+        targetDir,
+        tempDir,
+        backupRoot,
+        name: candidate.name,
+        overwrite: context.overwrite && targetExists,
+      });
       return {
         item: {
           ...base,
-          status: 'skipped-conflict',
+          status: 'imported',
           targetPath: targetDir,
-          message: '目标已存在同名技能；如需替换请显式选择覆盖',
+          ...(candidate.strippedFields.length
+            ? { strippedFields: [...candidate.strippedFields] }
+            : {}),
+          ...(backupPath ? { message: `旧副本已备份到 ${backupPath}` } : {}),
         },
+        diagnostics: copied.diagnostics,
       };
-    const provenance: ImportedSkillProvenance = {
-      version: 1,
-      harness: candidate.harness,
-      sourceRef: candidate.sourceRef,
-      installedAt: new Date().toISOString(),
-      installedDigest,
-      strippedFields: [...candidate.strippedFields],
-    };
-    await fs.writeFile(
-      path.join(tempDir, SKILL_PROVENANCE_FILE),
-      `${JSON.stringify(provenance, null, 2)}\n`,
-      'utf8',
-    );
-    const backupPath = await replaceTarget({
-      targetDir,
-      tempDir,
-      backupRoot,
-      name: candidate.name,
-      overwrite: context.overwrite && targetExists,
     });
-    return {
-      item: {
-        ...base,
-        status: 'imported',
-        targetPath: targetDir,
-        ...(candidate.strippedFields.length
-          ? { strippedFields: [...candidate.strippedFields] }
-          : {}),
-        ...(backupPath ? { message: `旧副本已备份到 ${backupPath}` } : {}),
-      },
-      diagnostics: copied.diagnostics,
-    };
   } catch (error) {
     return {
       item: { ...base, status: 'failed', targetPath: targetDir, message: errorMessage(error) },

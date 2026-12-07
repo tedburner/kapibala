@@ -395,8 +395,8 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
       const authMethodId = pickAuthMethodId(flavor, init.authMethods);
       let probeNewRes: unknown;
       if (authMethodId || init.authMethods.length > 0) {
-        // 惰性认证探测：对声明了 authMethods 的代理（如 Antigravity / Gemini / TRAE / OMP）先试调 session/new 核验既有登录态，
-        // 避免盲目触发交互式浏览器 OAuth 弹窗；仅当报未鉴权且存在首选静默认证方法时才降级尝试 authenticate。
+        // 声明了 authMethods 的代理先试调 session/new；仅方言明确配置认证方式时才允许失败后调用 authenticate。
+        // Gemini 等由 CLI 管理认证方式的代理直接返回登录提示，避免切换其已有凭据。
         try {
           probeNewRes = await channel.request(
             'session/new',

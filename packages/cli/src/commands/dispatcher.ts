@@ -55,6 +55,8 @@ export interface CommandContext {
   runSkill?: (name: string, task: string) => Promise<void>;
   /** 后台子代理任务树运行时调度器，供 /agents 等命令直接查询与调度。 */
   runtime?: import('@kiturone/kapibala').AgentRuntime;
+  /** 启动参数 `--agent` 指定的默认派发代理；只影响后续委派，不改变根会话身份。 */
+  defaultAgent?: string;
   /** 宿主按受控准备与活动会话取消规则消费提示词任务流；只读命令不得调用。 */
   runPreparedTask?: (
     task: string,

@@ -18,16 +18,52 @@ export type McpServerView = McpCatalog['servers'][number];
 /** 技能目录与诊断快照类型。 */
 export type SkillsCatalog = Output<'resources.readSkills'>;
 
+/** 声明式插件包目录与诊断快照类型。 */
+export type PluginsCatalog = Output<'resources.readPlugins'>;
+
+/** 单条声明式插件包视图投影类型。 */
+export type PluginSummaryView = PluginsCatalog['summaries'][number];
+
+/** 声明式自定义代理目录快照。 */
+export type AgentsCatalog = Output<'resources.readAgents'>;
+/** 单个自定义代理摘要。 */
+export type AgentView = AgentsCatalog['agents'][number];
+/** 单个代理详情与正文预览。 */
+export type AgentInspectView = Output<'resources.inspectAgent'>;
+/** 跨生态代理导入预览。 */
+export type AgentImportScanView = Output<'resources.scanAgentImports'>;
+/** 跨生态代理导入结果。 */
+export type AgentImportResultView = Output<'resources.importAgents'>;
+
+/** 设置中心左侧栏一级分组标识（020 §3.1.3）。 */
+export type SettingsNavGroupId = 'general' | 'agents' | 'workflow' | 'operations';
+
 /** 壳内设置中心左轨单个分组元数据定义。 */
 export interface SettingsNavItem {
   readonly id: SettingsTabId;
+  readonly group: SettingsNavGroupId;
   readonly label: string;
   readonly icon: IconName;
   readonly description: string;
   readonly wide?: boolean;
+  readonly keywords?: string;
 }
 
-/** 按当前解析语言动态构造八大设置分类导航项（首项固定为「常规 / General」）。 */
+/** 分组后的设置中心左轨导航段。 */
+export interface SettingsNavGroup {
+  readonly id: SettingsNavGroupId;
+  readonly label: string;
+  readonly items: readonly SettingsNavItem[];
+}
+
+const SETTINGS_NAV_GROUP_ORDER: readonly SettingsNavGroupId[] = [
+  'general',
+  'agents',
+  'workflow',
+  'operations',
+];
+
+/** 按当前解析语言动态构造十四项设置分类导航项，隶属四大一级分组（首项固定为「常规 / General」）。 */
 export function buildSettingsNavItems(
   locale: ResolvedDesktopLocale = 'zh-CN',
 ): readonly SettingsNavItem[] {
@@ -35,61 +71,157 @@ export function buildSettingsNavItems(
   return [
     {
       id: 'general',
+      group: 'general',
       label: tr('settings.nav.general'),
       icon: 'sliders',
       description: tr('settings.nav.generalDesc'),
+      keywords: 'theme dark light font size appearance 主题 浅色 深色 字体 字号',
     },
     {
       id: 'providers',
+      group: 'general',
       label: tr('settings.nav.providers'),
       icon: 'plugs-connected',
       description: tr('settings.nav.providersDesc'),
       wide: true,
+      keywords: 'model provider api key vendor 模型 密钥 服务商',
     },
     {
       id: 'routing',
+      group: 'general',
       label: tr('settings.nav.routing'),
       icon: 'shuffle',
       description: tr('settings.nav.routingDesc'),
+      keywords: 'routing default planning execution fast summary 路由 默认',
+    },
+    {
+      id: 'agents',
+      group: 'agents',
+      label: tr('settings.nav.agents'),
+      icon: 'cpu',
+      description: tr('settings.nav.agentsDesc'),
+      keywords: 'agent custom subagent fork .agents 代理 子代理 派生',
+    },
+    {
+      id: 'skills',
+      group: 'agents',
+      label: tr('settings.nav.skills'),
+      icon: 'sparkle',
+      description: tr('settings.nav.skillsDesc'),
+      keywords: 'skill skills .agents import github 技能 导入',
+    },
+    {
+      id: 'mcp',
+      group: 'agents',
+      label: tr('settings.nav.mcp'),
+      icon: 'plugs-connected',
+      description: tr('settings.nav.mcpDesc'),
+      keywords: 'mcp server stdio http .agents 工具服务 批准',
+    },
+    {
+      id: 'plugins',
+      group: 'agents',
+      label: tr('settings.nav.plugins'),
+      icon: 'package',
+      description: tr('settings.nav.pluginsDesc'),
+      keywords: 'plugin plugins bundle .agents .kapibala 插件 插件包',
     },
     {
       id: 'external',
+      group: 'agents',
       label: tr('settings.nav.external'),
       icon: 'terminal',
       description: tr('settings.nav.externalDesc'),
       wide: true,
+      keywords: 'external acp claude codex pi antigravity opencode 外部代理',
+    },
+    {
+      id: 'memory',
+      group: 'workflow',
+      label: tr('settings.nav.memory'),
+      icon: 'brain',
+      description: tr('settings.nav.memoryDesc'),
+      keywords: 'memory MEMORY.md persistent 记忆',
+    },
+    {
+      id: 'hooks',
+      group: 'workflow',
+      label: tr('settings.nav.hooks'),
+      icon: 'code',
+      description: tr('settings.nav.hooksDesc'),
+      keywords: 'hooks PreToolUse PostToolUse Stop 钩子',
+    },
+    {
+      id: 'lsp',
+      group: 'workflow',
+      label: tr('settings.nav.lsp'),
+      icon: 'file-code',
+      description: tr('settings.nav.lspDesc'),
+      keywords: 'lsp typescript pyright rust go diagnostics 代码诊断 类型',
     },
     {
       id: 'permissions',
+      group: 'operations',
       label: tr('settings.nav.permissions'),
       icon: 'shield-check',
       description: tr('settings.nav.permissionsDesc'),
-    },
-    {
-      id: 'resources',
-      label: tr('settings.nav.resources'),
-      icon: 'package',
-      description: tr('settings.nav.resourcesDesc'),
+      keywords: 'permission approval trust protected 权限 审批 信任',
     },
     {
       id: 'archives',
+      group: 'operations',
       label: tr('settings.nav.archives'),
       icon: 'archive',
       description: tr('settings.nav.archivesDesc'),
+      keywords: 'archive worktree restore delete 归档 工作树 恢复',
     },
     {
       id: 'diagnostics',
+      group: 'operations',
       label: tr('settings.nav.diagnostics'),
       icon: 'pulse',
       description: tr('settings.nav.diagnosticsDesc'),
       wide: true,
+      keywords: 'diagnostics logs runtime reconnect 诊断 日志 运行状态',
     },
   ];
 }
 
+/** 按四大分组并结合可选搜索关键词筛选生成设置导航段落。 */
+export function groupSettingsNavItems(
+  items: readonly SettingsNavItem[],
+  locale: ResolvedDesktopLocale = 'zh-CN',
+  query = '',
+): readonly SettingsNavGroup[] {
+  const q = query.trim().toLowerCase();
+  const groupLabels: Record<SettingsNavGroupId, string> = {
+    general: translateDesktop(locale, 'settings.group.general'),
+    agents: translateDesktop(locale, 'settings.group.agents'),
+    workflow: translateDesktop(locale, 'settings.group.workflow'),
+    operations: translateDesktop(locale, 'settings.group.operations'),
+  };
+  const filtered = q
+    ? items.filter((item) => {
+        const groupLabel = groupLabels[item.group].toLowerCase();
+        return (
+          item.label.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q) ||
+          (item.keywords ?? '').toLowerCase().includes(q) ||
+          groupLabel.includes(q) ||
+          item.id.toLowerCase().includes(q)
+        );
+      })
+    : items;
+
+  return SETTINGS_NAV_GROUP_ORDER.map((groupId) => ({
+    id: groupId,
+    label: groupLabels[groupId],
+    items: filtered.filter((item) => item.group === groupId),
+  })).filter((group) => group.items.length > 0);
+}
+
 /**
- * 壳内设置与代理中心默认简体中文八大一级分组真源（017 §6.7 & §7）：
- * 首项合并原「外观与应用」升级为「常规」，复合双栏/长列表页（`providers` / `external`）启用 `960px` 宽版容器。
+ * 壳内设置与代理中心默认简体中文十四项一级导航真源（020 §3.1.3）。
  */
 export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = Object.freeze(
   buildSettingsNavItems('zh-CN'),
@@ -97,7 +229,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = Object.freeze(
 
 /**
  * 将历史或外部入口传入的设置分类标识归一化为标准 `SettingsTabId`，
- * 兼容旧版 `'appearance' | 'models' | 'permission' | 'archived'` 别名以保障切流零断链。
+ * 兼容旧版 `'appearance' | 'models' | 'permission' | 'archived' | 'resources'` 别名以保障切流零断链。
  */
 export function normalizeSettingsTab(raw?: string | null): SettingsTabId {
   if (!raw) return 'general';
@@ -105,6 +237,7 @@ export function normalizeSettingsTab(raw?: string | null): SettingsTabId {
   if (raw === 'models') return 'providers';
   if (raw === 'permission') return 'permissions';
   if (raw === 'archived') return 'archives';
+  if (raw === 'resources') return 'skills';
   const matched = SETTINGS_NAV_ITEMS.find((item) => item.id === raw);
   return matched ? matched.id : 'general';
 }

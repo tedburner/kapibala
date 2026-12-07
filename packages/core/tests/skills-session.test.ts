@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PromptAssembler } from '../src/capabilities/prompt/index.js';
+import type { SkillForkLauncher } from '../src/capabilities/skills/loader.js';
 import { readFileTool, writeFileTool } from '../src/capabilities/tools/builtin/fs.js';
 import { UnicodeTokenEstimator, createContextBudget } from '../src/context/budget.js';
 import { SessionStore } from '../src/context/session-store.js';
@@ -68,6 +69,24 @@ async function consume(stream: AsyncIterable<SessionEvent>) {
 }
 
 describe('session skills harness', () => {
+  it('dispatches user-invoked fork skills to the isolated launcher without inlining the body', async () => {
+    const launcher = vi.fn<SkillForkLauncher>(async () => ({ agentId: 'agent-9' }));
+    const f = await fixture('context: fork\n', undefined, true, { forkSkillLauncher: launcher });
+    await consume(f.session.runSkill('review', 'task'));
+    expect(launcher).toHaveBeenCalledTimes(1);
+    const [request] = launcher.mock.calls[0]!;
+    expect(request).toMatchObject({ skillName: 'review', prompt: 'task' });
+    expect(request.body).toContain('Read references/guide.md');
+    const persisted = await f.store!.load();
+    const userText = persisted
+      .flatMap((message) => message.content)
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n');
+    expect(userText).toContain('隔离子会话');
+    expect(userText).not.toContain('Read references/guide.md');
+  });
+
   it.each(['assistant', 'tool result'] as const)(
     'rejects loading before commitment when the pending %s consumes the body budget',
     async (pending) => {

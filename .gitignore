@@ -56,3 +56,4 @@ packages/desktop/icons-check-out/
 
 # IDE 工作目录（Trae）
 .trae/
+.alma-snapshots

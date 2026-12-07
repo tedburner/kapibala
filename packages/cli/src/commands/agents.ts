@@ -1,6 +1,6 @@
-import { resolveCommandOutput } from '../command-output.js';
+import os from 'node:os';
 /**
- * @fileoverview 后台子代理任务树管理命令（/agents）。
+ * @fileoverview 后台子代理任务树与自定义代理目录管理命令（/agents）。
  *
  * 约束、边界与为什么：
  * 1. 任务树生命周期与状态观测：
@@ -11,8 +11,32 @@ import { resolveCommandOutput } from '../command-output.js';
  *    严格提示用户切换至来源分支，绝不发生跨分支自动乱插历史。
  */
 
-import { SessionInbox, sanitizeSessionTitle } from '@kiturone/kapibala';
+import { AgentRegistry, SessionInbox, sanitizeSessionTitle } from '@kiturone/kapibala';
+import {
+  getCliAgentRoots,
+  importAgents,
+  isProjectTrusted,
+  scanImportableAgents,
+} from '@kiturone/kapibala-host/internal';
+import { resolveCommandOutput } from '../command-output.js';
 import type { CommandContext, CommandHandler } from './dispatcher.js';
+
+/**
+ * 使用当前会话的设置与项目边界重新发现声明式代理。
+ *
+ * 每次调用都新建注册表：设置页或外部导入刚写入的代理无需重启会话即可见；
+ * 未信任项目只返回 `available: false` 条目，不静默删除。
+ */
+async function loadAgentRegistry(ctx: CommandContext): Promise<AgentRegistry> {
+  const registry = new AgentRegistry(
+    getCliAgentRoots(ctx.settings, {
+      ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+      projectRoot: ctx.projectRoot ?? ctx.session.workspaceRoot,
+    }),
+  );
+  await registry.refresh();
+  return registry;
+}
 
 /**
  * 子代理任务树管理命令处理器。
@@ -20,12 +44,140 @@ import type { CommandContext, CommandHandler } from './dispatcher.js';
  * - `/agents`：列出当前后台所有子代理任务树及状态；
  * - `/agents show <id>`：查看指定子代理任务的详细配置与运行结果；
  * - `/agents cancel <id>`：取消指定子代理任务及其所有派生后代；
- * - `/agents collect <id>`：手动收集指定子代理的结果到当前会话分支。
+ * - `/agents collect <id>`：手动收集指定子代理的结果到当前会话分支；
+ * - `/agents list` / `inspect <name>`：查看声明式自定义代理目录与详情；
+ * - `/agents import [harness/name] [--scope global|project] [--overwrite]`：跨生态一次性导入。
  */
 export const agentsCommand: CommandHandler = async (args, ctx) => {
+  const out = resolveCommandOutput(ctx);
+  const sub = args[0];
+
+  if (sub === 'list') {
+    const registry = await loadAgentRegistry(ctx);
+    const agents = registry.list({ includeUnavailable: true });
+    if (!agents.length) {
+      out.log('当前没有发现任何声明式自定义代理。');
+      return;
+    }
+    out.log(`声明式自定义代理（共 ${agents.length} 个）:`);
+    for (const agent of agents) {
+      const source = agent.provenance
+        ? `${agent.provenance.scope}/${agent.provenance.origin}`
+        : agent.scope;
+      const toolInfo = `${agent.mode}/${agent.role}，来源 ${source}`;
+      out.log(
+        `- ${agent.name}（${toolInfo}）${agent.available ? '' : ` — 不可用: ${agent.unavailableReason ?? '未知原因'}`}`,
+      );
+      out.log(`  ${agent.description}`);
+    }
+    for (const diagnostic of registry.diagnostics) {
+      out.log(`⚠️ ${diagnostic.code}: ${diagnostic.message}`);
+    }
+    return;
+  }
+
+  if (sub === 'inspect') {
+    const name = args[1]?.trim();
+    if (!name) {
+      out.log('用法: /agents inspect <name>');
+      return;
+    }
+    const registry = await loadAgentRegistry(ctx);
+    const agent = registry.get(name);
+    if (!agent) {
+      out.error(`❌ 未找到自定义代理: ${name}`);
+      return;
+    }
+    out.log(`── 自定义代理 [${agent.name}] ──`);
+    out.log(`描述: ${agent.description}`);
+    out.log(`模式 / 角色: ${agent.mode} / ${agent.role}`);
+    out.log(
+      `来源: ${agent.provenance?.scope ?? agent.scope} / ${agent.provenance?.origin ?? 'kapibala'}`,
+    );
+    out.log(`可用: ${agent.available ? '是' : `否（${agent.unavailableReason ?? '未知原因'}）`}`);
+    if (agent.model) out.log(`模型: ${agent.model}`);
+    if (agent.effort) out.log(`推理力度: ${agent.effort}`);
+    if (agent.tools?.length) out.log(`工具: ${agent.tools.join(', ')}`);
+    if (agent.disallowedTools?.length) out.log(`禁用工具: ${agent.disallowedTools.join(', ')}`);
+    if (agent.skills?.length) out.log(`预加载技能: ${agent.skills.join(', ')}`);
+    try {
+      const loaded = await registry.load(name);
+      out.log(`正文预览:\n${loaded.body.slice(0, 2_000)}`);
+    } catch (error) {
+      out.log(`正文不可读取: ${(error as Error).message}`);
+    }
+    return;
+  }
+
+  if (sub === 'import') {
+    const rest = args.slice(1);
+    const scopeIndex = rest.indexOf('--scope');
+    const scopeValue = scopeIndex >= 0 ? rest[scopeIndex + 1] : undefined;
+    const scope: 'global' | 'project' = scopeValue === 'project' ? 'project' : 'global';
+    const overwrite = rest.includes('--overwrite');
+    const target = rest.find(
+      (token, index) => !token.startsWith('--') && !(scopeIndex >= 0 && index === scopeIndex + 1),
+    );
+    const projectRoot = ctx.projectRoot ?? ctx.session.workspaceRoot;
+    const trusted = isProjectTrusted(ctx.settings, projectRoot);
+    if (scope === 'project' && !trusted) {
+      out.error('❌ 项目尚未信任，不能写入项目级代理目录。');
+      return;
+    }
+    const scan = await scanImportableAgents({
+      homeDir: ctx.homeDir ?? os.homedir(),
+      projectRoot,
+      projectTrusted: trusted,
+      scope,
+    });
+    if (!target) {
+      if (!scan.candidates.length) {
+        out.log('未发现可导入的外部代理。');
+        return;
+      }
+      out.log(`可导入代理（${scan.candidates.length} 个，--scope ${scope}）:`);
+      for (const candidate of scan.candidates) {
+        out.log(
+          `- ${candidate.harness}/${candidate.name}（${candidate.mode}）冲突: ${candidate.conflict}${candidate.unpublished ? '，不可发布' : ''}`,
+        );
+        out.log(`  ${candidate.description}`);
+      }
+      out.log('使用 /agents import <harness/name> [--scope project] [--overwrite] 执行导入。');
+      return;
+    }
+    const [harness, name] = target.includes('/') ? target.split('/', 2) : [undefined, target];
+    const candidate = scan.candidates.find(
+      (item) => item.name === name && (!harness || item.harness === harness),
+    );
+    if (!candidate) {
+      out.error(`❌ 未找到导入候选: ${target}`);
+      return;
+    }
+    const result = await importAgents({
+      homeDir: ctx.homeDir ?? os.homedir(),
+      projectRoot,
+      projectTrusted: trusted,
+      scope,
+      items: [
+        {
+          harness: candidate.harness,
+          name: candidate.name,
+          expectedSourceRef: candidate.sourceRef,
+        },
+      ],
+      overwrite,
+    });
+    for (const item of result.items) {
+      out.log(
+        `${item.status === 'imported' ? '✅' : item.status === 'failed' ? '❌' : 'ℹ️'} ${item.harness}/${item.name}: ${item.status}${item.message ? ` — ${item.message}` : ''}`,
+      );
+    }
+    return;
+  }
+
   const runtime = ctx.runtime;
   if (!runtime) {
-    resolveCommandOutput(ctx).log('当前运行时未启用子代理后台调度器。');
+    out.log('当前运行时未启用子代理后台调度器。');
     return;
   }
 
@@ -60,7 +212,6 @@ export const agentsCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
-  const sub = args[0];
   const targetId = args[1]?.trim();
 
   // 2. 查看详情: /agents show <id>
@@ -165,5 +316,7 @@ export const agentsCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
-  resolveCommandOutput(ctx).log('用法: /agents [show <id> | cancel <id> | collect <id>]');
+  resolveCommandOutput(ctx).log(
+    '用法: /agents [show <id> | cancel <id> | collect <id> | list | inspect <name> | import [harness/name]]',
+  );
 };

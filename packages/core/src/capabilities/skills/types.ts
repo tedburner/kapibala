@@ -1,3 +1,5 @@
+import type { ResourceProvenance } from '../../types/index.js';
+
 /** 技能知识来源；层级决定覆盖顺序，不授予文件或执行权限。 */
 export type SkillScope = 'builtin' | 'global' | 'project';
 /** 技能生命周期阶段：进入目录、发现期排除、正文成功加载。 */
@@ -37,6 +39,16 @@ export interface SkillDocument {
   metadata?: Readonly<Record<string, string>>;
   frontmatter: Readonly<Record<string, unknown>>;
   allowedTools?: readonly string[];
+  /** 受控模型覆写：已启用 Profile id 或场景角色；非法值缺失时由调用方降级当前模型。 */
+  model?: string;
+  /** 受控推理力度覆写。 */
+  effort?: 'low' | 'medium' | 'high' | 'inherit';
+  /** 技能执行上下文；`fork` 走两阶段隔离子会话，不阻塞父工具事务。 */
+  context?: 'inline' | 'fork';
+  /** 仅 `context: fork` 时生效的自定义代理名称。 */
+  agent?: string;
+  /** 是否允许本地词法自动激活提示；缺省 true，显式 false 时只保留手动调用。 */
+  autoinvoke?: boolean;
   modelInvocable: boolean;
   userInvocable: boolean;
   available: boolean;
@@ -47,13 +59,16 @@ export interface SkillDocument {
 export interface SkillRoot {
   path: string;
   scope: SkillScope;
-  kind?: 'native' | 'agents';
+  kind?: 'native' | 'agents' | 'plugin';
+  priority?: number;
+  provenance?: ResourceProvenance;
   trusted?: boolean;
   boundary?: string;
 }
 /** 可查询元数据；文件指纹来自发现快照，加载前必须重新核验。 */
 export interface SkillMetadata extends Omit<SkillDocument, 'body' | 'frontmatter' | 'diagnostics'> {
   scope: SkillScope;
+  provenance?: ResourceProvenance;
   sourceRoot: string;
   filePath: string;
   baseDir: string;
@@ -68,11 +83,18 @@ export interface SkillMetadata extends Omit<SkillDocument, 'body' | 'frontmatter
 export interface SkillDefinition extends SkillMetadata {
   body: string;
 }
+/** 已批准资产的物理路径及原字节摘要；读取必须在字节上复核，并受宿主的包大小预算限制。 */
+export interface SkillApprovedAssets {
+  readonly digests: ReadonlyMap<string, string>;
+  readonly maxFileBytes: number;
+}
 /** 会话技能选项；无根即不扫描 home，disabled 名称不能由项目配置重新启用。 */
 export interface SkillOptions {
   roots: readonly SkillRoot[];
   enabled?: boolean;
   disabled?: readonly string[];
+  /** 宿主复核受摘要批准的扫描根；键为绝对扫描路径，null 表示批准失效，缺键表示无需摘要批准。 */
+  readAssetApprovals?: () => Promise<ReadonlyMap<string, SkillApprovedAssets | null>>;
 }
 /** 技能正文持久来源；只追踪事实，历史来源不恢复授权。 */
 export interface SkillContentSource {

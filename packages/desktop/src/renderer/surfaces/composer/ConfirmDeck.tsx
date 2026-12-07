@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useI18n } from '../../i18n.js';
 import { type PendingConfirmItem, resolveConfirm, useConfirmStore } from '../../stores/index.js';
-import { Button, Icon, Kbd, MiddleTruncate } from '../../ui/index.js';
+import { Button, Icon, MiddleTruncate } from '../../ui/index.js';
 
 /**
  * 输入框上方「待确认操作」卡片层（017 §6.4 确认层，与 `ApprovalDeck` 同位独立堆叠）。
@@ -115,10 +115,10 @@ export function ConfirmDeck({
                 ref={isTopmost ? cancelRef : undefined}
                 size="sm"
                 variant="outline"
+                title={isTopmost ? `${item.cancelLabel}（Esc）` : item.cancelLabel}
                 onClick={() => resolve(item.id, false)}
               >
                 {item.cancelLabel}
-                {isTopmost ? <Kbd aria-hidden="true">Esc</Kbd> : null}
               </Button>
               <Button size="sm" variant="danger" onClick={() => resolve(item.id, true)}>
                 {item.confirmLabel}

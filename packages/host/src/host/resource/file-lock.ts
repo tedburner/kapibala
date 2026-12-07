@@ -61,19 +61,29 @@ function releaseOwnerLock(lockPath: string, descriptor: number, owner: string): 
 }
 
 /**
- * 在同目录独立随机临时文件落盘后原子重命名替换目标文件；Windows 下对杀软/索引器导致的瞬态 `EPERM`/`EBUSY`
- * 执行有限退避重试，失败时清理临时文件且保留原文件完好。
+ * 在同目录随机临时文件落盘后原子发布；仅创建模式以硬链接保证目标已存在时拒绝覆盖。
+ * 替换模式会有限重试 Windows 瞬态访问冲突，失败时清理临时文件并保留原文件。
  */
-export function writeTextFileAtomic(targetFile: string, content: string): void {
+export function writeTextFileAtomic(
+  targetFile: string,
+  content: string,
+  options: { readonly createOnly?: boolean } = {},
+): void {
   const dir = path.dirname(targetFile);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tempPath = `${targetFile}.${randomUUID().slice(0, 8)}.tmp`;
+  let cleanup = true;
   try {
     fs.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    if (options.createOnly) {
+      fs.linkSync(tempPath, targetFile);
+      return;
+    }
     let lastErr: unknown;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         fs.renameSync(tempPath, targetFile);
+        cleanup = false;
         return;
       } catch (error) {
         lastErr = error;
@@ -84,13 +94,14 @@ export function writeTextFileAtomic(targetFile: string, content: string): void {
       }
     }
     throw lastErr;
-  } catch (error) {
-    try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    } catch {
-      /* 临时文件未建立或已被清理 */
+  } finally {
+    if (cleanup) {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+        /* 临时文件未建立或清理受系统限制。 */
+      }
     }
-    throw error;
   }
 }
 

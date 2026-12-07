@@ -9,6 +9,7 @@ import type {
 import { PathSandbox } from '../../security/sandbox.js';
 import type { ToolContext, ToolExecutionResult } from '../index.js';
 import { MAX_DIFF_BYTES, countLineDiff, countTextLines } from './file-diff.js';
+import { notifyFilesMutated } from './mutation.js';
 
 /**
  * 原子文件事务支持的单步操作类型：
@@ -498,6 +499,22 @@ export function executeAtomicEditTransaction(
       }
     }
     throw commitError;
+  }
+
+  // 提交成功后按实际落盘内容通知写后诊断；读取失败或回调异常都不影响编辑结果。
+  if (ctx.onFilesMutated) {
+    for (const entry of entries) {
+      if (!entry.exists) continue;
+      try {
+        notifyFilesMutated(
+          ctx,
+          entry.targetSafePath,
+          fs.readFileSync(entry.targetSafePath, 'utf-8'),
+        );
+      } catch {
+        /* 文件已被并发删除时跳过通知。 */
+      }
+    }
   }
 
   // ── 汇总生成统一 ToolExecutionFacts 与可读摘要 ──

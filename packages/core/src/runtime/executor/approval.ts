@@ -7,6 +7,7 @@ import {
   stableJsonStringify,
 } from '../../capabilities/security/approval.js';
 import { inspectFileWriteTargets } from '../../capabilities/security/escape-paths.js';
+import { isExternalDelegation } from '../../capabilities/security/external-delegation.js';
 import type {
   PermissionDecision,
   PermissionPolicy,
@@ -81,6 +82,7 @@ export function prepareToolApproval(input: {
     policy,
   } = input;
   const capabilities = tool.metadata?.permissions ?? [];
+  const singleApproval = isExternalDelegation(capabilities);
   const fileWriteCheck =
     !shell && capabilities.includes('fs:write')
       ? inspectFileWriteTargets(call.name, finalInput, rootDir, sandbox)
@@ -99,7 +101,7 @@ export function prepareToolApproval(input: {
       : undefined;
   const impactedPaths = fileWriteCheck?.impactedPaths ?? [];
   const suggestedRule =
-    !executionIdentity && !shell?.scriptDigest
+    !singleApproval && !executionIdentity && !shell?.scriptDigest
       ? deriveSuggestedRule({
           toolName: call.name,
           input: finalInput,
@@ -117,6 +119,7 @@ export function prepareToolApproval(input: {
     network:
       call.name === 'web_fetch' ||
       capabilities.includes('net:outbound') ||
+      singleApproval ||
       commandClass === 'network',
   };
 
@@ -132,17 +135,18 @@ export function prepareToolApproval(input: {
     ...(suggestedRule ? { suggestedRule } : {}),
     projectRuleAllowed,
     impact,
-    // 会话级批准的准入：非 shell 工具一律允许；shell 命令原本仅限无歧义绑定
+    // 会话级批准的准入：外部派发严格单次，其余非 shell 工具允许；shell 命令原本仅限无歧义绑定
     // 内容摘要的工作区直引脚本，Auto 模式下放宽到普通命令——缓存键含完整
     // 执行指纹，且执行前有 TOCTOU 指纹复核（TARGET_CHANGED fail-closed），
     // 同一精确执行上下文复用人工批准是安全的；其他模式下 shell 仍仅单次批准。
     sessionAllowed:
-      !shell ||
-      shell.scriptDigest !== undefined ||
-      (mode === 'Auto' &&
-        computeScriptTargetDigest(shell.command, shell.cwd, rootDir, shell.interpreter) !==
-          'unhashed') ||
-      /^(?:pwd|get-location)$/i.test(shell.command.trim()),
+      !singleApproval &&
+      (!shell ||
+        shell.scriptDigest !== undefined ||
+        (mode === 'Auto' &&
+          computeScriptTargetDigest(shell.command, shell.cwd, rootDir, shell.interpreter) !==
+            'unhashed') ||
+        /^(?:pwd|get-location)$/i.test(shell.command.trim())),
   };
 
   const hardDenied = hardDenial?.(tool, finalInput);
@@ -376,7 +380,7 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
         choice === 'allow_once' ||
         (choice === 'allow_session' && request.sessionAllowed) ||
         (choice === 'allow_project' && Boolean(request.projectRuleAllowed)) ||
-        choice === 'allow_global';
+        (choice === 'allow_global' && !isExternalDelegation(request.capabilities));
       source = approvalChannel || usePreApproved ? 'human' : 'non_interactive';
     }
     auditFields = shell

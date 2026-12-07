@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AgentRuntime,
   AgentSession,
   type AgentTaskRecord,
   type ApprovalRequest,
@@ -29,6 +30,7 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -47,6 +49,80 @@ function baseApprovalRequest(overrides: Partial<ApprovalRequest> = {}): Approval
 }
 
 describe('子代理审批冒泡、同树缓存重判、规则继承与 LIFO 淘汰', () => {
+  it('runs a Fork on the parent route without changing the selected host role', async () => {
+    const home = makeTempDir('kpbl-fork-role-home-');
+    const root = makeTempDir('kpbl-fork-role-root-');
+    const profile = {
+      id: 'fixture',
+      name: 'fixture',
+      provider: 'openai-compatible' as const,
+      modelName: 'fixture',
+      baseURL: 'https://default.fixture.invalid/v1',
+      apiKey: 'fixture-key',
+      apiKeyEnv: 'NONE',
+      contextWindow: 32_000,
+    };
+    const executionURL = 'https://execution.fixture.invalid/v1';
+    const settings: UserSettings = {
+      defaultModel: profile.id,
+      profiles: [profile],
+      modelRouting: { execution: profile.id },
+    };
+    const models = new CliModelBindings(settings, profile, undefined, false, {
+      execution: { baseURL: executionURL },
+    });
+    const leaseCoordinator = new WorkspaceLeaseCoordinator();
+    const manager = new SessionManager({ workspaceRoot: root, homeDirectory: home });
+    const runtime = new AgentRuntime({
+      runner: createCliSubagentRunner({ manager, models, settings, leaseCoordinator }),
+    });
+    const endpoints: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      endpoints.push(String(url));
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"child done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    });
+
+    try {
+      const snapshot = {
+        systemPrompt: 'parent system prompt',
+        tools: [],
+        messages: [],
+        modelId: profile.id,
+        modelRole: 'execution' as const,
+      };
+      const receipt = await runtime.prepareSpawn(
+        {
+          sessionId: 'parent',
+          branchId: 'main',
+          runId: 'parent-run',
+          toolCallId: 'spawn',
+          depth: 0,
+          workspaceRoot: root,
+          executionCwd: root,
+          leaseCoordinator,
+        },
+        {
+          description: 'Fork on the parent model',
+          prompt: 'Complete the delegated work.',
+          forkContext: true,
+          allowedTools: ['read_file'],
+        },
+        snapshot,
+      );
+      await runtime.activateSpawn(receipt.agentId);
+      await runtime.waitAgents([receipt.agentId], 5_000);
+
+      expect(endpoints).toEqual([`${executionURL}/chat/completions`]);
+      expect(models.selectedRole).toBe('default');
+    } finally {
+      await runtime.close();
+      await manager.close();
+    }
+  });
+
   it('多层嵌套子代理（root -> A -> B）保留最内层 subagentOrigin，并在审批挂起期暂停与恢复超时计时', async () => {
     const receivedRequests: ApprovalRequest[] = [];
     let paused = false;

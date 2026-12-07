@@ -39,6 +39,8 @@ export interface UserSettings {
   shell?: { enabled?: boolean; preference?: ShellPreference };
   /** 技能默认开启；项目层只可关闭或补充禁用名称，不能解除全局限制。 */
   skills?: { enabled?: boolean; disabled?: string[] };
+  /** 用户禁用的声明式插件包 ID 列表（仅全局层保存；项目层可额外补充禁用）。 */
+  disabledPlugins?: string[];
   /**
    * 该配置所依据的内置模型清单版本。
    * 缺失或落后于 BUILTIN_CATALOG_VERSION 时，启动阶段会执行一次目录升级（见 migrateBuiltinCatalog）。
@@ -1204,7 +1206,21 @@ function pathsEqual(left: string, right: string): boolean {
 
 /** 信任匹配真实项目根的完整路径；信任子目录或父目录均不自动授权其他根。 */
 export function isProjectTrusted(settings: UserSettings, projectPath: string): boolean {
-  return (settings.trustedProjects ?? []).some((trusted) => pathsEqual(trusted, projectPath));
+  let canonical: string;
+  try {
+    canonical = normalizeProjectPath(projectPath);
+  } catch {
+    canonical = path.resolve(projectPath);
+  }
+  return (settings.trustedProjects ?? []).some((trusted) => {
+    let normalized = trusted;
+    try {
+      normalized = normalizeProjectPath(trusted);
+    } catch {
+      normalized = path.resolve(trusted);
+    }
+    return pathsEqual(normalized, canonical);
+  });
 }
 
 function mergeSettings(
@@ -1292,6 +1308,17 @@ function mergeSettings(
               ...new Set([...(base.skills?.disabled ?? []), ...(incoming.skills?.disabled ?? [])]),
             ],
           }
+        : undefined,
+    disabledPlugins:
+      incoming.disabledPlugins || base.disabledPlugins
+        ? [
+            ...new Set([
+              ...(base.disabledPlugins ?? []),
+              ...(Array.isArray(incoming.disabledPlugins)
+                ? incoming.disabledPlugins.filter((id): id is string => typeof id === 'string')
+                : []),
+            ]),
+          ]
         : undefined,
     // 不把 base 的版本号当作「已升级」：老配置里缺这个字段时必须继续显示为待升级，
     // 否则迁移判定的触发条件会被默认值抹平，目录永远升不上去。

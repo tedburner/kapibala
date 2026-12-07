@@ -8,7 +8,7 @@
 
 - `release.yml` 默认跳过 `verify:release-evidence`（只打印 workflow warning），把仓库变量 `KPBL_RELEASE_STRICT` 设为 `true` 即恢复六类专项的同 SHA 审核清单强制检查；
 - 桌面附件默认不走签名候选（跳过 `desktop-candidate download`），需要时把仓库变量 `KPBL_DESKTOP_RELEASE` 设为 `true`；
-- 未签名测试包由 `release.yml` 的 `desktop-unsigned` 作业在 `darwin-arm64 / darwin-x64 / win32-x64 / linux-x64` 四个原生 runner 上自动 `pnpm pack:desktop --no-verify` 生成并上传到同一次 GitHub Release：安装器本身已带 `os-arch`（如 `Kapibala-0.1.2-mac-arm64-test.dmg`），直接用原名；只有各平台同名的 `SHA256SUMS.txt` / `test-build.json` 追加平台短名（`-mac-arm64` / `-win-x64` 等）区分，避免互相覆盖（2026-11-15 起去掉 `desktop-<target>__` 前缀，见 v0.1.2 发布说明）。产物名带 `Test`、appId 为 `dev.kapibala.desktop.test`，`test-build.json` 的 `verification: skipped` 如实记录未重复跑桌面校验（自动门禁以同 SHA 的 Verify 工作流为准）。发布后个别平台打包失败可用 `workflow_dispatch` 的 `desktop_only` 入口补跑：跳过 verify/publish，向已存在的 Release 增量上传，构建脚本取自 dispatch 分支（工具链修复）且用 `packages/` diff 断言产品代码与 tag 一致；
+- 未签名测试包由 `release.yml` 的 `desktop-unsigned` 作业在 `darwin-arm64 / darwin-x64 / win32-x64 / linux-x64` 四个原生 runner 上自动 `pnpm pack:desktop --no-verify` 生成并上传到同一次 GitHub Release。安装器沿用自带 `os-arch` 的文件名，例如 `Kapibala-0.1.8-mac-arm64-test.dmg`。`finalize-checksums` 使用 GitHub 返回的已上传资产 SHA-256 为安装器和 npm tarball 生成单份 `SHA256SUMS.txt`，缺少任一已上传资产的摘要时中止。分平台清单与 `test-build.json` 保留在 Actions artifact 供审计，后者以 `verification: skipped` 记录打包未重复跑桌面校验。产物名带 `Test`、appId 为 `dev.kapibala.desktop.test`，自动门禁以同 SHA 的 Verify 工作流为准。个别平台打包失败可用 `workflow_dispatch` 的 `desktop_only` 入口补跑，在已有 Release 上补传安装器并刷新清单。补跑的构建脚本取自 dispatch 分支，以 `packages/` diff 验证产品代码与 tag 一致。
 - **自动化门禁一项没放宽**：`verify` 工作流的 ubuntu/macos/windows 矩阵（含 Windows ConPTY 与进程树断言）、Node 20 安装、compat、PR soak 冒烟（10 轮）、`verify:desktop` 的 mac/win e2e 与 registry 安装 smoke 仍然必须通过（release 档长跑自 2026-11-20 起仅在 Soak 工作流手动运行，不属于默认发布门禁）；
 - 本文第 1 至 3 节描述的是**签名候选**的严格流程，仍然有效，但不是 v0.1.0 的阻塞项。
 
@@ -46,7 +46,7 @@ macOS API key 仅写入 runner 临时文件，结束后删除。候选子进程�
 
 > 本节只在启用签名附件流程（`KPBL_DESKTOP_RELEASE=true`）时构成发布要求；未签名自用版跳过本节，改由 `release.yml` 的 `desktop-unsigned` 作业产出并上传测试包。
 
-上传 artifact 名称固定 `desktop-<platform>-<arch>-<完整SHA>-<runAttempt>`，30 天保留，包含安装器、ZIP、许可、哈希和 `candidate-build.json`。过期后不能重建替代已审核附件；应重新生成并审核候选。`candidate-build.json` 记录完整 SHA、dirty=false、验证状态、平台/架构、run ID/attempt、实际签名身份，以及缺失许可状态。生成许可不等于人工审核。
+上传 artifact 名称固定 `desktop-<platform>-<arch>-<完整SHA>-<runAttempt>`，30 天保留，包含安装器、许可、哈希和 `candidate-build.json`。过期后不能重建替代已审核附件；应重新生成并审核候选。`candidate-build.json` 记录完整 SHA、dirty=false、验证状态、平台/架构、run ID/attempt、实际签名身份，以及缺失许可状态。生成许可不等于人工审核。
 
 审核人先下载实际四个平台附件，执行安装、启动、升级、卸载、用户数据保留与原生交互验收，再向原 `KPBL_RELEASE_EVIDENCE` JSON 增加 `desktop` 对象：
 
@@ -77,7 +77,7 @@ pnpm verify:release-evidence --sha <完整候选SHA> --desktop-version 0.1.0 --m
 - 版本比较用 semver 口径（`v` 前缀忽略，预发布低于同号正式版）；非法 tag 视为「无法判断」。
 - 资产按显式矩阵匹配：`darwin-arm64 → -mac-arm64.(dmg|zip)`、`darwin-x64 → -mac-x64.(dmg|zip)`、
   `win32-x64 → -win-x64.exe`、`linux-x64 → -linux-x64.AppImage`；未知 target 直接返回「无法判断」。
-- 校验清单优先取同平台 `SHA256SUMS-<suffix>.txt`，回退到通用 `SHA256SUMS.txt`；
+- 校验清单读取单份 `SHA256SUMS.txt`；为兼容旧 Release，仍先查同平台 `SHA256SUMS-<suffix>.txt`，缺失时回退通用清单；
   缺安装包或缺清单显示「没有匹配当前平台的安装包」，不做模糊猜测。
 - 网络失败、HTTP 非 2xx、响应非法统一降级为「暂时无法检查更新」，不阻断启动与其它功能。
 

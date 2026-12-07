@@ -174,6 +174,20 @@ export interface RequestResults {
   'hooks/list': import('./types.js').WireHooksSnapshot;
   'hooks/toggle': import('./types.js').WireHooksSnapshot;
   'hooks/approveProject': import('./types.js').WireHooksSnapshot;
+  'plugins/list': import('./types.js').WirePluginsSnapshot;
+  'plugins/toggle': import('./types.js').WirePluginsSnapshot;
+  'plugins/approveProject': import('./types.js').WirePluginsSnapshot;
+  'agents/list': import('./types.js').WireAgentsSnapshot;
+  'agents/inspect': import('./types.js').WireAgentInspect;
+  'agents/importScan': import('./types.js').WireAgentImportScan;
+  'agents/importRun': import('./types.js').WireAgentImportResult;
+  'memory/state': import('./types.js').WireMemoryState;
+  'memory/write': import('./types.js').WireMemoryWriteResult;
+  'insights/snapshot': import('./types.js').WireInsightsSnapshot;
+  'insights/rebuild': import('./types.js').WireInsightsSnapshot;
+  'lsp/status': import('./types.js').WireLspSnapshot;
+  'lsp/approve': import('./types.js').WireLspSnapshot;
+  'lsp/revoke': import('./types.js').WireLspSnapshot;
   'host/shutdown': { stopped: true };
 }
 /** 根据原请求参数区分首块与续块，不能只凭方法或响应形状判断。 */
@@ -226,6 +240,31 @@ const object = <
 });
 const yes = { type: 'boolean', enum: [true] } as const;
 const pending = object({ approvalId: id, toolName: id, target: text, expiresAt: integer });
+/** 自定义代理诊断与摘要；与 `WireCustomAgent` 逐字段对齐，正文与路径绝不进入列表。 */
+const agentDiagnostic = object({
+  code: id,
+  level: { type: 'string', enum: ['warn', 'error'] },
+  message: text,
+});
+const agentSummary = object(
+  {
+    name: id,
+    description: text,
+    mode: { type: 'string', enum: ['subagent', 'primary', 'all'] },
+    role: id,
+    model: text,
+    effort: text,
+    tools: array(text),
+    disallowedTools: array(text),
+    skills: array(text),
+    scope: { type: 'string', enum: ['project', 'global'] },
+    origin: { type: 'string', enum: ['kapibala', 'agents', 'plugin'] },
+    available: { type: 'boolean' },
+    unavailableReason: text,
+    diagnostics: array(agentDiagnostic),
+  },
+  ['model', 'effort', 'tools', 'disallowedTools', 'skills', 'unavailableReason'],
+);
 const metadata = {
   sessionId: id,
   streamEpoch: id,
@@ -584,6 +623,27 @@ const referenceRecordItem = object({
   timestamp: integer,
   text,
   truncated: bool,
+});
+
+/** 语言服务器状态；`lastFailure` 只允许安全短码。 */
+const lspSnapshotSchema = object({
+  projectRootDigest: id,
+  enabled: bool,
+  servers: array(
+    object(
+      {
+        languageId: id,
+        command: id,
+        digest: id,
+        available: bool,
+        approved: bool,
+        consecutiveFailures: integer,
+        disabled: bool,
+        lastFailure: id,
+      },
+      ['lastFailure'],
+    ),
+  ),
 });
 
 /** 结果变体目录保留现有 wire 字段，首块和续块不能互相代替。 */
@@ -1003,7 +1063,194 @@ export const RESULT_SCHEMAS = {
       ),
     });
   })(),
+  'plugins/snapshot': (() => {
+    const bool = { type: 'boolean' } as const;
+    const provenance = object(
+      {
+        scope: { type: 'string', enum: ['project', 'global'] },
+        origin: { type: 'string', enum: ['kapibala', 'agents', 'plugin'] },
+        resourceId: text,
+        sourcePath: text,
+      },
+      ['resourceId', 'sourcePath'],
+    );
+    const diag = object(
+      {
+        severity: { type: 'string', enum: ['info', 'warn', 'error'] },
+        code: id,
+        pluginId: text,
+        message: text,
+        pathDigest: text,
+      },
+      ['pluginId', 'pathDigest'],
+    );
+    const summary = object(
+      {
+        id,
+        name: text,
+        version: text,
+        description: text,
+        author: text,
+        provenance,
+        digest: text,
+        enabled: bool,
+        trusted: bool,
+        approved: bool,
+        active: bool,
+        skillCount: integer,
+        agentCount: integer,
+        mcpCount: integer,
+        strippedExecutableFields: array(text),
+        diagnostics: array(diag),
+      },
+      ['version', 'description', 'author'],
+    );
+    return object({
+      projectTrusted: bool,
+      summaries: array(summary),
+      diagnostics: array(diag),
+    });
+  })(),
   'host/shutdown': object({ stopped: yes }),
+  'agents/list': object({
+    projectTrusted: { type: 'boolean' },
+    agents: array(agentSummary),
+    diagnostics: array(agentDiagnostic),
+  }),
+  'agents/inspect': object(
+    {
+      agent: agentSummary,
+      instructionsPreview: text,
+    },
+    ['instructionsPreview'],
+  ),
+  'agents/importScan': object({
+    scope: { type: 'string', enum: ['global', 'project'] },
+    candidates: array(
+      object(
+        {
+          harness: id,
+          name: id,
+          description: text,
+          mode: text,
+          origin: { type: 'string', enum: ['global', 'project'] },
+          files: integer,
+          bytes: integer,
+          strippedFields: array(text),
+          conflict: { type: 'string', enum: ['none', 'exists'] },
+          sourceDigest: id,
+          unpublished: text,
+        },
+        ['unpublished'],
+      ),
+    ),
+    diagnostics: array(agentDiagnostic),
+    partial: { type: 'boolean' },
+  }),
+  'agents/importRun': object({
+    scope: { type: 'string', enum: ['global', 'project'] },
+    items: array(
+      object(
+        {
+          harness: id,
+          name: id,
+          status: text,
+          message: text,
+          strippedFields: array(text),
+        },
+        ['message', 'strippedFields'],
+      ),
+    ),
+    imported: integer,
+    unchanged: integer,
+    skippedConflict: integer,
+    skippedLimit: integer,
+    failed: integer,
+  }),
+  'memory/state': object({
+    path: id,
+    content: text,
+    bytes: integer,
+    lines: integer,
+    truncated: bool,
+    exists: bool,
+    maxLines: integer,
+    maxBytes: integer,
+    files: array(object({ path: id, bytes: integer, lines: integer })),
+  }),
+  'memory/write': object({
+    path: id,
+    bytes: integer,
+    lines: integer,
+    deleted: bool,
+  }),
+  'insights/snapshot': object({
+    days: integer,
+    from: text,
+    to: text,
+    heatmap: array(
+      object({
+        date: text,
+        tokens: integer,
+        costMicrosByCurrency: { type: 'object', additionalProperties: integer },
+        sessions: integer,
+      }),
+    ),
+    totals: object({
+      tokens: integer,
+      promptTokens: integer,
+      completionTokens: integer,
+      sessions: integer,
+      subagents: integer,
+    }),
+    cacheHitRate: { type: 'number', minimum: 0, maximum: 1 },
+    costMicrosByCurrency: { type: 'object', additionalProperties: integer },
+    models: array(object({ modelId: text, tokens: integer, calls: integer })),
+    tools: array(
+      object({
+        name: text,
+        calls: integer,
+        successes: integer,
+        successRate: { type: 'number', minimum: 0, maximum: 1 },
+      }),
+    ),
+    rebuiltAt: integer,
+  }),
+  'insights/rebuild': object({
+    days: integer,
+    from: text,
+    to: text,
+    heatmap: array(
+      object({
+        date: text,
+        tokens: integer,
+        costMicrosByCurrency: { type: 'object', additionalProperties: integer },
+        sessions: integer,
+      }),
+    ),
+    totals: object({
+      tokens: integer,
+      promptTokens: integer,
+      completionTokens: integer,
+      sessions: integer,
+      subagents: integer,
+    }),
+    cacheHitRate: { type: 'number', minimum: 0, maximum: 1 },
+    costMicrosByCurrency: { type: 'object', additionalProperties: integer },
+    models: array(object({ modelId: text, tokens: integer, calls: integer })),
+    tools: array(
+      object({
+        name: text,
+        calls: integer,
+        successes: integer,
+        successRate: { type: 'number', minimum: 0, maximum: 1 },
+      }),
+    ),
+    rebuiltAt: integer,
+  }),
+  'lsp/status': lspSnapshotSchema,
+  'lsp/approve': lspSnapshotSchema,
+  'lsp/revoke': lspSnapshotSchema,
 } as const satisfies Record<string, WireSchema>;
 const fixed =
   <const K extends keyof typeof RESULT_SCHEMAS>(key: K) =>
@@ -1069,6 +1316,20 @@ export const RESULT_SELECTORS = {
   'hooks/list': fixed('hooks/snapshot'),
   'hooks/toggle': fixed('hooks/snapshot'),
   'hooks/approveProject': fixed('hooks/snapshot'),
+  'plugins/list': fixed('plugins/snapshot'),
+  'plugins/toggle': fixed('plugins/snapshot'),
+  'plugins/approveProject': fixed('plugins/snapshot'),
+  'agents/list': fixed('agents/list'),
+  'agents/inspect': fixed('agents/inspect'),
+  'agents/importScan': fixed('agents/importScan'),
+  'agents/importRun': fixed('agents/importRun'),
+  'memory/state': fixed('memory/state'),
+  'memory/write': fixed('memory/write'),
+  'insights/snapshot': fixed('insights/snapshot'),
+  'insights/rebuild': fixed('insights/rebuild'),
+  'lsp/status': fixed('lsp/status'),
+  'lsp/approve': fixed('lsp/approve'),
+  'lsp/revoke': fixed('lsp/revoke'),
   'host/shutdown': fixed('host/shutdown'),
 } satisfies { [M in WireMethod]: (params: RequestParams[M]) => keyof typeof RESULT_SCHEMAS };
 

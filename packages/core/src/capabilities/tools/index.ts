@@ -1,6 +1,8 @@
 import type { EventLogger } from '../../extensibility/logging/index.js';
+import type { PrimaryModelRole } from '../../models/router.js';
 import type { ChildProcessRegistry } from '../../runtime/process/index.js';
 import type {
+  CanonicalMessage,
   ImageBlobStager,
   ImageBlock,
   QuestionRequest,
@@ -63,6 +65,38 @@ export interface ToolMetadata {
   readOnlyHint?: boolean;
 }
 
+/**
+ * 缓存复用 Fork 的父轮快照；由父会话在执行 spawn_agent 时按需捕获。
+ *
+ * 约束：
+ * - `systemPrompt` 与 `tools` 必须来自父轮实际请求，禁止重新拼装；
+ * - `messages` 仅保留父截断前缀与最后一条含全部 `tool_use` 的 assistant 消息，
+ *   对应 `tool_result` 由宿主填入静态占位，不复制父工具真实结果。
+ */
+export interface ForkContextSnapshot {
+  readonly systemPrompt: string;
+  readonly tools: readonly ToolDefinition[];
+  readonly messages: readonly CanonicalMessage[];
+  readonly modelId: string;
+  /** 实际请求使用的场景角色；相同 Profile 绑定到不同端点时用它匹配父模型。 */
+  readonly modelRole?: PrimaryModelRole;
+}
+
+/**
+ * 写盘成功事件；由编辑类工具在持久化完成后发出，供宿主触发写后诊断。
+ *
+ * 约束：`path` 为宿主归一后的绝对路径；`content` 为写后完整文本；`contentSha256`
+ * 是 UTF-8 内容的 SHA-256 十六进制摘要，用于诊断新鲜度比对。
+ */
+export interface FileMutationEvent {
+  readonly path: string;
+  readonly content: string;
+  readonly contentSha256: string;
+}
+
+/** 可选写后诊断回调；宿主可注入 LSP 等被动诊断，返回值不改变工具结果。 */
+export type PostEditDiagnosticsHook = (event: FileMutationEvent) => void | Promise<void>;
+
 /** 工具执行期由宿主注入的运行环境；信号取消后工具应尽快清理在途资源再返回。 */
 export interface ToolContext {
   /** 父会话实际协调器的内存引用；spawn 必须显式传递，禁止放入模型输入或持久记录。 */
@@ -91,6 +125,8 @@ export interface ToolContext {
   stageImageBlob?: ImageBlobStager;
   /** 命令工具在真实进程创建后调用；审计失败时须先回收进程再报告结果未知。 */
   onProcessSpawned?: () => Promise<void>;
+  /** 编辑类工具写盘成功后的可选写后诊断回调；回调异常绝不影响写盘结果。 */
+  onFilesMutated?: PostEditDiagnosticsHook;
   /** 会话级后台子进程登记表；供 `run_command(run_in_background)`、`process_output` 与 `process_kill` 共用。 */
   processRegistry?: ChildProcessRegistry;
   onProgress?: (progress: { elapsedMs: number; outputBytes: number }) => void;
@@ -111,6 +147,8 @@ export interface ToolContext {
   onRollback?: (action: () => void | Promise<void>) => void;
   /** 父级会话有效安全策略快照（用于派生子代理时的真实基线求交）。 */
   parentPolicy?: ParentPolicySnapshot;
+  /** Fork 派生的父轮快照提供器；仅会话运行时注入，模型不可见。 */
+  forkSnapshot?: () => ForkContextSnapshot | undefined;
 }
 
 /**

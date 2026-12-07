@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -79,7 +80,7 @@ test('任务面板：pill 进度、浮层四态与底栏状态条', async () => 
   });
   await handle.release();
 
-  const app = await electron.launch({
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'desktop-state')),
   });
@@ -88,8 +89,8 @@ test('任务面板：pill 进度、浮层四态与底栏状态条', async () => 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.getByRole('button', { name: '搜索或运行命令' }).click();
     const palette = page.getByRole('dialog', { name: '命令面板', exact: true });
-    await palette.getByRole('searchbox', { name: '搜索会话或命令' }).fill('任务面板验收');
-    await palette.getByRole('button', { name: /任务面板验收/ }).click();
+    await palette.getByRole('combobox', { name: '搜索会话或命令' }).fill('任务面板验收');
+    await palette.getByRole('option', { name: /任务面板验收/ }).click();
 
     // 可访问名固定为「任务清单」：不随开合态切换，状态由 aria-expanded 表达（组件契约）。
     const pill = page.getByRole('button', { name: '任务清单', exact: true });
@@ -207,7 +208,7 @@ test('后续轮次自动收起已完成任务看板，且继续历史会话支�
   });
   await handle.release();
 
-  const app = await electron.launch({
+  const app = await launchDesktop({
     args: [entry],
     env: environment(home, path.join(home, 'desktop-state')),
   });

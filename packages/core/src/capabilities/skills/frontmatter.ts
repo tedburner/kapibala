@@ -257,8 +257,26 @@ export function parseSkillDocument(content: string, filePath: string): SkillDocu
     'disable-model-invocation',
     'user-invocable',
     'argument-hint',
+    'model',
+    'effort',
+    'context',
+    'agent',
+    'autoinvoke',
   ]);
-  const unsupported = new Set(['context', 'hooks', 'model', 'agent', 'shell']);
+  const model = optional('model');
+  const effortValue = optional('effort');
+  if (effortValue && !['low', 'medium', 'high', 'inherit'].includes(effortValue))
+    fail('effort must be low / medium / high / inherit');
+  const contextValue = optional('context');
+  if (contextValue && !['inline', 'fork'].includes(contextValue))
+    fail('context must be inline or fork');
+  const agent = optional('agent');
+  if (agent && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(agent)) fail('agent must be a safe agent name');
+  if (agent && contextValue !== 'fork')
+    warn('SKILL_AGENT_WITHOUT_FORK', 'agent 仅在 context: fork 时生效');
+  if (values.autoinvoke !== undefined && typeof values.autoinvoke !== 'boolean')
+    fail('autoinvoke must be boolean');
+  const unsupported = new Set(['hooks', 'shell']);
   const blocked = Object.keys(values).filter((key) => unsupported.has(key));
   if (/!\x60[^\x60]+\x60|^\s*\x60{3}!/m.test(body)) blocked.push('dynamic-shell');
   for (const key of Object.keys(values)) {
@@ -278,6 +296,11 @@ export function parseSkillDocument(content: string, filePath: string): SkillDocu
     compatibility,
     when: optional('when') ?? optional('when_to_use'),
     argumentHint: optional('argument-hint'),
+    ...(model ? { model } : {}),
+    ...(effortValue ? { effort: effortValue as 'low' | 'medium' | 'high' | 'inherit' } : {}),
+    ...(contextValue ? { context: contextValue as 'inline' | 'fork' } : {}),
+    ...(agent && contextValue === 'fork' ? { agent } : {}),
+    ...(values.autoinvoke !== undefined ? { autoinvoke: values.autoinvoke as boolean } : {}),
     modelInvocable: values['disable-model-invocation'] !== true,
     userInvocable: values['user-invocable'] !== false,
     available: !unavailableReason,

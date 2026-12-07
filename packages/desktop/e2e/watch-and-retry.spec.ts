@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -87,7 +88,7 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
 
@@ -250,7 +251,7 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
     }),
   );
 
-  const app = await electron.launch({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
 

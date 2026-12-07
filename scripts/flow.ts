@@ -303,8 +303,8 @@ npm install -g @kiturone/kapibala-cli@${version}
 npm install @kiturone/kapibala@${version}
 \`\`\`
 
-- Desktop installers are attached under **Assets** with \`SHA256SUMS-<platform>.txt\` ([Desktop Release Guide](../desktop-release.md)).
-- 桌面安装包请从下方 **Assets** 下载并核对 \`SHA256SUMS-<platform>.txt\`（未签名包首次打开方式见 [桌面发布说明](../desktop-release.md)）。
+- Desktop installers are attached under **Assets**; verify them against the single \`SHA256SUMS.txt\` ([Desktop Release Guide](../desktop-release.md)).
+- 桌面安装包请从下方 **Assets** 下载并核对同一份 \`SHA256SUMS.txt\`（未签名包首次打开方式见 [桌面发布说明](../desktop-release.md)）。
 
 </details>
 

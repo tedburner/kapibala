@@ -192,6 +192,8 @@ export type ActionMenuEntry =
       readonly shortcut?: string;
       readonly danger?: boolean;
       readonly disabled?: boolean;
+      /** 单选项集合中的当前项：渲染尾部对勾并以 `menuitemradio` 暴露语义。 */
+      readonly checked?: boolean;
       readonly onSelect: () => void;
     }
   | {
@@ -201,7 +203,7 @@ export type ActionMenuEntry =
 
 /**
  * `ActionMenu` 入参契约：完整实现 WAI-ARIA `role="menu"` / `role="menuitem"` 规范，
- * 支持 `ArrowDown`、`ArrowUp`、`Home`、`End` 及单字符首字母焦点巡航。
+ * 支持方向键、`Home`、`End` 及单字符首字母焦点巡航；水平图标菜单同时响应左右方向键。
  */
 export interface ActionMenuProps {
   readonly label: string;
@@ -209,6 +211,8 @@ export interface ActionMenuProps {
   readonly open?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly placement?: PopoverPlacement;
+  /** 水平图标菜单在面板内显示聚焦或悬停项的名称与快捷键，适用于空间受限的工具入口。 */
+  readonly iconOnly?: boolean;
   readonly renderTrigger: (triggerProps: {
     readonly open: boolean;
     readonly toggle: () => void;
@@ -224,11 +228,15 @@ export function ActionMenu({
   open: controlledOpen,
   onOpenChange,
   placement = 'bottom-end',
+  iconOnly = false,
   renderTrigger,
 }: ActionMenuProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [focusedId, setFocusedId] = useState<string>();
+  const [hoveredId, setHoveredId] = useState<string>();
   const isOpen = controlledOpen ?? uncontrolledOpen;
   const setOpen = (next: boolean) => {
+    if (!next) setHoveredId(undefined);
     if (controlledOpen === undefined) {
       setUncontrolledOpen(next);
     }
@@ -246,6 +254,9 @@ export function ActionMenu({
         .filter((item): item is NonNullable<typeof item> => item !== null),
     [items],
   );
+  const shownEntry =
+    actionableEntries.find(({ entry }) => entry.id === (hoveredId ?? focusedId))?.entry ??
+    actionableEntries[0]?.entry;
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
@@ -263,35 +274,32 @@ export function ActionMenu({
     const currentPos = actionableEntries.findIndex(
       ({ idx }) => itemRefs.current[idx] === activeElement,
     );
+    const moveFocus = (target: (typeof actionableEntries)[number] | undefined) => {
+      if (!target) return;
+      event.preventDefault();
+      if (iconOnly) setHoveredId(undefined);
+      itemRefs.current[target.idx]?.focus();
+    };
 
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      const next = actionableEntries[(currentPos + 1) % actionableEntries.length];
-      if (next) itemRefs.current[next.idx]?.focus();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      const prev =
-        actionableEntries[(currentPos - 1 + actionableEntries.length) % actionableEntries.length];
-      if (prev) itemRefs.current[prev.idx]?.focus();
+    if (event.key === 'ArrowDown' || (iconOnly && event.key === 'ArrowRight')) {
+      moveFocus(actionableEntries[(currentPos + 1) % actionableEntries.length]);
+    } else if (event.key === 'ArrowUp' || (iconOnly && event.key === 'ArrowLeft')) {
+      moveFocus(
+        actionableEntries[
+          (Math.max(0, currentPos) - 1 + actionableEntries.length) % actionableEntries.length
+        ],
+      );
     } else if (event.key === 'Home') {
-      event.preventDefault();
-      const first = actionableEntries[0];
-      if (first) itemRefs.current[first.idx]?.focus();
+      moveFocus(actionableEntries[0]);
     } else if (event.key === 'End') {
-      event.preventDefault();
-      const last = actionableEntries[actionableEntries.length - 1];
-      if (last) itemRefs.current[last.idx]?.focus();
+      moveFocus(actionableEntries.at(-1));
     } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const prefix = event.key.toLowerCase();
       const rotated = [
         ...actionableEntries.slice(currentPos + 1),
         ...actionableEntries.slice(0, currentPos + 1),
       ];
-      const matched = rotated.find(({ entry }) => entry.label.toLowerCase().startsWith(prefix));
-      if (matched) {
-        event.preventDefault();
-        itemRefs.current[matched.idx]?.focus();
-      }
+      moveFocus(rotated.find(({ entry }) => entry.label.toLowerCase().startsWith(prefix)));
     }
   };
 
@@ -307,7 +315,21 @@ export function ActionMenu({
         'aria-expanded': isOpen,
       })}
     >
-      <div role="menu" aria-label={label} tabIndex={-1} onKeyDown={handleMenuKeyDown}>
+      <div
+        role="menu"
+        aria-label={label}
+        aria-orientation={iconOnly ? 'horizontal' : undefined}
+        tabIndex={-1}
+        className={iconOnly ? 'kpbl-menu-icons' : undefined}
+        onKeyDown={handleMenuKeyDown}
+        onBlur={
+          iconOnly
+            ? (event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+              }
+            : undefined
+        }
+      >
         {items.map((entry, index) => {
           if (entry.type === 'separator') {
             return <hr key={entry.id} className="kpbl-menu-sep" />;
@@ -319,25 +341,48 @@ export function ActionMenu({
                 itemRefs.current[index] = node;
               }}
               type="button"
-              role="menuitem"
+              role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
+              aria-checked={entry.checked}
+              aria-label={iconOnly ? entry.label : undefined}
+              tabIndex={iconOnly ? -1 : undefined}
               disabled={entry.disabled}
               data-danger={entry.danger ? 'true' : undefined}
-              className="kpbl-menu-item"
+              data-current={iconOnly && shownEntry?.id === entry.id ? 'true' : undefined}
+              className={iconOnly ? 'kpbl-menu-item kpbl-menu-item--icon' : 'kpbl-menu-item'}
+              onFocus={iconOnly ? () => setFocusedId(entry.id) : undefined}
+              onMouseEnter={iconOnly ? () => setHoveredId(entry.id) : undefined}
+              onMouseLeave={iconOnly ? () => setHoveredId(undefined) : undefined}
               onClick={() => {
                 if (entry.disabled) return;
                 setOpen(false);
                 entry.onSelect();
               }}
             >
-              <span className="inline-flex min-w-0 items-center gap-2">
-                {entry.icon ? <Icon name={entry.icon} size={15} /> : null}
-                <span className="truncate">{entry.label}</span>
-              </span>
-              {entry.shortcut ? <Kbd>{entry.shortcut}</Kbd> : null}
+              {iconOnly ? (
+                <Icon name={entry.icon ?? 'circle'} size={16} />
+              ) : (
+                <>
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    {entry.icon ? <Icon name={entry.icon} size={15} /> : null}
+                    <span className="truncate">{entry.label}</span>
+                  </span>
+                  {entry.checked ? (
+                    <Icon name="check" size={14} />
+                  ) : entry.shortcut ? (
+                    <Kbd>{entry.shortcut}</Kbd>
+                  ) : null}
+                </>
+              )}
             </button>
           );
         })}
       </div>
+      {iconOnly && shownEntry ? (
+        <div className="kpbl-menu-caption" aria-hidden="true">
+          <span>{shownEntry.label}</span>
+          {shownEntry.shortcut ? <Kbd>{shownEntry.shortcut}</Kbd> : null}
+        </div>
+      ) : null}
     </AnchoredPopover>
   );
 }

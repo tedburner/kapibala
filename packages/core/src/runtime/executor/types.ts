@@ -10,7 +10,11 @@ import type {
   ScopedPermissionRuleEntry,
 } from '../../capabilities/security/rules.js';
 import type { PathSandbox } from '../../capabilities/security/sandbox.js';
-import type { Tool } from '../../capabilities/tools/index.js';
+import type {
+  ForkContextSnapshot,
+  PostEditDiagnosticsHook,
+  Tool,
+} from '../../capabilities/tools/index.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
@@ -89,6 +93,10 @@ export interface ExecutorOptions {
   approvalCache?: SessionApprovalCache;
   /** 会话级后台子进程登记表；供 `run_command(run_in_background)` 与 `process_*` 工具消费。 */
   processRegistry?: ChildProcessRegistry;
+  /** Fork 派生的父轮快照提供器；由 AgentSession 注入，模型不可见。 */
+  forkSnapshot?: () => ForkContextSnapshot | undefined;
+  /** 编辑工具写盘成功后的可选写后诊断回调；缺省时不产生任何额外开销。 */
+  onFilesMutated?: PostEditDiagnosticsHook;
 }
 
 /** 单次工具执行默认超时（毫秒）；ExecutorOptions.toolTimeoutMs 未提供时生效。 */

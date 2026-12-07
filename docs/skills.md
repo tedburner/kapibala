@@ -2,7 +2,7 @@
 
 技能是按需加载的文件指令包。发现元数据、加载正文、工具权限和消息提交沿用同一个 AgentSession；技能文本本身不授予执行权限。
 
-基础发现与执行闭环自 v0.0.5 起交付（[v0.0.5 迁移说明](migration/v0.0.5.md)），生命周期诊断（`/skills inspect`）与跨工具显式导入（`/skill import`）于 v0.1.4 交付（[v0.1.4 迁移说明](migration/v0.1.4.md)）。
+基础发现与执行闭环自 v0.0.5 起交付（[v0.0.5 迁移说明](migration/v0.0.5.md)），生命周期诊断（`/skills inspect`）与跨工具显式导入（`/skill import`）于 v0.1.4 交付（[v0.1.4 迁移说明](migration/v0.1.4.md)）。v0.1.8 完成 K2–K4 收官：运行时修饰与零延迟自动激活提示、`context: fork` 两阶段隔离子会话、连接级 IP 固定与双层有界 tar 的远程 GitHub 安装/更新/卸载。
 
 ## 放置与信任
 
@@ -37,7 +37,19 @@ metadata:
 
 每个包必须包含 SKILL.md。支持 UTF-8/BOM、LF/CRLF、字符串、单双引号、引号外注释、布尔值、字符串列表、一层字符串 metadata、`|`/`>` 及 `+`/`-` 尾部语义。双引号转义采用 JSON 子集。不是完整 YAML：嵌套对象、标签、锚点、别名、合并键和复杂结构拒绝；单文件失败不影响其他来源。
 
-name 为最多64字符的小写字母/数字及单连字符，缺省回退目录名并产生诊断。description 必填；长描述保留，模型目录只使用最多250 code points 的摘要。license、compatibility、when/when_to_use、argument-hint 可选。未知普通字段只诊断。context/fork、hooks、model、agent、shell 和动态 shell 表达式不可执行，不能静默转成 inline。
+name 为最多64字符的小写字母/数字及单连字符，缺省回退目录名并产生诊断。description 必填；长描述保留，模型目录只使用最多250 code points 的摘要。license、compatibility、when/when_to_use、argument-hint 可选。未知普通字段只诊断。`model`、`effort`、`context`、`agent`、`autoinvoke` 自 v0.1.8 起正式解析：`effort` 只接受 `low`/`medium`/`high`/`inherit`，`context` 只接受 `inline`/`fork`，`agent` 仅在 `context: fork` 时生效（否则告警），`autoinvoke: false` 关闭本地自动建议。`hooks`、`shell` 与动态 shell 表达式仍不可执行，也不能静默转成 inline。
+
+### 运行时修饰与自动激活（K2）
+
+请求准备阶段用纯本地词法评分（中英文分词、n-gram、路径扩展名与 `name`/`description`/`when_to_use` 权重）挑选 Top 3 候选，在不改动 systemPrompt 前缀的前提下把 `<suggested-skills>` 追加到最近一条含文本的用户消息尾部。提示不加载正文、不授予权限，模型仍需显式调用 `load_skill`；`autoinvoke: false` 或仅用户可调用的技能不会进入建议集合，全程零额外模型调用。
+
+### `context: fork` 隔离子会话（K3）
+
+命中 `context: fork` 的 `load_skill` 不再返回正文，而是走与 `spawn_agent` 同构的两阶段事务：执行期 `prepareSpawn` 预留槽位并注册 `onCommitted`/`onRollback`，工具立即返回 `{ status: 'accepted', forked: true, agentId, taskId }` 受理回执；父事务落盘后才真正启动子会话，终态经 `SubagentOutbox`/`SessionInbox` 幂等投递回父会话。未注入 Fork 启动器的宿主返回 `SKILL_FORK_UNAVAILABLE`；Plan 模式与子代理深度上限沿用既有派生门禁。
+
+### 远程安装与更新（K4）
+
+`/skill install <github:owner/repo[@ref][/subpath]> [--skill <name>] [--project] [--force]` 和 `/skill update [name|--all] [--project]` 使用 `pinned-http` 连接级 IP 固定下载：每跳先校验全部 A/AAAA 记录，再把 socket 连到已校验 IP 并保留 Host/SNI，拒绝私网、云元数据与 HTTPS→HTTP 降级。归档采用双层预算——整仓扫描最多 10 000 条目 / 50 MiB，所选技能提取最多 256 文件、单文件 512 KiB、累计 5 MiB；目标子树内拒绝 `..`、绝对路径、驱动器号、符号链接/硬链接与保留元数据。解压到同卷临时目录并通过 `SKILL.md` 校验后才原子替换；`.imported-from.json` 为 v2 溯源（来源、ref、摘要），摘要一致时返回 `unchanged`。`/skill uninstall <name> [--project]` 仅卸载带有效 v2 远程溯源的技能，并与安装、导入共用目标锁。桌面「智能体 → 技能」提供同源的安装、更新和卸载入口，未信任项目只能安装到全局。
 
 `disable-model-invocation: true` 表示仅供用户显式调用；`user-invocable: false` 禁止用户入口，两者独立。`/skill <name> [task...]` 省略任务时使用宿主约定的启动任务（与桌面端同一常量），否则保留任务引号、空格和换行，不执行 shell 参数插值。
 
@@ -57,7 +69,9 @@ load_skill 成功通过结果钩子和执行审计后立即安装 pending 限制
 
 控制工具以真实定义实例豁免技能白名单，仍受宿主 deny/ask/Plan 等读取权限裁决。`--disable-shell` 只关闭命令工具，文件技能仍可用。脚本执行仍走原命令目标识别、内容摘要及审批流程。
 
-read_skill_resource 只读取本轮已提交技能目录内的相对文本资源，不扩大普通 read_file 沙箱。绝对路径、UNC、盘符、越界、外部 junction、二进制与非法 UTF-8 拒绝。支持 startLine/endLine，每页最多64 KiB UTF-8；超限返回 truncated/nextOffset，用 offset 接续（不可与行范围混用）。发现只列最多20个资源名，不预读资源正文。资源更新可以读取，审计记录本次返回片段摘要、范围与字节数，不记录正文。
+read_skill_resource 只读取本轮已提交技能目录内的相对文本资源，不扩大普通 read_file 沙箱。绝对路径、UNC、盘符、越界、外部 junction、二进制与非法 UTF-8 拒绝。支持 startLine/endLine，每页最多64 KiB UTF-8；超限返回 truncated/nextOffset，用 offset 接续（不可与行范围混用）。目录最多展示20个资源名，不向模型预载资源正文。原生技能资源更新后仍可读取，审计只记录本次返回片段的摘要、范围与字节数。
+
+项目插件技能与会话创建时已批准的整包摘要绑定。清单刷新、技能加载和资源读取都复核包版本与批准状态，实际读取的原字节也须匹配对应资产摘要。插件改动后须批准新摘要并重新打开会话。撤销批准会阻止现有会话继续读取该插件技能和资源。
 
 取消、异常、clear、切换和提前结束迭代都先等工具回收并闭合事务，再清除活动资格及释放锁。新任务必须重新激活，历史 source 字段不恢复权限。
 

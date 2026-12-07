@@ -785,7 +785,8 @@ describe('M4.2 Provider image encoding, non-vision degradation, and read_file im
       .find((b) => b.type === 'tool_result' && b.toolUseId === 'call_img_1');
     expect(prunedInReq?.type).toBe('tool_result');
     if (prunedInReq?.type === 'tool_result') {
-      expect(prunedInReq.content).toContain('omitted');
+      expect(prunedInReq.content).toContain('已剪枝');
+      expect(prunedInReq.content).toContain('可重读');
       expect(prunedInReq.attachments).toBeUndefined();
     }
 
@@ -795,7 +796,8 @@ describe('M4.2 Provider image encoding, non-vision degradation, and read_file im
       .find((b) => b.type === 'tool_result' && b.toolUseId === 'call_img_1');
     expect(prunedInProject?.type).toBe('tool_result');
     if (prunedInProject?.type === 'tool_result') {
-      expect(prunedInProject.content).toContain('omitted');
+      expect(prunedInProject.content).toContain('已剪枝');
+      expect(prunedInProject.content).toContain('可重读');
       expect(prunedInProject.attachments).toBeUndefined();
     }
   });

@@ -311,6 +311,7 @@ export class ExternalSessionService {
         ...(definition.registryId ? { registryId: definition.registryId } : {}),
         hasOverride,
         enabled: definition.enabled,
+        allowProgrammaticDispatch: definition.allowProgrammaticDispatch !== false,
         ...(findExternalQuotaAdapter(definition) ? { quotaSupported: true } : {}),
         ...(probe ? { probe } : {}),
         ...(cachedConfigOptions
@@ -502,6 +503,11 @@ export class ExternalSessionService {
           );
         }
       }
+      await this.logExternal('info', 'external.connection_probed', `probe:${def.id}`, {
+        harnessId: def.id,
+        driverKind: def.transport,
+        probeStatus: result.status,
+      });
       return probe;
     } finally {
       signal?.removeEventListener('abort', onParentAbort);
@@ -889,7 +895,7 @@ export class ExternalSessionService {
     }
   }
 
-  /** 一步式创建外部代理会话并立即发送首轮任务文本；同执行目录忙时前置拦截，避免泄漏空闲子进程。 */
+  /** 一步式创建外部会话；首轮发送前允许宿主绑定人工审批，轮次结算后统一解绑。 */
   async startSession(
     input: {
       readonly workspaceRoot: string;
@@ -902,6 +908,8 @@ export class ExternalSessionService {
       readonly modeId?: string;
       readonly thoughtLevel?: string;
       readonly handoff?: { readonly fromTitle: string; readonly context: string };
+      /** 首轮可能立即请求审批，监听必须在发送前安装；清理发生在正常、取消与失败路径。 */
+      readonly beforePrompt?: (opened: ViewExternalSnapshot) => () => void | Promise<void>;
     },
     signal?: AbortSignal,
   ): Promise<ViewExternalSnapshot> {
@@ -923,7 +931,9 @@ export class ExternalSessionService {
       },
       signal,
     );
+    let afterPrompt: (() => void | Promise<void>) | undefined;
     try {
+      afterPrompt = input.beforePrompt?.(opened);
       return await this.promptSession(
         {
           sessionId: opened.session.id,
@@ -942,6 +952,8 @@ export class ExternalSessionService {
         await this.deleteSession(opened.session.id).catch(() => {});
       }
       throw err;
+    } finally {
+      await afterPrompt?.();
     }
   }
 

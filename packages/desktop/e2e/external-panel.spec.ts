@@ -3,13 +3,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { SessionManager } from '@kiturone/kapibala';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { saveHarnessConfigCache } from '../../host/src/host/external/config-cache.js';
 import {
   computeHarnessConfigDigest,
   listResolvedExternalHarnesses,
 } from '../../host/src/host/external/config.js';
 import { desktopExternalLaunchEnv, desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 const fakeAcpScript = path.resolve('../host/tests/fixtures/fake-acp-agent.mjs');
@@ -30,17 +32,6 @@ async function stop(app: ElectronApplication) {
   await closed;
 }
 
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await app.evaluate(({ app, BrowserWindow }) => {
-    if (process.platform === 'darwin') app.focus({ steal: true });
-    BrowserWindow.getAllWindows()[0]?.focus();
-  });
-  await page.bringToFront();
-  return page;
-}
-
 test.describe
   .serial('外部代理设置面板与会话审批工作台', () => {
     let home: string;
@@ -52,7 +43,7 @@ test.describe
       home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-external-'));
       userData = path.join(home, 'desktop-state');
       execFileSync('git', ['init', '--quiet', home]);
-      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByRole('button', { name: '打开设置' })).toBeVisible();
     });
@@ -162,7 +153,7 @@ test.describe
         },
       ]);
       await stop(app);
-      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
       page = await firstWindow(app);
 
       const quota = page.getByRole('button', { name: /^模型额度/ });
@@ -248,7 +239,7 @@ test.describe
         home,
       );
       await stop(app);
-      app = await electron.launch({
+      app = await launchDesktop({
         args: [entry],
         env: { ...environment(home, userData), ...externalEnv },
       });
@@ -298,6 +289,29 @@ test.describe
         return window.kapibala.session.list(workspace.id);
       });
       expect(localSessions.items).toHaveLength(0);
+
+      // 写入一个尚未加载到侧栏的原生历史，作为宿主检索完成的正向信号。
+      const historical = await new SessionManager({
+        workspaceRoot: path.join(home, '.kapibala/workspaces/default'),
+        projectRootMode: 'exact',
+        homeDirectory: home,
+      }).create();
+      await historical.store.append({
+        role: 'user',
+        content: [{ type: 'text', text: 'NEED_APPROVAL 原生历史' }],
+      });
+      await historical.release();
+      await page.getByRole('button', { name: '搜索或运行命令' }).click();
+      const palette = page.getByRole('dialog', { name: '命令面板', exact: true });
+      const paletteSearch = palette.getByRole('combobox', { name: '搜索会话或命令' });
+      const externalMatch = palette.getByRole('option', { name: /NEED_APPROVAL.*本地验收 ACP/ });
+      await expect(externalMatch).toBeVisible();
+      await paletteSearch.fill('NEED_APPROVAL');
+      await expect(palette.getByRole('option', { name: /NEED_APPROVAL 原生历史/ })).toBeVisible();
+      await expect(externalMatch).toBeVisible({ timeout: 2_000 });
+      await paletteSearch.press('Escape');
+      await expect(palette).toBeHidden();
+
       await expect(approvalSection.getByText(/外部代理请求授权：/)).toBeVisible();
       await expect(page.getByRole('button', { name: '任务清单', exact: true })).toContainText(
         '清单 0/2',

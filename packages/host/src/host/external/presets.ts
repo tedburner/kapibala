@@ -64,6 +64,7 @@ export const BUILTIN_EXTERNAL_HARNESSES: readonly ExternalHarnessDefinition[] = 
     command: 'agy',
     args: ['acp'],
     builtin: true,
+    allowProgrammaticDispatch: false,
     enabled: false,
   },
   {

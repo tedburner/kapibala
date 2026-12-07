@@ -1,17 +1,36 @@
-import type { EventLogger } from '@kiturone/kapibala';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
+  type AgentMetadata,
+  AgentRegistry,
+  type EventLogger,
+  digestLogPath,
+} from '@kiturone/kapibala';
+import { BUILTIN_PROFILES } from '@kiturone/kapibala-host/host';
+import {
+  HostObservabilityHub,
+  InsightsService,
   type McpImportCandidate,
   McpServerApprovalStore,
+  PluginsService,
+  ProjectMemoryStore,
+  getCliAgentRoots,
   importMcpServers,
+  installRemoteSkill,
   loadSettings,
   mutateGlobalSettings,
   mutateMcpConfig,
   readMcpApprovalEntries,
   readMcpResourceSnapshot,
+  readProvenance,
   readSkillsResourceSnapshot,
+  importAgents as runAgentImport,
   importSkills as runSkillImport,
+  scanImportableAgents,
   scanImportableMcpServers,
   scanImportableSkills as scanSkillImport,
+  uninstallLocalSkill,
 } from '@kiturone/kapibala-host/internal';
 import type { Output, Params } from '../shared/contracts.js';
 import type { Workspaces } from './workspaces.js';
@@ -87,6 +106,7 @@ export class ResourceService {
             name: server.name,
             source: entry.source,
             config: entry.config,
+            ...(entry.provenance ? { provenance: entry.provenance } : {}),
           });
           approval = {
             approved: status.approved,
@@ -339,6 +359,480 @@ export class ResourceService {
       overwrite: params.overwrite,
     });
   }
+
+  /**
+   * 远程 GitHub/HTTPS 技能安装。
+   *
+   * 边界：来源白名单、连接级 IP 固定、双层有界解压与原子替换全部在宿主导入器内完成；
+   * 项目级写入在未信任项目上直接拒绝，页面不进入下载流程。
+   */
+  async installRemoteSkill(
+    params: Params<'resources.installRemoteSkill'>,
+  ): Promise<Output<'resources.installRemoteSkill'>> {
+    const { root, trusted, home } = this.context(params.workspaceId);
+    this.assertImportScope(trusted, params.scope);
+    const result = await installRemoteSkill({
+      homeDir: home,
+      projectRoot: root,
+      projectTrusted: trusted,
+      scope: params.scope,
+      source: params.source,
+      ...(params.skill ? { skill: params.skill } : {}),
+      overwrite: params.force === true,
+      eventLogger: this.eventLogger,
+    });
+    return {
+      status: result.status,
+      skillName: result.skillName,
+      fileCount: result.fileCount,
+      ...(result.message ? { message: result.message } : {}),
+    };
+  }
+
+  /**
+   * 远程安装技能更新：按 `.imported-from.json` 的 v2 溯源重放来源。
+   *
+   * 手安装、内置或不含溯源的技能不会进入更新集合；单个失败不阻断其余技能，
+   * 失败原因只返回技能名与稳定错误消息，不回传下载内容。
+   */
+  async updateRemoteSkill(
+    params: Params<'resources.updateRemoteSkill'>,
+  ): Promise<Output<'resources.updateRemoteSkill'>> {
+    const { root, trusted, home } = this.context(params.workspaceId);
+    this.assertImportScope(trusted, params.scope);
+    if (params.all && params.name) throw new Error('--all 不能与单个技能名同时使用');
+    if (!params.all && !params.name) throw new Error('必须指定技能名或 all');
+    const skillRoot =
+      params.scope === 'project'
+        ? path.join(root, '.kapibala', 'skills')
+        : path.join(home, '.kapibala', 'skills');
+    let entries: string[] = [];
+    try {
+      entries = await fs.readdir(skillRoot);
+    } catch {
+      entries = [];
+    }
+    const targets: Array<{ source: string; skillName: string }> = [];
+    for (const entry of entries) {
+      if (!params.all && entry !== params.name) continue;
+      const provenance = await readProvenance(path.join(skillRoot, entry, '.imported-from.json'));
+      if (provenance) {
+        targets.push({ source: provenance.source.locator, skillName: provenance.skillName });
+      }
+    }
+    if (targets.length === 0) {
+      return { updated: 0, unchanged: 0, skipped: 0, failures: [] };
+    }
+    let updated = 0;
+    let unchanged = 0;
+    let skipped = 0;
+    const failures: string[] = [];
+    for (const target of targets) {
+      try {
+        const result = await installRemoteSkill({
+          homeDir: home,
+          projectRoot: root,
+          projectTrusted: trusted,
+          scope: params.scope,
+          source: target.source,
+          skill: target.skillName,
+          overwrite: true,
+          eventLogger: this.eventLogger,
+        });
+        if (result.status === 'installed') updated += 1;
+        else if (result.status === 'unchanged') unchanged += 1;
+        else skipped += 1;
+      } catch (error) {
+        failures.push(
+          `${target.skillName}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return { updated, unchanged, skipped, failures };
+  }
+
+  /** 卸载远程安装技能；手工技能与内置技能不允许通过该入口删除。 */
+  async uninstallRemoteSkill(
+    params: Params<'resources.uninstallRemoteSkill'>,
+  ): Promise<Output<'resources.uninstallRemoteSkill'>> {
+    const { root, trusted, home } = this.context(params.workspaceId);
+    this.assertImportScope(trusted, params.scope);
+    const result = await uninstallLocalSkill({
+      homeDir: home,
+      projectRoot: root,
+      projectTrusted: trusted,
+      scope: params.scope,
+      name: params.name,
+      eventLogger: this.eventLogger,
+    });
+    return { removed: result.removed };
+  }
+
+  private pluginsService(workspaceId: string): PluginsService {
+    const { root, trusted, home } = this.context(workspaceId);
+    const logger =
+      this.eventLogger ??
+      new HostObservabilityHub({ homeDir: home, process: 'agent-host' }).forDomain('host.plugin');
+    return new PluginsService({
+      homeDir: home,
+      projectRoot: root,
+      projectTrusted: trusted,
+      eventLogger: logger,
+    });
+  }
+
+  /** 读取 4 层声明式插件包快照（含信任摘要与已剥离可执行字段诊断）。 */
+  readPlugins(workspaceId: string): Output<'resources.readPlugins'> {
+    return toPluginsOutput(this.pluginsService(workspaceId).getSnapshot());
+  }
+
+  /** 切换全局插件包启停状态（写回 ~/.kapibala/settings.json 的 disabledPlugins）。 */
+  togglePlugin(params: Params<'resources.togglePlugin'>): Output<'resources.togglePlugin'> {
+    return toPluginsOutput(
+      this.pluginsService(params.workspaceId).togglePlugin(
+        params.pluginId,
+        params.scope,
+        params.enabled,
+      ),
+    );
+  }
+
+  /** 显式批准项目级声明式插件包 SHA-256 摘要（需项目已被信任且摘要一致）。 */
+  approveProjectPlugin(
+    params: Params<'resources.approveProjectPlugin'>,
+  ): Output<'resources.approveProjectPlugin'> {
+    return toPluginsOutput(
+      this.pluginsService(params.workspaceId).approveProjectPlugin(
+        params.pluginId,
+        params.expectedSha256,
+      ),
+    );
+  }
+
+  /** 发现四层自定义代理；返回脱敏摘要，正文只在 inspect 中按需读取。 */
+  async readAgents(workspaceId: string): Promise<Output<'resources.readAgents'>> {
+    const context = this.context(workspaceId);
+    const { settings } = loadSettings({ homeDir: context.home });
+    const registry = new AgentRegistry(
+      getCliAgentRoots(settings, {
+        homeDir: context.home,
+        projectRoot: context.root,
+      }),
+    );
+    await registry.refresh();
+    return {
+      projectTrusted: context.trusted,
+      agents: registry
+        .list({ includeUnavailable: true })
+        .map((agent) => toAgentOutput(agent, context.root)),
+      diagnostics: registry.diagnostics.map((diagnostic) => ({
+        code: diagnostic.code,
+        level: diagnostic.level,
+        message: scrubPathText(diagnostic.message, context.root),
+      })),
+    };
+  }
+
+  /** 查看单个代理元数据与正文预览；正文最多 4000 字符。 */
+  async inspectAgent(
+    params: Params<'resources.inspectAgent'>,
+  ): Promise<Output<'resources.inspectAgent'>> {
+    const context = this.context(params.workspaceId);
+    const { settings } = loadSettings({ homeDir: context.home });
+    const registry = new AgentRegistry(
+      getCliAgentRoots(settings, {
+        homeDir: context.home,
+        projectRoot: context.root,
+      }),
+    );
+    await registry.refresh();
+    const agent = registry.get(params.name);
+    if (!agent) throw new Error('AGENT_NOT_FOUND');
+    const loaded = await registry.load(params.name).catch(() => undefined);
+    return {
+      agent: toAgentOutput(agent, context.root),
+      ...(loaded ? { instructionsPreview: loaded.body.slice(0, 4_000) } : {}),
+    };
+  }
+
+  /** 预览三家外部 Harness 的代理候选；来源身份仅以 sha256 摘要回传。 */
+  async scanAgentImports(
+    params: Params<'resources.scanAgentImports'>,
+  ): Promise<Output<'resources.scanAgentImports'>> {
+    const context = this.context(params.workspaceId);
+    if (params.scope === 'project' && !context.trusted) throw new Error('PROJECT_NOT_TRUSTED');
+    const scan = await scanImportableAgents({
+      homeDir: context.home,
+      projectRoot: context.root,
+      projectTrusted: context.trusted,
+      scope: params.scope,
+    });
+    return {
+      scope: params.scope,
+      candidates: scan.candidates.map((candidate) => ({
+        harness: candidate.harness,
+        name: candidate.name,
+        description: candidate.description,
+        mode: candidate.mode,
+        origin: candidate.origin,
+        files: candidate.files,
+        bytes: candidate.bytes,
+        strippedFields: [...candidate.strippedFields],
+        conflict: candidate.conflict,
+        sourceDigest: digestAgentSource(candidate.sourceRef),
+        ...(candidate.unpublished ? { unpublished: candidate.unpublished } : {}),
+      })),
+      diagnostics: scan.diagnostics.map((diagnostic) => ({
+        code: diagnostic.code,
+        level: diagnostic.level,
+        message: scrubPathText(diagnostic.message, context.root),
+      })),
+      partial: scan.partial,
+    };
+  }
+
+  /** 执行导入；页面只传来源摘要，服务端重新扫描比对后再写盘。 */
+  async importAgents(
+    params: Params<'resources.importAgents'>,
+  ): Promise<Output<'resources.importAgents'>> {
+    const context = this.context(params.workspaceId);
+    if (params.scope === 'project' && !context.trusted) throw new Error('PROJECT_NOT_TRUSTED');
+    const preview = await scanImportableAgents({
+      homeDir: context.home,
+      projectRoot: context.root,
+      projectTrusted: context.trusted,
+      scope: params.scope,
+    });
+    const byDigest = new Map(
+      preview.candidates.map((candidate) => [
+        `${candidate.harness}:${candidate.name}:${digestAgentSource(candidate.sourceRef)}`,
+        candidate.sourceRef,
+      ]),
+    );
+    const result = await runAgentImport({
+      homeDir: context.home,
+      projectRoot: context.root,
+      projectTrusted: context.trusted,
+      scope: params.scope,
+      items: params.items.map((item) => ({
+        harness: item.harness,
+        name: item.name,
+        expectedSourceRef:
+          byDigest.get(`${item.harness}:${item.name}:${item.sourceDigest}`) ?? '<missing>',
+      })),
+      overwrite: params.overwrite === true,
+    });
+    return {
+      scope: result.scope,
+      items: result.items.map((item) => ({
+        harness: item.harness,
+        name: item.name,
+        status: item.status,
+        ...(item.message ? { message: item.message } : {}),
+        ...(item.strippedFields ? { strippedFields: [...item.strippedFields] } : {}),
+      })),
+      imported: result.imported,
+      unchanged: result.unchanged,
+      skippedConflict: result.skippedConflict,
+      skippedLimit: result.skippedLimit,
+      failed: result.failed,
+    };
+  }
+
+  /**
+   * 项目记忆存储；`homeDirectory` 与 `workspaceRoot` 都来自登记簿，
+   * 页面不传裸路径，避免以伪造根把读写引到其它项目桶。
+   */
+  private memoryStore(workspaceId: string): ProjectMemoryStore {
+    const { root } = this.workspaces.get(workspaceId, true);
+    return new ProjectMemoryStore({
+      homeDirectory: this.workspaces.home,
+      workspaceRoot: root,
+      eventLogger: this.eventLogger,
+    });
+  }
+
+  /**
+   * 读取 `MEMORY.md`；`files` 只含相对文件名与水位，绝对路径不出宿主进程。
+   * 正文已按 200 行 / 25 KB 双上限截断，页面仍展示磁盘真实 `bytes` / `lines` 供用户判断是否拆分。
+   */
+  async memoryState(params: Params<'memory.state'>): Promise<Output<'memory.state'>> {
+    const state = await this.memoryStore(params.workspaceId).readIndex();
+    return {
+      path: state.path,
+      content: state.content,
+      bytes: state.bytes,
+      lines: state.lines,
+      truncated: state.truncated,
+      exists: state.exists,
+      maxLines: state.maxLines,
+      maxBytes: state.maxBytes,
+      files: state.files.map((file) => ({ ...file })),
+    };
+  }
+
+  /**
+   * 仅在受信工作区修改记忆；先持久化审计意图，失败时保持文件原状。
+   * 写入成功后以同一操作 ID 记录结果；结果审计失败时退回运行日志，避免把已生效的修改报成失败。
+   */
+  async memoryWrite(params: Params<'memory.write'>): Promise<Output<'memory.write'>> {
+    const store = this.memoryStore(params.workspaceId);
+    const target = params.path ?? store.indexPath;
+    const deleted = params.delete === true;
+    const content = params.content;
+    if (!deleted && typeof content !== 'string') throw new Error('MEMORY_CONTENT_REQUIRED');
+    const auditContext = {
+      domain: 'host.memory' as const,
+      sessionId: params.sessionId ?? 'desktop-memory',
+      operationId: randomUUID(),
+    };
+    const pathDigest = digestLogPath(target);
+    await this.eventLogger?.recordAudit({
+      ...auditContext,
+      level: 'info',
+      event: 'memory.write_requested',
+      fields: { pathDigest, status: deleted ? 'delete' : params.createOnly ? 'create' : 'write' },
+    });
+    let bytes: number;
+    let lines: number;
+    if (deleted) {
+      if (!(await store.remove(target))) throw new Error('MEMORY_NOT_FOUND');
+      bytes = 0;
+      lines = 0;
+    } else {
+      ({ bytes, lines } = await store.write(target, content ?? '', {
+        createOnly: params.createOnly,
+      }));
+    }
+    const fields = {
+      pathDigest,
+      memoryBytes: bytes,
+      memoryLines: lines,
+      status: deleted ? 'deleted' : params.createOnly ? 'created' : 'written',
+    };
+    try {
+      await this.eventLogger?.recordAudit({
+        ...auditContext,
+        event: 'memory.written',
+        level: 'info',
+        fields,
+      });
+    } catch {
+      try {
+        await this.eventLogger?.record({
+          ...auditContext,
+          event: 'memory.write_audit_unavailable',
+          level: 'warn',
+          fields,
+        });
+      } catch {
+        // 审计意图已经持久化，后续日志故障不能撤销磁盘上的成功结果。
+      }
+    }
+    return { path: target, bytes, lines, deleted };
+  }
+
+  /** 读取单个主题笔记正文；不存在的笔记返回空快照，由页面提示重新创建。 */
+  async memoryRead(params: Params<'memory.read'>): Promise<Output<'memory.read'>> {
+    const read = await this.memoryStore(params.workspaceId).read(params.path);
+    return {
+      path: params.path,
+      content: read?.content ?? '',
+      bytes: read?.bytes ?? 0,
+      lines: read?.lines ?? 0,
+      truncated: read?.truncated ?? false,
+    };
+  }
+
+  /**
+   * 全局洞察服务；会话根固定为用户主目录下的统一桶，
+   * 单价同时来自内置目录与用户配置，未配置单价的用量只计 token 不伪造费用。
+   */
+  private insightsService(workspaceId: string): InsightsService {
+    const { home } = this.context(workspaceId);
+    const { settings } = loadSettings({ homeDir: home });
+    const pricing = new Map(
+      [...BUILTIN_PROFILES, ...settings.profiles]
+        .filter((profile) => profile.pricing)
+        .map((profile) => [profile.id, profile.pricing!]),
+    );
+    return new InsightsService({
+      homeDirectory: home,
+      sessionsDirectory: path.join(home, '.kapibala', 'sessions'),
+      resolvePricing: (modelId) => pricing.get(modelId),
+      eventLogger: new HostObservabilityHub({ homeDir: home, process: 'agent-host' }).forDomain(
+        'host.insights',
+      ),
+    });
+  }
+
+  /** 7/30 天洞察快照；`days` 已在契约层限定 1..90，这里只做窗口透传。 */
+  insightsSnapshot(params: Params<'insights.snapshot'>): Output<'insights.snapshot'> {
+    return this.insightsService(params.workspaceId).snapshot(params.days ?? 7);
+  }
+
+  /** 删除派生索引并完整重建近 90 天统计。 */
+  rebuildInsights(params: Params<'insights.rebuild'>): Output<'insights.rebuild'> {
+    return this.insightsService(params.workspaceId).rebuild();
+  }
+}
+
+/** 来源绝对路径只用于进程内匹配，出站统一转 sha256。 */
+function digestAgentSource(sourceRef: string): string {
+  return createHash('sha256').update(sourceRef).digest('hex');
+}
+
+function scrubPathText(text: string, projectRoot: string): string {
+  return text
+    .split(projectRoot)
+    .join('<project>')
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s:'"]+/g, '<path>');
+}
+
+function toAgentOutput(
+  agent: AgentMetadata,
+  projectRoot: string,
+): Output<'resources.readAgents'>['agents'][number] {
+  return {
+    name: agent.name,
+    description: agent.description,
+    mode: agent.mode,
+    role: agent.role,
+    ...(agent.model ? { model: agent.model } : {}),
+    ...(agent.effort ? { effort: agent.effort } : {}),
+    ...(agent.tools ? { tools: [...agent.tools] } : {}),
+    ...(agent.disallowedTools ? { disallowedTools: [...agent.disallowedTools] } : {}),
+    ...(agent.skills ? { skills: [...agent.skills] } : {}),
+    scope: agent.scope,
+    origin: agent.provenance?.origin ?? 'kapibala',
+    available: agent.available,
+    ...(agent.unavailableReason
+      ? { unavailableReason: scrubPathText(agent.unavailableReason, projectRoot) }
+      : {}),
+    diagnostics: agent.available
+      ? []
+      : [
+          {
+            code: 'AGENT_UNAVAILABLE',
+            level: 'warn' as const,
+            message: scrubPathText(agent.unavailableReason ?? '代理当前不可用', projectRoot),
+          },
+        ],
+  };
+}
+
+function toPluginsOutput(
+  snap: ReturnType<PluginsService['getSnapshot']>,
+): Output<'resources.readPlugins'> {
+  return {
+    projectTrusted: snap.projectTrusted,
+    summaries: snap.summaries.map((s) => ({
+      ...s,
+      strippedExecutableFields: [...s.strippedExecutableFields],
+      diagnostics: s.diagnostics.map((d) => ({ ...d })),
+    })),
+    diagnostics: snap.diagnostics.map((d) => ({ ...d })),
+  };
 }
 
 /** 候选投影：丢弃完整配置与摘要，只保留页面可安全展示的发现事实。 */

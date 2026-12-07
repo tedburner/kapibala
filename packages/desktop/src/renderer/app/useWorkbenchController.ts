@@ -6,6 +6,7 @@ import type {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DesktopAPI } from '../../shared/contracts.js';
 import {
+  CONTEXT_TAB_ID,
   buildDraftScopeKey,
   selectSessionWorkbench,
   useSessionStore,
@@ -17,9 +18,7 @@ import { useContextInspection } from './useContextInspection.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
 import { useSessionPreviewFiles } from './useSessionPreviewFiles.js';
 
-const LAUNCHPAD_TABS = ['preview', 'files'] as const;
-
-/** 会话工作台接入运行数据；可信工作区的首页只装配文件与预览能力。 */
+/** 会话工作台接入运行数据；可信工作区首页复用同一文件文档工作区（launchpad 变体）。 */
 export function useWorkbenchController(
   api: DesktopAPI,
   rt: ReturnType<typeof useDesktopRuntime>,
@@ -43,7 +42,7 @@ export function useWorkbenchController(
     : rt.workspace?.id;
   const activeWorktree = rt.activeThread?.worktree;
   const activeWorktreeId = activeWorktree?.id;
-  /* 稳定工作台回调身份：防止流式增量/终端输出重渲染触发 PreviewTab 重复重载 iframe 或 FilesTab 反复读盘。 */
+  /* 稳定工作台回调身份：防止流式增量/终端输出重渲染触发 PreviewTab 重复重载 iframe 或 FileSourceView 反复读盘。 */
   const onCreatePreviewUrl = useCallback(
     (doc: Parameters<DesktopAPI['preview']['url']>[0]) => api.preview.url(doc),
     [api],
@@ -86,10 +85,10 @@ export function useWorkbenchController(
   );
 
   const activeTab = useMemo(
-    () => wbState.tabs.find((t) => t.id === wbState.activeTabId) ?? wbState.tabs[0],
+    () => wbState.tabs.find((t) => t.id === wbState.activeTabId),
     [wbState.activeTabId, wbState.tabs],
   );
-  const activeKind = activeTab?.kind ?? 'inspector';
+  const activeKind = wbState.activeTabId === CONTEXT_TAB_ID ? 'context' : activeTab?.kind;
   const hasTerminalTab =
     wbState.open && (activeKind === 'terminal' || wbState.tabs.some((t) => t.kind === 'terminal'));
   const contextProps = useContextInspection(
@@ -277,7 +276,7 @@ export function useWorkbenchController(
   if (!sessionKey)
     return {
       sessionKey: buildDraftScopeKey(null, workspaceId),
-      tabOrder: LAUNCHPAD_TABS,
+      variant: 'launchpad',
       previewProps,
       filesProps,
     };

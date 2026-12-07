@@ -42,9 +42,13 @@ import {
 import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
+import { createDelegateExternalTool } from './external/delegate-tool.js';
+import { createForkSkillLauncher } from './fork-skill-launcher.js';
 import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
+import { LspService, attachPostEditDiagnostics } from './lsp/index.js';
 import { resolveCliMcpOptions } from './mcp.js';
 import { BlobStore } from './media/index.js';
+import { ProjectMemoryStore } from './memory/store.js';
 import { CliModelBindings, ROUTABLE_MODEL_ROLES } from './model-bindings.js';
 import { HostObservabilityHub } from './observability.js';
 import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.js';
@@ -194,6 +198,8 @@ export interface ManagedSessionOptions {
   checkpoints?: CheckpointService;
   /** 宿主级受管 Git Worktree 服务；注入后解锁 `spawn_agent(isolation: 'worktree')` 与工作树回链验真。 */
   worktrees?: WorktreeService;
+  /** 可选外部代理服务惰性解析器；与 `worktrees` 同时就位时自动向本地会话注册 `delegate_external`。 */
+  getExternal?: () => import('./external/service.js').ExternalSessionService | undefined;
   /** 横跨本地与外部代理会话的物理执行根互斥与移除门闩协调器；缺省复用 `worktrees?.coordinator`。 */
   executionCoordinator?: ExecutionRootCoordinator;
   /** 宿主共享的可观测性中枢；注入后本会话的 Core、Watch、MCP 与子代理统一复用同一实例与 `process` 标签。 */
@@ -403,6 +409,17 @@ class ManagedHostError extends Error {
 }
 
 /** 本地 wire 适配器专用资源；/host 公共入口仅导出上面的窄门面。 */
+/**
+ * 项目级 MCP 声明可能位于 `.kapibala/mcp.json` 或 v0.1.8 新增的 `.agents/mcp.json`。
+ * 未信任项目的两类声明都会被排除，因此信任引导必须对称覆盖，避免静默忽略。
+ */
+function hasProjectMcpConfig(projectRoot: string): boolean {
+  return (
+    fs.existsSync(path.join(projectRoot, '.kapibala', 'mcp.json')) ||
+    fs.existsSync(path.join(projectRoot, '.agents', 'mcp.json'))
+  );
+}
+
 export async function createManagedSessionResources(options: ManagedSessionOptions) {
   if (
     !path.isAbsolute(options.workspaceRoot) ||
@@ -437,9 +454,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   const trusted = isProjectTrusted(settings, projectRoot);
   if (
     loaded.pendingProject ||
-    (!trusted &&
-      (hasProjectSkills(projectRoot) ||
-        fs.existsSync(path.join(projectRoot, '.kapibala/mcp.json'))))
+    (!trusted && (hasProjectSkills(projectRoot) || hasProjectMcpConfig(projectRoot)))
   )
     throw new ManagedHostError('TRUST_REQUIRED');
   const profile =
@@ -621,8 +636,21 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       validateModelOverride: (id) => settings.profiles.some((item) => item.id === id),
       outboxPath: path.join(projectRoot, '.kapibala/outbox.jsonl'),
     });
+    // 项目记忆按逻辑项目根共享；损坏或不可读时仍允许创建会话。
+    const memoryStore = new ProjectMemoryStore({
+      homeDirectory,
+      workspaceRoot: projectRoot,
+      eventLogger: observability.logger,
+    });
+    let memoryInjection: string | undefined;
+    try {
+      memoryInjection = memoryStore.readInjectionSync();
+    } catch {
+      memoryInjection = undefined;
+    }
     session = new AgentSession({
       userInstructionsPaths: defaultUserInstructionFiles(homeDirectory),
+      ...(memoryInjection ? { projectMemory: memoryInjection } : {}),
       loggingDirectory: path.join(homeDirectory, '.kapibala'),
       auditRecoveryDirectory: path.join(homeDirectory, '.kapibala/audit'),
       eventLogger: observability.logger,
@@ -657,6 +685,16 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         cwd: root,
         projectRoot,
         homeDir: homeDirectory,
+        pluginLogger: observability.forDomain('host.plugin', handle.conversationId),
+        sessionId: handle.conversationId,
+      }),
+      // Fork 技能与 CLI 共用两阶段事务：受理即返回，父提交后异步激活，桌面/本地宿主不再退化为不可用。
+      forkSkillLauncher: createForkSkillLauncher({
+        runtime: runtime!,
+        leaseCoordinator: leases,
+        sessionId: handle.conversationId,
+        workspaceRoot: root,
+        executionCwd: root,
       }),
     });
     if (!worktreeMissing) {
@@ -665,7 +703,17 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         shell: preference,
         disableShell: settings.shell?.enabled === false,
         runtime,
+        memory: memoryStore,
       });
+      if (options.getExternal && options.worktrees) {
+        session.tools.register(
+          createDelegateExternalTool({
+            getExternal: options.getExternal,
+            worktrees: options.worktrees,
+            approvalChannel: rootApproval,
+          }),
+        );
+      }
       const hookLogger = observability.forDomain('host.hook', handle.conversationId);
       const hooksConfig = new HooksConfigService({
         homeDir: homeDirectory,
@@ -679,6 +727,15 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         shellPreference: preference,
         eventLogger: hookLogger,
       });
+      // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码。
+      if (trusted) {
+        const lsp = LspService.forProject({
+          homeDirectory,
+          projectRoot,
+          eventLogger: observability.forDomain('host.lsp'),
+        });
+        attachPostEditDiagnostics(session, lsp, root);
+      }
     }
     models.attach(session);
     const mcp = resolveCliMcpOptions({
@@ -706,9 +763,6 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     };
     let mountMcp: ((signal: AbortSignal) => Promise<void>) | undefined;
     if (mcp.enabled && mcp.servers.size) {
-      const servers = Object.fromEntries(
-        [...mcp.servers].map(([name, entry]) => [name, entry.config]),
-      );
       const mcpSession = session;
       const mcpApprovals = new McpServerApprovalStore({
         homeDir: homeDirectory,
@@ -717,19 +771,14 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         sessionId: mcpSession.conversationId,
       });
       mountMcp = async (runSignal) => {
-        mcpPlugin = createMcpPlugin(servers, {
+        mcpPlugin = createMcpPlugin(mcp.servers, {
           eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
           sessionId: mcpSession.conversationId,
           authorizer: createApprovedStartAuthorizer({
             store: mcpApprovals,
             eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
             sessionId: mcpSession.conversationId,
-            entries: new Map(
-              [...mcp.servers].map(([name, entry]) => [
-                name,
-                { source: entry.source, config: entry.config },
-              ]),
-            ),
+            entries: mcp.servers,
             fallback: async (descriptor, signal) => {
               inspectionChanged();
               const choice = await rootApproval.requestApproval(
@@ -848,8 +897,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       if (
         latest.pendingProject ||
         (!isProjectTrusted(latest.settings, projectRoot) &&
-          (hasProjectSkills(projectRoot) ||
-            fs.existsSync(path.join(projectRoot, '.kapibala/mcp.json'))))
+          (hasProjectSkills(projectRoot) || hasProjectMcpConfig(projectRoot)))
       )
         throw new ManagedHostError('TRUST_REQUIRED');
       const role = configuration.role ?? selectedRole;
@@ -1402,8 +1450,13 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
         // 提前结束迭代也会等待 Core 的 return/finally，随后才宣告展示空闲。
         try {
-          if (!current.isBusy())
+          if (!current.isBusy()) {
             projected?.settle(combinedSignal.aborted ? 'aborted' : undefined, failure);
+            if (!failure && !combinedSignal.aborted) {
+              // 轮次正常收尾后触发 L2 空闲预摘要；失败不阻断或污染主会话状态。
+              void current.prewarmContextSummary().catch(() => {});
+            }
+          }
         } finally {
           execRunHandle?.release();
           activeProjection = undefined;

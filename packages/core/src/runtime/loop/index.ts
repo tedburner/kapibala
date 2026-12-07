@@ -35,11 +35,13 @@ import type {
   ModelRetryOptions,
   RequestPreparation,
   SessionEvent,
+  ToolDefinition,
   ToolResultBlock,
   ToolUseBlock,
   TurnMetrics,
   Usage,
 } from '../../types/index.js';
+import { stableSerialize } from '../../types/serialization.js';
 import type { ToolExecutor } from '../executor/index.js';
 import {
   assertAssistantMessageUntampered,
@@ -98,6 +100,10 @@ export class AgentLoop {
   private readonly pricing?: ModelPricing;
   private readonly projectHistory?: AgentLoopOptions['projectHistory'];
   private readonly prepareRequest?: RequestPreparation;
+  private readonly estimateRequest?: AgentLoopOptions['estimateRequest'];
+  private readonly projectionGeneration?: AgentLoopOptions['projectionGeneration'];
+  /** 跨请求累计的溢出压缩失败次数；连续 3 次证明失败后停止自动重试。 */
+  private overflowRecoveryFailures = 0;
   private readonly onUsage?: AgentLoopOptions['onUsage'];
   private readonly onToolBatchUpdate?: AgentLoopOptions['onToolBatchUpdate'];
   private readonly onFeedbackMessage?: AgentLoopOptions['onFeedbackMessage'];
@@ -106,6 +112,7 @@ export class AgentLoop {
   private readonly tools: ToolRegistry | ToolRegistrySnapshot;
   private readonly hooks: HookRegistry;
   private readonly systemPrompt?: string;
+  private readonly toolDefinitions?: readonly ToolDefinition[];
   private readonly maxSteps: number;
   private readonly maxConsecutiveErrors: number;
   private readonly signal?: AbortSignal;
@@ -125,6 +132,8 @@ export class AgentLoop {
     this.pricing = options.pricing;
     this.projectHistory = options.projectHistory;
     this.prepareRequest = options.prepareRequest;
+    this.estimateRequest = options.estimateRequest;
+    this.projectionGeneration = options.projectionGeneration;
     this.onUsage = options.onUsage;
     this.onToolBatchUpdate = options.onToolBatchUpdate;
     this.onFeedbackMessage = options.onFeedbackMessage;
@@ -133,6 +142,7 @@ export class AgentLoop {
     this.tools = options.tools;
     this.hooks = options.hooks;
     this.systemPrompt = options.systemPrompt;
+    this.toolDefinitions = options.toolDefinitions;
     this.maxSteps = options.maxSteps ?? 60;
     this.maxConsecutiveErrors = options.maxConsecutiveErrors ?? 3;
     this.signal = options.signal;
@@ -176,10 +186,12 @@ export class AgentLoop {
       let request: ModelRequest = {
         systemPrompt: this.systemPrompt,
         messages: structuredClone(this.projectHistory?.(history) ?? history),
-        tools: filterToolsForModel(
-          visibleTools(toolSnapshot.list(), this.getMode(), this.permissionRules),
-          this.modelProfile,
-        ).map(toToolDefinition),
+        tools: this.toolDefinitions
+          ? structuredClone([...this.toolDefinitions])
+          : filterToolsForModel(
+              visibleTools(toolSnapshot.list(), this.getMode(), this.permissionRules),
+              this.modelProfile,
+            ).map(toToolDefinition),
         signal: this.signal,
         context: this.runId ? { runId: this.runId, modelId: this.modelId } : undefined,
         ...(this.modelProfile ? { supportsVision: this.modelProfile.supportsVision === true } : {}),
@@ -195,7 +207,16 @@ export class AgentLoop {
           request = modified;
         }
       }
-      assertHookToolDefinitionsIntact(request, toolSnapshot);
+      if (this.toolDefinitions) {
+        if (stableSerialize(request.tools ?? []) !== stableSerialize(this.toolDefinitions)) {
+          throw new ModelError('Hook mutated fixed fork tool definitions', {
+            stage: 'request',
+            retryable: false,
+          });
+        }
+      } else {
+        assertHookToolDefinitionsIntact(request, toolSnapshot);
+      }
       if (this.prepareRequest) request = yield* this.prepareRequest(request, history);
 
       yield {
@@ -499,6 +520,7 @@ export class AgentLoop {
               !accumulatedThinking &&
               !toolCalls.length &&
               !overflowRetried &&
+              this.overflowRecoveryFailures < 3 &&
               this.prepareRequest &&
               !this.signal?.aborted
             ) {
@@ -509,6 +531,8 @@ export class AgentLoop {
                 tools: request.tools,
                 maxTokens: request.maxTokens,
               });
+              const beforeTokens = this.estimateRequest?.(request);
+              const beforeGeneration = this.projectionGeneration?.();
               const candidate = yield* this.prepareRequest(request, history, 'overflow');
               const after = JSON.stringify({
                 systemPrompt: candidate.systemPrompt,
@@ -516,7 +540,21 @@ export class AgentLoop {
                 tools: candidate.tools,
                 maxTokens: candidate.maxTokens,
               });
-              if (before === after) throw error;
+              const afterTokens = this.estimateRequest?.(candidate);
+              const afterGeneration = this.projectionGeneration?.();
+              // 双重证明：序列化载荷必须变化，且估算 Token 严格缩小、投影代数递增（提供时）。
+              const changed = before !== after;
+              const shrunk =
+                beforeTokens === undefined ||
+                (afterTokens !== undefined && afterTokens < beforeTokens);
+              const advanced =
+                beforeGeneration === undefined ||
+                (afterGeneration !== undefined && afterGeneration > beforeGeneration);
+              if (!changed || !shrunk || !advanced) {
+                this.overflowRecoveryFailures++;
+                throw error;
+              }
+              this.overflowRecoveryFailures = 0;
               request = candidate;
               continue;
             }

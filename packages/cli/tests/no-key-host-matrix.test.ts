@@ -1,11 +1,15 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { AgentSession, SessionManager } from '@kiturone/kapibala';
 import { LocalClient } from '@kiturone/kapibala-host/client';
 import { CliModelBindings } from '@kiturone/kapibala-host/internal';
 import {
+  ProjectMemoryStore,
   type UserSettings,
   createUserSettingsSkeleton,
   loadSettings,
@@ -115,6 +119,59 @@ function assertNoEnvironmentCredential(server: LocalModelServer): void {
 }
 
 describe('no-key CLI and local-host matrix', () => {
+  it('injects project memory and reads topic notes in the CLI root session', async () => {
+    const { root, homeDir } = workspace();
+    const server = await localServer();
+    configure(homeDir, server, 'chat', 'fixture-chat');
+    const memory = new ProjectMemoryStore({ homeDirectory: homeDir, workspaceRoot: root });
+    await memory.write('MEMORY.md', 'Deployment notes live in deploy.md.');
+    await memory.write('deploy.md', 'Use the staging environment for smoke tests.');
+    server.script(
+      'chat',
+      {
+        kind: 'tools',
+        calls: [{ id: 'memory-call', name: 'memory_read', input: { path: 'deploy.md' } }],
+      },
+      { kind: 'text', text: 'memory read complete' },
+    );
+
+    const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [bin, '--disable-shell', '--no-mcp', '--prompt', 'Read the deployment notes'],
+      {
+        cwd: root,
+        timeout: 15_000,
+        env: {
+          HOME: homeDir,
+          USERPROFILE: homeDir,
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+        },
+      },
+    );
+
+    expect(stdout).toContain('memory read complete');
+    expect(server.requests[0]?.body.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'system',
+          content: expect.stringContaining('Deployment notes live in deploy.md.'),
+        }),
+      ]),
+    );
+    expect(server.requests[1]?.body.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'tool',
+          tool_call_id: 'memory-call',
+          content: expect.stringContaining('Use the staging environment for smoke tests.'),
+        }),
+      ]),
+    );
+    server.assertConsumed();
+  });
+
   it('runs a real one-shot tool transaction through CliModelBindings without environment keys', async () => {
     const { root, homeDir } = workspace();
     const server = await localServer();

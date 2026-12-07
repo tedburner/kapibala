@@ -129,34 +129,6 @@
     gap: 2px;
   }
 
-  .kpbl-rail-search-wrap {
-    padding: 0 var(--kpbl-space-2) var(--kpbl-space-2);
-  }
-
-  .kpbl-rail-cmd-trigger {
-    display: flex;
-    width: 100%;
-    height: var(--kpbl-control-sm);
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--kpbl-space-2);
-    padding: 0 var(--kpbl-space-2);
-    border: 1px solid var(--kpbl-line-default);
-    border-radius: var(--kpbl-r-sm);
-    background-color: var(--kpbl-bg-surface);
-    color: var(--kpbl-ink-subtle);
-    font-size: var(--kpbl-text-sm);
-    cursor: pointer;
-    transition-property: border-color, background-color, color;
-    transition-duration: var(--kpbl-duration-fast);
-    transition-timing-function: var(--kpbl-ease-standard);
-  }
-
-  .kpbl-rail-cmd-trigger:hover {
-    border-color: var(--kpbl-line-strong);
-    color: var(--kpbl-ink-strong);
-  }
-
   .kpbl-rail-scroll {
     display: flex;
     min-height: 0;
@@ -180,40 +152,65 @@
   }
 
   .kpbl-rail-footer {
+    display: flex;
     width: 100%;
+    align-items: center;
+    gap: var(--kpbl-space-1);
     padding: var(--kpbl-space-2);
     border-top: 1px solid var(--kpbl-line-subtle);
   }
 
   .kpbl-nav-rail[data-collapsed="true"] .kpbl-rail-footer {
-    display: flex;
+    flex-direction: column;
     justify-content: center;
     padding: var(--kpbl-space-2) 0;
   }
 
-  .kpbl-rail-footer-btn {
-    display: flex;
-    width: 100%;
-    height: var(--kpbl-control-md);
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--kpbl-space-2);
-    padding: 0 var(--kpbl-space-2);
-    border: 0;
+  /* 纯图标按钮的悬停气泡：复用弹出层立面与描边令牌，避免系统 tooltip 风格割裂。 */
+  .kpbl-tip {
+    position: relative;
+  }
+
+  .kpbl-tip::after {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 10;
+    padding: 4px 8px;
+    border: 1px solid var(--kpbl-line-subtle);
     border-radius: var(--kpbl-r-sm);
-    background-color: transparent;
+    background-color: var(--kpbl-bg-elevated);
+    box-shadow: var(--kpbl-shadow-card);
     color: var(--kpbl-ink-default);
-    font-size: var(--kpbl-text-md);
+    content: attr(data-tooltip);
+    font-size: var(--kpbl-text-sm);
     font-weight: 500;
-    cursor: pointer;
-    transition-property: background-color, color;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(2px);
+    transition-property: opacity, transform;
     transition-duration: var(--kpbl-duration-fast);
     transition-timing-function: var(--kpbl-ease-standard);
   }
 
-  .kpbl-rail-footer-btn:hover {
-    background-color: var(--kpbl-bg-active);
-    color: var(--kpbl-ink-strong);
+  /* 顶栏等靠近窗口上缘的图标改为向下展开；右侧按钮右对齐避免溢出窗口。 */
+  .kpbl-tip[data-tip-side="bottom"]::after {
+    top: calc(100% + 6px);
+    bottom: auto;
+    transform: translateY(-2px);
+  }
+
+  .kpbl-tip[data-tip-align="end"]::after {
+    right: 0;
+    left: auto;
+  }
+
+  .kpbl-tip:hover::after,
+  .kpbl-tip:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
   }
 
   /* ---------- InboxSection（动态运行收件箱） ---------- */
@@ -396,34 +393,79 @@
   /* ---------- CommandPalette（⌘K 命令面板） ---------- */
   .kpbl-palette-results {
     display: flex;
-    max-height: 360px;
+    max-height: min(360px, calc(100dvh - 172px));
     flex-direction: column;
     gap: var(--kpbl-space-2);
     margin-top: var(--kpbl-space-3);
     overflow-y: auto;
   }
 
-  .kpbl-palette-item {
-    display: flex;
+  .kpbl-palette-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, 34px);
+    gap: 2px;
+  }
+
+  .kpbl-palette-tile,
+  .kpbl-palette-row {
+    display: inline-flex;
     width: 100%;
-    min-height: var(--kpbl-control-md);
     align-items: center;
-    justify-content: space-between;
-    gap: var(--kpbl-space-3);
-    padding: 6px 10px;
     border: 0;
     border-radius: var(--kpbl-r-sm);
     background-color: transparent;
     color: var(--kpbl-ink-default);
-    font-size: var(--kpbl-text-md);
-    text-align: left;
     cursor: pointer;
   }
 
-  .kpbl-palette-item:hover,
-  .kpbl-palette-item[data-highlighted="true"] {
+  .kpbl-palette-tile {
+    aspect-ratio: 1;
+    justify-content: center;
+  }
+
+  .kpbl-palette-tile:hover,
+  .kpbl-palette-row:hover,
+  .kpbl-palette-row[data-highlighted="true"],
+  .kpbl-palette-tile[data-highlighted="true"] {
     background-color: var(--kpbl-bg-active);
     color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-palette-list,
+  .kpbl-palette-row-label {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .kpbl-palette-row {
+    min-height: var(--kpbl-control-md);
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-1) var(--kpbl-space-2);
+    text-align: start;
+  }
+
+  .kpbl-palette-row > * {
+    flex-shrink: 0;
+  }
+
+  .kpbl-palette-row-label {
+    min-width: 0;
+    flex: 1;
+    font-size: var(--kpbl-text-md);
+  }
+
+  .kpbl-palette-row-subtitle,
+  .kpbl-palette-selection {
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-palette-selection {
+    display: flex;
+    min-height: var(--kpbl-control-sm);
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    padding-inline: var(--kpbl-space-2);
   }
 
   /* ---------- Launchpad：居中欢迎区 + 底部共用输入坞 ---------- */

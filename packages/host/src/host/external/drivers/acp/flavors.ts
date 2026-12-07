@@ -235,8 +235,8 @@ const FLAVORS: Readonly<Record<string, AcpHarnessFlavor>> = {
     id: 'gemini',
     displayName: 'Gemini CLI',
     verifiedResumable: true,
-    preferredAuthMethodIds: ['oauth-personal', 'gemini-api-key', 'vertex-ai'],
-    loginHint: '在终端运行 gemini 完成登录，或转发 GEMINI_API_KEY',
+    // Gemini 的 authenticate 会切换持久认证方式并可能清除旧凭据；由 CLI 复用登录态或环境密钥。
+    loginHint: '在终端运行 gemini 选择认证方式并完成登录，或转发 AI Studio 的 GEMINI_API_KEY',
     installHint: 'npm install -g @google/gemini-cli',
     misconfiguredCommandHint: (_cmd, args) =>
       args.some((a) => a === '--acp' || a === '--experimental-acp')

@@ -1,0 +1,32 @@
+/* 017 §6.7 & §7 · 设置中心内的业务弹窗与项目文件夹选择器排版（零硬编码色值，全量消费 --kpbl-* 语义令牌）。 */
+@layer workbench {
+  .kpbl-mono-inline,
+  .kpbl-project-folder-path {
+    max-width: 100%;
+    color: var(--kpbl-ink-subtle);
+    font-family: var(--kpbl-font-mono);
+    font-size: var(--kpbl-text-sm);
+    overflow-wrap: anywhere;
+  }
+  .kpbl-dialog-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    margin: 0;
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-md);
+  }
+  .kpbl-project-folder-picker {
+    display: flex;
+    min-height: 112px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-4);
+    border: 1px dashed var(--kpbl-line-default);
+    border-radius: var(--kpbl-r-md);
+    background-color: var(--kpbl-bg-canvas);
+    text-align: center;
+  }
+}

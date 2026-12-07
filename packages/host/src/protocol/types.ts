@@ -152,6 +152,196 @@ export interface WireHooksProjectStatus {
   hooks: WireHookEntry[];
 }
 
+/** 本地协议传输的三维资源来源身份。 */
+export interface WireResourceProvenance {
+  scope: 'project' | 'global';
+  origin: 'kapibala' | 'agents' | 'plugin';
+  resourceId?: string;
+  sourcePath?: string;
+}
+
+/** 本地协议传输的声明式插件诊断条。 */
+export interface WirePluginDiagnostic {
+  severity: 'info' | 'warn' | 'error';
+  code: string;
+  pluginId?: string;
+  message: string;
+  pathDigest?: string;
+}
+
+/** 单个声明式插件包的 Wire 只读摘要。 */
+export interface WirePluginSummary {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  provenance: WireResourceProvenance;
+  digest: string;
+  enabled: boolean;
+  trusted: boolean;
+  approved: boolean;
+  active: boolean;
+  skillCount: number;
+  agentCount: number;
+  mcpCount: number;
+  strippedExecutableFields: string[];
+  diagnostics: WirePluginDiagnostic[];
+}
+
+/** `plugins/list` 等方法返回的声明式插件目录快照。 */
+export interface WirePluginsSnapshot {
+  projectTrusted: boolean;
+  summaries: WirePluginSummary[];
+  diagnostics: WirePluginDiagnostic[];
+}
+
+/** 自定义代理的 Wire 投影；不携带正文与裸绝对路径。 */
+export interface WireCustomAgent {
+  name: string;
+  description: string;
+  mode: 'subagent' | 'primary' | 'all';
+  role: string;
+  model?: string;
+  effort?: string;
+  tools?: string[];
+  disallowedTools?: string[];
+  skills?: string[];
+  scope: 'project' | 'global';
+  origin: 'kapibala' | 'agents' | 'plugin';
+  available: boolean;
+  unavailableReason?: string;
+  diagnostics: Array<{ code: string; level: 'warn' | 'error'; message: string }>;
+}
+
+/** `agents/list` 快照。 */
+export interface WireAgentsSnapshot {
+  projectTrusted: boolean;
+  agents: WireCustomAgent[];
+  diagnostics: Array<{ code: string; level: 'warn' | 'error'; message: string }>;
+}
+
+/** `agents/inspect` 结果；正文只给受控预览，不暴露文件路径。 */
+export interface WireAgentInspect {
+  agent: WireCustomAgent;
+  instructionsPreview?: string;
+}
+
+/** 跨生态代理导入候选；来源身份以摘要代替绝对路径。 */
+export interface WireAgentImportCandidate {
+  harness: string;
+  name: string;
+  description: string;
+  mode: string;
+  origin: 'global' | 'project';
+  files: number;
+  bytes: number;
+  strippedFields: string[];
+  conflict: 'none' | 'exists';
+  sourceDigest: string;
+  unpublished?: string;
+}
+
+/** 跨生态代理导入预览。 */
+export interface WireAgentImportScan {
+  scope: 'global' | 'project';
+  candidates: WireAgentImportCandidate[];
+  diagnostics: Array<{ code: string; level: 'warn' | 'error'; message: string }>;
+  partial: boolean;
+}
+
+/** 跨生态代理导入结果。 */
+export interface WireAgentImportResult {
+  scope: 'global' | 'project';
+  items: Array<{
+    harness: string;
+    name: string;
+    status: string;
+    message?: string;
+    strippedFields?: string[];
+  }>;
+  imported: number;
+  unchanged: number;
+  skippedConflict: number;
+  skippedLimit: number;
+  failed: number;
+}
+
+/** 记忆目录中的 Markdown 文件条目。 */
+export interface WireMemoryFile {
+  path: string;
+  bytes: number;
+  lines: number;
+}
+
+/** `memory/state` 快照；正文已按展示读取上限裁剪。 */
+export interface WireMemoryState {
+  path: string;
+  content: string;
+  bytes: number;
+  lines: number;
+  truncated: boolean;
+  exists: boolean;
+  maxLines: number;
+  maxBytes: number;
+  files: WireMemoryFile[];
+}
+
+/** `memory/write` 结果。 */
+export interface WireMemoryWriteResult {
+  path: string;
+  bytes: number;
+  lines: number;
+  deleted: boolean;
+}
+
+/** 洞察热力单日格。 */
+export interface WireInsightsDay {
+  date: string;
+  tokens: number;
+  costMicrosByCurrency: Record<string, number>;
+  sessions: number;
+}
+
+/** `insights/snapshot` 与 `insights/rebuild` 的展示快照。 */
+export interface WireInsightsSnapshot {
+  days: number;
+  from: string;
+  to: string;
+  heatmap: WireInsightsDay[];
+  totals: {
+    tokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    sessions: number;
+    subagents: number;
+  };
+  cacheHitRate: number;
+  costMicrosByCurrency: Record<string, number>;
+  models: Array<{ modelId: string; tokens: number; calls: number }>;
+  tools: Array<{ name: string; calls: number; successes: number; successRate: number }>;
+  rebuiltAt: number;
+}
+
+/** 单个语言服务器状态（wire 形状）；只暴露摘要前缀与安全失败码。 */
+export interface WireLspServer {
+  languageId: string;
+  command: string;
+  digest: string;
+  available: boolean;
+  approved: boolean;
+  consecutiveFailures: number;
+  disabled: boolean;
+  lastFailure?: string;
+}
+
+/** `lsp/status|approve|revoke` 的聚合结果。 */
+export interface WireLspSnapshot {
+  projectRootDigest: string;
+  enabled: boolean;
+  servers: WireLspServer[];
+}
+
 /** `hooks/list` 等方法返回的声明式生命周期钩子聚合快照（wire 形状）。 */
 export interface WireHooksSnapshot {
   globalHooks: WireHookEntry[];
@@ -759,6 +949,52 @@ export interface RequestParams {
     projectRoot?: string;
     sha256: string;
   };
+  'plugins/list': { sessionId?: string; workspaceRoot?: string };
+  'plugins/toggle': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    pluginId: string;
+    scope: WireHookScope;
+    enabled: boolean;
+  };
+  'plugins/approveProject': {
+    sessionId?: string;
+    streamEpoch?: string;
+    controlEpoch?: string;
+    workspaceRoot?: string;
+    projectRoot?: string;
+    pluginId: string;
+    sha256?: string;
+  };
+  'agents/list': { sessionId?: string; workspaceRoot?: string };
+  'agents/inspect': { sessionId?: string; workspaceRoot?: string; name: string };
+  'agents/importScan': {
+    sessionId?: string;
+    workspaceRoot?: string;
+    scope: WireHookScope;
+  };
+  'agents/importRun': {
+    sessionId?: string;
+    workspaceRoot?: string;
+    scope: WireHookScope;
+    items: Array<{ harness: string; name: string; sourceDigest: string }>;
+    overwrite?: boolean;
+  };
+  'memory/state': { sessionId?: string; workspaceRoot?: string };
+  'memory/write': {
+    sessionId?: string;
+    workspaceRoot?: string;
+    path?: string;
+    content?: string;
+    delete?: boolean;
+  };
+  'insights/snapshot': { sessionId?: string; workspaceRoot?: string; days?: number };
+  'insights/rebuild': { sessionId?: string; workspaceRoot?: string };
+  'lsp/status': { sessionId?: string; workspaceRoot?: string };
+  'lsp/approve': { sessionId?: string; workspaceRoot?: string; languageId: string };
+  'lsp/revoke': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'host/shutdown': Record<string, never>;
 }
 

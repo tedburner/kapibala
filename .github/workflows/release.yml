@@ -191,7 +191,7 @@ jobs:
     # KPBL_DESKTOP_RELEASE=true 时由签名候选流程接管（publish 里下载审核附件），这里不再产出，
     # 避免两套产物在同一 Release 上重名覆盖。
     needs: [prepare, publish]
-    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true'
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true' && (needs.publish.result == 'success' || inputs.desktop_only == true)
     strategy:
       fail-fast: false
       matrix:
@@ -253,35 +253,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACTS: ${{ steps.package.outputs.artifacts || steps.linux-package.outputs.artifacts }}
-          TARGET: ${{ matrix.target }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           test -n "$ARTIFACTS"
-          # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64-test.dmg），四个目标互不重名，
-          # 直接用原名上传；只有 SHA256SUMS.txt / test-build.json 这类各平台同名的旁注文件
-          # 需要追加平台短名区分，否则会互相覆盖。
-          case "$TARGET" in
-            darwin-arm64) suffix=mac-arm64 ;;
-            darwin-x64) suffix=mac-x64 ;;
-            win32-x64) suffix=win-x64 ;;
-            linux-x64) suffix=linux-x64 ;;
-            *) echo "未知目标：$TARGET" >&2; exit 1 ;;
-          esac
+          # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64-test.dmg），四个目标互不重名，直接用原名上传。
+          # 各平台的 SHA256SUMS.txt / test-build.json 留在 Actions artifact 供审计。
           assets=()
-          for file in "$ARTIFACTS"/*.dmg "$ARTIFACTS"/*.exe "$ARTIFACTS"/*.zip "$ARTIFACTS"/*.AppImage; do
+          for file in "$ARTIFACTS"/*.dmg "$ARTIFACTS"/*.exe "$ARTIFACTS"/*.AppImage; do
             [ -f "$file" ] || continue
             name="$(basename "$file")"
             cp "$file" "$RUNNER_TEMP/$name"
             assets+=("$RUNNER_TEMP/$name")
           done
-          for file in "$ARTIFACTS"/SHA256SUMS.txt "$ARTIFACTS"/test-build.json; do
-            [ -f "$file" ] || continue
-            base="$(basename "$file")"
-            cp "$file" "$RUNNER_TEMP/${base%.*}-$suffix.${base##*.}"
-            assets+=("$RUNNER_TEMP/${base%.*}-$suffix.${base##*.}")
-          done
-          test "${#assets[@]}" -ge 2
+          test "${#assets[@]}" -ge 1
           gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
       - name: Preserve the same bytes for inspection
         if: always()
@@ -300,3 +285,33 @@ jobs:
           path: packages/desktop/test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  finalize-checksums:
+    # 按 Release 当前已上传的实际资产生成清单。失败平台留待 desktop_only 补跑；补跑或重试
+    # 同名资产时也从 GitHub 读取新文件摘要，避免复用上次工件或旧清单中的哈希。
+    needs: [prepare, publish, desktop-unsigned]
+    if: always() && !cancelled() && needs.desktop-unsigned.result != 'skipped' && (needs.publish.result == 'success' || inputs.desktop_only == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Generate SHA256SUMS.txt from uploaded release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          WORK: ${{ runner.temp }}/release-sums
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK"
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.id')"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" |
+            jq -ser '
+              add | map(select(.name | test("\\.(tgz|dmg|exe|AppImage)$"))) | sort_by(.name) | .[] |
+              if .state != "uploaded" or ((.digest // "") | test("^sha256:[a-f0-9]{64}$") | not) then
+                error("Missing SHA-256 for release asset: " + .name)
+              else (.digest | ltrimstr("sha256:")) + "  " + .name end
+            ' > "$WORK/SHA256SUMS.txt"
+          test -s "$WORK/SHA256SUMS.txt"
+          gh release upload "$RELEASE_TAG" "$WORK/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY" --clobber

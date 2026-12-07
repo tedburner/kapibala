@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AgentRegistry,
   AgentRuntime,
   AgentSession,
   type ScopedPermissionRuleEntry,
@@ -23,7 +24,7 @@ import {
   migrateGlobalSettingsCatalog,
   resolveApiKey,
 } from '@kiturone/kapibala-host/internal';
-import { getCliSkillOptions } from '@kiturone/kapibala-host/internal';
+import { getCliAgentRoots, getCliSkillOptions } from '@kiturone/kapibala-host/internal';
 import {
   SessionApprovalHub,
   createCliSubagentResumer,
@@ -37,10 +38,15 @@ import {
   ExternalSessionService,
   HooksConfigService,
   HostObservabilityHub,
+  LspService,
   PermissionsConfigService,
+  ProjectMemoryStore,
   WatchService,
   WorktreeService,
   attachHooksToSession,
+  attachPostEditDiagnostics,
+  createDelegateExternalTool,
+  createForkSkillLauncher,
   createWatchTools,
   importSkills,
   registerBuiltinTools,
@@ -88,6 +94,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     string: [
       'model',
       'role',
+      'agent',
       'base-url',
       'api-key',
       'prompt',
@@ -110,6 +117,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   kpbl serve --stdio
   kpbl daemon start|status|stop
   kpbl connect [--workspace <path>] [--resume <id>] [-p <text>]
+  kpbl acp [--cwd <dir>] [--model <id>] [--mode <approval|plan|auto>]
 
 示例:
   kpbl                             # 启动交互式会话终端 (REPL)
@@ -120,6 +128,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 选项:
   -m, --model <id>       指定要使用的模型 profile id (如 deepseek-flash, claude-opus-5)
   --role <role>          主任务角色: default|planning|execution|fast；必须已有可用绑定
+  --agent <name>         指定后续委派默认使用的自定义代理名称（非 primary）
   -p, --prompt <text>    直接执行问答并输出结果 (单次模式)
   --base-url <url>       临时覆盖当前角色 API 端点
   --api-key <key>        临时指定当前角色 API 密钥
@@ -349,6 +358,27 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       resolveImageBlob: sharedBlobStore.createBlobResolver(),
       stageImageBlob: sharedBlobStore.createBlobStager(),
     });
+    const agentRegistry = new AgentRegistry(
+      getCliAgentRoots(settings, { cwd: startupCwd, projectRoot: projectIdentity.projectRoot }),
+    );
+    await agentRegistry.refresh();
+    // `--agent` 只改变后续委派的默认代理，不改变根会话模型、工具或系统提示词。
+    if ('agent' in args) {
+      const rawAgent = typeof args.agent === 'string' ? args.agent.trim() : '';
+      if (!rawAgent) {
+        throw new Error('选项 --agent 需要指定自定义代理名称（请用 /agents list 查看可用代理）');
+      }
+    }
+    const startupAgentName =
+      typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : undefined;
+    if (startupAgentName) {
+      const agent = agentRegistry.get(startupAgentName);
+      if (!agent || !agent.available || agent.mode === 'primary') {
+        throw new Error(
+          `自定义代理不可用或仅限主任务: ${startupAgentName}（请用 /agents list 查看可用代理）`,
+        );
+      }
+    }
     agentRuntime = new AgentRuntime({
       worktreeProvider: worktreeService.asSubagentWorktreeProvider(),
       runner: (...runnerArgs) => createCliSubagentRunner(buildSubagentOptions())(...runnerArgs),
@@ -358,6 +388,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       restoredRequests: readDelegationRequestEntries(manager),
       validateModelOverride: (modelId: string) => settings.profiles.some((p) => p.id === modelId),
       outboxPath: path.join(projectIdentity.projectRoot, '.kapibala', 'outbox.jsonl'),
+      agentRegistry,
+    });
+    // 记忆按逻辑项目根选桶，普通会话与绑定的受管 Worktree 共用同一份记忆。
+    const memoryStore = new ProjectMemoryStore({
+      homeDirectory,
+      workspaceRoot: projectIdentity.projectRoot,
+      eventLogger: observability.forDomain('host.memory'),
     });
     const builtinTools = new ToolRegistry();
     try {
@@ -366,6 +403,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         shell: preference,
         disableShell: args['disable-shell'] || settings.shell?.enabled === false,
         runtime: agentRuntime,
+        memory: memoryStore,
       });
     } catch (error: unknown) {
       if (preference !== 'auto') throw error;
@@ -464,17 +502,35 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           sessionId: handle.conversationId,
           onDiagnostic: (message) => console.error(`[kapibala] ${message}`),
         });
+        // 重新打开会话时读取最新记忆，旧文件损坏或暂时不可读不阻断启动。
+        let memoryInjection: string | undefined;
+        try {
+          memoryInjection = memoryStore.readInjectionSync();
+        } catch {
+          /* 记忆可通过显式管理入口修复，模型对话仍可继续。 */
+        }
         const created = new AgentSession({
           leaseCoordinator,
           loggingDirectory: path.join(os.homedir(), '.kapibala'),
           auditRecoveryDirectory: path.join(os.homedir(), '.kapibala/audit'),
           eventLogger: observability.logger,
+          ...(memoryInjection ? { projectMemory: memoryInjection } : {}),
           resolveImageBlob: blobStore.createBlobResolver(),
           stageImageBlob: blobStore.createBlobStager(handle.conversationId),
           defaultProfile: models.defaultBinding.profile,
           skills: getCliSkillOptions(settings, {
             cwd: execCwd,
             projectRoot: projectIdentity.projectRoot,
+            pluginLogger: observability.forDomain('host.plugin', handle.conversationId),
+            sessionId: handle.conversationId,
+          }),
+          // Fork 技能复用普通派发的两阶段事务：受理即返回，父提交后异步激活。
+          forkSkillLauncher: createForkSkillLauncher({
+            runtime: agentRuntime!,
+            leaseCoordinator,
+            sessionId: handle.conversationId,
+            workspaceRoot: execRoot,
+            executionCwd: execCwd,
           }),
           defaultProvider: models.defaultBinding.provider,
           store: handle.store,
@@ -503,6 +559,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
               shell: preference,
               disableShell: args['disable-shell'] || settings.shell?.enabled === false,
               runtime: agentRuntime,
+              memory: memoryStore,
             });
           } catch (toolErr: unknown) {
             if (preference !== 'auto') throw toolErr;
@@ -543,6 +600,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           shellPreference: preference,
           eventLogger: hookLogger,
         });
+        if (isTrusted) {
+          const lsp = LspService.forProject({
+            homeDirectory,
+            projectRoot: projectIdentity.projectRoot,
+            eventLogger: observability.forDomain('host.lsp'),
+          });
+          attachPostEditDiagnostics(created, lsp, execRoot);
+        }
         models.attach(created, controller ? models.selectedRole : requestedRole);
         try {
           await attachMcpToSession(
@@ -556,6 +621,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           const msg = attachErr instanceof Error ? attachErr.message : String(attachErr);
           console.error(`[kapibala] MCP 启动异常，已降级会话启动: ${msg}`);
         }
+        // 跨引擎派发工具惰性解析外部服务（会话工厂早于服务初始化执行）；无服务时返回可操作错误。
+        created.tools.register(
+          createDelegateExternalTool({
+            getExternal: () => externalService,
+            worktrees: worktreeService,
+            approvalChannel,
+          }),
+        );
         return created;
       };
       const initial = await factory(initialHandle);
@@ -610,6 +683,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           active.session.clearApprovalCache();
         },
         runtime: agentRuntime,
+        ...(startupAgentName ? { defaultAgent: startupAgentName } : {}),
         external: externalService,
         checkpoints: checkpointService,
         worktrees: worktreeService,

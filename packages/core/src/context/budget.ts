@@ -20,6 +20,15 @@ export interface ContextBudget {
   /** 触发阈值 0.85B：超过才启动一级剪裁/二级摘要（迁移文档：剪裁后低于触发阈值则不调用摘要模型）。 */
   trigger: number;
   /**
+   * L1 微剪枝阈值 0.55B：超过即提前把旧成功大输出投影为存根，仍受保护范围与白名单约束。
+   * 低于该值不剪枝，避免对短会话做过早改写。
+   */
+  microPrune: number;
+  /** L2 后台预摘要预算线 0.65B：达到后宿主可在空闲期异步生成待激活检查点。 */
+  precompact: number;
+  /** L2 待用检查点激活线 0.80B：达到后优先提交已就绪且来源一致的预摘要结果。 */
+  precompactActivate: number;
+  /**
    * 目标 0.65B：压缩后期望达到的占用水平，随 ContextSnapshot 暴露给 /context 展示。
    * 当前算法的启停条件是 trigger；设计文档未定义向该目标迭代收敛的机制，
    * 故不作为候选接受条件或强制收敛线使用。
@@ -71,6 +80,9 @@ export function createContextBudget(
   const safetyReserve = Math.max(128, Math.ceil(contextWindow * 0.05));
   const inputBudget = contextWindow - outputReserve - safetyReserve;
   const trigger = Math.floor(inputBudget * 0.85);
+  const microPrune = Math.floor(inputBudget * 0.55);
+  const precompact = Math.floor(inputBudget * 0.65);
+  const precompactActivate = Math.floor(inputBudget * 0.8);
   const target = Math.floor(inputBudget * 0.65);
   if (!(0 < target && target < trigger && trigger < inputBudget && outputReserve > 0))
     throw new ModelError('Invalid context budget: model window is too small', {
@@ -85,6 +97,9 @@ export function createContextBudget(
     safetyReserve,
     inputBudget,
     trigger,
+    microPrune,
+    precompact,
+    precompactActivate,
     target,
   };
 }

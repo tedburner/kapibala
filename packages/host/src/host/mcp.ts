@@ -17,20 +17,24 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentSession, EventLogger } from '@kiturone/kapibala';
+import type { AgentSession, EventLogger, ResourceProvenance } from '@kiturone/kapibala';
 import {
   type McpConfigDiagnostic,
   type McpConfigFile,
   type McpPluginInstance,
+  type RawServerConfig,
   type ResolvedServerEntry,
   type ServerStartApprovalDecision,
   type ServerStartAuthorizer,
   ServerStartupApprovalCache,
   type ServerStartupDescriptor,
   createMcpPlugin,
-  resolveMcpConfig,
+  validateAndNormalizeServerConfig,
+  validateServerName,
 } from '@kiturone/kapibala-mcp';
+import { discoverPluginsSnapshot } from './plugins/discovery.js';
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
+import { loadSettings } from './settings.js';
 
 /** MCP 启动授权所需的输入能力子集；宿主输入协调器结构化满足，不反向依赖 CLI 输入模块。 */
 export interface McpServerStartInputPort {
@@ -38,6 +42,11 @@ export interface McpServerStartInputPort {
   readonly interactive: boolean;
   /** 阻塞式问答；实现负责取消与终端资源管理。 */
   question(prompt: string): Promise<string>;
+}
+
+/** 带有三维来源归属的已解析 MCP 服务条目。 */
+export interface ResolvedHostMcpServerEntry extends ResolvedServerEntry {
+  provenance: ResourceProvenance;
 }
 
 /**
@@ -48,9 +57,9 @@ export interface CliMcpHostOptions {
   enabled: boolean;
   /** 是否被命令行 `--no-mcp` 显式禁用（用于阻止后续 /mcp enable 绕过）。 */
   disabledByFlag: boolean;
-  /** 经信任校验与整项覆盖合并后的 Server 清单。 */
-  servers: Map<string, ResolvedServerEntry>;
-  /** 解析过程收集到的全量诊断（未信任项目排除、格式错误等）。 */
+  /** 经信任校验与四层整项覆盖合并后的 Server 清单。 */
+  servers: Map<string, ResolvedHostMcpServerEntry>;
+  /** 解析过程收集到的全量诊断（未信任项目排除、覆盖提醒、格式错误等）。 */
   diagnostics: McpConfigDiagnostic[];
   /** 全局配置文件路径。 */
   globalConfigPath?: string;
@@ -117,59 +126,131 @@ export function resolveCliMcpOptions(options: {
     };
   }
 
-  let globalConfig: McpConfigFile | null = null;
-  let projectConfig: McpConfigFile | null = null;
   const diagnostics: McpConfigDiagnostic[] = [];
+  const layers: Array<{
+    provenance: ResourceProvenance;
+    label: string;
+    file?: McpConfigFile | null;
+    rawServers?: Readonly<Record<string, RawServerConfig>>;
+  }> = [];
 
-  try {
-    globalConfig = readMcpConfigFile(globalConfigPath);
-  } catch (err: unknown) {
+  const readLayer = (filePath: string, code: string): McpConfigFile | null => {
+    try {
+      return readMcpConfigFile(filePath);
+    } catch (err: unknown) {
+      diagnostics.push({
+        severity: 'error',
+        code,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  };
+
+  const projectAgentsConfigPath = path.join(projectRoot, '.agents', 'mcp.json');
+  if (isProjectTrusted) {
+    layers.push({
+      provenance: { scope: 'project', origin: 'kapibala', sourcePath: '.kapibala/mcp.json' },
+      label: '.kapibala/mcp.json',
+      file: readLayer(projectConfigPath, 'MCP_PROJECT_CONFIG_READ_FAILED'),
+    });
+    layers.push({
+      provenance: { scope: 'project', origin: 'agents', sourcePath: '.agents/mcp.json' },
+      label: '.agents/mcp.json',
+      file: readLayer(projectAgentsConfigPath, 'MCP_PROJECT_AGENTS_READ_FAILED'),
+    });
+  } else if (fs.existsSync(projectConfigPath) || fs.existsSync(projectAgentsConfigPath)) {
     diagnostics.push({
-      severity: 'error',
-      code: 'MCP_GLOBAL_CONFIG_READ_FAILED',
-      message: err instanceof Error ? err.message : String(err),
+      severity: 'warning',
+      code: 'MCP_PROJECT_UNTRUSTED',
+      message: 'Ignored project MCP configuration because the project is not trusted',
     });
   }
-
-  try {
-    projectConfig = readMcpConfigFile(projectConfigPath);
-  } catch (err: unknown) {
-    diagnostics.push({
-      severity: 'error',
-      code: 'MCP_PROJECT_CONFIG_READ_FAILED',
-      message: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  // 零开销判断：两处配置文件均不存在且无 servers 时，直接返回禁用状态，不进入任何探测逻辑
-  const hasGlobalServers =
-    globalConfig?.mcpServers && Object.keys(globalConfig.mcpServers).length > 0;
-  const hasProjectServers =
-    projectConfig?.mcpServers && Object.keys(projectConfig.mcpServers).length > 0;
-
-  if (!hasGlobalServers && !hasProjectServers && diagnostics.length === 0) {
-    return {
-      enabled: false,
-      disabledByFlag: false,
-      servers: new Map(),
-      diagnostics: [],
-      globalConfigPath,
-      projectConfigPath,
-    };
-  }
-
-  const result = resolveMcpConfig({
-    globalConfig,
-    projectConfig,
-    isProjectTrusted,
+  layers.push({
+    provenance: { scope: 'global', origin: 'kapibala', sourcePath: '~/.kapibala/mcp.json' },
+    label: '~/.kapibala/mcp.json',
+    file: readLayer(globalConfigPath, 'MCP_GLOBAL_CONFIG_READ_FAILED'),
+  });
+  layers.push({
+    provenance: { scope: 'global', origin: 'agents', sourcePath: '~/.agents/mcp.json' },
+    label: '~/.agents/mcp.json',
+    file: readLayer(path.join(home, '.agents', 'mcp.json'), 'MCP_GLOBAL_AGENTS_READ_FAILED'),
   });
 
-  diagnostics.push(...result.diagnostics);
+  let disabledPlugins: string[] | undefined;
+  try {
+    disabledPlugins = loadSettings({
+      homeDir: home,
+      cwd: projectRoot,
+      includeProject: isProjectTrusted,
+    }).settings.disabledPlugins;
+  } catch {
+    disabledPlugins = undefined;
+  }
+  const pluginSnapshot = discoverPluginsSnapshot({
+    homeDir: home,
+    projectRoot,
+    projectTrusted: isProjectTrusted,
+    disabledPlugins,
+  });
+  for (const plugin of pluginSnapshot.plugins) {
+    if (!plugin.active || Object.keys(plugin.mcpServers).length === 0) continue;
+    layers.push({
+      provenance: plugin.provenance,
+      label: `plugin:${plugin.id}`,
+      rawServers: plugin.mcpServers,
+    });
+  }
+
+  const servers = new Map<string, ResolvedHostMcpServerEntry>();
+  const claimedNames = new Set<string>();
+
+  for (const layer of layers) {
+    const rawMap = layer.rawServers ?? layer.file?.mcpServers;
+    if (!rawMap || typeof rawMap !== 'object') continue;
+
+    for (const [rawName, rawServer] of Object.entries(rawMap)) {
+      if (claimedNames.has(rawName)) {
+        diagnostics.push({
+          severity: 'info',
+          code: 'MCP_SERVER_SHADOWED',
+          serverName: rawName,
+          message: `MCP server '${rawName}' from ${layer.label} is shadowed by higher-priority source`,
+        });
+        continue;
+      }
+      claimedNames.add(rawName);
+      const nameValidation = validateServerName(rawName);
+      if (!nameValidation.valid) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'MCP_CONFIG_INVALID',
+          serverName: rawName,
+          message: `Server '${rawName}' (${layer.label}) has invalid name: ${nameValidation.reason}`,
+        });
+        continue;
+      }
+      const { config, diagnostics: itemDiagnostics } = validateAndNormalizeServerConfig(
+        rawName,
+        rawServer,
+      );
+      diagnostics.push(...itemDiagnostics);
+      if (!config) continue;
+
+      servers.set(rawName, {
+        name: rawName,
+        source: layer.provenance.scope,
+        provenance: layer.provenance,
+        config,
+        diagnostics: itemDiagnostics,
+      });
+    }
+  }
 
   return {
-    enabled: result.servers.size > 0,
+    enabled: servers.size > 0,
     disabledByFlag: false,
-    servers: result.servers,
+    servers,
     diagnostics,
     globalConfigPath,
     projectConfigPath,
@@ -306,7 +387,7 @@ export async function attachMcpToSession(
     entries: new Map(
       [...hostOptions.servers].map(([name, entry]) => [
         name,
-        { source: entry.source, config: entry.config },
+        { source: entry.source, config: entry.config, provenance: entry.provenance },
       ]),
     ),
     fallback: createCliServerStartAuthorizer(inputCoordinator, interactive),
@@ -314,24 +395,18 @@ export async function attachMcpToSession(
     sessionId: session.conversationId,
   });
 
-  // 3. 组装 Manager 配置格式
-  const serversConfig: Record<string, import('@kiturone/kapibala-mcp').ServerConfig> = {};
-  for (const [name, entry] of hostOptions.servers) {
-    serversConfig[name] = entry.config;
-  }
-
-  // 4. 创建受管 McpPluginInstance
-  const plugin = createMcpPlugin(serversConfig, {
+  // 透传来源，使 Manager 使用正确的项目凭据告警和授权表身份。
+  const plugin = createMcpPlugin(hostOptions.servers, {
     authorizer,
     startupCache,
     eventLogger,
     sessionId: session.conversationId,
   });
 
-  // 5. 挂载到 AgentSession 并执行 setup
+  // 挂载到 AgentSession 并执行 setup。
   await session.use(plugin);
 
-  // 6. 绑定弱引用，供 CLI 命令交互获取
+  // 绑定弱引用，供 CLI 命令交互获取。
   SESSION_MCP_MAP.set(session, plugin);
 
   return plugin;

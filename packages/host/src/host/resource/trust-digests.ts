@@ -17,19 +17,24 @@ import { withFileLockSync, writeTextFileAtomic } from './file-lock.js';
 /** 用户全局信任摘要账本文件名。 */
 export const TRUST_DIGESTS_FILE = 'trust-digests.json';
 
-/** 受 SHA-256 摘要门禁保护的项目级配置类别（`permissions.json` 与 M6 `hooks.json` 共用）。 */
-export type TrustDigestKind = 'permissions' | 'hooks';
+/** 受 SHA-256 摘要门禁保护的项目级配置与扩展类别。 */
+export type TrustDigestKind = 'permissions' | 'hooks' | 'plugin' | 'lsp';
 
-/** 单条已批准的项目文件 SHA-256 摘要记录。 */
+/** 需要提供独立 `resourceId` 的多实例摘要类别。 */
+const MULTI_INSTANCE_TRUST_KINDS = new Set<TrustDigestKind>(['plugin', 'lsp']);
+const SAFE_RESOURCE_ID_RE = /^[a-z0-9._+-]{1,64}$/i;
+
+/** 单条已批准的项目文件或扩展资源 SHA-256 摘要记录。 */
 export interface TrustDigestRecord {
   readonly kind: TrustDigestKind;
   readonly projectRoot: string;
+  readonly resourceId?: string;
   readonly sha256: string;
   readonly approvedAt: string;
 }
 
 interface TrustDigestsFile {
-  version: 1;
+  version: 2;
   digests: Record<string, TrustDigestRecord>;
 }
 
@@ -48,6 +53,24 @@ export function normalizeTrustProjectRoot(projectRoot: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
+/** 校验多实例信任类别的 `resourceId`；单实例类别不得携带，多实例类别必须提供合法稳定 ID。 */
+function normalizeDigestResourceId(
+  kind: TrustDigestKind,
+  resourceId: string | undefined,
+): string | undefined {
+  if (MULTI_INSTANCE_TRUST_KINDS.has(kind)) {
+    const trimmed = resourceId?.trim();
+    if (!trimmed || !SAFE_RESOURCE_ID_RE.test(trimmed)) {
+      throw new Error(`INVALID_TRUST_RESOURCE_ID: 类别 '${kind}' 需要合法 resourceId`);
+    }
+    return trimmed.toLowerCase();
+  }
+  if (resourceId !== undefined && resourceId.trim() !== '') {
+    throw new Error(`INVALID_TRUST_RESOURCE_ID: 单实例类别 '${kind}' 不支持 resourceId`);
+  }
+  return undefined;
+}
+
 /** 计算字符串或字节缓冲区的标准小写十六进制 SHA-256 摘要。 */
 export function computeContentSha256(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
@@ -59,13 +82,16 @@ export function computeFileSha256(filePath: string): string | undefined {
   return computeContentSha256(fs.readFileSync(filePath));
 }
 
-/** 构造项键：`<kind>:<normalizedProjectRoot>`。 */
-function digestEntryKey(projectRoot: string, kind: TrustDigestKind): string {
-  return `${kind}:${normalizeTrustProjectRoot(projectRoot)}`;
+/** 构造项键：单实例 `<kind>:<root>`，多实例 `<kind>:<root>:<resourceId>`。 */
+function digestEntryKey(projectRoot: string, kind: TrustDigestKind, resourceId?: string): string {
+  const root = normalizeTrustProjectRoot(projectRoot);
+  const normalizedId = normalizeDigestResourceId(kind, resourceId);
+  return normalizedId ? `${kind}:${root}:${encodeURIComponent(normalizedId)}` : `${kind}:${root}`;
 }
 
 /**
  * 用户全局 `~/.kapibala/trust-digests.json` 读写器；每次查询实时读盘，外部修改立即生效。
+ * 支持从 v1 单实例格式无损直读并在写入时升级至 v2 多实例格式。
  */
 export class TrustDigestsStore {
   /** 摘要账本绝对路径（始终在用户全局 `.kapibala` 目录下）。 */
@@ -77,29 +103,56 @@ export class TrustDigestsStore {
     this.file = path.join(this.homeDir, '.kapibala', TRUST_DIGESTS_FILE);
   }
 
-  /** 读取指定项目与配置类别的已批准摘要记录；损坏或缺失时返回 `undefined`。 */
-  get(projectRoot: string, kind: TrustDigestKind): TrustDigestRecord | undefined {
+  /** 读取指定项目、类别与可选多实例 ID 的已批准摘要记录；损坏或缺失时返回 `undefined`。 */
+  get(
+    projectRoot: string,
+    kind: TrustDigestKind,
+    resourceId?: string,
+  ): TrustDigestRecord | undefined {
     const data = this.readFileSafe();
-    return data.digests[digestEntryKey(projectRoot, kind)];
+    return data.digests[digestEntryKey(projectRoot, kind, resourceId)];
+  }
+
+  /** 按项目与类别列举所有已批准摘要记录（便于同项目多插件/多 LSP 汇总展示）。 */
+  listByKind(projectRoot: string, kind: TrustDigestKind): TrustDigestRecord[] {
+    const normalizedRoot = normalizeTrustProjectRoot(projectRoot);
+    const data = this.readFileSafe();
+    return Object.values(data.digests).filter(
+      (record) => record.kind === kind && record.projectRoot === normalizedRoot,
+    );
   }
 
   /** 判断当前文件内容 SHA-256 是否与用户全局已批准记录严格一致。 */
-  isApproved(projectRoot: string, kind: TrustDigestKind, currentSha256: string): boolean {
+  isApproved(
+    projectRoot: string,
+    kind: TrustDigestKind,
+    currentSha256: string,
+    resourceId?: string,
+  ): boolean {
     if (!/^[a-f0-9]{64}$/i.test(currentSha256)) return false;
-    const record = this.get(projectRoot, kind);
+    const record = this.get(projectRoot, kind, resourceId);
     return record?.sha256.toLowerCase() === currentSha256.toLowerCase();
   }
 
-  /** 记录用户对指定项目配置文件当前 SHA-256 摘要的显式批准（互斥锁 + 原子落盘）。 */
-  approve(projectRoot: string, kind: TrustDigestKind, sha256: string): TrustDigestRecord {
+  /** 记录用户对指定项目配置或扩展当前 SHA-256 摘要的显式批准（互斥锁 + 原子落盘）。 */
+  approve(
+    projectRoot: string,
+    kind: TrustDigestKind,
+    sha256: string,
+    resourceId?: string,
+  ): TrustDigestRecord {
     if (!/^[a-f0-9]{64}$/i.test(sha256)) {
       throw new Error('INVALID_DIGEST: SHA-256 摘要格式无效');
     }
     const normalizedRoot = normalizeTrustProjectRoot(projectRoot);
-    const key = `${kind}:${normalizedRoot}`;
+    const normalizedId = normalizeDigestResourceId(kind, resourceId);
+    const key = normalizedId
+      ? `${kind}:${normalizedRoot}:${encodeURIComponent(normalizedId)}`
+      : `${kind}:${normalizedRoot}`;
     const record: TrustDigestRecord = {
       kind,
       projectRoot: normalizedRoot,
+      ...(normalizedId ? { resourceId: normalizedId } : {}),
       sha256: sha256.toLowerCase(),
       approvedAt: new Date().toISOString(),
     };
@@ -115,9 +168,9 @@ export class TrustDigestsStore {
     );
   }
 
-  /** 撤销指定项目与类别的摘要批准记录（互斥锁 + 原子落盘）；存在并删除时返回 `true`。 */
-  revoke(projectRoot: string, kind: TrustDigestKind): boolean {
-    const key = digestEntryKey(projectRoot, kind);
+  /** 撤销指定项目与类别（及可选多实例 ID）的摘要批准记录；存在并删除时返回 `true`。 */
+  revoke(projectRoot: string, kind: TrustDigestKind, resourceId?: string): boolean {
+    const key = digestEntryKey(projectRoot, kind, resourceId);
     return withFileLockSync(
       this.file,
       () => {
@@ -133,43 +186,56 @@ export class TrustDigestsStore {
 
   private readFileSafe(): TrustDigestsFile {
     if (!fs.existsSync(this.file)) {
-      return { version: 1, digests: {} };
+      return { version: 2, digests: {} };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8')) as unknown;
+      const version = (parsed as { version?: unknown })?.version;
       if (
         !parsed ||
         typeof parsed !== 'object' ||
-        (parsed as { version?: unknown }).version !== 1 ||
+        (version !== 1 && version !== 2) ||
         typeof (parsed as { digests?: unknown }).digests !== 'object' ||
         (parsed as { digests?: unknown }).digests === null ||
         Array.isArray((parsed as { digests?: unknown }).digests)
       ) {
-        return { version: 1, digests: {} };
+        return { version: 2, digests: {} };
       }
       const rawDigests = (parsed as { digests: Record<string, unknown> }).digests;
       const clean: Record<string, TrustDigestRecord> = {};
       for (const [key, value] of Object.entries(rawDigests)) {
         if (!value || typeof value !== 'object') continue;
         const item = value as Partial<TrustDigestRecord>;
+        const validKind =
+          item.kind === 'permissions' ||
+          item.kind === 'hooks' ||
+          item.kind === 'plugin' ||
+          item.kind === 'lsp';
         if (
-          (item.kind === 'permissions' || item.kind === 'hooks') &&
+          validKind &&
+          item.kind &&
           typeof item.projectRoot === 'string' &&
           typeof item.sha256 === 'string' &&
           /^[a-f0-9]{64}$/i.test(item.sha256) &&
           typeof item.approvedAt === 'string'
         ) {
+          if (MULTI_INSTANCE_TRUST_KINDS.has(item.kind)) {
+            if (typeof item.resourceId !== 'string' || !SAFE_RESOURCE_ID_RE.test(item.resourceId)) {
+              continue;
+            }
+          }
           clean[key] = {
             kind: item.kind,
             projectRoot: item.projectRoot,
+            ...(item.resourceId ? { resourceId: item.resourceId.toLowerCase() } : {}),
             sha256: item.sha256.toLowerCase(),
             approvedAt: item.approvedAt,
           };
         }
       }
-      return { version: 1, digests: clean };
+      return { version: 2, digests: clean };
     } catch {
-      return { version: 1, digests: {} };
+      return { version: 2, digests: {} };
     }
   }
 

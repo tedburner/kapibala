@@ -6,7 +6,7 @@ import type {
   WorkspaceHistoryPage,
   WorkspaceSpace,
 } from '../../stores/index.js';
-import { BrandMark, Icon, IconButton, Kbd, StatusDot } from '../../ui/index.js';
+import { BrandMark, IconButton, StatusDot } from '../../ui/index.js';
 import { InboxSection } from './InboxSection.js';
 import { WorkspaceTree } from './WorkspaceTree.js';
 
@@ -30,6 +30,10 @@ export interface NavigationRailProps {
   readonly onToggleRail: () => void;
   readonly onOpenCommandPalette: () => void;
   readonly onOpenSettings: () => void;
+  /** 打开一级洞察大盘；与设置中心同级互斥，左栏保持可见。 */
+  readonly onOpenInsights: () => void;
+  /** 洞察大盘当前是否处于活动态，用于底栏图标高亮反馈。 */
+  readonly insightsActive?: boolean;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
   readonly onSelectWorkspace: (space: WorkspaceSpace) => void;
@@ -62,6 +66,8 @@ export function NavigationRail({
   onToggleRail,
   onOpenCommandPalette,
   onOpenSettings,
+  onOpenInsights,
+  insightsActive = false,
   onCreateProject,
   onToggleWorkspace,
   onSelectWorkspace,
@@ -81,6 +87,37 @@ export function NavigationRail({
   const hasWaitingApproval = inboxItems.some((item) => item.status === 'waiting_approval');
   const hasRunning = inboxItems.some((item) => item.status === 'running');
 
+  /**
+   * 左栏底部工具区按 Alma 式并排纯图标呈现：洞察与设置各占一个 28px 图标位，
+   * 常态不占文本宽度，悬停/键盘聚焦时才以气泡浮出中文名；
+   * 可访问名仍保留完整动作语义，供读屏器与 E2E 精确定位。
+   */
+  const railTools = (
+    <>
+      <IconButton
+        size="sm"
+        icon="pulse"
+        active={insightsActive}
+        aria-label={t('rail.insightsAria')}
+        title=""
+        data-tooltip={t('rail.insightsLabel')}
+        data-tip-side="top"
+        className="kpbl-tip"
+        onClick={onOpenInsights}
+      />
+      <IconButton
+        size="sm"
+        icon="gear"
+        aria-label={t('rail.openSettingsAria')}
+        title=""
+        data-tooltip={t('rail.settingsLabel')}
+        data-tip-side="top"
+        className="kpbl-tip"
+        onClick={onOpenSettings}
+      />
+    </>
+  );
+
   if (isCollapsed) {
     return (
       <aside aria-label={t('rail.landmark')} data-collapsed="true" className="kpbl-nav-rail">
@@ -90,6 +127,10 @@ export function NavigationRail({
             icon="sidebar"
             aria-label={t('rail.toggle')}
             active={false}
+            title=""
+            data-tooltip={t('rail.toggle')}
+            data-tip-side="bottom"
+            className="kpbl-tip"
             onClick={onToggleRail}
           />
         </div>
@@ -99,20 +140,30 @@ export function NavigationRail({
             icon="plus"
             aria-label={t('rail.newChat')}
             disabled={newDisabled}
+            title=""
+            data-tooltip={t('rail.newChat')}
+            data-tip-side="bottom"
+            className="kpbl-tip"
             onClick={onNewConversation}
           />
           <IconButton
             size="sm"
             icon="magnifying-glass"
             aria-label={t('rail.searchAria')}
+            title=""
+            data-tooltip={`${t('rail.searchAria')}（${modSymbol}K）`}
+            data-tip-side="bottom"
+            className="kpbl-tip"
             onClick={onOpenCommandPalette}
           />
           {inboxItems.length > 0 ? (
             <button
               type="button"
               aria-label={t('rail.inboxAria', { count: inboxItems.length })}
-              title={t('rail.inboxAria', { count: inboxItems.length })}
-              className="kpbl-icon-btn"
+              data-tooltip={t('rail.inboxAria', { count: inboxItems.length })}
+              data-tip-side="bottom"
+              title=""
+              className="kpbl-icon-btn kpbl-tip"
               data-variant="ghost"
               data-size="sm"
               onClick={() => {
@@ -128,14 +179,7 @@ export function NavigationRail({
             </button>
           ) : null}
         </div>
-        <div className="kpbl-rail-footer">
-          <IconButton
-            size="sm"
-            icon="gear"
-            aria-label={t('rail.openSettingsAria')}
-            onClick={onOpenSettings}
-          />
-        </div>
+        <div className="kpbl-rail-footer">{railTools}</div>
       </aside>
     );
   }
@@ -159,9 +203,25 @@ export function NavigationRail({
         <span className="kpbl-rail-actions">
           <IconButton
             size="sm"
+            icon="magnifying-glass"
+            aria-label={t('rail.searchAria')}
+            title=""
+            data-tooltip={`${t('rail.searchAria')}（${modSymbol}K）`}
+            data-tip-side="bottom"
+            data-tip-align="end"
+            className="kpbl-tip"
+            onClick={onOpenCommandPalette}
+          />
+          <IconButton
+            size="sm"
             icon="plus"
             aria-label={t('rail.newChat')}
             disabled={newDisabled}
+            title=""
+            data-tooltip={t('rail.newChat')}
+            data-tip-side="bottom"
+            data-tip-align="end"
+            className="kpbl-tip"
             onClick={onNewConversation}
           />
           <IconButton
@@ -169,24 +229,14 @@ export function NavigationRail({
             icon="sidebar"
             aria-label={t('rail.toggle')}
             active={true}
+            title=""
+            data-tooltip={t('rail.toggle')}
+            data-tip-side="bottom"
+            data-tip-align="end"
+            className="kpbl-tip"
             onClick={onToggleRail}
           />
         </span>
-      </div>
-
-      <div className="kpbl-rail-search-wrap">
-        <button
-          type="button"
-          aria-label={t('rail.searchAria')}
-          className="kpbl-rail-cmd-trigger"
-          onClick={onOpenCommandPalette}
-        >
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <Icon name="magnifying-glass" size={14} />
-            <span className="truncate">{t('rail.searchPlaceholder')}</span>
-          </span>
-          <Kbd>{`${modSymbol}K`}</Kbd>
-        </button>
       </div>
 
       <div className="kpbl-rail-scroll">
@@ -215,20 +265,7 @@ export function NavigationRail({
         />
       </div>
 
-      <div className="kpbl-rail-footer">
-        <button
-          type="button"
-          aria-label={t('rail.openSettingsAria')}
-          className="kpbl-rail-footer-btn"
-          onClick={onOpenSettings}
-        >
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <Icon name="gear" size={16} />
-            <span className="truncate">{t('rail.settingsLabel')}</span>
-          </span>
-          <Kbd>{`${modSymbol},`}</Kbd>
-        </button>
-      </div>
+      <div className="kpbl-rail-footer">{railTools}</div>
     </aside>
   );
 }

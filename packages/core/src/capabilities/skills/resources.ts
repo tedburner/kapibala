@@ -1,7 +1,13 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isWithinSkillRoot, skillFailure, skillPathKey } from './scanner.js';
-import { SKILL_LIMITS, type SkillDefinition } from './types.js';
+import {
+  approvedSkillFileDigest,
+  isWithinSkillRoot,
+  skillFailure,
+  skillPathKey,
+} from './scanner.js';
+import { SKILL_LIMITS, type SkillApprovedAssets, type SkillDefinition } from './types.js';
 
 /** 受控文本范围；offset 用于 UTF-8 大行续读，不能与行范围混用。 */
 export interface SkillResourceInput {
@@ -23,6 +29,7 @@ export async function readSkillResource(
   skill: SkillDefinition,
   input: SkillResourceInput,
   signal?: AbortSignal,
+  approvedAssets?: SkillApprovedAssets,
 ): Promise<SkillResourcePage> {
   if (
     typeof input.path !== 'string' ||
@@ -56,18 +63,25 @@ export async function readSkillResource(
   }
   if (!isWithinSkillRoot(skill.baseDir, actual))
     throw skillFailure('SKILL_RESOURCE_DENIED', '资源物理路径离开技能根目录');
+  const approvedDigest = approvedAssets && approvedSkillFileDigest(approvedAssets, lexical, actual);
+  if (approvedAssets && !approvedDigest)
+    throw skillFailure('SKILL_RESOURCE_DENIED', '资源路径不在插件批准清单内');
   signal?.throwIfAborted();
   const handle = await fs.open(actual, 'r');
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || offset > stat.size)
       throw skillFailure('SKILL_RESOURCE_DENIED', '资源不是有效文本文件或续读范围已失效');
+    if (approvedAssets && stat.size > approvedAssets.maxFileBytes)
+      throw skillFailure('SKILL_CHANGED', '插件资源超过批准的大小预算');
+    const hash = approvedDigest ? createHash('sha256') : undefined;
     const decoder = new TextDecoder('utf8', { fatal: true, ignoreBOM: true });
     const output: string[] = [];
     let bytes = 0;
-    let position = offset;
+    let position = hash ? 0 : offset;
     let consumed = offset;
     let line = 1;
+    let page: SkillResourcePage | undefined;
     const consume = (text: string): SkillResourcePage | undefined => {
       for (const character of text) {
         if (character === '\0') throw skillFailure('SKILL_RESOURCE_DENIED', '不支持二进制资源');
@@ -89,16 +103,24 @@ export async function readSkillResource(
       const buffer = Buffer.alloc(Math.min(16 * 1024, stat.size - position));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
       if (!bytesRead) break;
+      const chunk = buffer.subarray(0, bytesRead);
+      const pageStart = Math.max(0, offset - position);
       position += bytesRead;
+      // 受批准约束时，同一文件句柄的每个字节都进入摘要，即使返回页只覆盖其中一段。
+      hash?.update(chunk);
+      if (page || pageStart >= chunk.length) continue;
       let text: string;
       try {
-        text = decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
+        text = decoder.decode(chunk.subarray(pageStart), { stream: true });
       } catch {
         throw skillFailure('SKILL_RESOURCE_DENIED', '资源不是有效 UTF-8 文本或续读不在字符边界');
       }
-      const result = consume(text);
-      if (result) return result;
+      page = consume(text);
+      if (page && !hash) return page;
     }
+    if (hash && hash.digest('hex') !== approvedDigest)
+      throw skillFailure('SKILL_CHANGED', '插件资源内容已离开本会话批准的版本');
+    if (page) return page;
     try {
       const result = consume(decoder.decode());
       if (result) return result;
@@ -115,6 +137,7 @@ export async function readSkillResource(
 export async function listSkillResources(
   skill: SkillDefinition,
   signal?: AbortSignal,
+  approvedAssets?: SkillApprovedAssets,
 ): Promise<{ files: string[]; truncated: boolean }> {
   const files: string[] = [];
   const visited = new Set<string>();
@@ -149,7 +172,10 @@ export async function listSkillResources(
         if (!isWithinSkillRoot(skill.baseDir, real)) continue;
         const stat = await fs.stat(real);
         if (stat.isDirectory()) await walk(target, depth + 1);
-        else if (stat.isFile())
+        else if (
+          stat.isFile() &&
+          (!approvedAssets || approvedSkillFileDigest(approvedAssets, target, real))
+        )
           files.push(path.relative(skill.baseDir, target).split(path.sep).join('/'));
       } catch (error) {
         if (signal?.aborted) throw error;

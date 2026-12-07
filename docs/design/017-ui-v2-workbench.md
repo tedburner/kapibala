@@ -55,7 +55,7 @@ Kapibala UI 2.0（代号 **「墨工坊 Ink Atelier」**）= **「思考时安�
 │                                 │  └────────────────────────────────────────┘ │           │
 │                                 │  ◎ 清单 2/3 · 跑回归   👁 :5173   14k (7%)  │           │
 │ ─────────────────────────────── │  ┌─ Omni-Composer ────────────────────────┐ │           │
-│ ⚙ 设置与代理                ⌘,  │  │ [Claude·Sonnet ▾] [✋ 变更前确认 ▾] [↑]│ │           │
+│ ◎ 洞察  ⚙ 设置              ⌘,  │  │ [Claude·Sonnet ▾] [✋ 变更前确认 ▾] [↑]│ │           │
 └─────────────────────────────────┴──┴────────────────────────────────────────┴─┴───────────┘
   左栏 Navigation Rail (248 / 52)     左画布 Conversation Pane (min 420 / 居中 760)   右画布 Workbench (360 ~ 60%)
 ```
@@ -77,7 +77,7 @@ Kapibala UI 2.0（代号 **「墨工坊 Ink Atelier」**）= **「思考时安�
 | `⌘B` / `Ctrl+B` | 展开 / 收起左侧导航栏 | 工作区 |
 | `⌘J` / `Ctrl+J` | 展开 / 收起右侧工作台（记住上次激活标签） | 首页与会话舞台 |
 | `⌘N` / `Ctrl+N` | 在当前活跃工作区进入新建对话启动台（Launchpad） | 全局 |
-| `⌘1`..`⌘5` / `Ctrl+1`..`Ctrl+5` | 右侧工作台已展开时直接切换 `Diff / Preview / Files / Terminal / Inspector` 标签 | 会话舞台 |
+| `⌘1`..`⌘5` / `Ctrl+1`..`Ctrl+5` | 右侧工作台已展开时聚焦 `Files / Diff / Terminal / Context / Inspector`，槽位顺序与起始页 / `+` 菜单目录一致（`Context` 为视觉钉在首位的常驻标签、快捷键第 4 槽；`Preview` 已折叠进 `Files` 文档工作区） | 会话舞台 |
 | `Y` / `S` / `N`（焦点不在输入框时） | 当前会话顶层内联审批卡快捷「批准本次 / 本会话允许 / 拒绝」 | 待审批态 |
 | `Esc` | 按栈顶优先级依次关闭：Popover/Menu → 命令面板/模态框 → 窄屏覆盖工作台 → 壳内设置返回会话 | 全局 |
 
@@ -177,7 +177,7 @@ Kapibala UI 2.0（代号 **「墨工坊 Ink Atelier」**）= **「思考时安�
 
 严守「Host / Main 是业务与持久事实唯一真源，Renderer Store 仅管易失 UI 状态与 Host 快照镜像」原则，拆解原 `App.tsx` 与 `settings-dialog.tsx` 的 46 个散落状态：
 
-1. **`shell-store.ts`**：管理 `activeSurface: 'workspace' | 'settings'`、`settingsTab`、`railOpen`、`commandPaletteOpen`、按 `sessionKey` 索引的右侧工作台状态 `{ open: boolean; widthRatio: number; tabs: WorkbenchTab[]; activeTabId: string }`，并在会话关闭、归档或删除时通过 `clearSessionWorkbench(sessionKey)`（联动 `clearSessionTerminals(sessionKey)`）主动清理易失缓存防无界增长。
+1. **`shell-store.ts`**：管理 `activeSurface: 'workspace' | 'settings'`、`settingsTab`、`railOpen`、`commandPaletteOpen`、按 `sessionKey` 索引的右侧工作台状态 `{ open: boolean; widthRatio: number; tabs: WorkbenchTab[]; activeTabId: string; documents: WorkbenchDocument[]; activeDocumentId: string }`。`context` 以固定 `CONTEXT_TAB_ID` 常驻但不进入 `tabs` 栈；`preview` 入参统一折叠为 `files` 文档；文档栈按会话保留、上限 8 个并按最早打开淘汰。会话关闭、归档或删除时通过 `clearSessionWorkbench(sessionKey)`（联动 `clearSessionTerminals(sessionKey)`）主动清理易失缓存防无界增长。
 2. **`workspace-store.ts`**：同步 `spaces`、各空间历史会话分页、`runtime` 快照与 `external.list` 清单；提供派生选择器 `selectInboxItems()`（聚合全空间待审批、运行中、监视触发项）。
 3. **`session-store.ts`**：封装 `ViewClient` 与 `external.*` IPC 订阅，管理当前打开会话句柄、按 `sessionKey` 隔离的输入框草稿/附件/引用快照与滚动跟随位置。
 4. **`settings-store.ts`**：管理桌面本地常规偏好（`themeMode: 'system' | 'light' | 'dark'`、`localePreference: 'system' | 'zh-CN' | 'en'`、`resolvedLocale: 'zh-CN' | 'en'`、`typography` 字体/字号/连字配置、`general` 发送快捷键/时间格式/折行/桌面通知开关，以及删除/归档/关终端确认开关 `confirmations`）、`settings.read` 模型目录、`external.harnesses` 列表与探针状态、MCP/技能诊断与跨工具导入状态、版本更新下载状态。
@@ -309,18 +309,21 @@ export interface UnifiedThreadViewModel {
 
 ### 6.5 右侧多标签工作台（`WorkbenchStage`）
 
-取代 `DetailsDrawer`，按 `sessionKey` 维护已打开标签栈：
-- **`Diff` 标签**：左/上文件选择器 + 单文件变更对比视图（支持 Unified 视图；`v0.1.6` 接入 Shadow Git 检查点后扩展整轮真实文件 Diff 与一键回滚入口）。
-- **`Preview` 标签**：用一个文件下拉框切换 HTML、SVG、图片和 Markdown。选中的目标按会话记忆。识别到首个新产物且工作台关闭时可自动打开，已选目标和正在使用的其它标签不会被新产物抢占。历史载入只建立索引，命令间接写出的文件可从正文引用或「文件」手动打开。
+取代 `DetailsDrawer`，按 `sessionKey` 维护真实打开态标签栈：
+- **常驻 `Context` 钉子标签**：始终位于标签条视觉首位，无关闭按钮、不进入可关闭标签栈；点击胶囊或 `⌘4` 直接聚焦。其余工具标签只在用户或工具行真正打开时出现，无工具标签激活时展示起始页；起始页与 `+` 菜单的快捷键提示按目录顺序连续显示 `⌘1..5`。**会话内手动展开工作台固定先激活「上下文」**（历史会话与进行中对话一致）；新对话启动台仍默认「文件」，点击文件预览、产物自动弹出与 `+` 菜单则按各自目标标签显式打开。
+- **起始页与 `+` 目录同源**：`打开文件 / 查看变更 / 新建终端 / 聚焦上下文 / 会话诊断` 五个入口由 `workbench-catalog.ts` 单一定义，起始页卡片与头部 `+` 菜单不允许能力漂移。
+- **图标化控制面**：会话页头、左栏与工作台标题栏的控制按钮使用纯图标，悬停或键盘聚焦时以主题气泡显示动作名称与快捷键。工作台 `+` 菜单支持左右方向键，面板底部显示当前动作名称与快捷键，执行后将焦点移至打开的标签。起始页卡片与提问选项保留文字。
+- **`Files` 文档工作区（合并原 `Files` + `Preview`）**：顶部多文档标签按会话保留（上限 8 个），左侧画布按文件类型渲染带行号源码或富预览，右侧常驻文件树负责模糊检索与切换。
   - HTML 文件通过 `workspace.readFile` 读取后与 HTML/SVG 代码块共用 `kpbl-preview://` 断网独立源沙箱。SVG 文件和位图走 `preview.file()` 的允许根检查。Markdown 文件通过 `workspace.readFile` 读取，复用对话的 Markdown 渲染器并可切换源码。
-  - 「··· → 打开本地服务」显示 URL 输入框。地址边界见 [018 §6.1](018-v0.1.6-version-design.md)。
-- **`Files` 标签**：工作区受控文件模糊检索、带行号的只读源码检视和受支持文件的预览入口。
+  - 文档画布内的预览工具条为嵌入式变体：隐藏文件下拉与「更多操作」菜单，切换目标改由文档标签承担；本地服务地址通过文档栏 `打开本地服务` 输入并作为 URL 文档打开。地址边界见 [018 §6.1](018-v0.1.6-version-design.md)。
+  - `preview` 打开入参保持兼容但统一重定向为 `files` + 文档；识别到首个新产物且工作台关闭、尚无文档时可自动打开，已打开文档后不再被新产物抢占。历史载入只建立索引，命令间接写出的文件可从正文引用或文件树手动打开。
+- **`Diff` 标签**：左/上文件选择器 + 单文件变更对比视图（支持 Unified 视图；`v0.1.6` 接入 Shadow Git 检查点后扩展整轮真实文件 Diff 与一键回滚入口）。
 - **`Terminal` 标签**：会话级终端在切换工作台标签时保留进程和回放缓冲。
-- **`Inspector` 标签**：上部展示单次工具调用的完整入参、标准输出/错误与耗时；下部承载会话四维证据看板（变更明细、跨会话引用来源、MCP 调用统计、派生委派任务）及底层运行事实（实际工作目录完整路径、原生会话 ID）。
+- **`Inspector` 标签**：仅在工具行「查看详情」或审批按需打开，不再默认占位；上部展示单次工具调用的完整入参、标准输出/错误与耗时，下部承载会话四维证据看板（变更明细、跨会话引用来源、MCP 调用统计、派生委派任务）及底层运行事实（实际工作目录完整路径、原生会话 ID）。
 
 ### 6.6 启动台（`LaunchpadView`）
 
-未打开会话时，Kapibala Logo 和工作区文案在主舞台的可用空间居中。底部沿用会话页的 `ComposerDock` 和阅读列宽度，工作区、模型或代理、工作树与文件引用入口收在输入框内。选中可信工作区时，右上角按钮和 `⌘J` / `Ctrl+J` 可展开右侧工作台。首页工作台默认收起，首次打开进入「文件」，选中文件即可切到「预览」。分栏与预览目标按工作区记忆，无需先创建会话。
+未打开会话时，Kapibala Logo 和工作区文案在主舞台的可用空间居中。底部沿用会话页的 `ComposerDock` 和阅读列宽度，工作区、模型或代理、工作树与文件引用入口收在输入框内。选中可信工作区时，右上角按钮和 `⌘J` / `Ctrl+J` 可展开右侧工作台。首页工作台以 `launchpad` 变体复用同一文件文档工作区：不渲染常驻上下文与起始页，首次打开直接进入「文件」，选中文件即在画布中源码/预览切换。分栏与文档目标按工作区记忆，无需先创建会话。
 
 ### 6.7 壳内设置与代理中心（`SettingsStage`）与首栏「常规（General）」页
 
@@ -355,7 +358,7 @@ export interface UnifiedThreadViewModel {
 
 ### 6.8 全局命令面板（`CommandPalette`）与 CLI 终端同构（`packages/cli/src/ui/theme.ts`）
 
-- **`⌘K` 命令面板**：基于 `ModalDialog`（`closedby="any"`）实现，顶部搜索框 + 分组结果列表（最近/运行中会话、快速新建指定外部代理会话、工作台与权限快捷指令、跳转指定设置分组）。
+- **`⌘K` 命令面板**：基于 `ModalDialog`（`closedby="any"`）实现，顶部组合框检索分组结果。最近或运行中的会话与可启动的外部代理逐行显示名称，固定动作保留图标并在高亮时显示名称与快捷键。上下方向键切换选项，搜索输入持续持有焦点。
 - **CLI 语义主题对齐**：在 `packages/cli/src/ui/theme.ts` 建立终端唯一 ANSI 着色与字形出口，收拢 `events.ts`、`approval.ts`、`select.ts` 中散写的 `\x1b[...m`：
   - 语义函数：`theme.strong`（粗体）、`theme.subtle`（暗灰 90）、`theme.pulse`（256 色琥珀 `208` / 16 色回退黄 `33`）、`theme.success`（绿 `32`）、`theme.danger`（红 `31`）、`theme.warning`（黄 `33`）、`theme.info`（青 `36`）。
   - 统一状态字形：`●` 运行中、`◆` 待审批、`✓` 成功、`✗` 失败、`○` 待办、`⎇` 分支/Worktree、`↳` 工具结果/子代理。
@@ -369,10 +372,10 @@ UI 可访问名是 `packages/desktop/e2e/*.spec.ts` 的精确选择器契约。�
 
 | 交互区域 | 保持不变的稳定可访问名 | 随架构升级显式迁移的选择器（阶段对应同步 E2E） |
 |---|---|---|
-| **左栏导航** | `complementary[name="空间与会话"]`、`button[name="新建对话"]`、`button[name="展开或收起侧栏"]`、`button[name="打开设置"]` | 顶部搜索框升级为 `button[name="搜索或运行命令"]`（唤起 `dialog[name="命令面板"]` 内的 `searchbox[name="搜索会话或命令"]`） |
+| **左栏导航** | `complementary[name="空间与会话"]`、`button[name="新建对话"]`、`button[name="展开或收起侧栏"]`、`button[name="打开设置"]` | `button[name="搜索或运行命令"]` 唤起 `dialog[name="命令面板"]` 内的 `combobox[name="搜索会话或命令"]` |
 | **输入坞** | `textbox[name="发送消息"]`、`button[name="发送"]`、`button[name="停止"]`、`button[name="任务清单"]` | 空间与模型选择统一收敛至 `OmniComposer` 底栏按钮（保留 `/会话空间：|选择空间/` 与模型按钮可访问名） |
 | **人工审批** | `button[name="批准一次"]`、`button[name="拒绝"]` | 原阻断模态 `dialog[name="待处理审批"]` 迁移为输入坞内联区域 `region[name="待处理审批"]`（不再断言模态遮罩宽度） |
-| **右侧工作台** | `button[name="查看详情"]`、`button[name="预览 HTML"]` | 原 `dialog[name="工具详情" \| "会话证据" \| "产物预览"]` 统一迁移为 `complementary[name="工作台面板"]` 及其内部 `tab[name="变更" \| "预览" \| "文件" \| "终端" \| "详情与证据"]` |
+| **右侧工作台** | `button[name="查看详情"]`、`button[name="预览 HTML"]` | 原 `dialog[name="工具详情" \| "会话证据" \| "产物预览"]` 统一迁移为 `complementary[name="工作台面板"]` 及其内部常驻 `tab[name="上下文"]`、按需打开的 `tab[name="文件" \| "变更" \| "终端" \| "详情与证据"]`，以及文件工作区内部 `tablist[name="打开的文档"]`；`预览` 不再作为顶层标签，改由文档标签承载 |
 | **设置中心与双语** | 其余分组名称（`模型与服务商`、`外部代理`、`权限审批`、`资源管理`、`会话归档`、`诊断`） | 原 `tab[name="外观与应用"]` 合并升级为左轨首项 `tab[name="常规"]`（`normalizeSettingsTab` 保留 `'appearance' → 'general'` 兼容）；原全屏模态 `dialog[name="设置"]` + `button[name="返回应用"]` 迁移为壳内视图 `region[name="设置中心"]` + `button[name="返回工作台"]`；`KPBL_DESKTOP_E2E=1` 默认回退 `'zh-CN'` 保持全量中文 E2E 稳定，另立专项用例断言切换 `'en'` 及修改字体/字号/快捷键后的实时联动 |
 | **保留模态框** | `dialog[name="创建项目"]`、`dialog[name="信任此文件夹吗？"]`、`dialog[name="启用完全访问？"]` | 底层实现切换为原生 `<dialog>`，可访问名与内部确认/取消按钮文案 100% 保持不变 |
 

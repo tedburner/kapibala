@@ -58,6 +58,45 @@ function fixture(options?: {
 }
 
 describe('executor permission and audit gate', () => {
+  it('requires a one-time decision for each external dispatch even with FullAccess and allow rules', async () => {
+    const tools = new ToolRegistry();
+    const execute = vi.fn(async () => 'done');
+    tools.register(
+      defineTool({
+        name: 'delegate_external',
+        description: 'Delegate',
+        parameters: {},
+        metadata: { permissions: ['agent:spawn', 'external:call'], dangerous: true },
+        execute,
+      }),
+    );
+    const ask = vi.fn(async (_request: ApprovalRequest) => 'allow_once' as const);
+    const executor = new ToolExecutor({
+      tools,
+      hooks: new HookRegistry(),
+      rootDir: process.cwd(),
+      mode: 'FullAccess',
+      permissionRules: [{ action: 'allow', capability: 'external:call' }],
+      approvalChannel: { requestApproval: ask },
+    });
+    const call = {
+      type: 'tool_use' as const,
+      id: 'first',
+      name: 'delegate_external',
+      input: { harnessId: 'fixture', prompt: 'Summarize the changelog.' },
+    };
+    const results = await executor.runAll([call, { ...call, id: 'second' }]);
+    expect(results.map((result) => result.isError)).toEqual([false, false]);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask.mock.calls[0]?.[0]).toMatchObject({
+      input: call.input,
+      sessionAllowed: false,
+      projectRuleAllowed: false,
+    });
+    expect(ask.mock.calls[0]?.[0].suggestedRule).toBeUndefined();
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
   it('decides after before-hooks modify the final target', async () => {
     const hooks = new HookRegistry();
     hooks.on('tool:before', async () => ({ action: 'modify', input: { path: 'new.txt' } }));

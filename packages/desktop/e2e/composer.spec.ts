@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -21,12 +22,6 @@ async function stop(app: ElectronApplication) {
   const closed = app.waitForEvent('close', { timeout: 30_000 });
   await app.evaluate(({ app }) => app.quit()).catch(() => {});
   await closed;
-}
-
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  return page;
 }
 
 test.describe
@@ -89,7 +84,16 @@ test.describe
         path.join(skillDir, 'SKILL.md'),
         '---\nname: demo-skill\ndescription: 演示技能：用于 e2e 验证补全面板的技能分组。\n---\n演示正文。',
       );
-      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      for (let index = 0; index < 7; index++) {
+        const name = `fixture-skill-${index}`;
+        const extraSkillDir = path.join(home, '.kapibala/skills', name);
+        fs.mkdirSync(extraSkillDir);
+        fs.writeFileSync(
+          path.join(extraSkillDir, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: 补全滚动验收\n---\n演示正文。`,
+        );
+      }
+      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByLabel('发送消息')).toBeVisible();
       await expect(page.getByLabel('发送消息')).toBeEnabled({ timeout: 15_000 });
@@ -113,6 +117,20 @@ test.describe
       await page.getByLabel('发送消息').press('Tab');
       // 文件清单来自宿主的原生相对路径：Windows 是反斜杠，断言不能写死 POSIX 分隔符。
       await expect(page.getByLabel('发送消息')).toHaveValue(/@src[\\/]demo\.ts $/);
+    });
+
+    test('补全候选溢出时方向键持续显示当前高亮条目', async () => {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 560));
+      const input = page.getByLabel('发送消息');
+      await input.fill('/');
+      const popup = page.getByRole('region', { name: '命令与技能补全' });
+      const options = popup.getByRole('button');
+      await expect(options).toHaveCount(16);
+      for (let index = 1; index < 16; index++) await input.press('ArrowDown');
+      const lastOption = options.last();
+      await expect(lastOption).toHaveAttribute('data-highlighted', 'true');
+      await expect(lastOption).toBeInViewport({ ratio: 0.95, timeout: 2_000 });
+      await expect(input).toBeFocused();
     });
 
     test('切换到非默认项目空间的新建对话首页时，@ 搜索命中当前项目文件且支持鼠标点选非首项', async () => {
@@ -145,8 +163,8 @@ test.describe
       const secondOption = page.getByRole('button', { name: /sub[/\\]update\.sh/ });
       await expect(secondOption).toBeVisible();
 
-      // 回归守卫 2：鼠标直接按下第 2 项，必须插入被点击项而非停留在 index=0 的首项。
-      await secondOption.dispatchEvent('mousedown');
+      // 回归守卫 2：真实鼠标点击第 2 项，必须插入被点击项而非停留在 index=0 的首项。
+      await secondOption.click();
       await expect(page.getByLabel('发送消息')).toHaveValue(/@sub[\\/]update\.sh $/);
 
       // 回归守卫 3：侧栏左下角不再展示常驻版本号。

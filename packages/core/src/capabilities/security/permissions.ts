@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { ShellCommandClass } from '../shell/command-class.js';
 import type { ShellCommandSafety } from '../shell/command-safety.js';
 import type { Capability, Tool } from '../tools/index.js';
+import { isExternalDelegation } from './external-delegation.js';
 import {
   type ScopedPermissionRuleEntry,
   classifyToolCallRiskClass,
@@ -167,7 +168,7 @@ function samePath(a: string, b: string): boolean {
 export class PermissionPolicy {
   /**
    * 裁决顺序固定：硬限制 → Plan 收窄 → deny 规则 → 会话缓存拒绝 → ask 规则 →
-   * 会话缓存允许 → allow 规则（run_command 必须带 shell 范围，工具级 allow 不能放行命令）
+   * 外部代理单次确认 → 会话缓存允许 → allow 规则（run_command 必须带 shell 范围，工具级 allow 不能放行命令）
    * → 两轴类别裁决（提供 `commandClass` 时）→ 模式默认。同一输入总是得到同一裁决，
    * 不读取任何外部状态。
    */
@@ -237,6 +238,11 @@ export class PermissionPolicy {
       }
       if (action === 'deny' && request.cachedDenial)
         return { decision: 'deny', source: 'session_cache' };
+    }
+    // 外部代理派发会把本次提示词交给独立代理；已有允许规则、缓存与 FullAccess 都不能代替本次确认。
+    // 判定必须同时具备 `agent:spawn`，避免把普通 MCP 工具（仅 external:call）一并收紧。
+    if (isExternalDelegation(request.capabilities)) {
+      return { decision: 'ask', source: 'mode_default' };
     }
     if (request.cachedApproval) return { decision: 'allow', source: 'session_cache' };
     if (scopedHit?.decision === 'allow') {

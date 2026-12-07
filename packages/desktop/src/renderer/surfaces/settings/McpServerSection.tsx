@@ -31,6 +31,18 @@ export interface McpServerSectionProps {
   readonly onDelete: (scope: 'global' | 'project', name: string) => void;
 }
 
+function formatProvenanceBadge(provenance?: {
+  readonly origin: 'kapibala' | 'agents' | 'plugin' | 'builtin';
+  readonly resourceId?: string;
+}): string | undefined {
+  if (!provenance) return undefined;
+  if (provenance.origin === 'agents') return '开放 .agents';
+  if (provenance.origin === 'plugin') {
+    return `插件: ${provenance.resourceId ?? 'plugin'}`;
+  }
+  return undefined;
+}
+
 /**
  * 资源管理页上半区：MCP 服务器单层分组与动作栏。
  */
@@ -48,7 +60,7 @@ export function McpServerSection({
   onToggle,
   onDelete,
 }: McpServerSectionProps) {
-  const [confirmDeleteName, setConfirmDeleteName] = useState<string>();
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string>();
   const servers = resMcp?.servers ?? [];
 
   return (
@@ -78,7 +90,9 @@ export function McpServerSection({
         </div>
       }
     >
-      {servers.length === 0 ? (
+      {typeof window !== 'undefined' && !resMcp && workspaceId && !hostDown ? (
+        <EmptyState icon="plugs-connected" title="正在读取 MCP 服务器清单…" />
+      ) : servers.length === 0 ? (
         <EmptyState
           icon="plugs-connected"
           title="未配置任何 MCP 服务器。"
@@ -86,24 +100,28 @@ export function McpServerSection({
         />
       ) : (
         servers.map((server: McpServerView) => {
-          const editable = server.source === 'global' || Boolean(resMcp?.projectTrusted);
+          const canApprove = server.source === 'global' || Boolean(resMcp?.projectTrusted);
+          const canEditConfig = canApprove && !server.readOnly;
+          const provenanceBadge = formatProvenanceBadge(server.provenance);
           const runtime = inspection?.mcp.servers.find((item) => item.name === server.name);
           const digestChanged = Boolean(
             server.approval && !server.approval.approved && server.approval.approvedAt,
           );
           return (
             <SettingRow
-              key={`${server.source}:${server.name}`}
+              key={`${server.source}:${server.provenance?.origin ?? 'kapibala'}:${server.name}`}
               title={
                 <span className="kpbl-row-title-line">
                   <span>{server.name}</span>
                   <Badge outline>
                     {server.source === 'project'
-                      ? editable
+                      ? canApprove
                         ? '项目级'
                         : '项目级（只读）'
                       : '全局'}
                   </Badge>
+                  {provenanceBadge ? <Badge tone="info">{provenanceBadge}</Badge> : null}
+                  {server.readOnly && canApprove ? <Badge outline>只读</Badge> : null}
                   <Badge>{server.type === 'http' ? 'HTTP' : 'stdio'}</Badge>
                   {server.approval ? (
                     <Badge tone={server.approval.approved ? 'success' : 'warning'}>
@@ -129,7 +147,7 @@ export function McpServerSection({
                 </span>
               }
               control={
-                editable ? (
+                canApprove ? (
                   <>
                     {server.approval ? (
                       server.approval.approved ? (
@@ -154,56 +172,72 @@ export function McpServerSection({
                         </Button>
                       )
                     ) : null}
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      aria-label={`编辑 ${server.name}`}
-                      disabled={busy || hostDown}
-                      onClick={() =>
-                        onOpenEdit({
-                          editName: server.name,
-                          scope: server.source,
-                          name: server.name,
-                          type: server.type === 'http' ? 'http' : 'stdio',
-                          command: server.edit?.command ?? '',
-                          args: server.edit?.args?.join(' ') ?? '',
-                          url: server.edit?.url ?? '',
-                          keepTransport: !server.edit,
-                        })
-                      }
-                    >
-                      编辑
-                    </Button>
-                    {confirmDeleteName === server.name ? (
-                      <Button
-                        variant="danger"
-                        size="xs"
-                        disabled={busy || hostDown}
-                        onClick={() => {
-                          setConfirmDeleteName(undefined);
-                          onDelete(server.source, server.name);
-                        }}
-                      >
-                        确认删除
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        aria-label={`删除 ${server.name}`}
-                        disabled={busy || hostDown}
-                        onClick={() => setConfirmDeleteName(server.name)}
-                      >
-                        删除
-                      </Button>
-                    )}
-                    <Switch
-                      size="sm"
-                      checked={server.enabled}
-                      disabled={busy || hostDown}
-                      aria-label={`启用 ${server.name}`}
-                      onCheckedChange={(checked) => onToggle(server.source, server.name, checked)}
-                    />
+                    {canEditConfig ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          aria-label={`编辑 ${server.name}`}
+                          disabled={busy || hostDown}
+                          onClick={() =>
+                            onOpenEdit({
+                              editName: server.name,
+                              scope: server.source,
+                              name: server.name,
+                              type: server.type === 'http' ? 'http' : 'stdio',
+                              command: server.edit?.command ?? '',
+                              args: server.edit?.args?.join(' ') ?? '',
+                              url: server.edit?.url ?? '',
+                              keepTransport: !server.edit,
+                            })
+                          }
+                        >
+                          编辑
+                        </Button>
+                        {confirmDeleteKey === `${server.source}:${server.name}` ? (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={busy || hostDown}
+                              onClick={() => setConfirmDeleteKey(undefined)}
+                            >
+                              取消
+                            </Button>
+                            <Button
+                              variant="danger"
+                              size="xs"
+                              disabled={busy || hostDown}
+                              onClick={() => {
+                                setConfirmDeleteKey(undefined);
+                                onDelete(server.source, server.name);
+                              }}
+                            >
+                              确认删除
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            aria-label={`删除 ${server.name}`}
+                            disabled={busy || hostDown}
+                            onClick={() => setConfirmDeleteKey(`${server.source}:${server.name}`)}
+                          >
+                            删除
+                          </Button>
+                        )}
+                        <Switch
+                          size="sm"
+                          checked={server.enabled}
+                          disabled={busy || hostDown}
+                          aria-label={`启用 ${server.name}`}
+                          onCheckedChange={(checked) =>
+                            onToggle(server.source, server.name, checked)
+                          }
+                        />
+                      </>
+                    ) : null}
                   </>
                 ) : undefined
               }
@@ -239,10 +273,17 @@ export interface SkillsSectionProps {
   readonly resSkills?: SkillsCatalog;
   readonly busy: boolean;
   readonly hostDown: boolean;
+  readonly importOpen?: boolean;
   readonly importPanel?: ReactNode;
   readonly importBusy: boolean;
   readonly importTriggerRef: Ref<HTMLButtonElement>;
   readonly onToggleImport: () => void;
+  /** 打开远程安装面板；与跨工具导入互斥展示。 */
+  readonly onToggleRemoteInstall?: () => void;
+  readonly remoteInstallOpen?: boolean;
+  readonly remoteBusy?: boolean;
+  readonly onUpdateRemoteSkill?: (name: string, scope: 'global' | 'project') => void;
+  readonly onUninstallRemoteSkill?: (name: string, scope: 'global' | 'project') => void;
   readonly onToggleMaster: (enabled: boolean) => void;
   readonly onToggleSkill: (name: string, enabled: boolean) => void;
 }
@@ -255,10 +296,16 @@ export function SkillsSection({
   resSkills,
   busy,
   hostDown,
+  importOpen = false,
   importPanel,
   importBusy,
   importTriggerRef,
   onToggleImport,
+  onToggleRemoteInstall,
+  remoteInstallOpen = false,
+  remoteBusy = false,
+  onUpdateRemoteSkill,
+  onUninstallRemoteSkill,
   onToggleMaster,
   onToggleSkill,
 }: SkillsSectionProps) {
@@ -268,19 +315,32 @@ export function SkillsSection({
   return (
     <SettingSection
       title="技能（Skills）"
-      description="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具一次性导入。"
+      description="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具导入或远程安装。"
       actions={
-        <Button
-          ref={importTriggerRef}
-          variant="outline"
-          size="xs"
-          aria-expanded={Boolean(importPanel)}
-          aria-controls={importPanel ? importPanelId : undefined}
-          disabled={!workspaceId || busy || hostDown || importBusy}
-          onClick={onToggleImport}
-        >
-          从其它工具导入
-        </Button>
+        <>
+          <Button
+            ref={importTriggerRef}
+            variant="outline"
+            size="xs"
+            aria-expanded={importOpen}
+            aria-controls={importOpen ? importPanelId : undefined}
+            disabled={!workspaceId || busy || hostDown || importBusy}
+            onClick={onToggleImport}
+          >
+            从其它工具导入
+          </Button>
+          {onToggleRemoteInstall ? (
+            <Button
+              variant="outline"
+              size="xs"
+              aria-expanded={remoteInstallOpen}
+              disabled={!workspaceId || busy || hostDown || remoteBusy}
+              onClick={onToggleRemoteInstall}
+            >
+              远程安装
+            </Button>
+          ) : null}
+        </>
       }
       beforeRows={importPanel ? <div id={importPanelId}>{importPanel}</div> : null}
     >
@@ -297,36 +357,63 @@ export function SkillsSection({
           />
         }
       />
-      {skills.map((skill) => (
-        <SettingRow
-          key={skill.name}
-          title={
-            <span className="kpbl-row-title-line">
-              <span>{skill.name}</span>
-              <Badge outline>{skill.scope}</Badge>
-              {skill.disabled ? (
-                <Badge>已禁用</Badge>
-              ) : !skill.available ? (
-                <Badge tone="warning">不可用</Badge>
-              ) : null}
-            </span>
-          }
-          description={
-            !skill.available && skill.unavailableReason
-              ? `${skill.description || skill.filePath} · 原因：${skill.unavailableReason}`
-              : skill.description || skill.filePath || '目录中暂无同名技能'
-          }
-          control={
-            <Switch
-              size="sm"
-              checked={!skill.disabled}
-              disabled={busy || hostDown}
-              aria-label={`启用 ${skill.name}`}
-              onCheckedChange={(checked) => onToggleSkill(skill.name, checked)}
-            />
-          }
-        />
-      ))}
+      {skills.map((skill) => {
+        const provenanceBadge = formatProvenanceBadge(skill.provenance);
+        const remoteScope = skill.scope === 'project' ? 'project' : 'global';
+        return (
+          <SettingRow
+            key={`${skill.scope}:${skill.provenance?.origin ?? 'kapibala'}:${skill.name}`}
+            title={
+              <span className="kpbl-row-title-line">
+                <span>{skill.name}</span>
+                <Badge outline>{skill.scope}</Badge>
+                {provenanceBadge ? <Badge tone="info">{provenanceBadge}</Badge> : null}
+                {skill.remote ? <Badge tone="info">远程</Badge> : null}
+                {skill.disabled ? (
+                  <Badge>已禁用</Badge>
+                ) : !skill.available ? (
+                  <Badge tone="warning">不可用</Badge>
+                ) : null}
+              </span>
+            }
+            description={
+              !skill.available && skill.unavailableReason
+                ? `${skill.description || skill.filePath} · 原因：${skill.unavailableReason}`
+                : skill.description || skill.filePath || '目录中暂无同名技能'
+            }
+            control={
+              <Switch
+                size="sm"
+                checked={!skill.disabled}
+                disabled={busy || hostDown}
+                aria-label={`启用 ${skill.name}`}
+                onCheckedChange={(checked) => onToggleSkill(skill.name, checked)}
+              />
+            }
+          >
+            {skill.remote && (onUpdateRemoteSkill || onUninstallRemoteSkill) ? (
+              <div className="kpbl-row-actions">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy || hostDown || remoteBusy}
+                  onClick={() => onUpdateRemoteSkill?.(skill.name, remoteScope)}
+                >
+                  检查更新
+                </Button>
+                <Button
+                  variant="danger"
+                  size="xs"
+                  disabled={busy || hostDown || remoteBusy}
+                  onClick={() => onUninstallRemoteSkill?.(skill.name, remoteScope)}
+                >
+                  卸载
+                </Button>
+              </div>
+            ) : null}
+          </SettingRow>
+        );
+      })}
       {(resSkills?.diagnostics ?? []).map((diag) => (
         <SettingRow
           key={`${diag.code}:${diag.path}:${diag.message}`}

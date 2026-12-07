@@ -122,6 +122,13 @@ export function ExternalBuiltinSection({
                   {envSegment ? <span title={item.envFrom.join(', ')}>{envSegment}</span> : null}
                 </span>
                 <span className="kpbl-row-meta-line">{cacheInfo.summary}</span>
+                {item.id === 'antigravity' ? (
+                  <span className="kpbl-row-meta-line">
+                    使用官方 agy 产生的交互数据由 Google Antigravity
+                    直接处理，适用其服务条款与所选第三方模型商业条款；Kapibala
+                    不读取或转发其登录凭证，也不会把该订阅包装成兼容 API 代理。
+                  </span>
+                ) : null}
               </>
             }
             control={

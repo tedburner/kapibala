@@ -348,7 +348,8 @@ export function desktopPackageConfig(input: {
     },
     dmg: { sign: Boolean(input.candidate) },
     win: {
-      target: ['nsis', 'zip'],
+      // 只出 NSIS 安装器：应用内更新只认 exe，zip 是每版多出的 ~160MB 重复下载。
+      target: ['nsis'],
       signAndEditExecutable: Boolean(input.candidate),
       icon: path.join(input.stage, 'out/main/icon.png'),
     },

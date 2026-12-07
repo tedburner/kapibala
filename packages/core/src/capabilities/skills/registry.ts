@@ -2,6 +2,13 @@ import fs from 'node:fs/promises';
 import { type SkillQuery, type SkillQueryPage, estimateSkillTokens } from './catalog.js';
 import { parseSkillDocument } from './frontmatter.js';
 import {
+  type SkillResourceInput,
+  type SkillResourcePage,
+  listSkillResources,
+  readSkillResource,
+} from './resources.js';
+import {
+  approvedSkillFileDigest,
   compareSkillPaths,
   readBoundedSkillText,
   scanSkillRoot,
@@ -12,6 +19,7 @@ import {
 import {
   SKILL_LIFECYCLE_LIMIT,
   SKILL_LIMITS,
+  type SkillApprovedAssets,
   type SkillDefinition,
   type SkillDiagnostic,
   type SkillLifecycleEvent,
@@ -26,9 +34,12 @@ export class SkillRegistry {
   private warnings: SkillDiagnostic[] = [];
   private lifecycleEvents: SkillLifecycleEvent[] = [];
   private revisionValue = '';
+  private readonly readAssetApprovals: SkillOptions['readAssetApprovals'];
   /** 固定宿主配置副本，外部对象变更不能静默改变本轮发现或信任。 */
   constructor(private readonly options: SkillOptions) {
-    this.options = structuredClone(options);
+    const { readAssetApprovals, ...configuration } = options;
+    this.options = structuredClone(configuration);
+    this.readAssetApprovals = readAssetApprovals;
   }
 
   /** 获取独立诊断副本，调用方不能修改生效候选或权限。 */
@@ -66,8 +77,10 @@ export class SkillRegistry {
     this.lifecycleEvents = [];
     const candidates: SkillMetadata[] = [];
     const diagnostics: SkillDiagnostic[] = [];
+    signal?.throwIfAborted();
+    const approvals = await this.readAssetApprovals?.();
     for (const root of this.options.roots) {
-      const result = await scanSkillRoot(root, signal);
+      const result = await scanSkillRoot(root, signal, approvals?.get(skillPathKey(root.path)));
       candidates.push(...result.skills);
       diagnostics.push(...result.diagnostics);
     }
@@ -314,6 +327,49 @@ export class SkillRegistry {
 
   /** 复核配置根、词法发现路径和原文件字节，返回本次有界读取文本；漂移要求新运行，不能热替换。 */
   async verify(skill: SkillMetadata, signal?: AbortSignal): Promise<string> {
+    const approvedAssets = await this.resolveAssetApproval(skill, signal);
+    return this.verifyFile(skill, approvedAssets, signal);
+  }
+
+  /** 按正在生效的资产批准过滤资源名；项目插件批准失效后不再暴露其目录。 */
+  async listResources(
+    skill: SkillDefinition,
+    signal?: AbortSignal,
+  ): Promise<{ files: string[]; truncated: boolean }> {
+    const approvedAssets = await this.resolveAssetApproval(skill, signal);
+    return listSkillResources(skill, signal, approvedAssets);
+  }
+
+  /** 复核技能正文及所读资源的原字节；调用者先校验技能已在本轮提交。 */
+  async readResource(
+    skill: SkillDefinition,
+    input: SkillResourceInput,
+    signal?: AbortSignal,
+  ): Promise<SkillResourcePage> {
+    const approvedAssets = await this.resolveAssetApproval(skill, signal);
+    await this.verifyFile(skill, approvedAssets, signal);
+    return readSkillResource(skill, input, signal, approvedAssets);
+  }
+
+  /** 重新查询宿主账本及包版本；下游检测同一次实际读取与批准的文件摘要一致。 */
+  private async resolveAssetApproval(
+    skill: SkillMetadata,
+    signal?: AbortSignal,
+  ): Promise<SkillApprovedAssets | undefined> {
+    signal?.throwIfAborted();
+    const assets = (await this.readAssetApprovals?.())?.get(skillPathKey(skill.discoveryRoot));
+    signal?.throwIfAborted();
+    if (assets === null)
+      throw skillFailure('SKILL_CHANGED', '插件已离开本会话批准的版本，请重新打开会话');
+    return assets;
+  }
+
+  /** 校验发现路径与快照指纹；受批准约束的正文额外匹配宿主批准的原文件摘要。 */
+  private async verifyFile(
+    skill: SkillMetadata,
+    approvedAssets: SkillApprovedAssets | undefined,
+    signal?: AbortSignal,
+  ): Promise<string> {
     try {
       const root = await fs.realpath(skill.discoveryRoot);
       const target = await fs.realpath(skill.discoveryPath);
@@ -323,7 +379,13 @@ export class SkillRegistry {
       )
         throw new Error('changed');
       const raw = await readBoundedSkillText(target, SKILL_LIMITS.fileBytes, signal);
-      if (skillDigest(raw) !== skill.contentDigest) throw new Error('changed');
+      const digest = skillDigest(raw);
+      if (
+        digest !== skill.contentDigest ||
+        (approvedAssets &&
+          approvedSkillFileDigest(approvedAssets, skill.discoveryPath, target) !== digest)
+      )
+        throw new Error('changed');
       return raw;
     } catch (error) {
       if (signal?.aborted) throw error;

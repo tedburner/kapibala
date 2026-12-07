@@ -178,6 +178,11 @@
     font-size: var(--kpbl-text-base);
   }
 
+  /* 应用清空按钮出现时隐藏 Chromium 同位操作，其他原生搜索框保留浏览器控件。 */
+  .kpbl-input[type="search"][data-custom-clear]::-webkit-search-cancel-button {
+    display: none;
+  }
+
   .kpbl-input[data-mono="true"],
   .kpbl-textarea[data-mono="true"] {
     font-family: var(--kpbl-font-mono);
@@ -457,6 +462,38 @@
     transition-timing-function: var(--kpbl-ease-standard);
   }
 
+  .kpbl-menu-icons {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .kpbl-menu-item--icon {
+    width: var(--kpbl-control-sm);
+    height: var(--kpbl-control-sm);
+    min-height: var(--kpbl-control-sm);
+    flex: 0 0 auto;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .kpbl-menu-item--icon[data-current="true"] {
+    background-color: var(--kpbl-bg-active);
+    color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-menu-caption {
+    display: flex;
+    min-height: var(--kpbl-control-sm);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-2);
+    margin-top: var(--kpbl-space-1);
+    padding-inline: var(--kpbl-space-1);
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-xs);
+  }
+
   .kpbl-menu-item:hover:not(:disabled),
   .kpbl-option:hover:not([aria-disabled="true"]),
   .kpbl-option[data-highlighted="true"] {
@@ -464,8 +501,15 @@
     color: var(--kpbl-ink-strong);
   }
 
-  .kpbl-option[aria-selected="true"] {
+  .kpbl-option[aria-selected="true"],
+  .kpbl-option[aria-pressed="true"] {
     background-color: var(--kpbl-bg-active);
+    color: var(--kpbl-ink-strong);
+    font-weight: 500;
+  }
+
+  .kpbl-menu-item[aria-checked="true"] {
+    background-color: var(--kpbl-bg-subtle);
     color: var(--kpbl-ink-strong);
     font-weight: 500;
   }
@@ -647,6 +691,7 @@
     margin: 2px 0 0;
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-sm);
+    text-wrap: pretty;
   }
 
   .kpbl-setting-box {
@@ -694,6 +739,7 @@
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-sm);
     line-height: 1.45;
+    text-wrap: pretty;
   }
 
   .kpbl-setting-row-control {
@@ -720,6 +766,11 @@
     border-radius: var(--kpbl-r-md);
     color: var(--kpbl-ink-subtle);
     text-align: center;
+  }
+
+  /* 空状态正文行数少，使用 balance 让居中两行文案长度更均匀、避免「或从」这类尾行断句。 */
+  .kpbl-empty-state .kpbl-field-hint {
+    text-wrap: balance;
   }
 
   /* 置于单层 SettingSection 外框内时消除内层虚线套外层实线的双边框噪音。 */

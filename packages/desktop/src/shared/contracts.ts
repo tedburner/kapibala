@@ -741,6 +741,16 @@ const evidence = z
   })
   .strict();
 
+/** 资源物理来源归属摘要（020 §3.1.2）。 */
+const resourceProvenance = z
+  .object({
+    scope: z.enum(['project', 'global', 'builtin']),
+    origin: z.enum(['kapibala', 'agents', 'plugin', 'builtin']),
+    resourceId: text.optional(),
+    sourcePath: text.optional(),
+  })
+  .strict();
+
 /** 面板诊断条目；message 已过脱敏管道，不得携带密钥原文。 */
 const mcpDiagnostic = z
   .object({
@@ -785,6 +795,10 @@ const mcpServer = z
      * 未信任项目的声明不启动，因此不提供批准态，页面据此显示为不可操作。
      */
     approval: mcpApproval.optional(),
+    /** 资源来源层与插件归属。 */
+    provenance: resourceProvenance.optional(),
+    /** 非 `.kapibala/mcp.json` 来源（如 `.agents` 或插件贡献）在面板内为只读。 */
+    readOnly: z.boolean().optional(),
     diagnostics: z.array(mcpDiagnostic).max(64),
   })
   .strict();
@@ -888,6 +902,16 @@ const skillSummary = z
     description: text,
     sourceRoot: text,
     filePath: text,
+    provenance: resourceProvenance.optional(),
+    remote: z
+      .object({
+        source: text,
+        installedAt: text,
+        archiveDigest: text,
+        ref: text.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const skillsSnapshot = z
@@ -913,6 +937,220 @@ const skillDiagnostic = z
   .strict();
 /** 外部 Harness 名单与宿主导入服务一致；新增来源必须两侧同步。 */
 const skillHarness = z.enum(['claude-code', 'codex', 'cursor', 'opencode']);
+const pluginDiagnostic = z
+  .object({
+    severity: z.enum(['info', 'warn', 'error']),
+    code: text,
+    pluginId: text.optional(),
+    message: text,
+    pathDigest: text.optional(),
+  })
+  .strict();
+const pluginSummary = z
+  .object({
+    id: text,
+    name: text,
+    version: text.optional(),
+    description: text.optional(),
+    author: text.optional(),
+    provenance: resourceProvenance,
+    digest: text,
+    enabled: z.boolean(),
+    trusted: z.boolean(),
+    approved: z.boolean(),
+    active: z.boolean(),
+    skillCount: z.number().int().nonnegative(),
+    agentCount: z.number().int().nonnegative(),
+    mcpCount: z.number().int().nonnegative(),
+    strippedExecutableFields: z.array(text).max(64),
+    diagnostics: z.array(pluginDiagnostic).max(100),
+  })
+  .strict();
+const pluginsSnapshot = z
+  .object({
+    projectTrusted: z.boolean(),
+    summaries: z.array(pluginSummary).max(200),
+    diagnostics: z.array(pluginDiagnostic).max(500),
+  })
+  .strict();
+const agentDiagnostic = z
+  .object({
+    code: text,
+    level: z.enum(['warn', 'error']),
+    message: text,
+  })
+  .strict();
+const customAgent = z
+  .object({
+    name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    description: text,
+    mode: z.enum(['subagent', 'primary', 'all']),
+    role: text,
+    model: text.optional(),
+    effort: text.optional(),
+    tools: z.array(text).max(128).optional(),
+    disallowedTools: z.array(text).max(128).optional(),
+    skills: z.array(text).max(128).optional(),
+    scope: z.enum(['project', 'global']),
+    origin: z.enum(['kapibala', 'agents', 'plugin']),
+    available: z.boolean(),
+    unavailableReason: text.optional(),
+    diagnostics: z.array(agentDiagnostic).max(100),
+  })
+  .strict();
+const agentsSnapshot = z
+  .object({
+    projectTrusted: z.boolean(),
+    agents: z.array(customAgent).max(500),
+    diagnostics: z.array(agentDiagnostic).max(500),
+  })
+  .strict();
+const agentInspect = z
+  .object({
+    agent: customAgent,
+    instructionsPreview: text.optional(),
+  })
+  .strict();
+const agentImportCandidate = z
+  .object({
+    harness: z.enum(['claude-code', 'codex', 'opencode']),
+    name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    description: text,
+    mode: text,
+    origin: z.enum(['global', 'project']),
+    files: z.number().int().nonnegative(),
+    bytes: z.number().int().nonnegative(),
+    strippedFields: z.array(text).max(64),
+    conflict: z.enum(['none', 'exists']),
+    sourceDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    unpublished: text.optional(),
+  })
+  .strict();
+const agentImportScan = z
+  .object({
+    scope: z.enum(['global', 'project']),
+    candidates: z.array(agentImportCandidate).max(256),
+    diagnostics: z.array(agentDiagnostic).max(500),
+    partial: z.boolean(),
+  })
+  .strict();
+const agentImportResult = z
+  .object({
+    scope: z.enum(['global', 'project']),
+    items: z
+      .array(
+        z
+          .object({
+            harness: text,
+            name: text,
+            status: text,
+            message: text.optional(),
+            strippedFields: z.array(text).max(64).optional(),
+          })
+          .strict(),
+      )
+      .max(256),
+    imported: z.number().int().nonnegative(),
+    unchanged: z.number().int().nonnegative(),
+    skippedConflict: z.number().int().nonnegative(),
+    skippedLimit: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+  })
+  .strict();
+/** 记忆目录内单个文件水位；只回传相对文件名与统计，绝不暴露用户主目录绝对路径。 */
+const memoryFile = z
+  .object({
+    path: text,
+    bytes: z.number().int().nonnegative(),
+    lines: z.number().int().nonnegative(),
+  })
+  .strict();
+/** `MEMORY.md` 读取快照；`content` 已按 200 行 / 25 KB 注入预算截断，超限由 `truncated` 标记。 */
+const memoryState = z
+  .object({
+    path: text,
+    content: text,
+    bytes: z.number().int().nonnegative(),
+    lines: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    exists: z.boolean(),
+    maxLines: z.number().int().positive(),
+    maxBytes: z.number().int().positive(),
+    files: z.array(memoryFile).max(5000),
+  })
+  .strict();
+/** 写入/删除结果；删除成功时 bytes/lines 归零，页面据此刷新水位与列表。 */
+const memoryWriteResult = z
+  .object({
+    path: text,
+    bytes: z.number().int().nonnegative(),
+    lines: z.number().int().nonnegative(),
+    deleted: z.boolean(),
+  })
+  .strict();
+/** 单个主题笔记正文快照；宿主已按 64 KiB 读取上限裁剪，页面只做编辑展示。 */
+const memoryFileContent = z
+  .object({
+    path: text,
+    content: text,
+    bytes: z.number().int().nonnegative(),
+    lines: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+  })
+  .strict();
+/** 洞察热力单日格；无活动的日期由宿主补齐为 0，页面无需自行补洞。 */
+const insightsDay = z
+  .object({
+    date: text,
+    tokens: z.number().int().nonnegative(),
+    costMicrosByCurrency: z.record(z.string(), z.number().int().nonnegative()),
+    sessions: z.number().int().nonnegative(),
+  })
+  .strict();
+/** 7/30 天洞察快照；费用按币种分账，`cacheHitRate` 与 `successRate` 均为 0..1 比例。 */
+const insightsSnapshot = z
+  .object({
+    days: z.number().int().min(1).max(90),
+    from: text,
+    to: text,
+    heatmap: z.array(insightsDay).max(90),
+    totals: z
+      .object({
+        tokens: z.number().int().nonnegative(),
+        promptTokens: z.number().int().nonnegative(),
+        completionTokens: z.number().int().nonnegative(),
+        sessions: z.number().int().nonnegative(),
+        subagents: z.number().int().nonnegative(),
+      })
+      .strict(),
+    cacheHitRate: z.number().min(0).max(1),
+    costMicrosByCurrency: z.record(z.string(), z.number().int().nonnegative()),
+    models: z
+      .array(
+        z
+          .object({
+            modelId: text,
+            tokens: z.number().int().nonnegative(),
+            calls: z.number().int().nonnegative(),
+          })
+          .strict(),
+      )
+      .max(2000),
+    tools: z
+      .array(
+        z
+          .object({
+            name: text,
+            calls: z.number().int().nonnegative(),
+            successes: z.number().int().nonnegative(),
+            successRate: z.number().min(0).max(1),
+          })
+          .strict(),
+      )
+      .max(5000),
+    rebuiltAt: z.number().int().nonnegative(),
+  })
+  .strict();
 const skillImportCandidate = z
   .object({
     harness: skillHarness,
@@ -991,6 +1229,25 @@ const skillImportResult = z
     failed: z.number().int().nonnegative(),
     truncated: z.number().int().nonnegative(),
     diagnostics: z.array(skillDiagnostic).max(4000),
+  })
+  .strict();
+/** 远程安装/更新结果：`unchanged` 表示归档摘要与已装版本一致。 */
+const remoteSkillInstallResult = z
+  .object({
+    status: z.enum(['installed', 'unchanged', 'skipped-conflict']),
+    skillName: text,
+    fileCount: z.number().int().nonnegative(),
+    message: text.optional(),
+  })
+  .strict();
+const remoteSkillUninstallResult = z.object({ removed: z.boolean() }).strict();
+/** 批量远程更新结果：只统计成功/未变化/跳过与失败技能名，不回传归档正文。 */
+const remoteSkillUpdateResult = z
+  .object({
+    updated: z.number().int().nonnegative(),
+    unchanged: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+    failures: z.array(text).max(50),
   })
   .strict();
 
@@ -1090,6 +1347,8 @@ const externalHarness = z
     registryId: id.optional(),
     hasOverride: z.boolean(),
     enabled: z.boolean(),
+    /** 是否允许被 `delegate_external` 程序化派发；内置 antigravity 固定 false。 */
+    allowProgrammaticDispatch: z.boolean().optional(),
     quotaSupported: z.boolean().optional(),
     probe: externalProbe.optional(),
     cachedConfigOptions: z.array(externalConfigOption).max(16).optional(),
@@ -1552,6 +1811,131 @@ export const PARAMS = {
         )
         .max(200),
       overwrite: z.boolean().optional(),
+    })
+    .strict(),
+  /** 远程安装：只接受 github: 或 codeload.github.com HTTPS 来源，宿主再做下载与归档门禁。 */
+  'resources.installRemoteSkill': z
+    .object({
+      workspaceId: id,
+      source: z.string().min(1).max(4096),
+      skill: z
+        .string()
+        .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+        .optional(),
+      scope: z.enum(['global', 'project']),
+      force: z.boolean().optional(),
+    })
+    .strict(),
+  /** 远程更新：`all` 与 `name` 互斥；只更新带 v2 溯源条的技能。 */
+  'resources.updateRemoteSkill': z
+    .object({
+      workspaceId: id,
+      name: z
+        .string()
+        .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+        .optional(),
+      all: z.boolean().optional(),
+      scope: z.enum(['global', 'project']),
+    })
+    .strict(),
+  'resources.uninstallRemoteSkill': z
+    .object({
+      workspaceId: id,
+      name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+      scope: z.enum(['global', 'project']),
+    })
+    .strict(),
+  'resources.readPlugins': z.object({ workspaceId: id }).strict(),
+  'resources.togglePlugin': z
+    .object({
+      workspaceId: id,
+      pluginId: z.string().min(1).max(128),
+      scope: z.enum(['project', 'global']),
+      enabled: z.boolean(),
+    })
+    .strict(),
+  'resources.approveProjectPlugin': z
+    .object({
+      workspaceId: id,
+      pluginId: z.string().min(1).max(128),
+      expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict(),
+  'resources.readAgents': z.object({ workspaceId: id }).strict(),
+  'resources.inspectAgent': z
+    .object({
+      workspaceId: id,
+      name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    })
+    .strict(),
+  /** 跨生态代理导入预览；来源只以 sha256 摘要回传，不回显绝对路径。 */
+  'resources.scanAgentImports': z
+    .object({
+      workspaceId: id,
+      scope: z.enum(['global', 'project']),
+    })
+    .strict(),
+  /** 执行代理导入：只传摘要与目标作用域，正文由宿主按来源重新读取。 */
+  'resources.importAgents': z
+    .object({
+      workspaceId: id,
+      scope: z.enum(['global', 'project']),
+      items: z
+        .array(
+          z
+            .object({
+              harness: z.enum(['claude-code', 'codex', 'opencode']),
+              name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+              sourceDigest: z.string().regex(/^[a-f0-9]{64}$/),
+            })
+            .strict(),
+        )
+        .max(256),
+      overwrite: z.boolean().optional(),
+    })
+    .strict(),
+  /**
+   * 读取项目记忆；`workspaceRoot` 由宿主按 workspaceId 的登记根解析，页面不传裸绝对路径。
+   * `sessionId` 仅用于跟随已打开会话的工作树归属，缺省时按项目根归并，仍是同一 project-key。
+   */
+  'memory.state': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
+    })
+    .strict(),
+  /** 写入或删除记忆文件；默认目标为 `MEMORY.md`，`createOnly` 在同名文件存在时拒绝覆盖。 */
+  'memory.write': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
+      path: text.optional(),
+      content: z.string().max(131072).optional(),
+      delete: z.boolean().optional(),
+      createOnly: z.boolean().optional(),
+    })
+    .strict(),
+  /** 读取单个主题笔记正文（桌面专用只读面，宿主按记忆根目录做路径越界校验）。 */
+  'memory.read': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
+      path: text,
+    })
+    .strict(),
+  /** 7/30 天洞察快照；`days` 限定 1..90，缺省按 7 天窗口。 */
+  'insights.snapshot': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
+      days: z.number().int().min(1).max(90).optional(),
+    })
+    .strict(),
+  /** 删除派生索引并完整重建近 90 天统计，返回重建后的 7 天窗口快照。 */
+  'insights.rebuild': z
+    .object({
+      workspaceId: id,
+      sessionId: id.optional(),
     })
     .strict(),
   'session.list': z
@@ -2295,6 +2679,21 @@ export const RESULTS = {
   'resources.setSkillDisabled': skillsSnapshot,
   'resources.inspectSkills': skillImportScan,
   'resources.importSkills': skillImportResult,
+  'resources.installRemoteSkill': remoteSkillInstallResult,
+  'resources.updateRemoteSkill': remoteSkillUpdateResult,
+  'resources.uninstallRemoteSkill': remoteSkillUninstallResult,
+  'resources.readPlugins': pluginsSnapshot,
+  'resources.togglePlugin': pluginsSnapshot,
+  'resources.approveProjectPlugin': pluginsSnapshot,
+  'resources.readAgents': agentsSnapshot,
+  'resources.inspectAgent': agentInspect,
+  'resources.scanAgentImports': agentImportScan,
+  'resources.importAgents': agentImportResult,
+  'memory.state': memoryState,
+  'memory.write': memoryWriteResult,
+  'memory.read': memoryFileContent,
+  'insights.snapshot': insightsSnapshot,
+  'insights.rebuild': insightsSnapshot,
   'session.list': historyList,
   'session.archived': historyList,
   'session.readArchived': archivedSessionPreview,
@@ -2827,6 +3226,60 @@ export type DesktopAPI = {
     importSkills(
       params: Params<'resources.importSkills'>,
     ): Promise<Output<'resources.importSkills'>>;
+    /** 远程安装技能；来源仅限 github: 与 codeload.github.com HTTPS tar.gz。 */
+    installRemoteSkill(
+      params: Params<'resources.installRemoteSkill'>,
+    ): Promise<Output<'resources.installRemoteSkill'>>;
+    /** 按 v2 溯源更新远程技能；只影响带 `.imported-from.json` 的目录。 */
+    updateRemoteSkill(
+      params: Params<'resources.updateRemoteSkill'>,
+    ): Promise<Output<'resources.updateRemoteSkill'>>;
+    /** 卸载远程安装技能；手工与内置技能拒绝通过该入口删除。 */
+    uninstallRemoteSkill(
+      params: Params<'resources.uninstallRemoteSkill'>,
+    ): Promise<Output<'resources.uninstallRemoteSkill'>>;
+    /** 读取 4 层声明式插件包快照（含信任摘要与已剥离可执行字段诊断）。 */
+    readPlugins(workspaceId: string): Promise<Output<'resources.readPlugins'>>;
+    /** 切换插件包全局启停开关（持久化于 ~/.kapibala/settings.json）。 */
+    togglePlugin(
+      params: Params<'resources.togglePlugin'>,
+    ): Promise<Output<'resources.togglePlugin'>>;
+    /** 显式批准项目级声明式插件包当前内容 SHA-256 摘要。 */
+    approveProjectPlugin(
+      params: Params<'resources.approveProjectPlugin'>,
+    ): Promise<Output<'resources.approveProjectPlugin'>>;
+    /** 读取四层声明式自定义代理目录与诊断（不返回正文与绝对路径）。 */
+    readAgents(workspaceId: string): Promise<Output<'resources.readAgents'>>;
+    /** 查看单个代理元数据与受控正文预览。 */
+    inspectAgent(
+      params: Params<'resources.inspectAgent'>,
+    ): Promise<Output<'resources.inspectAgent'>>;
+    /** 预览跨生态代理导入候选；来源以摘要标识。 */
+    scanAgentImports(
+      params: Params<'resources.scanAgentImports'>,
+    ): Promise<Output<'resources.scanAgentImports'>>;
+    /** 执行跨生态代理导入到自有 `.kapibala/agents`。 */
+    importAgents(
+      params: Params<'resources.importAgents'>,
+    ): Promise<Output<'resources.importAgents'>>;
+  };
+  memory: {
+    /** 读取项目 `MEMORY.md` 水位与主题笔记清单；宿主按 workspaceId 解析项目身份。 */
+    state(workspaceId: string, sessionId?: string): Promise<Output<'memory.state'>>;
+    /** 写入或删除单个记忆文件；正文上限 128 KiB，删除必须显式标记。 */
+    write(params: Params<'memory.write'>): Promise<Output<'memory.write'>>;
+    /** 读取单个主题笔记正文，供编辑前回填；路径越界由宿主拒绝。 */
+    read(params: Params<'memory.read'>): Promise<Output<'memory.read'>>;
+  };
+  insights: {
+    /** 读取 7/30 天洞察快照；`days` 缺省 7，非法值由宿主契约拒绝。 */
+    snapshot(
+      workspaceId: string,
+      days?: number,
+      sessionId?: string,
+    ): Promise<Output<'insights.snapshot'>>;
+    /** 删除派生索引并完整重建近 90 天统计。 */
+    rebuild(workspaceId: string, sessionId?: string): Promise<Output<'insights.rebuild'>>;
   };
   session: {
     runtimeSubscribe(subscriptionId: string): Promise<Output<'session.runtimeSubscribe'>>;

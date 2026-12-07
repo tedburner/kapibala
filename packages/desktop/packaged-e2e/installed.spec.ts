@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { launchDesktop } from '../e2e/desktop-app.js';
 
 test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PATH，移除应用保留数据', async () => {
   const source = process.env.KPBL_PACKAGED_SOURCE;
@@ -117,7 +118,7 @@ test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PAT
     'LANG',
   ])
     if (process.env[key]) env[key] = process.env[key]!;
-  const app = await electron.launch({
+  const app = await launchDesktop({
     executablePath: executable,
     args: [`--user-data-dir=${userData}`],
     cwd: root,

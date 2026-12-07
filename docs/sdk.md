@@ -144,6 +144,8 @@ try {
 }
 ```
 
+内置编辑工具成功写盘且提供逐文件事实时，`tool:after` 的 `result.fileChanges` 包含实际变更的路径和操作。移动使用目标路径，删除项的 `operation` 为 `'delete'`。钩子拿到独立副本，字段缺省时没有逐文件事实可用。
+
 `JSONLMessageStore` 仍可作为旧 SDK 消息存储使用，但不具备状态存储能力，不启用可恢复压缩。原始历史与有效投影、恢复和锁边界见 [v0.0.3 迁移说明](migration/v0.0.3.md)。SDK 可以绑定 `planning`、`execution`、`fast` 槽位，通过 `run(input, { role: 'planning' })` 显式选择；每次工具循环固定该角色，缺绑定或密钥在请求前失败。
 
 ## 显式角色与原生协议

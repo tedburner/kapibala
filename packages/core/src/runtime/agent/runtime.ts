@@ -17,6 +17,7 @@
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import type { AgentDefinition, AgentRegistry } from '../../capabilities/agents/index.js';
 import type { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
 import { isPathInside, toNativePhysicalPath } from '../../capabilities/security/sandbox.js';
 import {
@@ -26,8 +27,9 @@ import {
   type SubagentRole,
   deriveChildPolicy,
 } from '../../capabilities/security/subagent-policy.js';
+import type { ForkContextSnapshot } from '../../capabilities/tools/index.js';
 import { KapibalaError, createDelegationError } from '../../errors/index.js';
-import type { PricingCurrency } from '../../models/router.js';
+import type { PricingCurrency, PrimaryModelRole } from '../../models/router.js';
 import { createMessageId } from '../../types/identity.js';
 import type { Usage } from '../../types/index.js';
 import { SubagentOutbox } from './outbox.js';
@@ -133,6 +135,8 @@ export interface SpawnContext {
   parentPolicy?: ParentPolicySnapshot;
   /** 父会话标题快照；仅用于 detached 委派命名，不参与身份或去重。 */
   parentTitle?: string;
+  /** Fork 派生的父轮快照；仅当 `forkContext === true` 时必需。 */
+  forkSnapshot?: ForkContextSnapshot;
 }
 
 /**
@@ -164,6 +168,8 @@ export interface AgentRuntimeOptions {
   outboxPath?: string;
   /** 宿主扫描委派会话头后回填的幂等索引；进程重启后防止同一 requestId 重复派发。 */
   restoredRequests?: readonly RestoredDelegationRequest[];
+  /** 声明式自定义代理注册表；提供后 `spawn_agent({ agent })` 才可解析代理。 */
+  agentRegistry?: AgentRegistry;
 }
 
 /** 单轮任务墙钟超时计数状态：支持并发人工审批挂起期间冻结剩余预算。 */
@@ -217,6 +223,7 @@ export class AgentRuntime {
   private resumer?: SubagentSessionResumer;
   private worktreeProvider?: SubagentWorktreeProvider;
   private readonly validateModelOverride?: (modelId: string) => boolean;
+  private agentRegistry?: AgentRegistry;
   private isClosed = false;
 
   private totalActiveCount = 0;
@@ -232,6 +239,7 @@ export class AgentRuntime {
     this.resumer = options?.resumer;
     this.worktreeProvider = options?.worktreeProvider;
     this.validateModelOverride = options?.validateModelOverride;
+    this.agentRegistry = options?.agentRegistry;
     this.outbox = new SubagentOutbox({ storagePath: options?.outboxPath });
     if (options?.restoredRequests) this.restoreIdempotentRequests(options.restoredRequests);
   }
@@ -279,6 +287,13 @@ export class AgentRuntime {
    */
   setWorktreeProvider(provider?: SubagentWorktreeProvider): void {
     this.worktreeProvider = provider;
+  }
+
+  /**
+   * 注入或替换声明式代理注册表；仅影响后续受理与启动的子任务。
+   */
+  setAgentRegistry(registry?: AgentRegistry): void {
+    this.agentRegistry = registry;
   }
 
   /**
@@ -393,7 +408,11 @@ export class AgentRuntime {
    * - 生成 agentId 并原子预留活动槽与累计槽；
    * - 登记为 preparing 状态并返回 accepted 回执，使父工具事务能立刻闭合。
    */
-  async prepareSpawn(context: SpawnContext, params: SpawnAgentParams): Promise<SpawnAgentReceipt> {
+  async prepareSpawn(
+    context: SpawnContext,
+    params: SpawnAgentParams,
+    forkSnapshot?: ForkContextSnapshot,
+  ): Promise<SpawnAgentReceipt> {
     // 宿主可能从另一份 Core 模块传入同一协调器；检查所需接口，保留父会话实例身份。
     const coordinator = context.leaseCoordinator;
     if (
@@ -413,6 +432,12 @@ export class AgentRuntime {
       throw new KapibalaError('AgentRuntime is closed', {
         code: 'CONFIG_INVALID',
         safeMessage: '子代理运行时已关闭，无法受理新任务',
+      });
+    }
+    if (context.parentPolicy?.mode === 'Plan') {
+      throw new KapibalaError('Spawning subagents is disabled in Plan mode', {
+        code: 'PERMISSION_DENIED',
+        safeMessage: 'Plan 模式下禁止派生子代理或 Fork 技能',
       });
     }
 
@@ -440,16 +465,107 @@ export class AgentRuntime {
       });
     }
 
+    // Fork 与声明式覆写严格互斥：任何模型/提示词/指令覆写都会破坏父前缀缓存条件。
+    const fork = params.forkContext === true;
+    if (fork) {
+      const conflicts = [
+        params.agent ? 'agent' : '',
+        params.modelOverride ? 'modelOverride' : '',
+        params.omitProjectInstructions !== undefined ? 'omitProjectInstructions' : '',
+      ].filter(Boolean);
+      if (conflicts.length) {
+        throw new KapibalaError(`forkContext conflicts with ${conflicts.join(', ')}`, {
+          code: 'FORK_OPTION_CONFLICT',
+          safeMessage: `Fork 派生不能同时使用 ${conflicts.join(' / ')}`,
+        });
+      }
+      if (!(forkSnapshot ?? context.forkSnapshot)) {
+        throw new KapibalaError('Fork context snapshot is unavailable', {
+          code: 'FORK_CONTEXT_UNAVAILABLE',
+          safeMessage: '当前会话未提供 Fork 父轮快照，无法复用缓存前缀',
+        });
+      }
+      if (params.prompt.includes('<kpbl-fork-guard>')) {
+        throw new KapibalaError('Nested fork is not allowed', {
+          code: 'FORK_NESTED',
+          safeMessage: 'Fork 子会话内不允许再次派生 Fork',
+        });
+      }
+    }
+
+    // Fork 子会话必须叶子化：父任务记录上的 forkContext 是执行期身份，模型无法伪造；
+    // 仅检查提示词标记不足以约束后续模型自拟的 spawn_agent 调用，因此这里直接拒绝派生。
+    const parentTask = context.agentId ? this.tasks.get(context.agentId) : undefined;
+    if (parentTask?.forkContext) {
+      throw new KapibalaError('Fork child spawn is not allowed', {
+        code: 'FORK_NESTED',
+        safeMessage: 'Fork 子会话内不允许继续派生子代理',
+      });
+    }
+
+    let agent: AgentDefinition | undefined;
+    if (params.agent) {
+      if (!this.agentRegistry) {
+        throw new KapibalaError(`Agent registry is not configured: ${params.agent}`, {
+          code: 'AGENT_NOT_AVAILABLE',
+          safeMessage: '当前宿主未启用自定义代理注册表',
+        });
+      }
+      try {
+        agent = await this.agentRegistry.load(params.agent);
+      } catch {
+        throw new KapibalaError(`Agent "${params.agent}" is unavailable`, {
+          code: 'AGENT_NOT_AVAILABLE',
+          safeMessage: `自定义代理 "${params.agent}" 不存在、未受信任或已变更`,
+        });
+      }
+      if (agent.mode === 'primary') {
+        throw new KapibalaError(`Agent "${agent.name}" is primary-only`, {
+          code: 'AGENT_NOT_AVAILABLE',
+          safeMessage: `自定义代理 "${agent.name}" 仅允许用户显式切换，不能由模型派生`,
+        });
+      }
+    }
+
+    const resolvedRole: SubagentRole = params.role ?? agent?.role ?? (fork ? 'custom' : 'explore');
+    if (agent && params.role && params.role !== agent.role) {
+      throw new KapibalaError(
+        `Explicit role "${params.role}" conflicts with agent role "${agent.role}"`,
+        {
+          code: 'AGENT_OPTION_CONFLICT',
+          safeMessage: `显式角色 "${params.role}" 与代理声明角色 "${agent.role}" 冲突`,
+        },
+      );
+    }
+    const resolvedIsolation = params.isolation ?? agent?.isolation ?? 'inherit';
+    if (resolvedIsolation === 'worktree' && !this.worktreeProvider) {
+      throw new KapibalaError('Worktree isolation requires a configured worktree provider', {
+        code: 'CONFIG_INVALID',
+        safeMessage: '当前环境未配置受管 Worktree 提供者，无法启用 worktree 物理隔离',
+      });
+    }
+
+    const modelRoleCandidate =
+      agent?.model && agent.model !== 'inherit' && isPrimaryModelRole(agent.model)
+        ? agent.model
+        : undefined;
+    const resolvedModelOverride = fork
+      ? undefined
+      : (params.modelOverride ??
+        (agent?.model && agent.model !== 'inherit' && !modelRoleCandidate
+          ? agent.model
+          : undefined));
+
     if (
-      params.modelOverride &&
+      resolvedModelOverride &&
       this.validateModelOverride &&
-      !this.validateModelOverride(params.modelOverride)
+      !this.validateModelOverride(resolvedModelOverride)
     ) {
       throw new KapibalaError(
-        `Invalid model override: "${params.modelOverride}" is not a recognized profile`,
+        `Invalid model override: "${resolvedModelOverride}" is not a recognized profile`,
         {
           code: 'CONFIG_INVALID',
-          safeMessage: `无效的模型覆盖参数: "${params.modelOverride}" 不是可用的模型配置`,
+          safeMessage: `无效的模型覆盖参数: "${resolvedModelOverride}" 不是可用的模型配置`,
         },
       );
     }
@@ -464,8 +580,8 @@ export class AgentRuntime {
     if (!params.prompt || typeof params.prompt !== 'string' || !params.prompt.trim()) {
       throw new Error('Prompt is required for spawn_agent');
     }
-    if (!params.role || !ROLE_PRESETS[params.role]) {
-      throw new Error(`Invalid role preset: ${params.role}`);
+    if (!ROLE_PRESETS[resolvedRole]) {
+      throw new Error(`Invalid role preset: ${resolvedRole}`);
     }
 
     const currentDepth = context.depth ?? 0;
@@ -529,16 +645,11 @@ export class AgentRuntime {
       );
     }
 
-    // 校验角色预设与 ChildGrant 白名单求交
-    if (params.role === 'custom' && (!params.allowedTools || !params.allowedTools.length)) {
-      throw new KapibalaError('Custom role requires explicit allowedTools whitelist', {
-        code: 'CONFIG_INVALID',
-        safeMessage: 'Custom 角色必须显式提供 allowedTools 白名单',
-      });
-    }
-
     const agentId = createMessageId();
-    const maxSteps = Math.min(params.limits?.maxSteps ?? DEFAULT_MAX_STEPS, DEFAULT_MAX_STEPS);
+    const maxSteps = Math.min(
+      params.limits?.maxSteps ?? agent?.maxSteps ?? DEFAULT_MAX_STEPS,
+      DEFAULT_MAX_STEPS,
+    );
     const timeoutMs = Math.min(params.limits?.timeoutMs ?? DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
 
     const parentPolicy: ParentPolicySnapshot = context.parentPolicy ?? {
@@ -548,18 +659,50 @@ export class AgentRuntime {
       maxDepth: DEFAULT_MAX_SUBAGENT_DEPTH,
       workspaceRoot: nativeWorkspaceRoot,
       executionCwd: nativeExecutionCwd,
-      availableTools: (params.allowedTools ?? []).map((t) => ({ name: t })),
+      availableTools: (params.allowedTools ?? agent?.tools ?? []).map((name) => ({ name })),
     };
 
+    // 工具轴：声明式代理与显式白名单取交；Fork 保持父工具声明不裁剪，执行期另行授权。
+    const parentToolNames = parentPolicy.availableTools
+      .map((tool) => (typeof tool === 'string' ? tool : tool.name))
+      .filter((name): name is string => Boolean(name));
+    let finalAllowedTools: string[] | undefined;
+    if (fork) {
+      finalAllowedTools = params.allowedTools ?? parentToolNames;
+    } else if (agent?.tools && params.allowedTools) {
+      const declared = new Set(agent.tools);
+      finalAllowedTools = params.allowedTools.filter((name) => declared.has(name));
+    } else {
+      finalAllowedTools = params.allowedTools ?? (agent?.tools ? [...agent.tools] : undefined);
+    }
+    if (resolvedRole === 'custom' && (!finalAllowedTools || !finalAllowedTools.length)) {
+      throw new KapibalaError('Custom role requires explicit allowedTools whitelist', {
+        code: 'CONFIG_INVALID',
+        safeMessage: 'Custom 角色必须显式提供 allowedTools 白名单',
+      });
+    }
+
+    // `disallowedTools` 只以 deny 规则表达，绝不转化为 allow；祖先 deny 仍由求交并集强制继承。
+    const agentDenyRules = (agent?.disallowedTools ?? []).map((tool) => ({
+      action: 'deny' as const,
+      tool,
+    }));
+
     const derivedPolicy = deriveChildPolicy(parentPolicy, {
-      role: params.role,
-      allowedTools: params.allowedTools,
+      role: resolvedRole,
+      allowedTools: finalAllowedTools,
+      permissionRules: agentDenyRules,
       executionCwd: nativeExecutionCwd,
+      // Fork 子会话在策略层同步叶子化，避免工具注册后仍持有 spawn_agent。
+      ...(fork ? { disallowSpawn: true } : {}),
       limits: {
         maxSteps,
         timeoutMs,
       },
     });
+    const effectivePolicy = modelRoleCandidate
+      ? { ...derivedPolicy, preferredRole: modelRoleCandidate }
+      : derivedPolicy;
 
     const origin: AgentTaskOrigin = {
       rootTaskId,
@@ -572,10 +715,14 @@ export class AgentRuntime {
       depth: targetDepth,
     };
 
+    const omitProjectInstructions = fork
+      ? false
+      : (params.omitProjectInstructions ?? agent?.omitProjectInstructions ?? false);
+
     const taskRecord: AgentTaskRecord = {
       agentId,
       origin,
-      role: params.role,
+      role: resolvedRole,
       description: params.description.trim(),
       prompt: params.prompt.trim(),
       status: 'preparing',
@@ -583,12 +730,23 @@ export class AgentRuntime {
       childAgentIds: new Set(),
       workspaceRoot: nativeWorkspaceRoot,
       executionCwd: nativeExecutionCwd,
-      allowedTools: params.allowedTools,
-      isolation: params.isolation ?? 'inherit',
+      allowedTools: finalAllowedTools,
+      isolation: resolvedIsolation,
       mode: params.mode ?? 'ephemeral',
       runGeneration: 1,
-      modelOverride: params.modelOverride,
-      effectivePolicy: derivedPolicy,
+      modelOverride: resolvedModelOverride,
+      ...(agent
+        ? {
+            agentName: agent.name,
+            agentMode: agent.mode,
+            agentBody: agent.body,
+            ...(agent.skills ? { agentSkills: [...agent.skills] } : {}),
+            ...(agent.effort ? { agentEffort: agent.effort } : {}),
+          }
+        : {}),
+      omitProjectInstructions,
+      ...(fork ? { forkContext: true, forkSnapshot: forkSnapshot ?? context.forkSnapshot } : {}),
+      effectivePolicy,
       limits: Object.freeze({
         maxSteps,
         timeoutMs,
@@ -632,12 +790,12 @@ export class AgentRuntime {
     }
     this.notifyTaskChanges();
 
-    const preferredRole = ROLE_PRESETS[params.role].preferredRole;
+    const preferredRole = effectivePolicy.preferredRole;
 
     const receipt: SpawnAgentReceipt = {
       agentId,
       status: 'accepted',
-      role: params.role,
+      role: resolvedRole,
       description: params.description.trim(),
       depth: targetDepth,
       rootTaskId,
@@ -1427,12 +1585,22 @@ function buildRequestSignature(normalized: Record<string, unknown>): string {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
+/** 场景角色集合；代理声明 model 时可复用同一路由槽位而非已启用 profile。 */
+const PRIMARY_MODEL_ROLES = new Set<PrimaryModelRole>(['default', 'planning', 'execution', 'fast']);
+
+function isPrimaryModelRole(value: string): value is PrimaryModelRole {
+  return PRIMARY_MODEL_ROLES.has(value as PrimaryModelRole);
+}
+
 /** spawn_agent 的参数签名；description/prompt 去首尾空白后参与比较。 */
 function spawnRequestSignature(params: SpawnAgentParams): string {
   return buildRequestSignature({
     description: params.description?.trim() ?? '',
     prompt: params.prompt?.trim() ?? '',
-    role: params.role,
+    role: params.role ?? '',
+    agent: params.agent ?? '',
+    forkContext: params.forkContext === true,
+    omitProjectInstructions: params.omitProjectInstructions ?? null,
     allowedTools: params.allowedTools ?? [],
     cwd: params.cwd ?? '',
     isolation: params.isolation ?? 'inherit',

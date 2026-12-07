@@ -1,10 +1,17 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { isSkillName } from '@kiturone/kapibala';
 import {
   EXPLICIT_SKILL_KICKOFF,
   SKILL_IMPORT_HARNESS_NAMES,
   type SkillImportResult,
   type SkillImportScan,
+  installRemoteSkill,
+  isProjectTrusted,
+  readProvenance,
   sanitizeToolName,
+  uninstallLocalSkill,
 } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
 import type { CommandContext, CommandHandler } from './dispatcher.js';
@@ -177,11 +184,196 @@ export const skillCommand: CommandHandler = async (args, ctx) => {
     await importSkillCommand(raw.slice('import'.length).trim(), ctx);
     return;
   }
+  if (raw === 'install' || raw.startsWith('install ')) {
+    await installRemoteSkillCommand(raw.slice('install'.length).trim(), ctx);
+    return;
+  }
+  if (raw === 'update' || raw.startsWith('update ')) {
+    await updateRemoteSkillCommand(raw.slice('update'.length).trim(), ctx);
+    return;
+  }
+  if (raw === 'uninstall' || raw.startsWith('uninstall ')) {
+    await uninstallRemoteSkillCommand(raw.slice('uninstall'.length).trim(), ctx);
+    return;
+  }
   const parsed = parseSkillTask(raw);
   if (!parsed) throw new Error('用法: /skill <name> [task...]');
   if (!ctx.runSkill) throw new Error('当前宿主未提供技能执行入口');
   await ctx.runSkill(parsed.name, parsed.task);
 };
+
+/**
+ * `/skill install <source> [--skill <name>] [--project] [--force]`：
+ * 走连接级 IP 固定的 GitHub/HTTPS tar.gz 安装，任务正文与来源由宿主校验。
+ */
+async function installRemoteSkillCommand(tail: string, ctx: CommandContext): Promise<void> {
+  const output = resolveCommandOutput(ctx);
+  const tokens = tail.trim() ? tail.trim().split(/\s+/) : [];
+  let source: string | undefined;
+  let skill: string | undefined;
+  let project = false;
+  let overwrite = false;
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (token === '--project') project = true;
+    else if (token === '--force') overwrite = true;
+    else if (token === '--skill') {
+      skill = tokens[++index];
+      if (!skill) {
+        output.log('用法: /skill install <source> [--skill <name>] [--project] [--force]');
+        return;
+      }
+      if (!isSkillName(skill)) {
+        output.log(`技能名不合法: ${skill}`);
+        return;
+      }
+    } else if (token.startsWith('--')) {
+      output.log(`未知选项: ${token}`);
+      return;
+    } else if (!source) source = token;
+    else {
+      output.log('一次只能安装一个远程来源。');
+      return;
+    }
+  }
+  if (!source) {
+    output.log(
+      '用法: /skill install <github:owner/repo[@ref][/subpath]> [--skill <name>] [--project] [--force]',
+    );
+    return;
+  }
+  const projectRoot = ctx.projectRoot ?? ctx.session.workspaceRoot;
+  try {
+    const result = await installRemoteSkill({
+      homeDir: ctx.homeDir ?? os.homedir(),
+      projectRoot,
+      projectTrusted: isProjectTrusted(ctx.settings, projectRoot),
+      scope: project ? 'project' : 'global',
+      source,
+      ...(skill ? { skill } : {}),
+      overwrite,
+      eventLogger: ctx.eventLogger,
+      sessionId: ctx.session.conversationId,
+    });
+    const label =
+      result.status === 'installed'
+        ? '✅ 已安装'
+        : result.status === 'unchanged'
+          ? 'ℹ️ 未变化'
+          : '⚠️ 已跳过';
+    output.log(
+      `${label}: ${sanitizeToolName(result.skillName)}（${result.fileCount} 文件）${result.message ? ` · ${result.message}` : ''}`,
+    );
+    output.log('重新打开会话后技能列表才会刷新。');
+  } catch (error) {
+    output.error(`技能安装失败: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** `/skill update [name|--all] [--project]`：只更新带 v2 远程溯源的技能，手工技能保持原样。 */
+async function updateRemoteSkillCommand(tail: string, ctx: CommandContext): Promise<void> {
+  const output = resolveCommandOutput(ctx);
+  const tokens = tail.trim() ? tail.trim().split(/\s+/) : [];
+  for (const token of tokens) {
+    if (token !== '--all' && token !== '--project' && token.startsWith('--')) {
+      output.log(`未知选项: ${token}`);
+      return;
+    }
+  }
+  const all = tokens.includes('--all');
+  const project = tokens.includes('--project');
+  const name = tokens.find((token) => !token.startsWith('--'));
+  if (all && name) {
+    output.log('--all 不能与单个技能名同时使用。');
+    return;
+  }
+  if (!all && (!name || !isSkillName(name))) {
+    output.log('用法: /skill update [name|--all] [--project]');
+    return;
+  }
+  const homeDir = ctx.homeDir ?? os.homedir();
+  const projectRoot = ctx.projectRoot ?? ctx.session.workspaceRoot;
+  const scope = project ? ('project' as const) : ('global' as const);
+  const projectTrusted = isProjectTrusted(ctx.settings, projectRoot);
+  if (project && !projectTrusted) {
+    output.error('项目尚未信任，不能更新项目级技能。');
+    return;
+  }
+  const root =
+    scope === 'project'
+      ? path.join(projectRoot, '.kapibala', 'skills')
+      : path.join(homeDir, '.kapibala', 'skills');
+  let entries: string[] = [];
+  try {
+    entries = await fs.readdir(root);
+  } catch {
+    entries = [];
+  }
+  const targets: Array<{ locator: string; skillName: string }> = [];
+  for (const entry of entries) {
+    if (!all && entry !== name) continue;
+    const provenance = await readProvenance(path.join(root, entry, '.imported-from.json'));
+    if (provenance)
+      targets.push({ locator: provenance.source.locator, skillName: provenance.skillName });
+  }
+  if (targets.length === 0) {
+    output.log(all ? '当前作用域没有可更新的远程安装技能。' : `未找到远程安装的技能 ${name}。`);
+    return;
+  }
+  for (const target of targets) {
+    try {
+      const result = await installRemoteSkill({
+        homeDir,
+        projectRoot,
+        projectTrusted,
+        scope,
+        source: target.locator,
+        skill: target.skillName,
+        overwrite: true,
+        eventLogger: ctx.eventLogger,
+        sessionId: ctx.session.conversationId,
+      });
+      const label =
+        result.status === 'unchanged'
+          ? 'ℹ️ 未变化'
+          : result.status === 'installed'
+            ? '✅ 已更新'
+            : '⚠️ 已跳过';
+      output.log(`${label}: ${sanitizeToolName(target.skillName)}（${result.fileCount} 文件）`);
+    } catch (error) {
+      output.error(
+        `技能 ${target.skillName} 更新失败: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+}
+
+/** `/skill uninstall <name> [--project]`：只卸载带远程溯源的精确目标，手工技能保留。 */
+async function uninstallRemoteSkillCommand(tail: string, ctx: CommandContext): Promise<void> {
+  const output = resolveCommandOutput(ctx);
+  const tokens = tail.trim() ? tail.trim().split(/\s+/) : [];
+  const project = tokens.includes('--project');
+  const name = tokens.find((token) => !token.startsWith('--'));
+  if (!name || !isSkillName(name)) {
+    output.log('用法: /skill uninstall <name> [--project]');
+    return;
+  }
+  const projectRoot = ctx.projectRoot ?? ctx.session.workspaceRoot;
+  try {
+    const result = await uninstallLocalSkill({
+      homeDir: ctx.homeDir ?? os.homedir(),
+      projectRoot,
+      projectTrusted: isProjectTrusted(ctx.settings, projectRoot),
+      scope: project ? 'project' : 'global',
+      name,
+      eventLogger: ctx.eventLogger,
+      sessionId: ctx.session.conversationId,
+    });
+    output.log(result.removed ? `✅ 已卸载 ${name}` : `未找到技能 ${name}`);
+  } catch (error) {
+    output.error(`技能卸载失败: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 
 /** 冲突状态的人类可读标签；与设计 009 §5.2 的三种取值一一对应。 */
 const CONFLICT_LABELS = {

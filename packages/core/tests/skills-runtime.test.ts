@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionApprovalCache } from '../src/capabilities/security/approval.js';
 import { estimateSkillTokens } from '../src/capabilities/skills/catalog.js';
 import { SkillRuntime } from '../src/capabilities/skills/loader.js';
+import type { SkillForkLauncher } from '../src/capabilities/skills/loader.js';
 import { SkillRegistry } from '../src/capabilities/skills/registry.js';
 import { readFileTool, writeFileTool } from '../src/capabilities/tools/builtin/fs.js';
 import { defineTool } from '../src/capabilities/tools/index.js';
@@ -23,7 +24,7 @@ const call = (id: string, name: string, input: Record<string, unknown>): ToolUse
   name,
   input,
 });
-async function fixture(extra = 'allowed-tools: [Read]\n') {
+async function fixture(extra = 'allowed-tools: [Read]\n', forkLauncher?: SkillForkLauncher) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kpbl-runtime-'));
   dirs.push(root);
   const dir = path.join(root, 'review');
@@ -39,7 +40,7 @@ async function fixture(extra = 'allowed-tools: [Read]\n') {
   tools.register(readFileTool);
   tools.register(writeFileTool);
   const history: CanonicalMessage[] = [];
-  const runtime = new SkillRuntime(registry, tools);
+  const runtime = new SkillRuntime(registry, tools, undefined, forkLauncher);
   runtime.begin(
     'run-1',
     () => history,
@@ -388,5 +389,35 @@ describe('skill transaction and minimum permission', () => {
       call('second-budget', 'load_skill', { name: 'review' }),
     );
     expect(second.errorCode).toBe('SKILL_BODY_BUDGET_EXCEEDED');
+  });
+});
+
+describe('context fork skills', () => {
+  it('fails explicitly when the host did not inject a fork launcher', async () => {
+    const f = await fixture('context: fork\n');
+    const result = await f.executor.executeOne(call('fork', 'load_skill', { name: 'review' }));
+    expect(result.isError).toBe(true);
+    expect(result.errorCode).toBe('SKILL_FORK_UNAVAILABLE');
+  });
+
+  it('accepts the fork immediately and passes the validated body to the launcher', async () => {
+    const launcher = vi.fn<SkillForkLauncher>(async () => ({ agentId: 'agent-7' }));
+    const f = await fixture('context: fork\nagent: reviewer\n', launcher);
+    const result = await f.executor.executeOne(call('fork', 'load_skill', { name: 'review' }));
+    expect(result.isError).toBe(false);
+    const receipt = JSON.parse(result.content) as Record<string, unknown>;
+    expect(receipt).toMatchObject({
+      status: 'accepted',
+      forked: true,
+      skill: 'review',
+      agentId: 'agent-7',
+    });
+    expect(receipt.note).toContain('SubagentOutbox');
+    expect(launcher).toHaveBeenCalledTimes(1);
+    const [request, context] = launcher.mock.calls[0]!;
+    expect(request).toMatchObject({ skillName: 'review', agent: 'reviewer' });
+    expect(request.body).toContain('Read references/guide.md before reviewing.');
+    expect(request.prompt).toContain('"review"');
+    expect(context).toMatchObject({ rootDir: f.root });
   });
 });

@@ -58,7 +58,7 @@ describe('unified slash command contract', () => {
       ],
       [
         '/agents unexpected_sub',
-        `用法: /agents [show <id> | cancel <id> | collect <id>]。用法: ${COMMAND_CATALOG.find((c) => c.name === 'agents')!.usage}`,
+        `用法: ${COMMAND_CATALOG.find((c) => c.name === 'agents')!.usage}。用法: ${COMMAND_CATALOG.find((c) => c.name === 'agents')!.usage}`,
       ],
       [
         '/logs 201',

@@ -9,6 +9,7 @@ import {
   SessionRenameDialog,
   WorkspaceTrustDialog,
 } from '../surfaces/dialogs/index.js';
+import { InsightsStage } from '../surfaces/insights/InsightsStage.js';
 import { SettingsStage } from '../surfaces/settings/index.js';
 import { InteractionPromptDialog, failureMessage } from './desktop-helpers.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
@@ -16,6 +17,27 @@ import type { useSessionActions } from './useSessionActions.js';
 
 type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
 type ActionsBag = ReturnType<typeof useSessionActions>;
+
+/**
+ * 一级洞察大盘装配容器：按当前活跃外部会话 / 本地会话 / 受信空间解析 workspaceId，
+ * 洞察索引是用户级全局缓存，任一受信空间都能触发同一份窗口统计。
+ */
+export function ConnectedInsightsStage({ rt }: { readonly rt: RuntimeBag }) {
+  const workspaceId =
+    rt.activeExternal?.workspaceId ??
+    rt.opened?.workspaceId ??
+    (rt.workspace?.trusted ? rt.workspace.id : undefined) ??
+    rt.spaces.find((space) => space.trusted)?.id;
+  const sessionId = rt.opened?.workspaceId === workspaceId ? rt.opened?.sessionId : undefined;
+  return (
+    <InsightsStage
+      key={JSON.stringify([workspaceId, sessionId])}
+      workspaceId={workspaceId}
+      sessionId={sessionId}
+      hostDown={rt.facts.error !== undefined || rt.facts.runtimeValid === false}
+    />
+  );
+}
 
 /**
  * 壳内设置主舞台装配容器：将 `useDesktopRuntime` 与 `useSessionActions` 桥接至 `SettingsStage`。

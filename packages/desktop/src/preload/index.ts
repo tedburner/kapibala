@@ -153,6 +153,38 @@ const api: DesktopAPI = {
     inspectSkills: (workspaceId, scope) =>
       call('resources.inspectSkills', { workspaceId, ...(scope ? { scope } : {}) }),
     importSkills: (params) => call('resources.importSkills', params),
+    installRemoteSkill: (params) => call('resources.installRemoteSkill', params),
+    updateRemoteSkill: (params) => call('resources.updateRemoteSkill', params),
+    uninstallRemoteSkill: (params) => call('resources.uninstallRemoteSkill', params),
+    readPlugins: (workspaceId) => call('resources.readPlugins', { workspaceId }),
+    togglePlugin: (params) => call('resources.togglePlugin', params),
+    approveProjectPlugin: (params) => call('resources.approveProjectPlugin', params),
+    readAgents: (workspaceId) => call('resources.readAgents', { workspaceId }),
+    inspectAgent: (params) => call('resources.inspectAgent', params),
+    scanAgentImports: (params) => call('resources.scanAgentImports', params),
+    importAgents: (params) => call('resources.importAgents', params),
+  },
+  memory: {
+    state: (workspaceId, sessionId) =>
+      call('memory.state', {
+        workspaceId,
+        ...(sessionId ? { sessionId } : {}),
+      }),
+    write: (params) => call('memory.write', params),
+    read: (params) => call('memory.read', params),
+  },
+  insights: {
+    snapshot: (workspaceId, days, sessionId) =>
+      call('insights.snapshot', {
+        workspaceId,
+        ...(days !== undefined ? { days } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      }),
+    rebuild: (workspaceId, sessionId) =>
+      call('insights.rebuild', {
+        workspaceId,
+        ...(sessionId ? { sessionId } : {}),
+      }),
   },
   session: {
     runtimeSubscribe: (subscriptionId) => call('session.runtimeSubscribe', { subscriptionId }),

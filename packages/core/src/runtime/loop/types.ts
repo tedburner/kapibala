@@ -10,6 +10,7 @@ import type {
   ModelRequest,
   ModelRetryOptions,
   RequestPreparation,
+  ToolDefinition,
   Usage,
 } from '../../types/index.js';
 import type { ToolExecutor } from '../executor/index.js';
@@ -33,6 +34,10 @@ export interface AgentLoopOptions {
   projectHistory?: (history: readonly CanonicalMessage[]) => CanonicalMessage[];
   /** 请求准备契约；可在请求前产出事件，并在上下文溢出时参与一次预算重试。 */
   prepareRequest?: RequestPreparation;
+  /** 溢出恢复准入计量；提供后重试必须证明估算输入 Token 严格下降，缺省只比较序列化载荷。 */
+  estimateRequest?: (request: ModelRequest) => number;
+  /** 投影代数读取器；提供后重试必须证明压缩投影代数递增，防止仅改写等价内容。 */
+  projectionGeneration?: () => number;
   /** 每次收到 usage 后回调；attemptId 标识 run:step:attempt，便于按尝试归因。 */
   onUsage?: (request: ModelRequest, usage: Usage, attemptId: string) => Promise<void>;
   /** 在途批次预算视图；含当前 assistant 和已完成结果，不能作为落盘或授权依据，闭合后清空；回调不得抛错。 */
@@ -44,6 +49,8 @@ export interface AgentLoopOptions {
   tools: ToolRegistry | ToolRegistrySnapshot;
   hooks: HookRegistry;
   systemPrompt?: string;
+  /** Fork 固定工具定义；提供后请求直接使用该序列，不按可见性重新过滤。 */
+  toolDefinitions?: readonly ToolDefinition[];
   /** 单次 run 的最大 turn 数，耗尽时以 error 事件收尾；缺省 20。 */
   maxSteps?: number;
   /** 连续工具失败达到该阈值即熔断终止本轮 run；缺省 3。 */

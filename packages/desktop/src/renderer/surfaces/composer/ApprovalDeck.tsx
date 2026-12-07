@@ -2,12 +2,30 @@ import { useEffect, useState } from 'react';
 import type { UnifiedApprovalItem } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
 import { useSessionStore, useShellStore } from '../../stores/index.js';
-import { Badge, Button, Icon, Kbd } from '../../ui/index.js';
+import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
 
 const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const WIN_ABS_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`]+\\)*([^\\\s"'`]+)/g;
 const POSIX_HOST_PATH_RE =
   /(?:^|(?<=[\s"'`=]))\/(?:Users|home|var\/folders|private\/var|private\/tmp|tmp)(?:\/[^\s"'`]+)*\/([^\s/"'`]+)/g;
+
+/** 将权限风险枚举与能力标识翻译为面向用户的中文标签；未登记的文案保持原样。 */
+const RISK_LABEL_TEXT: Readonly<Record<string, string>> = {
+  unknown: '风险未分类',
+  read: '只读',
+  'workspace-write': '工作区写入',
+  'vcs-write': '版本库写入',
+  network: '网络访问',
+  destructive: '破坏性操作',
+  escape: '越界访问',
+  exec: '命令执行',
+  'fs:write': '文件写入',
+  'net:outbound': '外网访问',
+};
+
+function localizeRiskLabel(raw: string): string {
+  return RISK_LABEL_TEXT[raw] ?? raw;
+}
 
 /**
  * 纯函数脱敏内联审批卡首屏摘要与子代理标签，剥离残留宿主绝对路径、临时目录前缀与原始 UUID；
@@ -164,7 +182,9 @@ export function ApprovalDeck({
             ) : null}
 
             {topApproval.riskLabel ? (
-              <Badge tone="pulse">{sanitizeApprovalDisplayText(topApproval.riskLabel)}</Badge>
+              <Badge tone="pulse">
+                {localizeRiskLabel(sanitizeApprovalDisplayText(topApproval.riskLabel))}
+              </Badge>
             ) : null}
           </div>
 
@@ -237,15 +257,16 @@ export function ApprovalDeck({
         ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            size="xs"
-            variant="ghost"
-            leadingIcon="info"
+          <IconButton
+            size="sm"
+            icon="info"
             aria-label={t('approval.inspectBtn')}
+            title=""
+            data-tooltip={t('approval.inspectBtn')}
+            data-tip-side="top"
+            className="kpbl-tip"
             onClick={handleInspect}
-          >
-            {t('approval.inspectBtn')}
-          </Button>
+          />
 
           <div className="inline-flex flex-wrap items-center gap-2">
             {topApproval.actions.map((action) => {
@@ -262,11 +283,13 @@ export function ApprovalDeck({
                   size="sm"
                   variant={variant}
                   aria-label={actionText}
+                  title={
+                    action.shortcutHint ? `${actionText}（${action.shortcutHint}）` : actionText
+                  }
                   disabled={effectiveReplying || isExpired}
                   onClick={() => handleAction(action.id)}
                 >
                   <span>{actionText}</span>
-                  {action.shortcutHint ? <Kbd aria-hidden="true">{action.shortcutHint}</Kbd> : null}
                 </Button>
               );
             })}

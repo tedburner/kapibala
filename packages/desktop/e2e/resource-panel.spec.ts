@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, _electron as electron, expect, test } from '@playwright/test';
+import { type ElectronApplication, expect, test } from '@playwright/test';
 import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 
 const entry = path.resolve('.');
 
@@ -22,13 +23,6 @@ async function stop(app: ElectronApplication) {
   await closed;
 }
 
-/** 统一按减少动效启动；库浮层入场位移会让自动化点击落在移动前的坐标。 */
-async function firstWindow(app: ElectronApplication) {
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  return page;
-}
-
 test.describe
   .serial('资源管理面板', () => {
     let home: string;
@@ -40,7 +34,7 @@ test.describe
       home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-resource-'));
       userData = path.join(home, 'desktop-state');
       execFileSync('git', ['init', '--quiet', home]);
-      app = await electron.launch({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByRole('button', { name: '打开设置' })).toBeVisible();
     });
@@ -52,7 +46,7 @@ test.describe
 
     test('空态、新增 stdio 服务器与校验拒绝', async () => {
       await page.getByRole('button', { name: '打开设置' }).click();
-      await page.getByRole('tab', { name: '资源管理' }).click();
+      await page.getByRole('tab', { name: 'MCP 服务' }).click();
       // 空态：无任何配置时不报错，展示空态文案
       await expect(page.getByText('未配置任何 MCP 服务器。')).toBeVisible();
       // 新增 http 服务器且缺 url：宿主层事务拒绝，错误反馈可见且配置文件不变
@@ -85,6 +79,46 @@ test.describe
       });
     });
 
+    test('项目记忆创建同名笔记时保留原文和未保存的索引草稿', async () => {
+      await page.getByRole('button', { name: '打开设置' }).click();
+      await page.getByRole('tab', { name: '记忆', exact: true }).click();
+      const memory = page.getByRole('tabpanel', { name: '记忆', exact: true });
+      await expect(memory.getByText('工作区：默认空间。')).toBeVisible();
+
+      await memory.getByRole('button', { name: '创建 MEMORY.md', exact: true }).click();
+      const index = memory.getByRole('textbox', { name: '编辑 MEMORY.md', exact: true });
+      await index.fill('# 已存主索引');
+      await memory.getByRole('button', { name: '保存 MEMORY.md', exact: true }).click();
+      await expect(index).toBeEnabled();
+      await index.fill('# 尚未保存的草稿');
+
+      const create = memory.getByRole('button', { name: '新建主题笔记', exact: true });
+      const dialog = page.getByRole('dialog', { name: '新建主题笔记', exact: true });
+      await create.click();
+      await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('decisions');
+      await dialog.getByRole('textbox', { name: '正文', exact: true }).fill('# 原始笔记');
+      await dialog.getByRole('button', { name: '创建笔记', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect(memory.getByText('decisions.md', { exact: true })).toBeVisible();
+      await expect(index).toHaveValue('# 尚未保存的草稿');
+
+      await create.click();
+      await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('decisions.md');
+      await dialog.getByRole('textbox', { name: '正文', exact: true }).fill('# 第二份草稿');
+      await dialog.getByRole('button', { name: '创建笔记', exact: true }).click();
+      await expect(dialog.getByRole('alert')).toContainText('已有同名记忆文件');
+      await expect(dialog.getByRole('textbox', { name: '正文', exact: true })).toHaveValue(
+        '# 第二份草稿',
+      );
+      await dialog.getByRole('button', { name: '取消', exact: true }).click();
+      await memory.getByRole('button', { name: '编辑', exact: true }).click();
+      await expect(
+        page
+          .getByRole('dialog', { name: '编辑主题笔记 · decisions.md', exact: true })
+          .getByRole('textbox', { name: '编辑 decisions.md', exact: true }),
+      ).toHaveValue('# 原始笔记');
+    });
+
     test('长技能清单中打开可见的导入面板，并按目标作用域重算冲突', async () => {
       const extSkill = path.join(home, '.claude/skills/ext-review');
       fs.mkdirSync(extSkill, { recursive: true });
@@ -110,7 +144,7 @@ test.describe
       }
 
       await page.getByRole('button', { name: '打开设置' }).click();
-      await page.getByRole('tab', { name: '资源管理' }).click();
+      await page.getByRole('tab', { name: '技能', exact: true }).click();
       await expect(page.getByText('installed-23', { exact: true })).toBeVisible();
       // 技能区块的「从其它工具导入」按钮（MCP 区块同名按钮带 aria-label="从其它工具导入 MCP"）
       const trigger = page.getByRole('button', { name: '从其它工具导入', exact: true });
@@ -146,7 +180,7 @@ test.describe
         JSON.stringify({ mcpServers: { demo: { type: 'stdio', command: 'demo-cmd' } } }),
       );
       await page.getByRole('button', { name: '打开设置' }).click();
-      await page.getByRole('tab', { name: '资源管理' }).click();
+      await page.getByRole('tab', { name: 'MCP 服务' }).click();
       await expect(page.getByText('demo-cmd')).toBeVisible();
       const toggle = page.getByRole('switch', { name: '启用 demo', exact: true });
       await expect(toggle).toBeEnabled();

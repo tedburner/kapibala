@@ -107,7 +107,7 @@ export function matchDesktopAssets(
     )
     .find((asset): asset is ReleaseAsset => asset !== undefined);
   if (!installer) return undefined;
-  // 桌面安装包按平台各传一份 SHA256SUMS-<suffix>.txt；兼容单份通用清单。
+  // 新 Release 只上传单份通用清单；旧 Release 的分平台 SHA256SUMS-<suffix>.txt 继续兼容并优先命中。
   const checksum =
     assets.find((asset) => asset.name === `SHA256SUMS-${matcher.suffix}.txt`) ??
     assets.find((asset) => asset.name === 'SHA256SUMS.txt');

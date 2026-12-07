@@ -29,9 +29,42 @@ export const EN_MESSAGES = {
   'rail.newChat': 'New Chat',
   'rail.toggle': 'Toggle Sidebar',
   'rail.searchAria': 'Search or Run Command',
-  'rail.searchPlaceholder': 'Search chats or commands…',
   'rail.openSettingsAria': 'Open Settings',
-  'rail.settingsLabel': 'Settings & Agents',
+  'rail.settingsLabel': 'Settings',
+  'rail.insightsAria': 'Open Insights',
+  'rail.insightsLabel': 'Insights',
+
+  'insights.landmark': 'Insights Dashboard',
+  'insights.description': 'Track usage and tool calls across workspaces.',
+  'insights.period': 'Insights date range',
+  'insights.days': '{count} days',
+  'insights.rebuild': 'Rebuild index',
+  'insights.rebuilding': 'Rebuilding…',
+  'insights.rebuildError': 'Could not rebuild the insights index.',
+  'insights.queryError': 'Could not load insights.',
+  'insights.retry': 'Retry',
+  'insights.hostOffline': 'Host is offline',
+  'insights.noWorkspace': 'No workspace available',
+  'insights.loading': 'Loading insights…',
+  'insights.tokens': 'Total tokens',
+  'insights.tokenBreakdown': '{input} in · {output} out',
+  'insights.cost': 'Estimated cost',
+  'insights.costHint': 'Usage with configured rates',
+  'insights.cacheRate': 'Cache hit rate',
+  'insights.cacheHint': 'Cached reads / input tokens',
+  'insights.sessions': 'Sessions and subagents',
+  'insights.subagents': 'Subagents: {count}',
+  'insights.heatmapTitle': 'Daily token usage',
+  'insights.heatmapAria': 'Daily token usage',
+  'insights.daySummary': '{date} · {tokens} tokens · {cost} · Sessions: {sessions}',
+  'insights.rebuiltAt': 'Index rebuilt {date}',
+  'insights.models': 'Model usage',
+  'insights.noModels': 'No model usage in this range',
+  'insights.tools': 'Tool success rates',
+  'insights.toolsHint': 'Top 8 tools by call count.',
+  'insights.noTools': 'No tool calls in this range',
+  'insights.calls': 'Calls: {count}',
+
   'rail.inboxAria': 'Active Inbox ({count} active)',
   'rail.inboxHeading': 'Active',
   'rail.temporaryGroup': 'Scratch Chats',
@@ -276,6 +309,30 @@ export const EN_MESSAGES = {
   'workbench.tab.terminal': 'Terminal',
   'workbench.tab.inspector': 'Inspector',
   'workbench.tab.context': 'Context',
+  'workbench.newTabAria': 'New Workbench Tab',
+  'workbench.pinnedAria': 'Pinned tab, cannot close',
+  'workbench.startTitle': 'Start here',
+  'workbench.startDesc':
+    'Open a file, review changes, or start a terminal; the Context tab always stays available.',
+  'workbench.entry.files': 'Open File',
+  'workbench.entry.diff': 'Review Changes',
+  'workbench.entry.terminal': 'New Terminal',
+  'workbench.entry.context': 'Focus Context',
+  'workbench.entry.inspector': 'Session Diagnostics',
+  'workbench.entry.filesDesc': 'Browse workspace files, read source, or preview them directly.',
+  'workbench.entry.diffDesc': 'Review file changes and checkpoints for this session.',
+  'workbench.entry.terminalDesc': 'Start a keep-alive terminal in the session working directory.',
+  'workbench.entry.contextDesc': 'Inspect token composition, cache hits, and conversation content.',
+  'workbench.entry.inspectorDesc':
+    'Inspect tool call details and four-dimensional session evidence.',
+  'workbench.doc.listAria': 'Open documents',
+  'workbench.doc.closeAria': 'Close {name} document',
+  'workbench.doc.treeToggleAria': 'Show or hide file tree',
+  'workbench.doc.localServerAria': 'Open local server',
+  'workbench.doc.emptyTitle': 'Select a file to begin',
+  'workbench.doc.emptyDesc':
+    'Pick a file from the tree on the right; source and preview open here, and multiple documents stay open.',
+  'workbench.doc.filesWorkspaceAria': 'Files and Preview Workspace',
 
   'diff.scopeAria': 'Diff scope',
   'diff.scopeSession': 'Session Total',
@@ -355,6 +412,8 @@ export const EN_MESSAGES = {
   'files.truncatedBanner':
     'File count exceeds initial listing limit; type a keyword to search on the host.',
   'files.loadingIndex': 'Loading workspace file index…',
+  'files.searching': 'Searching workspace files…',
+  'files.searchFailed': 'Workspace file search is temporarily unavailable.',
   'files.noMatchTitle': 'No Matching Files',
   'files.emptyTitle': 'No Browsable Files',
   'files.emptyDesc':
@@ -449,6 +508,8 @@ export const EN_MESSAGES = {
   'palette.searchAria': 'Search chats or commands',
   'palette.searchPlaceholder': 'Search chats, external agents, or workbench commands…',
   'palette.empty': 'No matching chats or commands.',
+  'palette.searching': 'Searching chats…',
+  'palette.searchFailed': 'Chat history search is temporarily unavailable.',
   'palette.groupRecent': 'Recent & Active Chats',
   'palette.groupExternal': 'New External Agent Chat',
   'palette.groupActions': 'Workspace Actions',
@@ -459,8 +520,16 @@ export const EN_MESSAGES = {
   'settings.railAria': 'Settings Navigation',
   'settings.tablistAria': 'Settings Categories',
   'settings.backBtn': 'Back to Workspace',
+  'settings.searchAria': 'Search Settings',
+  'settings.searchPlaceholder': 'Search settings',
+  'settings.searchEmpty': 'No matching settings categories.',
   'settings.hostDown': 'Agent Host is disconnected. Check lingering processes and reconnect.',
   'settings.reconnect': 'Reconnect',
+
+  'settings.group.general': 'General',
+  'settings.group.agents': 'Agents',
+  'settings.group.workflow': 'Workflow & Code',
+  'settings.group.operations': 'Data & Operations',
 
   'settings.nav.general': 'General',
   'settings.nav.generalDesc':
@@ -471,15 +540,33 @@ export const EN_MESSAGES = {
   'settings.nav.routing': 'Default & Routing',
   'settings.nav.routingDesc':
     'Choose the global default model and route planning, execution, fast, and summary roles.',
+  'settings.nav.agents': 'Custom Agents',
+  'settings.nav.agentsDesc':
+    'Manage `.kapibala/agents` and `.agents/agents` declarative subagents and cross-tool imports.',
+  'settings.nav.skills': 'Skills',
+  'settings.nav.skillsDesc':
+    'Manage global, workspace `.kapibala`/`.agents`, and plugin skills toggles and diagnostics.',
+  'settings.nav.mcp': 'MCP Servers',
+  'settings.nav.mcpDesc':
+    'Manage 4-layer MCP servers, per-server startup approvals, and cross-tool imports.',
+  'settings.nav.plugins': 'Plugins',
+  'settings.nav.pluginsDesc':
+    'Manage 4-layer declarative plugin bundles (`.kapibala/plugins` / `.agents/plugins`) and project digest approvals.',
   'settings.nav.external': 'External Agents',
   'settings.nav.externalDesc':
     'Connect local Claude Code, Codex, Pi, Antigravity, OpenCode, and custom ACP agents.',
+  'settings.nav.memory': 'Memory',
+  'settings.nav.memoryDesc':
+    'Manage user-scoped persistent project memory (MEMORY.md), shared across Git worktrees.',
+  'settings.nav.hooks': 'Hooks',
+  'settings.nav.hooksDesc':
+    'Inspect and manage global and `.kapibala/hooks.json` lifecycle hooks with SHA-256 approvals.',
+  'settings.nav.lsp': 'Code Diagnostics',
+  'settings.nav.lspDesc':
+    'Manage lightweight passive post-edit LSP diagnostics and trusted workspace server overrides.',
   'settings.nav.permissions': 'Permissions',
   'settings.nav.permissionsDesc':
     'Set default approval mode, manage trusted workspaces, and inspect protected paths.',
-  'settings.nav.resources': 'Resources',
-  'settings.nav.resourcesDesc':
-    'Manage MCP server approvals, skill diagnostics, and one-time cross-tool imports.',
   'settings.nav.archives': 'Session Archives',
   'settings.nav.archivesDesc':
     'Read archived chat transcripts, restore or delete history, and prune Git worktrees.',
@@ -757,4 +844,119 @@ export const EN_MESSAGES = {
   'hooks.loadFailed': 'Failed to load lifecycle hooks.',
   'hooks.toggleFailed': 'Failed to toggle lifecycle hook.',
   'hooks.approveFailed': 'Failed to approve project hooks digest.',
+
+  'refPop.slashAria': 'Commands and skills completion',
+  'refPop.atAria': 'Reference completion',
+  'refPop.slashEmpty': 'No matching commands or skills.',
+  'refPop.groupCommands': 'Commands',
+  'refPop.groupSkills': 'Skills',
+  'refPop.skillsDisabledHint':
+    'All skills are disabled or unavailable; configure them in Settings → Skills.',
+  'refPop.skillsMissingHint': 'No skills installed; manage skills in Settings → Skills.',
+  'refPop.footerHint': '↑↓ Navigate · Tab/Enter Complete · Esc Dismiss',
+  'refPop.tabFiles': 'Files',
+  'refPop.tabSessions': 'Sessions & Messages',
+  'refPop.tabAgents': 'Agents',
+  'refPop.atBadge': '@ Reference',
+  'refPop.filesTruncated': 'Large workspace: list is truncated; type more to narrow results.',
+  'refPop.filesEmptyTruncated':
+    'No match in the first 5,000 scanned files; you can type a relative path directly.',
+  'refPop.filesEmpty': 'No matching files in this workspace.',
+  'refPop.agentsLoading': 'Loading available custom agents…',
+  'refPop.agentsEmpty': 'No custom agents available; discover or import them in Settings → Agents.',
+  'refPop.sessionsLoading': 'Searching workspace sessions and messages…',
+  'refPop.sessionsEmpty': 'No matching historical sessions or messages in this project.',
+
+  'plugins.noWorkspaceTitle': 'No workspace context available',
+  'plugins.noWorkspaceDesc':
+    'Open the default space or a trusted project workspace to scan declarative plugin bundles.',
+  'plugins.sectionTitle': 'Declarative Plugins',
+  'plugins.sectionDesc':
+    'Scans `.kapibala/plugins`, `.agents/plugins`, `~/.kapibala/plugins`, and `~/.agents/plugins` in 4-tier priority. Plugins may only contribute skills, custom agents, and MCP declarations; executable fields are stripped automatically.',
+  'plugins.untrustedBanner':
+    'Current project is untrusted: project-level `.kapibala/plugins` and `.agents/plugins` are skipped.',
+  'plugins.loadingTitle': 'Scanning declarative plugin bundles…',
+  'plugins.emptyTitle': 'No declarative plugin bundles found.',
+  'plugins.emptyDesc':
+    'Place plugin bundles under `~/.kapibala/plugins/<id>/plugin.json`, `~/.agents/plugins/`, or a trusted project’s `.kapibala/plugins/` / `.agents/plugins/`.',
+  'plugins.loadTimeout': 'Timed out loading plugin list',
+  'plugins.loadFailed': 'Failed to load plugins.',
+  'plugins.actionTimeout': 'Plugin operation timed out',
+  'plugins.actionFailed': 'Plugin operation failed.',
+  'plugins.approveBtn': 'Approve Digest',
+  'plugins.strippedHint': 'Sandboxed: ignored executable fields ({fields})',
+  'plugins.diagLevel': 'Level: {severity}',
+  'plugins.toggleAria': 'Toggle plugin {name}',
+
+  'memory.createTitle': 'New Topic Note',
+  'memory.createDesc':
+    'Use letters, digits, dots, underscores, or hyphens; .md is appended by default.',
+  'memory.cancel': 'Cancel',
+  'memory.createBtn': 'Create Note',
+  'memory.fileNameLabel': 'File Name',
+  'memory.fileNamePlaceholder': 'e.g. deployment-notes.md',
+  'memory.bodyLabel': 'Content',
+  'memory.sectionTitle': 'Persistent Project Memory (MEMORY.md)',
+  'memory.sectionDesc':
+    '{workspace}Stored in your user directory and shared across worktrees of the same repository. Sessions inject the first 200 lines (up to 25 KB) of the main index.',
+  'memory.workspacePrefix': 'Workspace: {name}. ',
+  'memory.noWorkspace': 'No workspace selected',
+  'memory.untrusted': 'Workspace not trusted',
+  'memory.hostDown': 'Host disconnected',
+  'memory.unavailableDesc': 'Connect the host and trust this workspace to manage project memory.',
+  'memory.overwriteTitle': 'Overwrite MEMORY.md beyond budget?',
+  'memory.overwriteDesc':
+    'Disk file is {lines} lines / {bytes} bytes; the editor only holds the first 200 lines / 25 KB.',
+  'memory.overwriteBody':
+    'Confirming overwrites the entire disk file with the truncated editor content; content beyond the budget cannot be recovered.',
+  'memory.overwriteConfirm': 'Confirm Overwrite',
+  'memory.deleteTitle': 'Delete topic note?',
+  'memory.deleteDesc':
+    'Permanently delete {path} ({lines} lines / {bytes} bytes). This action cannot be undone.',
+  'memory.deleteBody': 'To restore later, you would need to recreate the note manually.',
+  'memory.deleteConfirm': 'Confirm Delete',
+
+  'skillRemote.title': 'Install Remote Skill',
+  'skillRemote.desc':
+    'Install a skill from a GitHub repository or codeload.github.com tar.gz; download and bounded extraction run in the host.',
+  'skillRemote.close': 'Close',
+  'skillRemote.scopeTitle': 'Target Scope',
+  'skillRemote.scopeDesc':
+    'Project scope requires a trusted workspace; untrusted workspaces install globally only.',
+  'skillRemote.scopeAria': 'Remote skill install scope',
+  'skillRemote.scopeGlobal': 'Global',
+  'skillRemote.scopeProject': 'Project (requires trust)',
+  'skillRemote.sourceTitle': 'Source',
+  'skillRemote.sourceDesc':
+    'e.g. github:owner/repo@main/skills/my-skill, or a direct HTTPS tar.gz URL on codeload.github.com.',
+  'skillRemote.sourceAria': 'Remote skill source',
+  'skillRemote.nameTitle': 'Skill Name (Optional)',
+  'skillRemote.nameDesc':
+    'Select a specific skill when an archive contains multiple; leave empty for single-skill archives.',
+  'skillRemote.nameAria': 'Remote skill name',
+  'skillRemote.overwriteTitle': 'Overwrite Existing Skill',
+  'skillRemote.overwriteDesc':
+    'Only overwrites remotely tracked skills; skips conflicts by default and never touches manual skills.',
+  'skillRemote.installed': 'Installed {name} ({count} files)',
+  'skillRemote.unchanged': '{name} is already up to date ({count} files)',
+  'skillRemote.conflict': '{name} already exists (skipped)',
+  'skillRemote.runTitle': 'Start Installation',
+  'skillRemote.runDesc': 'The skill list refreshes automatically and takes effect in new sessions.',
+  'skillRemote.installBtn': 'Install',
+  'skillRemote.uninstallTitle': 'Uninstall Remote Skill',
+  'skillRemote.uninstallDesc':
+    'Uninstall remotely installed skill {name}? Its local directory will be removed and cannot be undone.',
+  'skillRemote.uninstallConfirm': 'Confirm Uninstall',
+
+  'perm.defaultModeTitle': 'Default Approval Mode for New Sessions',
+  'perm.defaultModeDesc':
+    'Shared with CLI global settings and saved immediately; already open sessions keep their current mode.',
+  'perm.currentDefault': 'Current Default',
+  'perm.setAs': 'Set to {label}',
+  'perm.fullAccessTitle': 'Full Access (Current Session Only)',
+  'perm.fullAccessActiveBadge': 'Active in this session',
+  'perm.fullAccessDesc':
+    'Skips routine tool approvals and is never persisted as global default; use only inside fully trusted isolated repositories.',
+  'perm.fullAccessEnabled': 'Full Access Enabled',
+  'perm.fullAccessEnable': 'Enable Full Access',
 } as const satisfies Record<TranslationKey, string>;
