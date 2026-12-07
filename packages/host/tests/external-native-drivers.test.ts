@@ -326,7 +326,9 @@ describe('ClaudeCliDriver, CodexAppServerDriver & Multi-Workspace Concurrency (M
       homeDir,
       hostEnv: {},
       maxActiveProcesses: 3,
-      idleTimeoutMs: 250,
+      // 空闲回收窗口必须显著长于满载并行时的启动/探测耗时，否则「并发上限」与
+      // 「三路并发 Prompt」两处断言会被提前回收的子进程打乱（CI 与本地满负荷均踩过）。
+      idleTimeoutMs: 1_500,
     });
     services.push(service);
 
@@ -372,8 +374,12 @@ describe('ClaudeCliDriver, CodexAppServerDriver & Multi-Workspace Concurrency (M
     const activePidsBeforeReap = service.getActiveSessionPids();
     expect(activePidsBeforeReap).toHaveLength(3);
 
-    // 等待空闲回收触发（idleTimeoutMs = 250ms）：全部子进程自动优雅退出，但只读归档依然可读且可无缝恢复
-    await new Promise((r) => setTimeout(r, 500));
+    // 等待空闲回收触发（idleTimeoutMs = 1500ms）：全部子进程自动优雅退出，但只读归档依然可读且可无缝恢复。
+    // 轮询收敛而不是固定 sleep，避免机器负载把回收耗时误判成失败。
+    const reapDeadline = Date.now() + 10_000;
+    while (service.getActiveSessionPids().length > 0 && Date.now() < reapDeadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
     expect(service.getActiveSessionPids()).toHaveLength(0);
     for (const pid of activePidsBeforeReap) {
       expect(isPidAlive(pid)).toBe(false);

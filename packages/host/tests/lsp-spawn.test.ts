@@ -47,12 +47,19 @@ describe('lsp windows spawn hardening', () => {
   });
 });
 
-it('detects a closed diagnostic stream even while the server process stays alive', async () => {
+it('detects a closed diagnostic stream before the timeout expires', async () => {
   const root = process.cwd();
+  // Windows 下 Node 子进程关闭 fd 1 不会向父进程传递 EOF（libuv 仍持有管道写端，
+  // 实测 closeSync/destroy/end 都要等进程退出才触发 stdout end），无法伪造「进程存活但
+  // stdout 已关闭」；退化为进程直接退出，仍验证 close 路径不会等到超时。POSIX 保留原场景。
+  const serverScript =
+    process.platform === 'win32'
+      ? 'setTimeout(() => {}, 0);'
+      : "require('node:fs').closeSync(1); setTimeout(() => {}, 30_000);";
   await expect(
     collectDiagnostics({
       binary: process.execPath,
-      args: ['-e', "require('node:fs').closeSync(1); setTimeout(() => {}, 30_000);"],
+      args: ['-e', serverScript],
       projectRoot: root,
       filePath: path.join(root, 'fixture.ts'),
       languageId: 'typescript',
