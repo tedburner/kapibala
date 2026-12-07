@@ -149,7 +149,15 @@ let preferences: Preferences;
 
 /** 所有显示入口遵守隔离测试的后台模式，避免启动、重开或通知点击把测试窗口带到前台。 */
 function revealWindow(target = window): void {
-  if (backgroundTest || !target || target.isDestroyed()) return;
+  if (!target || target.isDestroyed()) return;
+  if (backgroundTest) {
+    // 完全隐藏的窗口会被 Chromium 判定为被遮挡并节流合成，Windows 上 Playwright 的可操作性检查
+    // 因此每次点击多等约 2 秒；移到屏幕外并 showInactive 既不抢焦点，也让渲染循环保持满速。
+    target.setSkipTaskbar(true);
+    target.setPosition(-32000, -32000);
+    target.showInactive();
+    return;
+  }
   target.show();
 }
 
