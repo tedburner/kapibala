@@ -163,7 +163,7 @@ export function VirtualTurnList({
     virtualizer.scrollToIndex(turns.length - 1, { align: 'end' });
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [turns.length, isStreamingPhase, lastTurnRevision, virtualizer]);
+  }, [sessionKey, turns.length, isStreamingPhase, lastTurnRevision, virtualizer]);
 
   useEffect(() => {
     return () => {
@@ -208,15 +208,16 @@ export function VirtualTurnList({
             upwardIntentRef.current = false;
           }
         }}
-        onPointerDown={() => {
-          userScrolledRef.current = true;
-          upwardIntentRef.current = false;
-        }}
         onKeyDown={(event) => {
-          if (['PageUp', 'Home', 'ArrowUp', 'PageDown', 'End', 'ArrowDown'].includes(event.key)) {
+          if (['PageUp', 'Home', 'ArrowUp'].includes(event.key)) {
             userScrolledRef.current = true;
-            if (['PageDown', 'End', 'ArrowDown'].includes(event.key))
-              upwardIntentRef.current = false;
+            upwardIntentRef.current = true;
+            virtualizer.cancelScroll();
+            followingRef.current = false;
+            setAtBottom(false);
+          } else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) {
+            userScrolledRef.current = true;
+            upwardIntentRef.current = false;
           }
         }}
         onScroll={(event) => {

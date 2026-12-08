@@ -34,14 +34,31 @@ export function ContextDonutsCard({ inspection }: ContextChartsProps) {
   const { t } = useI18n();
   const categoryLabel = (key: ViewContextCategoryKey) => t(`context.cat.${key}` as const);
 
-  const tokenArcs = buildDonutSegments(
-    inspection.categories.map((cat) => ({
+  // 单一分组数据源：按 tokens 降序取前 4 项，其余正值分类合并为「其他」，环图与图例共用。
+  const positiveCategories = [...inspection.categories]
+    .filter((cat) => cat.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens);
+  const topCategories = positiveCategories.slice(0, 4);
+  const otherTokens = positiveCategories.slice(4).reduce((sum, cat) => sum + cat.tokens, 0);
+  const displayTokenGroups = [
+    ...topCategories.map((cat) => ({
       key: cat.key,
+      label: categoryLabel(cat.key),
       value: cat.tokens,
       colorVar: CATEGORY_CHART_VARS[cat.key],
     })),
-    DONUT_CIRCUMFERENCE,
-  );
+    ...(otherTokens > 0
+      ? [
+          {
+            key: 'other',
+            label: t('context.cat.other' as never) || '其他',
+            value: otherTokens,
+            colorVar: 'var(--kpbl-ink-faint)',
+          },
+        ]
+      : []),
+  ];
+  const tokenArcs = buildDonutSegments(displayTokenGroups, DONUT_CIRCUMFERENCE);
 
   const timingItems = [
     {
@@ -122,22 +139,19 @@ export function ContextDonutsCard({ inspection }: ContextChartsProps) {
           </svg>
 
           <ul className="kpbl-context-mini-list">
-            {inspection.categories
-              .filter((cat) => cat.tokens > 0)
-              .slice(0, 5)
-              .map((cat) => (
-                <li key={cat.key} className="kpbl-context-mini-row">
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <span
-                      aria-hidden="true"
-                      className="kpbl-context-legend-swatch"
-                      style={{ backgroundColor: CATEGORY_CHART_VARS[cat.key] }}
-                    />
-                    <span className="truncate">{categoryLabel(cat.key)}</span>
-                  </span>
-                  <span className="kpbl-context-mini-val">{formatContextTokens(cat.tokens)}</span>
-                </li>
-              ))}
+            {displayTokenGroups.map((group) => (
+              <li key={group.key} className="kpbl-context-mini-row">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="kpbl-context-legend-swatch"
+                    style={{ backgroundColor: group.colorVar }}
+                  />
+                  <span className="truncate">{group.label}</span>
+                </span>
+                <span className="kpbl-context-mini-val">{formatContextTokens(group.value)}</span>
+              </li>
+            ))}
           </ul>
         </div>
 

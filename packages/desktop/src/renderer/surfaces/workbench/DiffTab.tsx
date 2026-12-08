@@ -163,17 +163,17 @@ export function DiffTab({
     [checkpoints, t],
   );
 
-  const activeFile = useMemo(() => {
-    if (files.length === 0) return undefined;
-    const target = selectedFilePath ?? internalPath;
-    return files.find((f) => f.path === target) ?? files[0];
-  }, [files, internalPath, selectedFilePath]);
-
+  useEffect(() => {
+    if (selectedFilePath) setInternalPath(selectedFilePath);
+  }, [selectedFilePath]);
+  const activeFile = useMemo(
+    () => files.find((f) => f.path === (internalPath ?? selectedFilePath)) ?? files[0],
+    [files, internalPath, selectedFilePath],
+  );
   const parsedHunks = useMemo(
     () => (activeFile && !activeFile.binary ? parseUnifiedDiffPatch(activeFile.patch) : []),
     [activeFile],
   );
-
   useEffect(
     () => () => {
       if (sessionKey) cancelConfirmsForSession(sessionKey);

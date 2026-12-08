@@ -378,7 +378,7 @@ export function ArchivesPage({
             size="xs"
             leadingIcon="trash"
             loading={pruning}
-            disabled={!onPruneWorktrees && prunableCount === 0}
+            disabled={!onPruneWorktrees || prunableCount === 0}
             onClick={() => void handlePruneWorktrees()}
           >
             清理孤立 Worktree

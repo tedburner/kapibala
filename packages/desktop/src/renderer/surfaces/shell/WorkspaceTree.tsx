@@ -299,13 +299,7 @@ export function WorkspaceTree({
                   aria-label={space.name}
                   title={space.root}
                   className="kpbl-space-toggle"
-                  onClick={() => {
-                    if (space.id === activeWorkspaceId) {
-                      onToggleWorkspace(space.id);
-                    } else {
-                      onSelectWorkspace(space);
-                    }
-                  }}
+                  onClick={() => onToggleWorkspace(space.id)}
                 >
                   <Icon name={isOpen ? 'caret-down' : 'caret-right'} size={13} />
                   <span className="min-w-0 truncate">{space.name}</span>

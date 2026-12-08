@@ -53,6 +53,7 @@ export function SkillsPage({
   const [remoteForce, setRemoteForce] = useState(false);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteError, setRemoteError] = useState('');
+  const [notice, setNotice] = useState('');
   const [remoteResult, setRemoteResult] = useState<Output<'resources.installRemoteSkill'>>();
   const [pendingUninstall, setPendingUninstall] = useState<{
     name: string;
@@ -216,7 +217,12 @@ export function SkillsPage({
             result.failures.length > 0
               ? `更新 ${result.updated} 个，失败 ${result.failures.length} 个：${result.failures.join('；')}`
               : `更新 ${result.updated} 个，未变化 ${result.unchanged} 个，跳过 ${result.skipped} 个`;
-          report?.(summary);
+          if (result.failures.length > 0) {
+            setResError(summary);
+          } else {
+            setResError('');
+            setNotice(summary);
+          }
           loadSkills();
         })
         .catch((err: unknown) =>
@@ -247,7 +253,8 @@ export function SkillsPage({
       30_000,
     )
       .then((result) => {
-        report?.(result.removed ? `已卸载 ${name}` : `未找到技能 ${name}`);
+        setResError('');
+        setNotice(result.removed ? `已卸载 ${name}` : `未找到技能 ${name}`);
         loadSkills();
       })
       .catch((err: unknown) => report?.(err instanceof Error ? err.message : '远程技能卸载失败。'))
@@ -319,6 +326,11 @@ export function SkillsPage({
             <div role="alert" className="kpbl-settings-banner" data-tone="danger">
               <span>{resError}</span>
             </div>
+          ) : null}
+          {notice ? (
+            <output className="kpbl-settings-banner" data-tone="success">
+              <span>{notice}</span>
+            </output>
           ) : null}
 
           <SkillsSection

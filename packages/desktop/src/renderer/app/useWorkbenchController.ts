@@ -134,6 +134,9 @@ export function useWorkbenchController(
     rt.activeExternal?.snapshot.session.status ?? '',
     diffRefreshTick,
   ].join(':');
+  const externalSessionId = rt.activeExternal?.sessionId;
+  const openedSessionId = rt.opened?.sessionId;
+  const openedConversationId = rt.opened?.conversationId;
   // biome-ignore lint/correctness/useExhaustiveDependencies: diffSummaryKey 在检查点更新或还原后驱动重拉。
   useEffect(() => {
     if (!wbState.open || activeKind !== 'diff' || !workspaceId || !sessionKey) return;
@@ -141,14 +144,10 @@ export function useWorkbenchController(
     setDiffLoading(true);
     setDiffError('');
 
-    const cpTarget = rt.activeExternal
-      ? { workspaceId, externalSessionId: rt.activeExternal.sessionId }
-      : rt.opened
-        ? {
-            workspaceId,
-            sessionId: rt.opened.sessionId,
-            conversationId: rt.opened.conversationId,
-          }
+    const cpTarget = externalSessionId
+      ? { workspaceId, externalSessionId }
+      : openedSessionId && openedConversationId
+        ? { workspaceId, sessionId: openedSessionId, conversationId: openedConversationId }
         : undefined;
 
     const load = async () => {
@@ -191,8 +190,9 @@ export function useWorkbenchController(
     api,
     diffScope,
     diffSummaryKey,
-    rt.activeExternal,
-    rt.opened,
+    externalSessionId,
+    openedConversationId,
+    openedSessionId,
     selectedCpOrdinal,
     sessionKey,
     wbState.open,

@@ -65,7 +65,7 @@ export function ProviderModelModal({
   const [probedModels, setProbedModels] = useState<readonly string[]>();
   const [selectedModels, setSelectedModels] = useState<readonly string[]>([]);
   const [manualModel, setManualModel] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<CustomFieldErrors>({});
+  const [fieldErrors, setFieldErrors] = useState<CustomFieldErrors & { submit?: string }>({});
   const probeSeq = useRef(0);
 
   const customMode = !editingModel || !editingModel.builtin || isCustomGroup;
@@ -211,7 +211,9 @@ export function ProviderModelModal({
       if (error instanceof Error && error.message === 'CONFIG_REQUIRED') {
         setFieldErrors({ apiKey: '请填写 API Key。' });
       } else {
-        report?.(error instanceof Error ? error.message : '配置保存失败，请检查输入后重试。');
+        const msg = error instanceof Error ? error.message : '配置保存失败，请检查输入后重试。';
+        setFieldErrors({ submit: msg });
+        report?.(msg);
       }
     } finally {
       setBusy(false);
@@ -256,6 +258,11 @@ export function ProviderModelModal({
       }
     >
       <div className="kpbl-dialog-stack">
+        {fieldErrors.submit ? (
+          <div role="alert" className="kpbl-settings-banner" data-tone="danger">
+            <span>{fieldErrors.submit}</span>
+          </div>
+        ) : null}
         {customMode ? (
           <>
             <div className="kpbl-form-grid-2">

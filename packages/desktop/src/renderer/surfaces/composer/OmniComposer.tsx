@@ -1,5 +1,5 @@
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
-import { type ChangeEvent, type KeyboardEvent, useRef } from 'react';
+import { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { shouldSubmitComposerKey } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
@@ -111,12 +111,16 @@ export function OmniComposer(props: OmniComposerProps) {
   const scopeKey = buildDraftScopeKey(sessionKey, workspaceId);
   const { locale, t } = useI18n();
   const sendShortcut = useSettingsStore((s) => s.general.sendShortcut);
-  const store = useSessionStore();
-  const draft = props.draft ?? store.draftsByKey[scopeKey] ?? '';
-  const chips = props.referenceChips ?? selectReferenceChips(store, scopeKey);
-  const stagedImages = props.imageAttachments ?? selectImageAttachments(store, scopeKey);
-  const wtEnabled = props.worktreeEnabled ?? store.worktreeEnabled;
-  const wtBranch = props.worktreeBranchDraft ?? store.worktreeBranchDraft;
+  const storeDraft = useSessionStore((s) => s.draftsByKey[scopeKey] ?? '');
+  const storeChips = useSessionStore((s) => selectReferenceChips(s, scopeKey));
+  const storeImages = useSessionStore((s) => selectImageAttachments(s, scopeKey));
+  const storeWtEnabled = useSessionStore((s) => s.worktreeEnabled);
+  const storeWtBranch = useSessionStore((s) => s.worktreeBranchDraft);
+  const draft = props.draft ?? storeDraft;
+  const chips = props.referenceChips ?? storeChips;
+  const stagedImages = props.imageAttachments ?? storeImages;
+  const wtEnabled = props.worktreeEnabled ?? storeWtEnabled;
+  const wtBranch = props.worktreeBranchDraft ?? storeWtBranch;
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeSpace = spaces.find((s) => s.id === workspaceId) ?? spaces[0];
@@ -127,12 +131,16 @@ export function OmniComposer(props: OmniComposerProps) {
     !props.selectedHarness,
   );
   const updateDraft = (next: string) =>
-    props.onDraftChange ? props.onDraftChange(next) : store.setDraft(scopeKey, next);
+    props.onDraftChange
+      ? props.onDraftChange(next)
+      : useSessionStore.getState().setDraft(scopeKey, next);
   const addImage =
     props.onAddImageAttachment ??
-    ((item: StagedImageAttachment) => store.addImageAttachment(scopeKey, item));
+    ((item: StagedImageAttachment) =>
+      useSessionStore.getState().addImageAttachment(scopeKey, item));
   const removeImage =
-    props.onRemoveImageAttachment ?? ((sha: string) => store.removeImageAttachment(scopeKey, sha));
+    props.onRemoveImageAttachment ??
+    ((sha: string) => useSessionStore.getState().removeImageAttachment(scopeKey, sha));
 
   const isExternalHarness = Boolean(props.selectedHarness);
   const untrustedBlocked = Boolean(activeSpace && !activeSpace.trusted);
@@ -172,7 +180,7 @@ export function OmniComposer(props: OmniComposerProps) {
       );
     } else if (entry.kind === 'session_ref' && trig.mode === 'at') {
       if (props.onAddReferenceChip) props.onAddReferenceChip(entry.chip);
-      else store.addReferenceChip(scopeKey, entry.chip);
+      else useSessionStore.getState().addReferenceChip(scopeKey, entry.chip);
       updateDraft(draft.slice(0, trig.atIndex));
     }
     pop.setHighlightIdx(0);
@@ -221,6 +229,15 @@ export function OmniComposer(props: OmniComposerProps) {
     } else finish(outcome);
   };
 
+  useLayoutEffect(() => {
+    void draft;
+    void scopeKey;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [draft, scopeKey]);
+
   const handleTextareaChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     e.currentTarget.style.height = 'auto';
     e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 200)}px`;
@@ -267,7 +284,9 @@ export function OmniComposer(props: OmniComposerProps) {
       }
     }
     const { selectionStart: s, selectionEnd: end, value } = e.currentTarget;
-    const browsing = isPromptHistoryBrowsing(store.promptHistoryByKey[scopeKey]);
+    const browsing = isPromptHistoryBrowsing(
+      useSessionStore.getState().promptHistoryByKey[scopeKey],
+    );
     if (e.key === 'ArrowUp' && s === end && (s === 0 || (browsing && s === value.length))) {
       e.preventDefault();
       stepHistory(-1);
@@ -299,7 +318,8 @@ export function OmniComposer(props: OmniComposerProps) {
   });
   const guidance = pickOmniGuidance(untrustedBlocked, missingKeyBlocked, props, locale);
   const removeChip =
-    props.onRemoveReferenceChip ?? ((id: string) => store.removeReferenceChip(scopeKey, id));
+    props.onRemoveReferenceChip ??
+    ((id: string) => useSessionStore.getState().removeReferenceChip(scopeKey, id));
 
   return (
     <div className="kpbl-omni-shell">
@@ -387,9 +407,13 @@ export function OmniComposer(props: OmniComposerProps) {
           wtEnabled={wtEnabled}
           wtBranch={wtBranch}
           onToggleWorktree={() =>
-            (props.onWorktreeEnabledChange ?? store.setWorktreeEnabled)(!wtEnabled)
+            (props.onWorktreeEnabledChange ?? useSessionStore.getState().setWorktreeEnabled)(
+              !wtEnabled,
+            )
           }
-          onWorktreeBranchChange={props.onWorktreeBranchChange ?? store.setWorktreeBranchDraft}
+          onWorktreeBranchChange={
+            props.onWorktreeBranchChange ?? useSessionStore.getState().setWorktreeBranchDraft
+          }
           onFilesSelected={(files) => void img.stageFiles(files)}
           onSubmit={submitNow}
         />

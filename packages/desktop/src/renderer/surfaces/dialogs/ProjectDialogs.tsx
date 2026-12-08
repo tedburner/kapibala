@@ -113,6 +113,7 @@ export interface FullAccessConfirmDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly busy?: boolean;
+  readonly error?: string;
   readonly onConfirm: () => void;
 }
 
@@ -123,6 +124,7 @@ export function FullAccessConfirmDialog({
   open,
   onOpenChange,
   busy = false,
+  error,
   onConfirm,
 }: FullAccessConfirmDialogProps) {
   const cancelRef = useRef<HTMLButtonElement | null>(null);
@@ -153,7 +155,13 @@ export function FullAccessConfirmDialog({
           </Button>
         </>
       }
-    />
+    >
+      {error ? (
+        <div role="alert" className="kpbl-settings-banner" data-tone="danger">
+          <span>{error}</span>
+        </div>
+      ) : null}
+    </ModalDialog>
   );
 }
 
