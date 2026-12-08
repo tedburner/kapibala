@@ -32,6 +32,7 @@
     display: flex;
     min-width: 0;
     flex: 1 1 auto;
+    overflow: hidden;
     align-items: center;
     gap: var(--kpbl-space-2);
   }
@@ -260,8 +261,7 @@
     gap: var(--kpbl-space-2);
   }
 
-  .kpbl-turn-footer,
-  .kpbl-user-actions {
+  .kpbl-turn-footer {
     display: flex;
     flex-wrap: wrap;
     align-items: center;

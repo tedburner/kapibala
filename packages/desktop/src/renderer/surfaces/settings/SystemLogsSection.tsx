@@ -46,9 +46,17 @@ function formatLogBytes(bytes: number): string {
 }
 
 function formatLogTime(iso: string): string {
-  const idx = iso.indexOf('T');
-  if (idx < 0) return iso;
-  return iso.slice(idx + 1).replace('Z', '');
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    const idx = iso.indexOf('T');
+    return idx < 0 ? iso : iso.slice(idx + 1).replace('Z', '');
+  }
+  return date.toLocaleTimeString(undefined, {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
 /**
@@ -282,86 +290,94 @@ export function SystemLogsSection({
           />
         ) : (
           <div className="kpbl-logs-list" aria-label={t('diagnostics.logsListAria')}>
-            {visibleLogs.map((item, idx) => {
-              const rowKey = `${item.timestamp}-${item.event}-${idx}`;
-              const expanded = expandedKeys.has(rowKey);
-              const fieldEntries = Object.entries(item.fields);
-              const correlations = [
-                ['sessionId', item.sessionId],
-                ['conversationId', item.conversationId],
-                ['runId', item.runId],
-                ['operationId', item.operationId],
-                ['toolUseId', item.toolUseId],
-              ].filter((pair): pair is [string, string] => Boolean(pair[1]));
-              const sourceMeta = [item.domain, item.process].filter(Boolean).join(' · ');
+            {(() => {
+              const seenKeys = new Map<string, number>();
+              return visibleLogs.map((item) => {
+                const baseKey = `${item.timestamp}|${item.domain}|${item.event}|${item.operationId ?? item.runId ?? item.toolUseId ?? item.sessionId ?? ''}`;
+                const seq = seenKeys.get(baseKey) ?? 0;
+                seenKeys.set(baseKey, seq + 1);
+                const rowKey = seq === 0 ? baseKey : `${baseKey}#${seq}`;
+                const expanded = expandedKeys.has(rowKey);
+                const fieldEntries = Object.entries(item.fields);
+                const correlations = [
+                  ['sessionId', item.sessionId],
+                  ['conversationId', item.conversationId],
+                  ['runId', item.runId],
+                  ['operationId', item.operationId],
+                  ['toolUseId', item.toolUseId],
+                ].filter((pair): pair is [string, string] => Boolean(pair[1]));
+                const sourceMeta = [item.domain, item.process].filter(Boolean).join(' · ');
 
-              return (
-                <div key={rowKey} className="kpbl-log-item">
-                  <button
-                    type="button"
-                    className="kpbl-log-row-btn"
-                    aria-expanded={expanded}
-                    onClick={() => toggleExpanded(rowKey)}
-                  >
-                    <span className="kpbl-log-row-main">
-                      <Icon name={expanded ? 'caret-down' : 'caret-right'} size={13} />
-                      <Badge tone={levelBadgeTone(item.level)} className="kpbl-log-level-badge">
-                        {item.level.toUpperCase()}
-                      </Badge>
-                      {item.channel === 'audit' ? (
-                        <Badge tone="pulse" icon="shield-check">
-                          AUDIT
+                return (
+                  <div key={rowKey} className="kpbl-log-item">
+                    <button
+                      type="button"
+                      className="kpbl-log-row-btn"
+                      aria-expanded={expanded}
+                      onClick={() => toggleExpanded(rowKey)}
+                    >
+                      <span className="kpbl-log-row-main">
+                        <Icon name={expanded ? 'caret-down' : 'caret-right'} size={13} />
+                        <Badge tone={levelBadgeTone(item.level)} className="kpbl-log-level-badge">
+                          {item.level.toUpperCase()}
                         </Badge>
-                      ) : null}
-                      <span className="kpbl-log-event-name">{item.event}</span>
-                      {sourceMeta ? <span className="kpbl-log-meta-text">{sourceMeta}</span> : null}
-                    </span>
-                    <span className="kpbl-log-time kpbl-tabular">
-                      {formatLogTime(item.timestamp)}
-                    </span>
-                  </button>
+                        {item.channel === 'audit' ? (
+                          <Badge tone="pulse" icon="shield-check">
+                            AUDIT
+                          </Badge>
+                        ) : null}
+                        <span className="kpbl-log-event-name">{item.event}</span>
+                        {sourceMeta ? (
+                          <span className="kpbl-log-meta-text">{sourceMeta}</span>
+                        ) : null}
+                      </span>
+                      <span className="kpbl-log-time kpbl-tabular">
+                        {formatLogTime(item.timestamp)}
+                      </span>
+                    </button>
 
-                  {expanded ? (
-                    <div className="kpbl-log-detail">
-                      {correlations.length > 0 ? (
+                    {expanded ? (
+                      <div className="kpbl-log-detail">
+                        {correlations.length > 0 ? (
+                          <div>
+                            <span className="kpbl-row-meta-line">
+                              {t('diagnostics.logsCorrelationTitle')}
+                            </span>
+                            <div className="kpbl-log-kv-grid">
+                              {correlations.map(([k, v]) => (
+                                <span key={k} className="kpbl-log-kv-chip">
+                                  <span className="kpbl-log-kv-key">{k}=</span>
+                                  {v}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
                         <div>
                           <span className="kpbl-row-meta-line">
-                            {t('diagnostics.logsCorrelationTitle')}
+                            {t('diagnostics.logsFieldsTitle')}
                           </span>
-                          <div className="kpbl-log-kv-grid">
-                            {correlations.map(([k, v]) => (
-                              <span key={k} className="kpbl-log-kv-chip">
-                                <span className="kpbl-log-kv-key">{k}=</span>
-                                {v}
-                              </span>
-                            ))}
-                          </div>
+                          {fieldEntries.length === 0 ? (
+                            <span className="kpbl-row-meta-line">
+                              {t('diagnostics.logsNoFields')}
+                            </span>
+                          ) : (
+                            <div className="kpbl-log-kv-grid">
+                              {fieldEntries.map(([k, v]) => (
+                                <span key={k} className="kpbl-log-kv-chip">
+                                  <span className="kpbl-log-kv-key">{k}=</span>
+                                  {String(v)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      ) : null}
-                      <div>
-                        <span className="kpbl-row-meta-line">
-                          {t('diagnostics.logsFieldsTitle')}
-                        </span>
-                        {fieldEntries.length === 0 ? (
-                          <span className="kpbl-row-meta-line">
-                            {t('diagnostics.logsNoFields')}
-                          </span>
-                        ) : (
-                          <div className="kpbl-log-kv-grid">
-                            {fieldEntries.map(([k, v]) => (
-                              <span key={k} className="kpbl-log-kv-chip">
-                                <span className="kpbl-log-kv-key">{k}=</span>
-                                {String(v)}
-                              </span>
-                            ))}
-                          </div>
-                        )}
                       </div>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
+                    ) : null}
+                  </div>
+                );
+              });
+            })()}
           </div>
         )}
 

@@ -62,6 +62,8 @@ export function dispatchAppShellShortcut(
       ctx.onToggleCommandPalette();
       return true;
     }
+    // 原生模态框或浮层打开时，禁止底层工作区/导航快捷键穿透触发。
+    if (event.hasOpenNativeModalOrPopover) return false;
     if (event.key === ',') {
       event.preventDefault?.();
       ctx.onToggleSettings();

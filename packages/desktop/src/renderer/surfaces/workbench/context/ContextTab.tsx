@@ -44,6 +44,7 @@ export function ContextTab({
             variant="outline"
             leadingIcon="arrows-clockwise"
             aria-label={t('context.refreshAria')}
+            loading={loading}
             disabled={loading}
             onClick={onRefresh}
           >

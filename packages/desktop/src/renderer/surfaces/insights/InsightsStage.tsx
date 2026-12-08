@@ -133,8 +133,16 @@ export function InsightsStage({ workspaceId, sessionId, hostDown = false }: Insi
     result.sessionId === sessionId
       ? result
       : undefined;
+  // 切换 7天/30天 期间保留同作用域旧快照防整屏闪空。
+  const sameScopeSnapshot =
+    result &&
+    result.workspaceId === workspaceId &&
+    result.sessionId === sessionId &&
+    'snapshot' in result
+      ? result.snapshot
+      : undefined;
   const snapshot =
-    currentResult && 'snapshot' in currentResult ? currentResult.snapshot : undefined;
+    currentResult && 'snapshot' in currentResult ? currentResult.snapshot : sameScopeSnapshot;
   const queryFailed = currentResult && 'error' in currentResult;
 
   useEffect(() => {

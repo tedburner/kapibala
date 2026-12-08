@@ -17,6 +17,7 @@ import { failureMessage } from './desktop-helpers.js';
 import { useContextInspection } from './useContextInspection.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
 import { useSessionPreviewFiles } from './useSessionPreviewFiles.js';
+import { buildWorkbenchTerminalProps } from './workbench-terminal-props.js';
 
 /** 会话工作台接入运行数据；可信工作区首页复用同一文件文档工作区（launchpad 变体）。 */
 export function useWorkbenchController(
@@ -351,81 +352,21 @@ export function useWorkbenchController(
     },
     previewProps,
     filesProps,
-    terminalProps: {
+    terminalProps: buildWorkbenchTerminalProps({
+      api,
+      workspaceId,
+      sessionKey,
       repoLabel: activeWorktree
         ? `${rt.workspace?.name ?? ''} (${activeWorktree.branch})`
         : rt.workspace?.name,
-      terminals: (currentTermSnap?.terminals ?? []).map((t) => ({
-        ...t,
-        generation: terminalRestartGen[`${sessionKey}:${t.id}`] ?? 0,
-      })),
-      activeTerminalId: currentTermSnap?.activeTerminalId,
-      shells: currentTermSnap?.shells ?? [],
+      currentTermSnap,
       selectedShell,
-      unavailableReason: currentTermSnap?.unavailableReason,
-      onSelectShell: (shellId) =>
-        setSelectedShellBySession((prev) => ({ ...prev, [sessionKey]: shellId })),
-      onSelectTerminal: (terminalId) =>
-        rt.setTerminalBySession((prev) => {
-          const cur = prev[sessionKey];
-          return cur ? { ...prev, [sessionKey]: { ...cur, activeTerminalId: terminalId } } : prev;
-        }),
-      onCreateTerminal: (shellId) => {
-        void api.terminal
-          .create({ workspaceId, sessionKey, ...(shellId ? { shellId } : {}) })
-          .then((snap) => rt.setTerminalBySession((prev) => ({ ...prev, [sessionKey]: snap })))
-          .catch((e) => rt.setError(failureMessage(e)));
-      },
-      onRestartTerminal: (terminalId) => {
-        void api.terminal
-          .create({
-            workspaceId,
-            sessionKey,
-            replaceTerminalId: terminalId,
-            ...(selectedShell ? { shellId: selectedShell } : {}),
-          })
-          .then((snap) => {
-            const genKey = `${sessionKey}:${terminalId}`;
-            setTerminalRestartGen((prev) => ({ ...prev, [genKey]: (prev[genKey] ?? 0) + 1 }));
-            rt.setTerminalBySession((prev) => ({ ...prev, [sessionKey]: snap }));
-          })
-          .catch((e) => rt.setError(failureMessage(e)));
-      },
-      onWriteTerminal: (terminalId, data) => {
-        void api.terminal.write({ workspaceId, sessionKey, terminalId, data }).catch(() => {});
-      },
-      onResizeTerminal: (terminalId, cols, rows) => {
-        void api.terminal
-          .resize({ workspaceId, sessionKey, terminalId, cols, rows })
-          .catch(() => {});
-      },
-      onClearTerminal: (terminalId) => {
-        void api.terminal
-          .clear({ workspaceId, sessionKey, terminalId })
-          .then(() =>
-            rt.setTerminalBySession((prev) => {
-              const cur = prev[sessionKey];
-              if (!cur) return prev;
-              return {
-                ...prev,
-                [sessionKey]: {
-                  ...cur,
-                  terminals: cur.terminals.map((t) =>
-                    t.id === terminalId ? { ...t, replayBuffer: '' } : t,
-                  ),
-                },
-              };
-            }),
-          )
-          .catch(() => {});
-      },
-      onCloseTerminal: (terminalId) => {
-        void api.terminal
-          .close({ workspaceId, sessionKey, terminalId })
-          .then((snap) => rt.setTerminalBySession((prev) => ({ ...prev, [sessionKey]: snap })))
-          .catch((e) => rt.setError(failureMessage(e)));
-      },
-    },
+      terminalRestartGen,
+      setSelectedShellBySession,
+      setTerminalRestartGen,
+      setTerminalBySession: rt.setTerminalBySession,
+      setError: rt.setError,
+    }),
     inspectorProps: {
       tools: allTools,
       workspaceRoot: rt.workspace?.root,

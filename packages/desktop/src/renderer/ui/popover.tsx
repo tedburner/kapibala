@@ -130,6 +130,13 @@ export function AnchoredPopover({
         );
         setFallbackStyle({ top: `${pos.top}px`, left: `${pos.left}px` });
       }
+      if (typeof document !== 'undefined' && !node.contains(document.activeElement)) {
+        node
+          .querySelector<HTMLElement>(
+            'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          )
+          ?.focus();
+      }
     } else if (typeof node.hidePopover === 'function') {
       try {
         if (node.matches(':popover-open')) {
@@ -163,6 +170,7 @@ export function AnchoredPopover({
           style={popoverCss}
           className={className ? `kpbl-popover ${className}` : 'kpbl-popover'}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
               event.preventDefault();
               event.stopPropagation();

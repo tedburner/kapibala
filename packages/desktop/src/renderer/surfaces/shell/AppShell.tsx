@@ -162,7 +162,13 @@ export function AppShell({
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const onResize = () => setViewportWidth(window.innerWidth);
+    const onResize = () => {
+      const nextWidth = window.innerWidth;
+      setViewportWidth(nextWidth);
+      if (nextWidth >= 1024 && useShellStore.getState().narrowRailDrawerOpen) {
+        useShellStore.getState().setNarrowRailDrawerOpen(false);
+      }
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -310,31 +316,40 @@ export function AppShell({
     onPageChange,
   } as const;
 
+  const drawerOpen = showRail && tier === 'minimal' && narrowRailDrawerOpen;
+  const openWorkspaceAnd = (fn: () => void) => {
+    if (drawerOpen) closeDrawer();
+    useShellStore.getState().returnToWorkspace();
+    fn();
+  };
+  const sharedRailHandlers = {
+    onNewConversation: () => openWorkspaceAnd(onNewConversation),
+    onOpenCommandPalette: () => {
+      if (drawerOpen) closeDrawer();
+      useShellStore.getState().setCommandPaletteOpen(true);
+    },
+    onOpenSettings: () => {
+      if (drawerOpen) closeDrawer();
+      openSettingsTab();
+    },
+    onSelectInboxSession: (key: string, wsId: string) =>
+      openWorkspaceAnd(() => onSelectInboxSession(key, wsId)),
+    onSelectTreeSession: (node: Parameters<typeof onSelectTreeSession>[0]) =>
+      openWorkspaceAnd(() => onSelectTreeSession(node)),
+  };
+
   return (
     <div data-viewport={tier} className="kpbl-app-shell">
       {showRail ? (
         <NavigationRail
           {...baseRailProps}
+          {...sharedRailHandlers}
           collapsed={inlineCollapsed}
-          onNewConversation={() => {
-            useShellStore.getState().returnToWorkspace();
-            onNewConversation();
-          }}
           onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
-          onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
-          onOpenSettings={() => openSettingsTab()}
-          onSelectInboxSession={(key, wsId) => {
-            useShellStore.getState().returnToWorkspace();
-            onSelectInboxSession(key, wsId);
-          }}
-          onSelectTreeSession={(node) => {
-            useShellStore.getState().returnToWorkspace();
-            onSelectTreeSession(node);
-          }}
         />
       ) : null}
 
-      {showRail && tier === 'minimal' && narrowRailDrawerOpen ? (
+      {drawerOpen ? (
         <>
           <button
             type="button"
@@ -344,36 +359,14 @@ export function AppShell({
           />
           <NavigationRail
             {...baseRailProps}
+            {...sharedRailHandlers}
             drawerMode={true}
-            onNewConversation={() => {
-              closeDrawer();
-              useShellStore.getState().returnToWorkspace();
-              onNewConversation();
-            }}
             onToggleRail={closeDrawer}
-            onOpenCommandPalette={() => {
-              closeDrawer();
-              useShellStore.getState().setCommandPaletteOpen(true);
-            }}
-            onOpenSettings={() => {
-              closeDrawer();
-              openSettingsTab();
-            }}
-            onSelectInboxSession={(key, wsId) => {
-              closeDrawer();
-              useShellStore.getState().returnToWorkspace();
-              onSelectInboxSession(key, wsId);
-            }}
-            onSelectTreeSession={(node) => {
-              closeDrawer();
-              useShellStore.getState().returnToWorkspace();
-              onSelectTreeSession(node);
-            }}
           />
         </>
       ) : null}
 
-      <main className="kpbl-shell-main">
+      <main className="kpbl-shell-main" inert={drawerOpen || undefined}>
         {!isWorkspace && platform !== 'linux' ? (
           <div className="kpbl-settings-titlebar kpbl-drag" aria-hidden="true" />
         ) : null}

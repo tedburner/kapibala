@@ -49,6 +49,7 @@ export function LaunchpadView({
   const showWorktreeToggle = Boolean(activeSpace && activeSpace.kind === 'project');
   return (
     <section aria-label={t('launchpad.landmark')} className="kpbl-launchpad">
+      <div className="kpbl-settings-titlebar kpbl-drag" aria-hidden="true" />
       <header className="kpbl-launchpad-hero">
         <KapibalaHomeMascot typing={Boolean(draft.trim())} />
         <h1 className="kpbl-launchpad-title">{resolvedGreeting}</h1>

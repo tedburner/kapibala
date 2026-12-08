@@ -84,28 +84,4 @@
     color: var(--kpbl-ink-faint);
     font-variant-numeric: tabular-nums;
   }
-
-  /* 工作台 Files / Diff 轻量分词与变更行语义类。 */
-  .kpbl-tok-fg {
-    color: var(--kpbl-code-fg);
-  }
-  .kpbl-tok-keyword {
-    color: var(--kpbl-code-keyword);
-  }
-  .kpbl-tok-function {
-    color: var(--kpbl-code-function);
-  }
-  .kpbl-tok-string {
-    color: var(--kpbl-code-string);
-  }
-  .kpbl-tok-type {
-    color: var(--kpbl-code-type);
-  }
-  .kpbl-tok-number {
-    color: var(--kpbl-code-number);
-  }
-  .kpbl-tok-comment {
-    color: var(--kpbl-code-comment);
-    font-style: normal;
-  }
 }

@@ -261,6 +261,7 @@ export function Combobox<T extends string>({
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (enabledFiltered.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();

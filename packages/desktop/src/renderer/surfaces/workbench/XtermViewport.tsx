@@ -98,6 +98,9 @@ export function XtermViewport({
         xterm.loadAddon(fitAddon);
         xterm.loadAddon(webLinksAddon);
         xterm.open(hostEl);
+        if (hostEl.clientWidth > 0 && hostEl.clientHeight > 0) {
+          xterm.focus();
+        }
 
         if (baseReplay) {
           xterm.write(baseReplay);

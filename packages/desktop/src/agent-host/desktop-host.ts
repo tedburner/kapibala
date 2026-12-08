@@ -67,6 +67,7 @@ import { type Inspection, InspectionSchema, type RuntimeSnapshot } from '../shar
 import { safeError } from '../shared/rpc.js';
 import { snapshotChunks } from '../shared/snapshots.js';
 import type { Lane } from '../shared/transport.js';
+import { handleDesktopConfigRpc } from './config-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';
 import { SettingsService } from './settings-service.js';
@@ -1567,116 +1568,14 @@ export class DesktopHost {
         });
         return {};
       }
-      case 'permissions.list': {
-        const p = PARAMS[method].parse(params);
-        const activeSlot =
-          p.workspaceId && p.sessionId ? this.sessions.get(p.sessionId) : undefined;
-        if (
-          activeSlot &&
-          activeSlot.scope.workspaceId === p.workspaceId &&
-          activeSlot.handle.listPermissions
-        ) {
-          return activeSlot.handle.listPermissions();
-        }
-        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
-        const service = new PermissionsConfigService({
-          homeDir: this.workspaces.home,
-          ...(ws ? { projectRoot: ws.root } : {}),
-          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        return service.getSnapshot();
-      }
-      case 'permissions.upsert': {
-        const p = PARAMS[method].parse(params);
-        const activeSlot =
-          p.workspaceId && p.sessionId ? this.sessions.get(p.sessionId) : undefined;
-        if (
-          activeSlot &&
-          activeSlot.scope.workspaceId === p.workspaceId &&
-          activeSlot.handle.upsertPermission
-        ) {
-          return activeSlot.handle.upsertPermission(p.scope, p.rule);
-        }
-        if (p.scope === 'session') {
-          throw new Error('SESSION_NOT_FOUND');
-        }
-        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
-        const service = new PermissionsConfigService({
-          homeDir: this.workspaces.home,
-          ...(ws ? { projectRoot: ws.root } : {}),
-          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        await service.upsertRule(p.scope, p.rule);
-        return service.getSnapshot();
-      }
-      case 'permissions.remove': {
-        const p = PARAMS[method].parse(params);
-        const activeSlot =
-          p.workspaceId && p.sessionId ? this.sessions.get(p.sessionId) : undefined;
-        if (
-          activeSlot &&
-          activeSlot.scope.workspaceId === p.workspaceId &&
-          activeSlot.handle.removePermission
-        ) {
-          return activeSlot.handle.removePermission(p.scope, p.ruleId);
-        }
-        if (p.scope === 'session') {
-          throw new Error('SESSION_NOT_FOUND');
-        }
-        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
-        const service = new PermissionsConfigService({
-          homeDir: this.workspaces.home,
-          ...(ws ? { projectRoot: ws.root } : {}),
-          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        await service.removeRule(p.scope, p.ruleId);
-        return service.getSnapshot();
-      }
-      case 'permissions.approveProject': {
-        const p = PARAMS[method].parse(params);
-        const activeSlot = p.sessionId ? this.sessions.get(p.sessionId) : undefined;
-        if (
-          activeSlot &&
-          activeSlot.scope.workspaceId === p.workspaceId &&
-          activeSlot.handle.approveProjectPermissions
-        ) {
-          return activeSlot.handle.approveProjectPermissions(p.sha256);
-        }
-        const ws = this.workspaces.get(p.workspaceId);
-        const service = new PermissionsConfigService({
-          homeDir: this.workspaces.home,
-          projectRoot: ws.root,
-          eventLogger: this.observability.forDomain('host.permission', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        return service.approveProject(p.sha256);
-      }
-      case 'hooks.list':
-      case 'hooks.toggle':
-      case 'hooks.approveProject': {
-        const p = PARAMS[method].parse(params) as {
-          workspaceId?: string;
-          hookId?: string;
-          enabled?: boolean;
-          scope?: 'global' | 'project';
-          sha256?: string;
-        };
-        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
-        const service = new HooksConfigService({
-          homeDir: this.workspaces.home,
-          ...(ws ? { projectRoot: ws.root } : {}),
-          eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        if (method === 'hooks.list') return service.getSnapshot();
-        return method === 'hooks.toggle'
-          ? service.setHookEnabled(p.hookId!, p.enabled!, p.scope!)
-          : service.approveProject(p.sha256!);
-      }
       default: {
+        const configRes = await handleDesktopConfigRpc(method, params, {
+          homeDir: this.workspaces.home,
+          observability: this.observability,
+          getWorkspaceRoot: (id) => this.workspaces.get(id).root,
+          getSession: (id) => this.sessions.get(id),
+        });
+        if (configRes.handled) return configRes.result;
         const res = await handleV019DesktopRpc(method, params, {
           homeDir: this.workspaces.home,
           observability: this.observability,

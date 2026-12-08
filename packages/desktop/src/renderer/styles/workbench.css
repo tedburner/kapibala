@@ -349,6 +349,12 @@
     overscroll-behavior: contain;
   }
 
+  dialog.kpbl-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
   dialog.kpbl-dialog[data-width="lg"] {
     width: min(620px, calc(100vw - 32px));
   }
@@ -387,6 +393,8 @@
   }
 
   .kpbl-dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
     padding: var(--kpbl-space-2) var(--kpbl-space-5) var(--kpbl-space-4);
     overflow-y: auto;
   }

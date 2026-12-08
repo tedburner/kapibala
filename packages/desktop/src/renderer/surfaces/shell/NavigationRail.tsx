@@ -116,9 +116,9 @@ export function NavigationRail({
           size="sm"
           icon="arrows-clockwise"
           active={automationsActive}
-          aria-label="自动化与定时任务"
+          aria-label={t('rail.automationsAria')}
           title=""
-          data-tooltip="自动化"
+          data-tooltip={t('rail.automationsLabel')}
           data-tip-side="top"
           className="kpbl-tip"
           onClick={onOpenAutomations}

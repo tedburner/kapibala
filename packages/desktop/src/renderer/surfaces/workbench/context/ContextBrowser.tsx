@@ -54,7 +54,9 @@ function BrowserEntryRow({
               {categoryText}
             </Badge>
           ) : null}
-          <span className="truncate font-medium">{item.title}</span>
+          <span className="truncate font-medium" title={item.title}>
+            {item.title}
+          </span>
           {item.sourceTag ? <Badge tone="info">{item.sourceTag}</Badge> : null}
           {item.pruned ? <Badge tone="warning">{prunedText}</Badge> : null}
         </span>
@@ -235,7 +237,9 @@ export function ContextBrowser({ inspection }: ContextBrowserProps) {
                             {filteredTools.map((tool) => (
                               <li key={tool.name} className="kpbl-context-tool-row">
                                 <span className="inline-flex min-w-0 items-center gap-2">
-                                  <span className="truncate font-mono text-xs">{tool.name}</span>
+                                  <span className="truncate font-mono text-xs" title={tool.name}>
+                                    {tool.name}
+                                  </span>
                                   <Badge tone={tool.source === 'builtin' ? 'neutral' : 'info'}>
                                     {tool.source}
                                   </Badge>

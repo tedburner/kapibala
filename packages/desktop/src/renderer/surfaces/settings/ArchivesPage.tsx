@@ -107,13 +107,13 @@ export function ArchivesPage({
     setError('');
     void (async () => {
       try {
-        const fetched: ArchivedWorkspaceGroup[] = [];
-        for (const space of resolvedSpaces) {
-          if (!space.trusted) continue;
-          const list = await window.kapibala.session.archived(space.id);
-          if (cancelled) return;
-          fetched.push({ space, list });
-        }
+        const trustedSpaces = resolvedSpaces.filter((space) => space.trusted);
+        const fetched = await Promise.all(
+          trustedSpaces.map(async (space) => ({
+            space,
+            list: await window.kapibala.session.archived(space.id),
+          })),
+        );
         if (!cancelled) {
           setGroups(fetched);
           setLoading(false);

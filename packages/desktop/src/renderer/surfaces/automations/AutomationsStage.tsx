@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useI18n } from '../../i18n.js';
 import { Badge, Button, EmptyState, Icon, Select, TextArea, TextField } from '../../ui/index.js';
 
 /** 桌面自动化主视图展示的单条任务项（与宿主 `AutomationTask` 同形）。 */
@@ -83,6 +84,7 @@ export function AutomationsStage({
   onDeleteTask,
   onOpenSession,
 }: AutomationsStageProps) {
+  const { t } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(tasks[0]?.id ?? null);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -114,18 +116,18 @@ export function AutomationsStage({
     setName('');
     setPrompt('');
     setCreating(false);
-    setNotice('已创建定时任务。');
+    setNotice(t('automations.createdNotice'));
   };
 
   return (
     <section
-      aria-label="自动化与定时任务"
+      aria-label={t('automations.title')}
       className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5"
     >
       <header className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Icon name="arrows-clockwise" size={18} />
-          <h1 className="text-base font-semibold">自动化与定时任务</h1>
+          <h1 className="text-base font-semibold">{t('automations.title')}</h1>
           <Badge tone="neutral">{tasks.length}</Badge>
         </div>
         <Button
@@ -135,7 +137,7 @@ export function AutomationsStage({
           disabled={busy}
           onClick={() => setCreating((v) => !v)}
         >
-          {creating ? '取消新建' : '新建定时任务'}
+          {creating ? t('automations.cancelNew') : t('automations.newTask')}
         </Button>
       </header>
 
@@ -150,8 +152,8 @@ export function AutomationsStage({
           {tasks.length === 0 ? (
             <EmptyState
               icon="arrows-clockwise"
-              title="暂无定时任务"
-              description="点击右上角「新建定时任务」或在对话中通过 /cron 创建周期巡检。"
+              title={t('automations.emptyTitle')}
+              description={t('automations.emptyDesc')}
             />
           ) : (
             tasks.map((task) => {
@@ -175,12 +177,16 @@ export function AutomationsStage({
                   >
                     <span className="truncate font-medium">{task.name}</span>
                     <Badge tone={task.enabled ? 'success' : 'neutral'}>
-                      {task.enabled ? '启用' : '暂停'}
+                      {task.enabled
+                        ? t('automations.statusEnabled')
+                        : t('automations.statusPaused')}
                     </Badge>
                   </button>
                   <div className="text-xs" style={{ color: 'var(--kpbl-ink-subtle)' }}>
-                    <div>周期：{task.scheduleSummary}</div>
-                    <div>下次：{formatRunTime(task.nextRunAt)}</div>
+                    <div>{t('automations.scheduleLabel', { summary: task.scheduleSummary })}</div>
+                    <div>
+                      {t('automations.nextRunLabel', { time: formatRunTime(task.nextRunAt) })}
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Button
@@ -190,13 +196,13 @@ export function AutomationsStage({
                       onClick={async () => {
                         const res = await onRunNow?.(task.id);
                         if (res && res.status === 'duplicate') {
-                          setNotice(`任务「${task.name}」正在运行，已跳过重复试跑。`);
+                          setNotice(t('automations.runDuplicateNotice', { name: task.name }));
                         } else {
-                          setNotice(`已触发「${task.name}」立即试跑。`);
+                          setNotice(t('automations.runStartedNotice', { name: task.name }));
                         }
                       }}
                     >
-                      立即试跑
+                      {t('automations.runNow')}
                     </Button>
                     <Button
                       size="xs"
@@ -204,7 +210,9 @@ export function AutomationsStage({
                       disabled={busy}
                       onClick={() => void onToggleTask?.(task.id, !task.enabled)}
                     >
-                      {task.enabled ? '暂停' : '启用'}
+                      {task.enabled
+                        ? t('automations.statusPaused')
+                        : t('automations.statusEnabled')}
                     </Button>
                   </div>
                 </div>
@@ -219,55 +227,55 @@ export function AutomationsStage({
               className="flex flex-col gap-3 rounded-md border p-4"
               style={{ borderColor: 'var(--kpbl-line-subtle)' }}
             >
-              <h2 className="text-sm font-semibold">新建定时自动化任务</h2>
+              <h2 className="text-sm font-semibold">{t('automations.createHeading')}</h2>
               <TextField
-                label="任务名称"
-                placeholder="例如：每日代码健康巡检"
+                label={t('automations.nameLabel')}
+                placeholder={t('automations.namePlaceholder')}
                 value={name}
                 onValueChange={setName}
               />
               <TextField
-                label="5 段 Cron 表达式"
+                label={t('automations.cronLabel')}
                 placeholder="0 9 * * 1-5"
                 value={cronExpression}
                 onValueChange={setCronExpression}
               />
               <div className="grid grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
-                  <span className="text-xs font-medium">执行权限模式</span>
+                  <span className="text-xs font-medium">{t('automations.modeLabel')}</span>
                   <Select
-                    aria-label="执行权限模式"
+                    aria-label={t('automations.modeLabel')}
                     value={mode}
                     options={[
-                      { value: 'Approval', label: 'Approval（默认安全）' },
-                      { value: 'Plan', label: 'Plan（只读巡检）' },
-                      { value: 'Auto', label: 'Auto（沙箱内自动）' },
+                      { value: 'Approval', label: t('automations.modeApproval') },
+                      { value: 'Plan', label: t('automations.modePlan') },
+                      { value: 'Auto', label: t('automations.modeAuto') },
                     ]}
                     onValueChange={(v) => setMode(v as 'Approval' | 'Plan' | 'Auto')}
                   />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <span className="text-xs font-medium">工作区隔离</span>
+                  <span className="text-xs font-medium">{t('automations.isolationLabel')}</span>
                   <Select
-                    aria-label="工作区隔离"
+                    aria-label={t('automations.isolationLabel')}
                     value={isolation}
                     options={[
-                      { value: 'worktree', label: 'Git Worktree（推荐）' },
-                      { value: 'none', label: '当前工作区' },
+                      { value: 'worktree', label: t('automations.isolationWorktree') },
+                      { value: 'none', label: t('automations.isolationNone') },
                     ]}
                     onValueChange={(v) => setIsolation(v as 'none' | 'worktree')}
                   />
                 </div>
               </div>
               <TextArea
-                label="任务提示词"
-                placeholder="输入定时触发时交给 Agent 执行的指令…"
+                label={t('automations.promptLabel')}
+                placeholder={t('automations.promptPlaceholder')}
                 value={prompt}
                 onValueChange={setPrompt}
               />
               <div className="flex justify-end gap-2">
                 <Button variant="outline" size="sm" onClick={() => setCreating(false)}>
-                  取消
+                  {t('automations.cancel')}
                 </Button>
                 <Button
                   variant="solid"
@@ -275,7 +283,7 @@ export function AutomationsStage({
                   disabled={busy || !name.trim() || !prompt.trim()}
                   onClick={() => void handleCreate()}
                 >
-                  保存任务
+                  {t('automations.saveTask')}
                 </Button>
               </div>
             </div>
@@ -294,22 +302,25 @@ export function AutomationsStage({
                       disabled={busy}
                       onClick={() => void onDeleteTask(activeTask.id)}
                     >
-                      删除任务
+                      {t('automations.deleteTask')}
                     </Button>
                   ) : null}
                 </div>
                 <p className="text-xs" style={{ color: 'var(--kpbl-ink-subtle)' }}>
-                  模式：{activeTask.mode} · 隔离：{activeTask.isolation} · 周期：
-                  {activeTask.scheduleSummary}
+                  {t('automations.detailMeta', {
+                    mode: activeTask.mode,
+                    isolation: activeTask.isolation,
+                    summary: activeTask.scheduleSummary,
+                  })}
                 </p>
                 <p className="whitespace-pre-wrap text-sm">{activeTask.prompt}</p>
               </div>
 
               <div className="flex flex-col gap-2">
-                <h3 className="text-sm font-semibold">运行历史收件箱（最近 100 条）</h3>
+                <h3 className="text-sm font-semibold">{t('automations.historyHeading')}</h3>
                 {activeRuns.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--kpbl-ink-subtle)' }}>
-                    尚无运行记录，可点击左侧「立即试跑」验证。
+                    {t('automations.historyEmpty')}
                   </p>
                 ) : (
                   activeRuns.map((run) => (
@@ -320,7 +331,11 @@ export function AutomationsStage({
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <Badge tone={statusTone(run.status)}>{run.status}</Badge>
-                        <span>{run.trigger === 'manual' ? '立即试跑' : '定时触发'}</span>
+                        <span>
+                          {run.trigger === 'manual'
+                            ? t('automations.triggerManual')
+                            : t('automations.triggerSchedule')}
+                        </span>
                         <span style={{ color: 'var(--kpbl-ink-subtle)' }}>
                           {formatRunTime(run.startedAt)}
                         </span>
@@ -336,7 +351,7 @@ export function AutomationsStage({
                           variant="outline"
                           onClick={() => onOpenSession(run.sessionId!)}
                         >
-                          打开会话
+                          {t('automations.openSession')}
                         </Button>
                       ) : null}
                     </div>

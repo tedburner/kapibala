@@ -199,10 +199,13 @@ export function ProjectDialog({
 
   useEffect(() => {
     if (!open) {
+      setName(initialName);
+      setEdited(Boolean(initialName));
+      setSelected(initialSelected);
       setConfirmTrust(false);
       setError('');
     }
-  }, [open]);
+  }, [initialName, initialSelected, open]);
 
   const validName = ProjectNameSchema.safeParse(name);
 
