@@ -18,7 +18,11 @@
     "hooks",
     "process-watch",
     "plugins",
-    "custom-agents"
+    "custom-agents",
+    "os-sandbox",
+    "automations",
+    "ci-watch",
+    "mcp-oauth"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",

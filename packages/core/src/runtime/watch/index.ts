@@ -1,4 +1,5 @@
 export type {
+  CiWatchCondition,
   WatchKind,
   WatchNotification,
   WatchSpec,

@@ -1,20 +1,10 @@
 /**
- * @fileoverview 会话级监视的宿主触发源与投递调度（v0.1.4，设计 008 §7–§9）。
- *
- * 约束、边界与为什么：
- * 1. 监视没有执行体：`WatchService` 只负责「布置触发源 → 生成通知 → 落盘背景消息 → 空闲时续跑」，
- *    绝不自己创建 AgentSession，也不把轮询结果写进模型可见的正文之外。
- * 2. 水位而不是布尔闩锁：`WatchState.lastSeenAt` 记录「已确认投递过的事件时间」。
- *    崩溃后只要没确认过就仍欠一次投递，确认过就自然不欠；布尔标记表达不了「错过多次」。
- * 3. 先落盘再推进水位：`fire()` 先把终态写进 `watch_state`，等背景消息真正落盘成功后才回写
- *    `lastSeenAt` / `lastNotifiedAt`。中途崩溃会重投，但 `eventId = watchId` 让收件箱幂等去重。
- * 4. 所有依赖（时钟、文件系统、端口探测、续跑）都注入，便于单测与宿主替换；
- *    默认实现只使用 Node 内置模块，不读取 cwd，也不访问工作区之外的路径。
+ * 会话级监视的宿主触发源与投递调度（设计 008 §7–§9）。
+ * 约束：只负责触发源布置、水位推进、背景消息落盘与空闲续跑；所有外部依赖均可注入。
  */
 
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import {
   type BackgroundProcessHandle,
@@ -30,6 +20,13 @@ import {
   type WatchTerminalStatus,
   isValidBackgroundProcessHandleId,
 } from '@kiturone/kapibala';
+import {
+  CI_WATCH_DEFAULT_INTERVAL_MS,
+  CI_WATCH_MIN_INTERVAL_MS,
+  pollGitHubCiStatus,
+  validateCiWatchSpec,
+} from './ci-status.js';
+import { probeLocalPort } from './port-probe.js';
 
 /** 自动续跑注入的用户消息正文；宿主与文档共用这一份，避免两端措辞漂移。 */
 export const WATCH_RESUME_INPUT = '（会话监视事件已触发，请根据上一条通知继续。）';
@@ -352,7 +349,10 @@ export class WatchService {
         code: 'WATCH_INTERVAL_INVALID',
         safeMessage: '轮询间隔必须是有效数字',
       });
-    const intervalMs = Math.max(MIN_INTERVAL_MS, spec.intervalMs ?? DEFAULT_INTERVAL_MS);
+    const intervalMs =
+      spec.kind === 'ci_status'
+        ? Math.max(CI_WATCH_MIN_INTERVAL_MS, spec.intervalMs ?? CI_WATCH_DEFAULT_INTERVAL_MS)
+        : Math.max(MIN_INTERVAL_MS, spec.intervalMs ?? DEFAULT_INTERVAL_MS);
     const target = spec.target.trim();
     if (!target)
       throw new KapibalaError('Watch target is required', {
@@ -383,7 +383,8 @@ export class WatchService {
         });
       }
     }
-    if (!['file_change', 'port_ready', 'process_exit'].includes(spec.kind))
+    if (spec.kind === 'ci_status') validateCiWatchSpec({ target, envFrom: spec.envFrom });
+    if (!['file_change', 'port_ready', 'process_exit', 'ci_status'].includes(spec.kind))
       throw new KapibalaError('Unknown watch kind', {
         code: 'WATCH_KIND_INVALID',
         safeMessage: '不支持的监视类型',
@@ -641,6 +642,16 @@ export class WatchService {
         const ready = await (this.options.probePort ?? probeLocalPort)(Number(target));
         if (ready) {
           await this.close(entry, 'fired', `端口已就绪（连接耗时 ${this.now() - started}ms）`);
+          return;
+        }
+      } else if (kind === 'ci_status') {
+        const res = await pollGitHubCiStatus({
+          target,
+          condition: entry.state.spec.condition,
+          envFrom: entry.state.spec.envFrom,
+        });
+        if (res.matched) {
+          await this.close(entry, 'fired', res.detail ?? 'CI 状态条件已满足');
           return;
         }
       } else {
@@ -1007,20 +1018,4 @@ export class WatchService {
     entry.debounce = undefined;
     entry.unsubscribeExit = undefined;
   }
-}
-
-/** 默认端口探测：只连 127.0.0.1，成功接近即视为就绪。 */
-function probeLocalPort(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = net.connect({ host: '127.0.0.1', port });
-    const finish = (ready: boolean) => {
-      socket.removeAllListeners();
-      socket.destroy();
-      resolve(ready);
-    };
-    socket.setTimeout(PORT_PROBE_TIMEOUT_MS);
-    socket.once('connect', () => finish(true));
-    socket.once('timeout', () => finish(false));
-    socket.once('error', () => finish(false));
-  });
 }

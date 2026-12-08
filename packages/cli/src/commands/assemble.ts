@@ -5,6 +5,7 @@ import type { CommandDefinition } from './catalog.js';
 import { COMMAND_CATALOG } from './catalog.js';
 import { checkpointsCommand } from './checkpoints.js';
 import { compactCommand, contextCommand } from './context.js';
+import { cronCommand } from './cron.js';
 import { delegateCommand } from './delegate.js';
 import { delegationsCommand } from './delegations.js';
 import { CommandDispatcher, type CommandHandler } from './dispatcher.js';
@@ -79,6 +80,7 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     evidence: evidenceCommand,
     todos: todosCommand,
     watches: watchesCommand,
+    cron: cronCommand,
     external: externalCommand,
     exit: async (_args, context) => {
       await context.onExit();

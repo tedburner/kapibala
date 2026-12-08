@@ -9,7 +9,7 @@
  * 3. 失败信息使用稳定错误码与中文 safeMessage，模型可见正文不包含本机路径以外的私有状态。
  */
 
-import { type Tool, type WatchKind, defineTool } from '@kiturone/kapibala';
+import { type CiWatchCondition, type Tool, type WatchKind, defineTool } from '@kiturone/kapibala';
 import type { WatchService } from './service.js';
 
 /** `watch_start` 的输入；与 `WatchSpec` 同形，`deadlineAt` 必填以杜绝无限期监视。 */
@@ -19,6 +19,8 @@ export interface WatchStartInput {
   target: string;
   intervalMs?: number;
   deadlineAt: number;
+  condition?: CiWatchCondition;
+  envFrom?: string;
 }
 
 /** `watch_cancel` 的输入。 */
@@ -44,14 +46,24 @@ export function createWatchTools(service: WatchService): Tool[] {
       properties: {
         kind: {
           type: 'string',
-          enum: ['file_change', 'port_ready', 'process_exit'],
+          enum: ['file_change', 'port_ready', 'process_exit', 'ci_status'],
           description:
-            'Trigger source. file_change watches a workspace-relative file; port_ready watches a localhost TCP port; process_exit watches an opaque proc_<8hex> background handle started in this session.',
+            'Trigger source. file_change watches a workspace-relative file; port_ready watches a localhost TCP port; process_exit watches an opaque proc_<8hex> background handle started in this session; ci_status watches a GitHub PR or workflow run.',
         },
         target: {
           type: 'string',
           description:
-            'Watch target: workspace-relative path for file_change, port number for port_ready, or opaque proc_<8hex> handle for process_exit.',
+            'Watch target: workspace-relative path, port number, proc_<8hex> handle, or github:<owner>/<repo>#<pr> / github:<owner>/<repo>@run:<id>.',
+        },
+        condition: {
+          type: 'string',
+          enum: ['checks_complete', 'checks_failed', 'pr_merged'],
+          description: 'Optional condition for ci_status (defaults to checks_complete).',
+        },
+        envFrom: {
+          type: 'string',
+          description:
+            'Optional GitHub token env var name (GITHUB_TOKEN, GH_TOKEN, or GITHUB_PAT_*) for ci_status.',
         },
         intervalMs: {
           type: 'integer',
@@ -71,6 +83,8 @@ export function createWatchTools(service: WatchService): Tool[] {
         target: input.target,
         deadlineAt: input.deadlineAt,
         ...(input.intervalMs !== undefined ? { intervalMs: input.intervalMs } : {}),
+        ...(input.condition !== undefined ? { condition: input.condition } : {}),
+        ...(input.envFrom !== undefined ? { envFrom: input.envFrom } : {}),
       });
       return {
         watchId: view.watchId,

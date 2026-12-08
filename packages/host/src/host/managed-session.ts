@@ -42,10 +42,7 @@ import {
 import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
-import { createDelegateExternalTool } from './external/delegate-tool.js';
 import { createForkSkillLauncher } from './fork-skill-launcher.js';
-import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
-import { LspService, attachPostEditDiagnostics } from './lsp/index.js';
 import { resolveCliMcpOptions } from './mcp.js';
 import { BlobStore } from './media/index.js';
 import { ProjectMemoryStore } from './memory/store.js';
@@ -54,6 +51,7 @@ import { HostObservabilityHub } from './observability.js';
 import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.js';
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
 import { PermissionsConfigService } from './resource/permissions-config.js';
+import { attachManagedSessionCapabilities } from './session-capabilities.js';
 import {
   BUILTIN_PROFILES,
   type UserSettings,
@@ -63,7 +61,6 @@ import {
 } from './settings.js';
 import { getCliSkillOptions, hasProjectSkills } from './skills.js';
 import { createCliSubagentResumer, createCliSubagentRunner } from './subagent-runner.js';
-import { registerBuiltinTools } from './tool-registration.js';
 import { formatToolDetail } from './ui/tool-presentation.js';
 
 import type {
@@ -83,7 +80,7 @@ import { buildTodoState, projectHistory } from './history-projection.js';
 import { type ManagedInspection, projectInspection } from './inspection.js';
 import { PresentationStore } from './presentation-store.js';
 import { createArtifactPolicy } from './preview-policy.js';
-import { redactPresentationChange, redactPresentationState } from './public-projection.js';
+import { createRedactedSnapshotReader, redactPresentationChange } from './public-projection.js';
 import { type ReferenceSelection, readReferenceBlocks } from './reference-blocks.js';
 import { SessionPresentation, presentationScope } from './session-presentation.js';
 import { projectStatusFacts } from './status-facts.js';
@@ -698,44 +695,22 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       }),
     });
     if (!worktreeMissing) {
-      registerBuiltinTools(session.tools, {
-        cwd: root,
-        shell: preference,
+      attachManagedSessionCapabilities({
+        session,
+        root,
+        projectRoot,
+        homeDirectory,
+        conversationId: handle.conversationId,
+        preference,
         disableShell: settings.shell?.enabled === false,
+        trusted,
         runtime,
-        memory: memoryStore,
+        memoryStore,
+        observability,
+        worktrees: options.worktrees,
+        getExternal: options.getExternal,
+        rootApproval,
       });
-      if (options.getExternal && options.worktrees) {
-        session.tools.register(
-          createDelegateExternalTool({
-            getExternal: options.getExternal,
-            worktrees: options.worktrees,
-            approvalChannel: rootApproval,
-          }),
-        );
-      }
-      const hookLogger = observability.forDomain('host.hook', handle.conversationId);
-      const hooksConfig = new HooksConfigService({
-        homeDir: homeDirectory,
-        projectRoot,
-        eventLogger: hookLogger,
-        sessionId: handle.conversationId,
-      });
-      attachHooksToSession(session, hooksConfig, {
-        projectRoot,
-        executionRoot: root,
-        shellPreference: preference,
-        eventLogger: hookLogger,
-      });
-      // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码。
-      if (trusted) {
-        const lsp = LspService.forProject({
-          homeDirectory,
-          projectRoot,
-          eventLogger: observability.forDomain('host.lsp'),
-        });
-        attachPostEditDiagnostics(session, lsp, root);
-      }
     }
     models.attach(session);
     const mcp = resolveCliMcpOptions({
@@ -1641,7 +1616,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         role: selectedRole,
         mode: current.getMode(),
       }),
-      snapshot: () => redactPresentationState(presentation.snapshot(), redact),
+      snapshot: createRedactedSnapshotReader(() => presentation.snapshot(), redact),
       subscribeEvents: (listener) =>
         presentation.subscribeEvents((event) =>
           listener({ ...event, change: redactPresentationChange(event.change, redact) }),

@@ -1,0 +1,172 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  AUTOMATION_DENIED_TOOLS,
+  CronHostRuntime,
+  CronService,
+  computeNextRunAt,
+  parseCronExpression,
+  shouldAutoRemoveAutomationWorktree,
+} from '../src/host/cron/index.js';
+import {
+  evaluateCiWatchChecks,
+  isAllowedCiEnvName,
+  parseCiWatchTarget,
+} from '../src/host/watch/ci-status.js';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('M3 CronService & CI Watch', () => {
+  it('enforces Run Now single-flight duplicate detection without mutating nextRunAt', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-'));
+    tempDirs.push(dir);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const observedDenied: string[][] = [];
+
+    const service = new CronService({
+      cronDir: dir,
+      executor: async ({ deniedTools }) => {
+        observedDenied.push([...deniedTools]);
+        await gate;
+        return { sessionId: 'sess-auto-1', worktreeId: 'wt-1', worktreeCleaned: true };
+      },
+    });
+    const task = service.createTask({
+      name: 'Nightly audit',
+      workspaceRoot: dir,
+      prompt: 'check repo',
+      schedule: { kind: 'daily', hour: 9, minute: 0 },
+    });
+    expect(task.mode).toBe('Approval');
+    const originalNext = task.nextRunAt;
+
+    const firstPromise = service.runNow(task.id);
+    const dup = await service.runNow(task.id);
+    expect(dup.status).toBe('duplicate');
+    release();
+    const first = await firstPromise;
+    expect(first.status).toBe('started');
+    expect(first.run?.status).toBe('completed');
+    expect(observedDenied[0]).toEqual([...AUTOMATION_DENIED_TOOLS]);
+    expect(AUTOMATION_DENIED_TOOLS).toContain('watch_start');
+    expect(service.listTasks()[0]?.nextRunAt).toBe(originalNext);
+  });
+
+  it('recovers orphaned running claims on lock takeover and preserves worktrees with new commits', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-lock-'));
+    tempDirs.push(dir);
+    // 模拟崩溃进程遗留的锁与未终态运行记录
+    fs.writeFileSync(
+      path.join(dir, 'scheduler.lock'),
+      JSON.stringify({ pid: 999999, hostId: 'dead-host', fencingToken: 3, heartbeatAt: 1 }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'runs.jsonl'),
+      `${JSON.stringify({
+        runId: 'run_dead0001',
+        taskId: 'auto_dead0001',
+        trigger: 'schedule',
+        status: 'running',
+        startedAt: 1000,
+        ownerHostId: 'dead-host',
+        ownerPid: 999999,
+        fencingToken: 3,
+      })}\n`,
+    );
+
+    const service = new CronService({ cronDir: dir, hostId: 'new-host' });
+    expect(service.tryAcquireSchedulerLock(Date.now())).toBe(true);
+    const runs = service.listRuns('auto_dead0001');
+    expect(runs[0]?.status).toBe('interrupted');
+    service.stop();
+
+    expect(
+      shouldAutoRemoveAutomationWorktree({
+        hasUncommittedChanges: false,
+        headCommit: 'aaa',
+        baseCommit: 'aaa',
+      }),
+    ).toBe(true);
+    // 有新增 commit 的 Worktree 严禁自动摘除
+    expect(
+      shouldAutoRemoveAutomationWorktree({
+        hasUncommittedChanges: false,
+        headCommit: 'bbb',
+        baseCommit: 'aaa',
+      }),
+    ).toBe(false);
+  });
+
+  it('parses cron expressions and evaluates GitHub ci_status checks safely (0 checks != complete)', () => {
+    const parsed = parseCronExpression('15 9 * * 1-5');
+    expect(parsed.minutes.has(15)).toBe(true);
+    expect(parsed.hours.has(9)).toBe(true);
+    expect(parsed.daysOfWeek.has(1)).toBe(true);
+    const next = computeNextRunAt(
+      { kind: 'hourly', minuteOffset: 30 },
+      Date.UTC(2026, 0, 1, 10, 0),
+    );
+    expect(next).toBeGreaterThan(Date.UTC(2026, 0, 1, 10, 0));
+
+    expect(parseCiWatchTarget('github:org/repo#42')).toEqual({
+      kind: 'pr',
+      owner: 'org',
+      repo: 'repo',
+      prNumber: 42,
+    });
+    expect(isAllowedCiEnvName('GITHUB_TOKEN')).toBe(true);
+    expect(isAllowedCiEnvName('GITHUB_PAT_CI')).toBe(true);
+    expect(isAllowedCiEnvName('AWS_SECRET_ACCESS_KEY')).toBe(false);
+
+    // 0 个 check 不可误判完成
+    expect(evaluateCiWatchChecks({ condition: 'checks_complete', checks: [] }).matched).toBe(false);
+    expect(
+      evaluateCiWatchChecks({
+        condition: 'checks_failed',
+        checks: [{ status: 'completed', conclusion: 'failure' }],
+      }).matched,
+    ).toBe(true);
+    expect(
+      evaluateCiWatchChecks({ condition: 'pr_merged', prMerged: true, checks: [] }).matched,
+    ).toBe(true);
+  });
+
+  it('CronHostRuntime 默认执行器落盘独立会话并透传禁止自繁殖工具集', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-rt-'));
+    const ws = path.join(home, 'workspace');
+    fs.mkdirSync(ws, { recursive: true });
+    tempDirs.push(home);
+
+    const seenDenied: string[][] = [];
+    const runtime = new CronHostRuntime({
+      homeDirectory: home,
+      onRunTurn: async ({ deniedTools }) => {
+        seenDenied.push([...deniedTools]);
+      },
+    });
+    const task = runtime.service.createTask({
+      name: '默认执行器验证',
+      workspaceRoot: ws,
+      prompt: '检查健康态',
+      schedule: { kind: 'cron', expression: '0 9 * * *' },
+      isolation: 'none',
+    });
+    const res = await runtime.service.runNow(task.id);
+    runtime.stop();
+    expect(res.status).toBe('started');
+    expect(res.run?.status).toBe('completed');
+    expect(res.run?.sessionId).toBeTruthy();
+    expect(seenDenied).toEqual([[...AUTOMATION_DENIED_TOOLS]]);
+  });
+});

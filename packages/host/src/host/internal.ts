@@ -1,13 +1,4 @@
-/**
- * 宿主层内部门面：仓库内宿主应用层（CLI 的 commands/local-host/入口/测试，
- * 以及桌面 agent-host 的资源服务）消费的显式导出清单。
- *
- * 约束与边界：
- * - 仅供仓库内宿主应用层经 `@kiturone/kapibala-host/internal` 消费；不进入 npm 公共导出面；
- *   桌面侧的准入范围由 scripts/check-desktop.ts 的 agent-host 门禁锚点显式限定；
- * - 显式命名导出，不用 `export *`：ESM 星号导出在多模块重导出同名符号时会静默丢弃（已踩过），
- *   新增消费符号时必须在此登记；类型重导出走 export type（isolatedModules 约束）。
- */
+/** 宿主层内部门面：供仓库内 CLI 与桌面 agent-host 消费的显式命名导出清单（严禁 `export *`）。 */
 export { EXPLICIT_SKILL_KICKOFF, buildTodoState, projectHistory } from './history-projection.js';
 export { buildSessionEvidence } from './evidence.js';
 export type { SessionEvidenceInput } from './evidence.js';
@@ -139,8 +130,40 @@ export type {
   WatchStateStore,
   WatchView,
 } from './watch/service.js';
+export {
+  McpOAuthCredentialStore,
+  buildOAuthAuthorizeUrl,
+  discoverMcpOAuth,
+  exchangeOAuthCode,
+  generatePkceAndState,
+  startLoopbackCallbackServer,
+} from '@kiturone/kapibala-mcp';
 export { createWatchTools } from './watch/tools.js';
 export type { WatchCancelInput, WatchStartInput } from './watch/tools.js';
+export {
+  evaluateCiWatchChecks,
+  isAllowedCiEnvName,
+  parseCiWatchTarget,
+  pollGitHubCiStatus,
+} from './watch/ci-status.js';
+export {
+  AUTOMATION_DENIED_TOOLS,
+  CronHostRuntime,
+  CronService,
+  MAX_RETAINED_AUTOMATION_WORKTREES,
+  computeNextRunAt,
+  createCronTools,
+  getSharedCronRuntime,
+  parseCronExpression,
+  shouldAutoRemoveAutomationWorktree,
+  startSharedCronService,
+} from './cron/index.js';
+export type {
+  AutomationMessageSource,
+  AutomationRunRecord,
+  AutomationTask,
+  CronSchedule,
+} from './cron/index.js';
 export { formatModelError, formatModelFailureSummary } from './ui/model-errors.js';
 export { describeRuntimeError } from './ui/runtime-errors.js';
 export { sanitizeUntrustedOutput } from './ui/text-safety.js';
@@ -154,19 +177,13 @@ export {
   sanitizeToolName,
 } from './ui/tool-presentation.js';
 export type { ToolDisplay } from './ui/tool-presentation.js';
-export {
-  HOST_SUBSYSTEM_LOG_MANIFEST,
-  HostObservabilityHub,
-} from './observability.js';
+export { HOST_SUBSYSTEM_LOG_MANIFEST, HostObservabilityHub } from './observability.js';
 export type {
   DiagnosticBundle,
   HostObservabilityHubOptions,
   HostSubsystemLogEntry,
 } from './observability.js';
-export {
-  ContextInspector,
-  inspectExternalSessionContext,
-} from './context/index.js';
+export { ContextInspector, inspectExternalSessionContext } from './context/index.js';
 export type {
   ContextInspectorOptions,
   InspectManagedContextInput,

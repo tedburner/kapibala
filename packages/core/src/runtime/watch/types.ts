@@ -7,9 +7,13 @@
  * 监视的触发源类型：
  * - `file_change`：工作区相对路径文件内容变化；
  * - `port_ready`：本地回环 `127.0.0.1:<port>` TCP 端口就绪；
- * - `process_exit`：当前会话 `ChildProcessRegistry` 已登记的不透明后台进程句柄（`proc_<8hex>`）退出。
+ * - `process_exit`：当前会话 `ChildProcessRegistry` 已登记的不透明后台进程句柄（`proc_<8hex>`）退出；
+ * - `ci_status`：远端 GitHub PR / Actions Check 状态变更（凭据与 `watch_state` 彻底隔离）。
  */
-export type WatchKind = 'file_change' | 'port_ready' | 'process_exit';
+export type WatchKind = 'file_change' | 'port_ready' | 'process_exit' | 'ci_status';
+
+/** `ci_status` 触发条件。 */
+export type CiWatchCondition = 'checks_complete' | 'checks_failed' | 'pr_merged';
 
 /** 监视生命周期；`armed` 之外均为终态，终态不再产生新通知。 */
 export type WatchStatus = 'armed' | 'fired' | 'timeout' | 'cancelled' | 'orphaned';
@@ -30,6 +34,10 @@ export interface WatchSpec {
   readonly intervalMs?: number;
   /** 截止时间（毫秒时间戳）；到期投递 `timeout` 并关闭监视。 */
   readonly deadlineAt: number;
+  /** 仅 `ci_status` 使用：期望触发的远端 CI/PR 条件（默认 `checks_complete`）。 */
+  readonly condition?: CiWatchCondition;
+  /** 仅 `ci_status` 使用：显式授权读取的环境变量名（严格白名单 `GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_PAT_*`，绝不落盘明文）。 */
+  readonly envFrom?: string;
 }
 
 /**

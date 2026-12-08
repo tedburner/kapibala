@@ -28,6 +28,7 @@ const KIND_LABELS: Record<WatchView['kind'], string> = {
   file_change: '文件变化',
   port_ready: '端口就绪',
   process_exit: '进程退出',
+  ci_status: 'CI 状态',
 };
 
 /** 剩余时间只用于「监视中」；终态没有倒计时语义。 */

@@ -60,6 +60,7 @@ import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
 import { SnapshotPager } from './snapshots.js';
 import type { ResourceFactory } from './types.js';
+import { projectWatchListItems } from './watch-projection.js';
 
 /** socket 必须提供 token；stdio 依赖父进程管道，不能公开到网络。 */
 export interface LocalHostOptions extends ResourceFactory {
@@ -1216,24 +1217,11 @@ export class LocalHostServer {
           // 与 session/snapshot 同门禁：先 attach 才允许读取该会话的观察面。
           if (!subscriptions.has(request.params.sessionId)) throw new Error('CONTROL_REQUIRED');
           const entry = this.registry.get(request.params.sessionId);
-          // 兼容 v0.1.6 等未协商 process-watch/hooks/permission-rules 能力的 Wire v2 客户端：过滤掉旧版校验器不认识的 process_exit 监视项。
-          const includeProcessExit =
-            negotiatedCapabilities.has('process-watch') ||
-            negotiatedCapabilities.has('hooks') ||
-            negotiatedCapabilities.has('permission-rules');
           return {
-            items: (entry.resources.watches?.list() ?? [])
-              .filter((item) => includeProcessExit || item.kind !== 'process_exit')
-              .map((item) => ({
-                watchId: item.watchId,
-                kind: item.kind,
-                target: item.target,
-                state: item.state,
-                armedAt: item.armedAt,
-                deadlineAt: item.deadlineAt,
-                closedAt: item.closedAt ?? null,
-                detail: item.detail ?? null,
-              })),
+            items: projectWatchListItems(
+              entry.resources.watches?.list() ?? [],
+              negotiatedCapabilities,
+            ),
           };
         }
         case 'watch/cancel': {

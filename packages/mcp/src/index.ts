@@ -22,6 +22,7 @@ export * from './config.js';
 export * from './path.js';
 export * from './env.js';
 export * from './auth.js';
+export * from './oauth/index.js';
 export * from './types.js';
 export * from './transports/stderr.js';
 export * from './transports/process-tree.js';

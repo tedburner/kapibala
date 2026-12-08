@@ -148,6 +148,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['acp.permission_decided', 'acp.mcp_approval_decided'],
     description: '零依赖 ACP v1 Server、64 会话上限、mcpServers 校验/信任门禁与权限审批闭合',
   },
+  cron: {
+    kind: 'subsystem',
+    domain: 'host.automation',
+    auditEvents: ['automation.triggered', 'automation.completed'],
+    description: '本地跨进程原子锁 Cron 调度器、活跃运行认领恢复、Worktree 安全清理与防自繁殖护栏',
+  },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
   read_file: {
@@ -197,6 +203,24 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     domain: 'host.memory',
     auditEvents: ['memory.written'],
     description: '写入或删除项目持久记忆文件，明显凭证模式拒绝且写入强制审计',
+  },
+  cron_create: {
+    kind: 'tool',
+    domain: 'host.automation',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '创建本地定时自动化任务（强制人工确认，定时轮次内禁用防自繁殖）',
+  },
+  cron_list: {
+    kind: 'tool',
+    domain: 'host.automation',
+    auditEvents: ['tool.requested', 'tool.finished'],
+    description: '只读查询当前配置的本地定时自动化任务清单',
+  },
+  cron_delete: {
+    kind: 'tool',
+    domain: 'host.automation',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '删除指定本地定时自动化任务（强制人工确认，定时轮次内禁用）',
   },
   delegate_external: {
     kind: 'tool',
