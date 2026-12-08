@@ -5,6 +5,15 @@ import { CliInputCoordinator } from './input-coordinator.js';
 import { extractCliImageAttachments } from './media-attachments.js';
 import type { CliApprovalChannel } from './ui/approval.js';
 import { type OutputDetail, createEventRenderer } from './ui/events.js';
+import {
+  type ApprovalBlockedPolicy,
+  type CliOutputFormat,
+  HEADLESS_EXIT_CODES,
+  type HeadlessOutcome,
+  type StdoutRuntimeGuard,
+  StreamJsonRenderer,
+  installStdoutRuntimeGuard,
+} from './ui/stream-json.js';
 import { createCliTheme } from './ui/theme.js';
 
 /**
@@ -28,6 +37,22 @@ export interface OneShotOptions {
   executionCoordinator?: ExecutionRootCoordinator;
   /** 可选子代理运行时，用于底栏与详情快照展示。 */
   runtime?: AgentRuntime;
+  /** 无头输出格式（text | json | stream-json）。 */
+  outputFormat?: CliOutputFormat;
+  /** stream-json 下是否包含 thinking 增量（默认 false）。 */
+  includeThinking?: boolean;
+  /** 单次运行最大步数上限（映射到迭代步数熔断）。 */
+  maxTurns?: number;
+  /** 客户端轮次间估算预算熔断阈值（USD）。 */
+  maxBudgetUsd?: number;
+  /** 非交互模式不挂起等待人工审批。 */
+  dontAsk?: boolean;
+  /** 非交互模式下遇需审批动作的处理策略（默认 abort）。 */
+  onApprovalBlocked?: ApprovalBlockedPolicy;
+  /** 进程级 stdout 守卫（若由 CLI 入口提前安装则直接复用）。 */
+  stdoutGuard?: StdoutRuntimeGuard;
+  /** 当前激活的沙箱后端名（写入 init 事件）。 */
+  sandboxKind?: string;
 }
 
 /**
@@ -37,18 +62,62 @@ export interface OneShotOptions {
  */
 export async function runOneShot(options: OneShotOptions): Promise<number> {
   const { session, prompt, debug } = options;
+  const outputFormat = options.outputFormat ?? 'text';
+  const structuredMode = outputFormat === 'stream-json' || outputFormat === 'json';
+  const ownedGuard =
+    structuredMode && !options.stdoutGuard ? installStdoutRuntimeGuard() : undefined;
+  const activeGuard = options.stdoutGuard ?? ownedGuard;
   const input = options.inputCoordinator ?? new CliInputCoordinator();
-  options.approvalChannel?.bind((request, signal) => input.approve(request, signal));
+  let approvalBlocked = false;
+  let resultEmitted = false;
+  if (options.dontAsk) {
+    options.approvalChannel?.bind(async (request) => {
+      approvalBlocked = true;
+      structuredRenderer?.emitApprovalBlocked(request.toolName, request.toolName);
+      if ((options.onApprovalBlocked ?? 'abort') === 'abort') {
+        abortController.abort();
+      }
+      return 'deny_once';
+    });
+  } else {
+    options.approvalChannel?.bind((request, signal) => input.approve(request, signal));
+  }
 
   const abortController = new AbortController();
+  const profile =
+    typeof session.getActiveProfile === 'function' ? session.getActiveProfile() : undefined;
+  const structuredRenderer =
+    structuredMode && activeGuard
+      ? new StreamJsonRenderer({
+          format: outputFormat,
+          guard: activeGuard,
+          includeThinking: options.includeThinking,
+          budgetUsd: options.maxBudgetUsd,
+          inputPerMillion: (profile as { pricing?: { inputPerMillion?: number } } | undefined)
+            ?.pricing?.inputPerMillion,
+          outputPerMillion: (profile as { pricing?: { outputPerMillion?: number } } | undefined)
+            ?.pricing?.outputPerMillion,
+        })
+      : undefined;
+  structuredRenderer?.emitInit({
+    sessionId: session.conversationId,
+    model: profile?.modelName ?? profile?.id ?? 'unknown',
+    mode: typeof session.getMode === 'function' ? session.getMode() : 'Approval',
+    sandbox: options.sandboxKind ?? 'none',
+  });
+
   // 只负责中止：退出码与 destroy 统一走主流程的 catch/finally，
   // 避免在信号处理器里直接 process.exit 跳过插件 teardown 与 session:end 钩子。
+  let sigintAborted = false;
   const onSigint = () => {
     if (abortController.signal.aborted) return;
+    sigintAborted = true;
     abortController.abort();
-    renderer.invalidateAnchor();
-    const ui = createCliTheme({ isTTY: Boolean(process.stdout.isTTY) });
-    process.stdout.write(`\n${ui.warning('[任务已中止]')}\n`);
+    if (!structuredMode) {
+      renderer.invalidateAnchor();
+      const ui = createCliTheme({ isTTY: Boolean(process.stdout.isTTY) });
+      process.stdout.write(`\n${ui.warning('[任务已中止]')}\n`);
+    }
   };
   process.on('SIGINT', onSigint);
   const unbindInterrupt = input.onInterrupt(onSigint);
@@ -121,17 +190,43 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
       signal: abortController.signal,
       ...(extracted.attachments.length ? { attachments: extracted.attachments } : {}),
     };
+    let observedTurns = 0;
+    let limitOutcome: 'max_turns' | 'budget_exceeded' | undefined;
     for await (const event of options.controller
       ? options.controller.run(prompt, runOpts)
       : session.run(prompt, runOpts)) {
       if (event.type === 'error') failed = true;
-      renderer.render(event);
+      if (structuredRenderer) {
+        structuredRenderer.render(event);
+      } else {
+        renderer.render(event);
+      }
+      if (event.type === 'turn_finish') {
+        observedTurns += 1;
+        if (options.maxTurns !== undefined && observedTurns >= options.maxTurns) {
+          limitOutcome = 'max_turns';
+          abortController.abort();
+          break;
+        }
+        if (structuredRenderer?.isBudgetExceeded()) {
+          limitOutcome = 'budget_exceeded';
+          abortController.abort();
+          break;
+        }
+      }
     }
-    renderer.finish();
-    process.stdout.write('\n');
+    if (!structuredMode) {
+      renderer.finish();
+      process.stdout.write('\n');
+    }
+    if (limitOutcome) {
+      structuredRenderer?.emitResult(limitOutcome, HEADLESS_EXIT_CODES.limitExceeded);
+      resultEmitted = true;
+      return HEADLESS_EXIT_CODES.limitExceeded;
+    }
   } catch (err: unknown) {
     if ((err instanceof Error && err.name === 'AbortError') || abortController.signal.aborted) {
-      // 已由 SIGINT 处理
+      // 已由 SIGINT 或上限/审批阻断处理
     } else {
       console.error(`执行出错: ${(err as Error).message}`);
       failed = true;
@@ -152,7 +247,7 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     }
     execRunHandle?.release();
     // 异常路径同样要闭合思考块转义（finish 幂等），避免 ANSI 状态泄漏到后续输出。
-    renderer.finish();
+    if (!structuredMode) renderer.finish();
     unbindToggle?.();
     unbindInteraction?.();
     if (!options.inputCoordinator) input.close();
@@ -160,10 +255,29 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     process.off('SIGINT', onSigint);
     // 触发 session:end 与插件 teardown(设计文档 §3.2 / §3.3)，确保资源可回收
     await session.destroy();
+    if (structuredRenderer && !resultEmitted) {
+      let outcome: HeadlessOutcome = 'completed';
+      let code: number = HEADLESS_EXIT_CODES.completed;
+      if (approvalBlocked && (options.onApprovalBlocked ?? 'abort') === 'abort') {
+        outcome = 'approval_blocked';
+        code = HEADLESS_EXIT_CODES.approvalBlocked;
+      } else if (sigintAborted) {
+        outcome = 'aborted';
+        code = HEADLESS_EXIT_CODES.aborted;
+      } else if (failed) {
+        outcome = 'failed';
+        code = HEADLESS_EXIT_CODES.failed;
+      }
+      structuredRenderer.emitResult(outcome, code);
+    }
+    ownedGuard?.uninstall();
   }
 
-  if (abortController.signal.aborted) {
-    return 130;
+  if (approvalBlocked && (options.onApprovalBlocked ?? 'abort') === 'abort') {
+    return HEADLESS_EXIT_CODES.approvalBlocked;
   }
-  return failed ? 1 : 0;
+  if (sigintAborted || abortController.signal.aborted) {
+    return HEADLESS_EXIT_CODES.aborted;
+  }
+  return failed ? HEADLESS_EXIT_CODES.failed : HEADLESS_EXIT_CODES.completed;
 }
