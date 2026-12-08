@@ -57,9 +57,10 @@ export interface AppShellProps {
   readonly launchpadStage: ReactNode;
   readonly workbenchStage?: ReactNode;
   readonly settingsStage?: ReactNode;
-  /** 一级洞察大盘；与设置中心同级互斥，左栏保持可见。 */
   readonly insightsStage?: ReactNode;
   readonly onOpenInsights: () => void;
+  readonly automationsStage?: ReactNode;
+  readonly onOpenAutomations?: () => void;
   readonly onNewConversation: () => void;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
@@ -99,6 +100,8 @@ export function AppShell({
   settingsStage,
   insightsStage,
   onOpenInsights,
+  automationsStage,
+  onOpenAutomations,
   onNewConversation,
   onCreateProject,
   onToggleWorkspace,
@@ -249,7 +252,8 @@ export function AppShell({
   const isWorkspace = activeSurface === 'workspace';
   const isSettings = activeSurface === 'settings';
   const isInsights = activeSurface === 'insights';
-  // 设置中心独占窗口宽度；工作区与洞察大盘都保留左侧导航轨。
+  const isAutomations = activeSurface === 'automations';
+  // 设置中心独占窗口宽度；工作区、洞察大盘与自动化主视图均保留左侧导航轨。
   const showRail = !isSettings;
   const rightOpen =
     isWorkspace && Boolean(workbenchKey) && workbench.open && Boolean(workbenchStage);
@@ -258,9 +262,11 @@ export function AppShell({
     ? (settingsStage ?? launchpadStage)
     : isInsights
       ? (insightsStage ?? launchpadStage)
-      : activeSessionKey
-        ? sessionStage
-        : launchpadStage;
+      : isAutomations
+        ? (automationsStage ?? launchpadStage)
+        : activeSessionKey
+          ? sessionStage
+          : launchpadStage;
 
   const openSettingsTab = (tab?: SettingsTabId) => useShellStore.getState().openSettings(tab);
   const closeDrawer = () => useShellStore.getState().setNarrowRailDrawerOpen(false);
@@ -268,6 +274,14 @@ export function AppShell({
     platform,
     newDisabled,
     inboxItems,
+    automationsActive: isAutomations,
+    onOpenAutomations: onOpenAutomations
+      ? () => {
+          closeDrawer();
+          if (activeSurface === 'automations') useShellStore.getState().returnToWorkspace();
+          else onOpenAutomations();
+        }
+      : undefined,
     spaces,
     hierarchies,
     historiesByWorkspace,
@@ -284,6 +298,11 @@ export function AppShell({
         }
       : undefined,
     insightsActive: activeSurface === 'insights',
+    onOpenInsights: () => {
+      closeDrawer();
+      if (activeSurface === 'insights') useShellStore.getState().returnToWorkspace();
+      else onOpenInsights();
+    },
     onRenameSession,
     onTogglePinSession,
     onArchiveSession,
@@ -304,13 +323,6 @@ export function AppShell({
           onToggleRail={() => useShellStore.getState().toggleRail(viewportWidth)}
           onOpenCommandPalette={() => useShellStore.getState().setCommandPaletteOpen(true)}
           onOpenSettings={() => openSettingsTab()}
-          onOpenInsights={() => {
-            if (activeSurface === 'insights') {
-              useShellStore.getState().returnToWorkspace();
-            } else {
-              onOpenInsights();
-            }
-          }}
           onSelectInboxSession={(key, wsId) => {
             useShellStore.getState().returnToWorkspace();
             onSelectInboxSession(key, wsId);
@@ -346,14 +358,6 @@ export function AppShell({
             onOpenSettings={() => {
               closeDrawer();
               openSettingsTab();
-            }}
-            onOpenInsights={() => {
-              closeDrawer();
-              if (activeSurface === 'insights') {
-                useShellStore.getState().returnToWorkspace();
-              } else {
-                onOpenInsights();
-              }
             }}
             onSelectInboxSession={(key, wsId) => {
               closeDrawer();
@@ -404,7 +408,7 @@ export function AppShell({
               leftStage
             )
           }
-          right={workbenchStage ?? null}
+          right={rightOpen ? (workbenchStage ?? null) : null}
         />
       </main>
 

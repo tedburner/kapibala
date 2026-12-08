@@ -71,6 +71,7 @@ import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';
 import { SettingsService } from './settings-service.js';
 import { TerminalService } from './terminal-service.js';
+import { handleV019DesktopRpc } from './v019-handlers.js';
 import { enumerateWorkspaceFiles, readWorkspaceFile } from './workspace-files.js';
 import { Workspaces } from './workspaces.js';
 
@@ -1653,41 +1654,36 @@ export class DesktopHost {
         });
         return service.approveProject(p.sha256);
       }
-      case 'hooks.list': {
-        const p = PARAMS[method].parse(params);
-        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
-        const service = new HooksConfigService({
-          homeDir: this.workspaces.home,
-          ...(ws ? { projectRoot: ws.root } : {}),
-          eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        return service.getSnapshot();
-      }
-      case 'hooks.toggle': {
-        const p = PARAMS[method].parse(params);
-        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
-        const service = new HooksConfigService({
-          homeDir: this.workspaces.home,
-          ...(ws ? { projectRoot: ws.root } : {}),
-          eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
-          sessionId: 'desktop-host',
-        });
-        return service.setHookEnabled(p.hookId, p.enabled, p.scope);
-      }
+      case 'hooks.list':
+      case 'hooks.toggle':
       case 'hooks.approveProject': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId);
+        const p = PARAMS[method].parse(params) as {
+          workspaceId?: string;
+          hookId?: string;
+          enabled?: boolean;
+          scope?: 'global' | 'project';
+          sha256?: string;
+        };
+        const ws = p.workspaceId ? this.workspaces.get(p.workspaceId) : undefined;
         const service = new HooksConfigService({
           homeDir: this.workspaces.home,
-          projectRoot: ws.root,
+          ...(ws ? { projectRoot: ws.root } : {}),
           eventLogger: this.observability.forDomain('host.hook', 'desktop-host'),
           sessionId: 'desktop-host',
         });
-        return service.approveProject(p.sha256);
+        if (method === 'hooks.list') return service.getSnapshot();
+        return method === 'hooks.toggle'
+          ? service.setHookEnabled(p.hookId!, p.enabled!, p.scope!)
+          : service.approveProject(p.sha256!);
       }
-      default:
+      default: {
+        const res = await handleV019DesktopRpc(method, params, {
+          homeDir: this.workspaces.home,
+          observability: this.observability,
+        });
+        if (res.handled) return res.result;
         throw new Error('FORBIDDEN');
+      }
     }
   }
 

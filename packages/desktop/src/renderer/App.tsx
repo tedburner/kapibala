@@ -398,6 +398,8 @@ export function App() {
         settingsStage={<Dialogs.ConnectedSettingsStage api={api} rt={rt} actions={actions} />}
         insightsStage={<Dialogs.ConnectedInsightsStage rt={rt} />}
         onOpenInsights={() => useShellStore.getState().openInsights()}
+        automationsStage={<Dialogs.ConnectedAutomationsStage rt={rt} />}
+        onOpenAutomations={() => useShellStore.getState().openAutomations()}
         onNewConversation={() => void rt.act(() => actions.showNewConversation(rt.workspace))}
         onCreateProject={() => setProjectDialogOpen(true)}
         onToggleWorkspace={(wsId) => useWorkspaceStore.getState().toggleWorkspaceExpanded(wsId)}
@@ -414,11 +416,10 @@ export function App() {
         onSearchSessions={rt.searchSessionsAcrossSpaces}
         onLaunchExternalHarness={(harnessId) => {
           const found = availableHarnesses.find((h) => h.id === harnessId);
-          if (found) {
+          if (found)
             void rt.act(() =>
               actions.showNewConversation(rt.workspace, { id: found.id, name: found.name }),
             );
-          }
         }}
         onRenameSession={(node) =>
           actions.setPendingRename({

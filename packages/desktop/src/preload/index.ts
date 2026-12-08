@@ -331,6 +331,22 @@ const api: DesktopAPI = {
       return parts.join('');
     },
   },
+  sandbox: {
+    status: () => call('sandbox.status', {}),
+  },
+  automation: {
+    list: () => call('automation.list', {}),
+    create: (params) => call('automation.create', params),
+    update: (params) => call('automation.update', params),
+    delete: (params) => call('automation.delete', params),
+    runNow: (params) => call('automation.runNow', params),
+    history: (params) => call('automation.history', params ?? {}),
+  },
+  mcpOAuth: {
+    status: (params) => call('mcp.oauthStatus', params),
+    login: (params) => call('mcp.oauthLogin', params),
+    logout: (params) => call('mcp.oauthLogout', params),
+  },
   onEvent(listener) {
     if (listeners.size >= 16) throw new Error('Subscriber limit');
     listeners.add(listener);

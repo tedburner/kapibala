@@ -34,6 +34,10 @@ export interface NavigationRailProps {
   readonly onOpenInsights: () => void;
   /** 洞察大盘当前是否处于活动态，用于底栏图标高亮反馈。 */
   readonly insightsActive?: boolean;
+  /** 打开一级自动化与定时任务主视图（可选，保持旧单测向后兼容）。 */
+  readonly onOpenAutomations?: () => void;
+  /** 自动化主视图是否处于活动态。 */
+  readonly automationsActive?: boolean;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
   readonly onSelectWorkspace: (space: WorkspaceSpace) => void;
@@ -68,6 +72,8 @@ export function NavigationRail({
   onOpenSettings,
   onOpenInsights,
   insightsActive = false,
+  onOpenAutomations,
+  automationsActive = false,
   onCreateProject,
   onToggleWorkspace,
   onSelectWorkspace,
@@ -105,6 +111,19 @@ export function NavigationRail({
         className="kpbl-tip"
         onClick={onOpenInsights}
       />
+      {onOpenAutomations ? (
+        <IconButton
+          size="sm"
+          icon="arrows-clockwise"
+          active={automationsActive}
+          aria-label="自动化与定时任务"
+          title=""
+          data-tooltip="自动化"
+          data-tip-side="top"
+          className="kpbl-tip"
+          onClick={onOpenAutomations}
+        />
+      ) : null}
       <IconButton
         size="sm"
         icon="gear"

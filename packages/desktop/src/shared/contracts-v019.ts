@@ -1,0 +1,164 @@
+import { z } from 'zod';
+
+const empty = z.object({}).strict();
+
+const automationModeSchema = z.enum(['Approval', 'Plan', 'Auto']);
+const automationIsolationSchema = z.enum(['none', 'worktree']);
+const automationTaskSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    workspaceRoot: z.string(),
+    prompt: z.string(),
+    scheduleSummary: z.string(),
+    cronExpression: z.string().optional(),
+    enabled: z.boolean(),
+    mode: automationModeSchema,
+    isolation: automationIsolationSchema,
+    nextRunAt: z.number().optional(),
+  })
+  .strict();
+
+const automationRunSchema = z
+  .object({
+    runId: z.string(),
+    taskId: z.string(),
+    trigger: z.enum(['schedule', 'manual']),
+    status: z.enum([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+      'skipped_overlap',
+      'missed',
+    ]),
+    startedAt: z.number(),
+    finishedAt: z.number().optional(),
+    sessionId: z.string().optional(),
+    error: z.string().optional(),
+  })
+  .strict();
+
+/** v0.1.9 新增桌面 RPC 请求参数 Schema 切片。 */
+export const V019_PARAMS = {
+  'sandbox.status': empty,
+  'automation.list': empty,
+  'automation.create': z
+    .object({
+      name: z.string().min(1).max(120),
+      workspaceRoot: z.string().min(1),
+      cronExpression: z.string().min(5).max(120),
+      prompt: z.string().min(1).max(16_000),
+      mode: automationModeSchema.optional(),
+      isolation: automationIsolationSchema.optional(),
+    })
+    .strict(),
+  'automation.update': z
+    .object({
+      id: z.string().min(1),
+      enabled: z.boolean().optional(),
+      name: z.string().min(1).max(120).optional(),
+      prompt: z.string().min(1).max(16_000).optional(),
+      mode: automationModeSchema.optional(),
+      isolation: automationIsolationSchema.optional(),
+    })
+    .strict(),
+  'automation.delete': z.object({ id: z.string().min(1) }).strict(),
+  'automation.runNow': z.object({ id: z.string().min(1) }).strict(),
+  'automation.history': z.object({ taskId: z.string().min(1).optional() }).strict(),
+  'mcp.oauthStatus': z
+    .object({
+      serverKey: z.string().min(1),
+      endpointUrl: z.string().url(),
+    })
+    .strict(),
+  'mcp.oauthLogin': z
+    .object({
+      serverKey: z.string().min(1),
+      endpointUrl: z.string().url(),
+      clientId: z.string().optional(),
+      callbackPort: z.number().int().min(1).max(65535).optional(),
+    })
+    .strict(),
+  'mcp.oauthLogout': z
+    .object({
+      serverKey: z.string().min(1),
+      endpointUrl: z.string().url(),
+    })
+    .strict(),
+} as const;
+
+/** v0.1.9 新增桌面 RPC 返回结果 Schema 切片。 */
+export const V019_RESULTS = {
+  'sandbox.status': z
+    .object({
+      available: z.boolean(),
+      kind: z.enum(['seatbelt', 'bwrap', 'windows-mxc', 'none']),
+      supportsNetworkIsolation: z.boolean(),
+      reason: z.string().optional(),
+    })
+    .strict(),
+  'automation.list': z.object({ tasks: z.array(automationTaskSchema) }).strict(),
+  'automation.create': z.object({ task: automationTaskSchema }).strict(),
+  'automation.update': z.object({ task: automationTaskSchema }).strict(),
+  'automation.delete': z.object({ deleted: z.boolean() }).strict(),
+  'automation.runNow': z
+    .object({
+      status: z.enum(['started', 'duplicate', 'worktree_limit']),
+      run: automationRunSchema.optional(),
+    })
+    .strict(),
+  'automation.history': z.object({ runs: z.array(automationRunSchema) }).strict(),
+  'mcp.oauthStatus': z
+    .object({
+      state: z.enum(['authorized', 'expiring_soon', 'needs_auth', 'issuer_changed']),
+      issuer: z.string().optional(),
+      expiresAt: z.number().optional(),
+    })
+    .strict(),
+  'mcp.oauthLogin': z
+    .object({
+      authorizeUrl: z.string(),
+      issuer: z.string(),
+      state: z.enum(['authorized', 'needs_auth']),
+    })
+    .strict(),
+  'mcp.oauthLogout': z.object({ removed: z.boolean() }).strict(),
+} as const;
+
+/** v0.1.9 挂载到 `window.kapibala` 的可选扩展分组类型。 */
+export interface V019DesktopApiExtension {
+  sandbox?: {
+    status: () => Promise<z.infer<(typeof V019_RESULTS)['sandbox.status']>>;
+  };
+  automation?: {
+    list: () => Promise<z.infer<(typeof V019_RESULTS)['automation.list']>>;
+    create: (
+      params: z.infer<(typeof V019_PARAMS)['automation.create']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['automation.create']>>;
+    update: (
+      params: z.infer<(typeof V019_PARAMS)['automation.update']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['automation.update']>>;
+    delete: (
+      params: z.infer<(typeof V019_PARAMS)['automation.delete']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['automation.delete']>>;
+    runNow: (
+      params: z.infer<(typeof V019_PARAMS)['automation.runNow']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['automation.runNow']>>;
+    history: (
+      params?: z.infer<(typeof V019_PARAMS)['automation.history']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['automation.history']>>;
+  };
+  mcpOAuth?: {
+    status: (
+      params: z.infer<(typeof V019_PARAMS)['mcp.oauthStatus']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['mcp.oauthStatus']>>;
+    login: (
+      params: z.infer<(typeof V019_PARAMS)['mcp.oauthLogin']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['mcp.oauthLogin']>>;
+    logout: (
+      params: z.infer<(typeof V019_PARAMS)['mcp.oauthLogout']>,
+    ) => Promise<z.infer<(typeof V019_RESULTS)['mcp.oauthLogout']>>;
+  };
+}

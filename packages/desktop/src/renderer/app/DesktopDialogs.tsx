@@ -1,5 +1,6 @@
 import type { DesktopAPI } from '../../shared/contracts.js';
 import { useShellStore } from '../stores/index.js';
+import { AutomationsStageContainer } from '../surfaces/automations/index.js';
 import {
   ExternalSessionDeleteDialog,
   FullAccessConfirmDialog,
@@ -17,6 +18,11 @@ import type { useSessionActions } from './useSessionActions.js';
 
 type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
 type ActionsBag = ReturnType<typeof useSessionActions>;
+
+/** 一级自动化与定时任务装配容器。 */
+export function ConnectedAutomationsStage({ rt }: { readonly rt: RuntimeBag }) {
+  return <AutomationsStageContainer workspaceRoot={rt.workspace?.root ?? ''} />;
+}
 
 /**
  * 一级洞察大盘装配容器：按当前活跃外部会话 / 本地会话 / 受信空间解析 workspaceId，

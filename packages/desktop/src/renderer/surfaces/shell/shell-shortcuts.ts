@@ -26,7 +26,7 @@ export interface ShortcutKeyEventLike {
 /** `dispatchAppShellShortcut` 所需的上下文回调集合。 */
 export interface ShortcutDispatchContext {
   readonly viewportWidth: number;
-  readonly activeSurface: 'workspace' | 'settings' | 'insights';
+  readonly activeSurface: 'workspace' | 'settings' | 'insights' | 'automations';
   readonly activeSessionKey: string | null;
   /** 首页可传工作区作用域给工作台开关，其余会话捷径仍用真实会话。 */
   readonly workbenchKey?: string | null;
