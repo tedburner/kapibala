@@ -27,8 +27,102 @@ export interface RepoInvariantViolation {
     | 'dev-verify-parity'
     | 'builtin-catalog-integrity'
     | 'scripts-toolchain-env'
-    | 'no-loadSettings-with-saveGlobalSettings';
+    | 'no-loadSettings-with-saveGlobalSettings'
+    | 'max-source-file-lines';
   readonly message: string;
+}
+
+/** 生产源码单文件默认硬上限（不含纯文案词典与桌面渲染层更严的 450 行独立门禁）。 */
+export const MAX_SOURCE_FILE_LINES = 600;
+
+/**
+ * 存量超 600 行源码白名单棘轮：记录既有物理行数上限，只准减不准增。
+ * 随模块拆解持续收敛，严禁为新功能调大存量上限或新增条目。
+ */
+export const LEGACY_FILE_LINE_CAPS: Readonly<Record<string, number>> = {
+  'packages/cli/src/commands/catalog.ts': 647,
+  'packages/cli/src/commands/external.ts': 992,
+  'packages/cli/src/commands/mcp.ts': 772,
+  'packages/cli/src/index.ts': 793,
+  'packages/cli/src/input-coordinator.ts': 611,
+  'packages/cli/src/local-host/registry.ts': 673,
+  'packages/cli/src/local-host/server.ts': 2284,
+  'packages/core/src/capabilities/net/ip-security.ts': 611,
+  'packages/core/src/capabilities/security/rules.ts': 1039,
+  'packages/core/src/capabilities/shell/command-class.ts': 1882,
+  'packages/core/src/capabilities/shell/script-trust.ts': 1215,
+  'packages/core/src/capabilities/tools/builtin/fs.ts': 743,
+  'packages/core/src/capabilities/tools/builtin/web-fetch.ts': 660,
+  'packages/core/src/context/catalog.ts': 892,
+  'packages/core/src/context/manager.ts': 1399,
+  'packages/core/src/context/reference.ts': 809,
+  'packages/core/src/context/session-manager.ts': 1379,
+  'packages/core/src/context/session-store.ts': 1320,
+  'packages/core/src/context/session/index.ts': 2987,
+  'packages/core/src/models/anthropic/index.ts': 661,
+  'packages/core/src/models/openai-compatible/index.ts': 648,
+  'packages/core/src/models/openai-responses/index.ts': 801,
+  'packages/core/src/runtime/agent/runtime.ts': 1621,
+  'packages/core/src/runtime/executor/index.ts': 849,
+  'packages/core/src/runtime/loop/index.ts': 1038,
+  'packages/core/src/types/index.ts': 711,
+  'packages/desktop/src/agent-host/desktop-host.ts': 3713,
+  'packages/desktop/src/agent-host/resource-service.ts': 864,
+  'packages/desktop/src/agent-host/terminal-service.ts': 1142,
+  'packages/desktop/src/main/index.ts': 1112,
+  'packages/desktop/src/main/main-logger.ts': 615,
+  'packages/desktop/src/shared/contracts.ts': 3447,
+  'packages/host/src/client/local-client.ts': 662,
+  'packages/host/src/host/checkpoint/diff-restore.ts': 877,
+  'packages/host/src/host/checkpoint/repo.ts': 644,
+  'packages/host/src/host/checkpoint/service.ts': 840,
+  'packages/host/src/host/context/inspector.ts': 1125,
+  'packages/host/src/host/external/config.ts': 768,
+  'packages/host/src/host/external/drivers/acp/acp-driver.ts': 1399,
+  'packages/host/src/host/external/drivers/acp/projector.ts': 639,
+  'packages/host/src/host/external/drivers/acp/tolerance.ts': 927,
+  'packages/host/src/host/external/drivers/claude-cli.ts': 1701,
+  'packages/host/src/host/external/drivers/codex-app-server.ts': 1670,
+  'packages/host/src/host/external/drivers/pi-rpc.ts': 1786,
+  'packages/host/src/host/external/process.ts': 1085,
+  'packages/host/src/host/external/registry.ts': 606,
+  'packages/host/src/host/external/service.ts': 2851,
+  'packages/host/src/host/managed-session.ts': 2034,
+  'packages/host/src/host/resource/agent-import.ts': 622,
+  'packages/host/src/host/resource/mcp-import.ts': 870,
+  'packages/host/src/host/resource/skill-import.ts': 1071,
+  'packages/host/src/host/resource/skill-remote-install.ts': 637,
+  'packages/host/src/host/settings.ts': 1455,
+  'packages/host/src/host/subagent-runner.ts': 681,
+  'packages/host/src/host/watch/service.ts': 1027,
+  'packages/host/src/host/worktree/service.ts': 2069,
+  'packages/host/src/protocol/results.ts': 1487,
+  'packages/host/src/protocol/types.ts': 1264,
+  'packages/mcp/src/client.ts': 654,
+  'packages/mcp/src/manager.ts': 1209,
+};
+
+/** 校验单文件物理行数不超过默认上限或存量棘轮上限（纯 i18n 文案词典文件不计入逻辑源码限制）。 */
+export function checkMaxSourceFileLines(
+  file: string,
+  source: string,
+  caps: Readonly<Record<string, number>> = LEGACY_FILE_LINE_CAPS,
+): RepoInvariantViolation[] {
+  if (file.startsWith('packages/desktop/src/shared/i18n/')) return [];
+  if (!file.endsWith('.ts') && !file.endsWith('.tsx')) return [];
+  const lineCount = source.split('\n').length;
+  const limit = caps[file] ?? MAX_SOURCE_FILE_LINES;
+  if (lineCount > limit) {
+    return [
+      {
+        file,
+        line: lineCount,
+        rule: 'max-source-file-lines',
+        message: `源码行数 ${lineCount} 超过上限 ${limit}（新文件上限 ${MAX_SOURCE_FILE_LINES}，存量白名单只准减不准增）`,
+      },
+    ];
+  }
+  return [];
 }
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']);
@@ -430,6 +524,7 @@ export function checkRepoInvariants(root = repositoryRoot): RepoInvariantViolati
             message: '检测到旧品牌错拼，品牌名必须统一为 Kapibala',
           });
         }
+        violations.push(...checkMaxSourceFileLines(rel, source));
       }
     }
   }

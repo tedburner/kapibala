@@ -3,15 +3,17 @@ import path from 'node:path';
 import type { SessionMode } from '../capabilities/security/permissions.js';
 import { KapibalaError } from '../errors/index.js';
 import { validateProtocolContent } from '../models/protocol-state.js';
-import type { WatchKind, WatchState, WatchStatus } from '../runtime/watch/types.js';
+import type { WatchState } from '../runtime/watch/types.js';
 import type { CanonicalMessage, ContentBlock, SessionWorktreeBinding } from '../types/index.js';
 import { type HistoryRepair, createMessageId, normalizeHistory } from './history.js';
 import {
+  type FileVersionStamp,
   type HistoryReadOptions,
   assertHistoryReadBudget,
   readJsonlLines,
   syncSessionDirectory,
 } from './jsonl-lines.js';
+import { describeWatchRecord, isWellFormedWatchState } from './session-watch-record.js';
 import type { MessageStore } from './store/index.js';
 
 /** 会话正文 schema v1 版本常量（只读兼容）。 */
@@ -85,62 +87,6 @@ const SESSION_RECORD_KIND = {
  */
 export function isGlobalControlRecordType(type: SessionRecordType): boolean {
   return SESSION_RECORD_KIND[type] === 'global';
-}
-
-/** 当前实现支持的触发源集合；与 `WatchKind` 联合保持同步，未知类型按残缺数据处理。 */
-const WATCH_STATE_KINDS: readonly WatchKind[] = ['file_change', 'port_ready', 'process_exit'];
-
-/** 监视生命周期全集；回放 `watch_state` 时用于校验状态字段。 */
-const WATCH_STATE_STATUSES: readonly WatchStatus[] = [
-  'armed',
-  'fired',
-  'timeout',
-  'cancelled',
-  'orphaned',
-];
-
-/**
- * 判断回读的 `watch_state` 载荷是否具备宿主恢复所需的完整形状。
- *
- * 保证：watchId / branchId / spec.target 为非空字符串，spec.kind 属于当前支持的
- * 触发源集合，deadlineAt / armedAt / lastSeenAt 与可选的 intervalMs / closedAt /
- * lastNotifiedAt 均为有限数值，state 属于生命周期全集。
- * 任一项不满足即视为残缺：宿主恢复路径会直接读取这些字段，放行会在会话启动时抛 TypeError。
- */
-function isWellFormedWatchState(value: unknown): value is WatchState {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as WatchState;
-  const spec = candidate.spec;
-  return (
-    typeof candidate.watchId === 'string' &&
-    candidate.watchId !== '' &&
-    !!spec &&
-    typeof spec === 'object' &&
-    WATCH_STATE_KINDS.includes(spec.kind) &&
-    typeof spec.target === 'string' &&
-    spec.target !== '' &&
-    Number.isFinite(spec.deadlineAt) &&
-    (spec.intervalMs === undefined || Number.isFinite(spec.intervalMs)) &&
-    WATCH_STATE_STATUSES.includes(candidate.state) &&
-    typeof candidate.branchId === 'string' &&
-    candidate.branchId !== '' &&
-    Number.isFinite(candidate.armedAt) &&
-    Number.isFinite(candidate.lastSeenAt) &&
-    (candidate.closedAt === undefined || Number.isFinite(candidate.closedAt)) &&
-    (candidate.lastNotifiedAt === undefined || Number.isFinite(candidate.lastNotifiedAt))
-  );
-}
-
-/** 生成残缺监视记录的单行诊断摘要；只暴露可定位的身份字段，不序列化整份载荷。 */
-function describeWatchRecord(value: unknown): string {
-  if (!value || typeof value !== 'object') return '<non-object payload>';
-  const candidate = value as Partial<WatchState>;
-  const kind =
-    candidate.spec && typeof candidate.spec === 'object'
-      ? String((candidate.spec as { kind?: unknown }).kind)
-      : '<missing>';
-  const watchId = typeof candidate.watchId === 'string' ? candidate.watchId : '<missing>';
-  return `watchId=${watchId}, kind=${kind}`;
 }
 
 /** 会话文件首条记录：身份与创建环境快照；conversationId 与文件名强绑定。 */
@@ -408,7 +354,9 @@ export class SessionStore implements StatefulMessageStore {
   private records: SessionRecord[] = [];
   private observer?: (record: SessionRecord) => void;
   private onDiagnostic?: (message: string) => void;
-  private stamp?: { size: number; mtimeMs: number; ino: number };
+  private stamp?: FileVersionStamp;
+  /** 绑定到当前内存 `records` 实际读取内容的版本戳；命中时跳过重复磁盘解析。 */
+  private readStamp?: FileVersionStamp;
   private schemaVersion: number = SESSION_SCHEMA_VERSION_V2;
   private activeBranchId = 'main';
   private branchLeaves = new Map<string, string>();
@@ -475,25 +423,49 @@ export class SessionStore implements StatefulMessageStore {
     store.records = [record];
     store.branchLeaves.set('main', record.recordId);
     store.refreshStamp();
+    store.readStamp = store.stamp;
     return store;
   }
 
   /** 打开并验证已有会话；尾部残片先保存到隔离文件，中部损坏与未知版本拒绝恢复。 */
   static async open(filePath: string, options: HistoryReadOptions = {}): Promise<SessionStore> {
     const store = new SessionStore(filePath, SESSION_SCHEMA_VERSION_V2, { ...options });
-    store.records = store.readFile(true);
+    const { records, stamp } = store.readFile(true);
+    store.records = records;
     store.refreshStamp();
+    store.readStamp = stamp ?? store.stamp;
     return store;
+  }
+
+  /** 内部只读视图：文件版本未变时复用内存记录零磁盘解析；变更时基于同一 fd 原子回源并绑定版本。 */
+  private async ensureFreshRecords(): Promise<readonly SessionRecord[]> {
+    // 写失败毒化只应拒绝后续追加；读取必须继续可用，否则释放锁前的回读会把
+    // 瞬时存储故障放大成「锁无法释放、活进程内会话被永久占用」。
+    await this.queue.catch(() => undefined);
+    if (this.readStamp && this.records.length > 0) {
+      const stat = fs.statSync(this.filePath);
+      const withinBudget =
+        this.readOptions.maxReadBytes === undefined || stat.size <= this.readOptions.maxReadBytes;
+      if (
+        withinBudget &&
+        stat.ino === this.readStamp.ino &&
+        stat.size === this.readStamp.size &&
+        stat.mtimeMs === this.readStamp.mtimeMs
+      ) {
+        return this.records;
+      }
+    }
+    const { records, stamp } = this.readFile(false);
+    this.records = records;
+    this.refreshStamp();
+    this.readStamp = stamp;
+    return this.records;
   }
 
   /** 获取完整记录快照，等候已排队写入后读取；调用者不能借此修改内部记录。 */
   async readRecords(): Promise<SessionRecord[]> {
-    // 写失败毒化只应拒绝后续追加；读取必须继续可用，否则释放锁前的回读会把
-    // 瞬时存储故障放大成「锁无法释放、活进程内会话被永久占用」。
-    await this.queue.catch(() => undefined);
-    this.records = this.readFile(false);
-    this.refreshStamp();
-    return structuredClone(this.records);
+    const all = await this.ensureFreshRecords();
+    return structuredClone(all) as SessionRecord[];
   }
 
   /** 消息级持久化，补稳定身份并保留所有终态字段，成功后方可进入下一次写入。 */
@@ -616,7 +588,7 @@ export class SessionStore implements StatefulMessageStore {
    * 查询当前会话是否处于已归档状态。
    */
   async isArchived(): Promise<boolean> {
-    const all = await this.readRecords();
+    const all = await this.ensureFreshRecords();
     for (let i = all.length - 1; i >= 0; i--) {
       if (all[i].type === 'archive_state') {
         return Boolean(all[i].payload.archived);
@@ -733,7 +705,7 @@ export class SessionStore implements StatefulMessageStore {
    * 不让单条残缺记录阻断整个会话的恢复。返回顺序为各监视首次出现的顺序。
    */
   async readWatchStates(): Promise<WatchState[]> {
-    const all = await this.readRecords();
+    const all = await this.ensureFreshRecords();
     const latest = new Map<string, WatchState>();
     for (const record of all) {
       if (record.type !== 'watch_state') continue;
@@ -744,7 +716,7 @@ export class SessionStore implements StatefulMessageStore {
         );
         continue;
       }
-      latest.set(payload.watchId, payload);
+      latest.set(payload.watchId, structuredClone(payload));
     }
     return [...latest.values()];
   }
@@ -753,7 +725,7 @@ export class SessionStore implements StatefulMessageStore {
    * 获取当前会话中所有已知分支的元数据与状态列表。
    */
   async getBranches(): Promise<BranchInfo[]> {
-    const all = await this.readRecords();
+    const all = await this.ensureFreshRecords();
     const headerRecord = all[0];
     const branchCreationMap = new Map<string, { baseRecordId: string; createdAt: number }>();
     branchCreationMap.set(MAIN_BRANCH_ID, {
@@ -811,7 +783,7 @@ export class SessionStore implements StatefulMessageStore {
 
   /** 重建指定分支（默认当前活动分支）reset 后的状态视图。 */
   async loadState(options?: { branchId?: string }): Promise<SessionState> {
-    const all = await this.readRecords();
+    const all = await this.ensureFreshRecords();
     const branchId = options?.branchId ?? this.activeBranchId;
     const targetLeafId = this.branchLeaves.get(branchId) ?? all[0].recordId;
 
@@ -859,7 +831,7 @@ export class SessionStore implements StatefulMessageStore {
 
     return {
       header: structuredClone(all[0].payload) as unknown as SessionHeader,
-      records,
+      records: structuredClone(records) as SessionRecord[],
       contentRevision: content?.recordId ?? all[0].recordId,
       logRevision: lastRecord?.recordId ?? all[0].recordId,
       activeBranchId: this.activeBranchId,
@@ -882,7 +854,7 @@ export class SessionStore implements StatefulMessageStore {
     branchId?: string;
     leafRecordId?: string;
   }): Promise<CanonicalMessage[]> {
-    const all = await this.readRecords();
+    const all = await this.ensureFreshRecords();
     const branchId = options?.branchId ?? this.activeBranchId;
     const targetLeafId =
       options?.leafRecordId ?? this.branchLeaves.get(branchId) ?? all[0].recordId;
@@ -1104,6 +1076,7 @@ export class SessionStore implements StatefulMessageStore {
       }
 
       this.refreshStamp();
+      this.readStamp = this.stamp;
       try {
         this.observer?.(structuredClone(record));
       } catch {
@@ -1126,8 +1099,11 @@ export class SessionStore implements StatefulMessageStore {
   }
 
   /** 校验每个完整记录，只有最后非空行的 JSON 残片可隔离，语义损坏绝不作为残片吞掉。 */
-  private readFile(recover: boolean): SessionRecord[] {
-    const iterator = readJsonlLines(this.filePath, this.readOptions);
+  private readFile(recover: boolean): { records: SessionRecord[]; stamp?: FileVersionStamp } {
+    let capturedStamp: FileVersionStamp | undefined;
+    const iterator = readJsonlLines(this.filePath, this.readOptions, (stamp) => {
+      capturedStamp = stamp;
+    });
     let lastTerminated = true;
     let blankSeen = false;
     const records: SessionRecord[] = [];
@@ -1310,10 +1286,11 @@ export class SessionStore implements StatefulMessageStore {
       } finally {
         fs.closeSync(fd);
       }
+      capturedStamp = undefined;
     }
     this.branchLeaves = branchLeaves;
     this.activeBranchId = activeBranchId;
     this.schemaVersion = schemaVersion;
-    return records;
+    return { records, stamp: capturedStamp };
   }
 }
