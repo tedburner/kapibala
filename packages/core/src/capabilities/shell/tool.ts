@@ -25,6 +25,12 @@ import {
   utf8Prefix,
   waitForClose,
 } from './process-tree.js';
+import {
+  type OsSandboxBackend,
+  type SandboxDenialReason,
+  type SandboxEscalationLevel,
+  buildDefaultSandboxPolicy,
+} from './sandbox-policy.js';
 import { assessScriptTrust, computeScriptTargetDigest } from './script-trust.js';
 
 const INLINE_LIMIT = 64 * 1024;
@@ -41,6 +47,10 @@ export interface RunCommandInput {
   timeout_ms?: number;
   /** 为 `true` 时以后台受管句柄方式启动并立即返回 `{ handleId, status: 'running', logPath }`，不阻塞等待退出。 */
   run_in_background?: boolean;
+  /** 可选沙箱提权档位：`network-only` 仅放宽网络仍保留文件隔离；`unsandboxed` 完全脱离沙箱。 */
+  sandbox_escalation?: Exclude<SandboxEscalationLevel, 'none'>;
+  /** 请求沙箱提权时的可读理由，供审批卡与审计事件记录。 */
+  justification?: string;
 }
 
 /** 命令执行结果；output 只是内联前缀，完整输出超过内联上限的部分落盘为受管结果文件。后台模式额外携带 `handleId` / `status: 'running'` / `logPath`。 */
@@ -64,6 +74,12 @@ export interface CommandResult {
   status?: 'running';
   /** 仅 `run_in_background: true` 启动时存在：后台进程流式输出日志路径。 */
   logPath?: string;
+  /** 本次执行实际采用的 OS 内核沙箱后端标识。 */
+  sandboxBackend?: string;
+  /** 命令非零退出且命中 OS 内核沙箱拒绝特征时为 `true`，提示宿主按需触发分级提权审批。 */
+  sandboxDenied?: boolean;
+  /** 疑似沙箱拒绝的维度分类（network / filesystem / unknown）。 */
+  sandboxDenialReason?: SandboxDenialReason;
 }
 
 function effectiveCwd(
@@ -133,9 +149,10 @@ function directScriptDigest(
   }
 }
 
-/** 使用固定解释器执行命令；超时和中止必须先处理进程树再返回。支持 `run_in_background` 异步句柄模式。 */
+/** 使用固定解释器执行命令；超时和中止必须先处理进程树再返回。支持 `run_in_background` 异步句柄与 OS 内核沙箱包装。 */
 export function createRunCommandTool(
   environment: ShellEnvironment,
+  options?: { readonly sandboxBackend?: OsSandboxBackend },
 ): Tool<RunCommandInput, CommandResult> {
   return defineTool({
     name: 'run_command',
@@ -164,6 +181,17 @@ export function createRunCommandTool(
           description:
             'If true, launch in background under a session-owned opaque handle (proc_<8hex>) and return immediately without blocking.',
         },
+        sandbox_escalation: {
+          type: 'string',
+          enum: ['network-only', 'unsandboxed'],
+          description:
+            'Optional sandbox escalation requested after a sandbox denial. network-only relaxes network while keeping filesystem isolation; unsandboxed runs outside the OS sandbox.',
+        },
+        justification: {
+          type: 'string',
+          description:
+            'Short explanation shown in the approval prompt when requesting sandbox escalation.',
+        },
       },
       required: ['command'],
     },
@@ -187,6 +215,7 @@ export function createRunCommandTool(
       const environmentDigest = createHash('sha256')
         .update(JSON.stringify(limitedShellEnvironment(environment.kind)))
         .digest('hex');
+      const escalation: SandboxEscalationLevel = input.sandbox_escalation ?? 'none';
       return {
         command: input.command,
         interpreter: environment.kind,
@@ -195,6 +224,7 @@ export function createRunCommandTool(
         executableDigest,
         ...(scriptDigest ? { scriptDigest } : {}),
         ...(scriptTrust ? { scriptTrust } : {}),
+        ...(escalation !== 'none' ? { sandboxEscalation: escalation } : {}),
         executionFingerprint: executionFingerprint({
           command: input.command,
           shell: environment.kind,
@@ -203,9 +233,10 @@ export function createRunCommandTool(
           environmentDigest,
           timeoutMs,
           outputLimitBytes: FILE_LIMIT,
-          targetDigest:
-            scriptDigest ??
-            (typeof scriptTargetDigest === 'string' ? scriptTargetDigest : undefined),
+          targetDigest: [
+            scriptDigest ?? (typeof scriptTargetDigest === 'string' ? scriptTargetDigest : ''),
+            escalation,
+          ].join(':'),
         }),
       };
     },
@@ -219,7 +250,8 @@ export function createRunCommandTool(
           safeMessage: 'Command was not started because the run was aborted',
         });
       }
-      const cwd = effectiveCwd(input, ctx.workspaceRoot ?? ctx.rootDir, ctx.executionCwd);
+      const workspaceRoot = ctx.workspaceRoot ?? ctx.rootDir;
+      const cwd = effectiveCwd(input, workspaceRoot, ctx.executionCwd);
       const timeoutMs = effectiveTimeout(input);
       // 受管结果目录优先取宿主装配的全局会话桶；裸 SDK（无注入）退回系统临时目录。
       // 两种路径都不进用户项目目录，保证项目对 git 干净。
@@ -230,8 +262,40 @@ export function createRunCommandTool(
         ? `printf '${nativeGroup.token}:%s\\n' "$$" >&2\n${input.command}`
         : input.command;
 
+      const baseArgs = buildShellInterpreterArgs(environment, command);
+      const baseEnv = limitedShellEnvironment(environment.kind);
+      let spawnExecutable = environment.executable;
+      let spawnArgs = baseArgs;
+      let spawnEnv: Record<string, string | undefined> = baseEnv;
+      let sandboxStdinPayload: string | undefined;
+      let sandboxCleanup: (() => Promise<void>) | undefined;
+      let activeSandbox: OsSandboxBackend | undefined;
+
+      if (options?.sandboxBackend && input.sandbox_escalation !== 'unsandboxed') {
+        const probe = await options.sandboxBackend.probe();
+        if (probe.available) {
+          const policy = buildDefaultSandboxPolicy(workspaceRoot, {
+            network: input.sandbox_escalation === 'network-only' ? 'allowed' : 'denied',
+          });
+          const wrapped = await options.sandboxBackend.wrapSpawn({
+            executable: spawnExecutable,
+            args: spawnArgs,
+            cwd,
+            env: spawnEnv,
+            policy,
+          });
+          spawnExecutable = wrapped.executable;
+          spawnArgs = wrapped.args;
+          spawnEnv = wrapped.env;
+          sandboxStdinPayload = wrapped.stdinPayload;
+          sandboxCleanup = wrapped.cleanup;
+          activeSandbox = options.sandboxBackend;
+        }
+      }
+
       if (input.run_in_background === true) {
         if (!ctx.processRegistry) {
+          await sandboxCleanup?.().catch(() => {});
           throw new KapibalaError('Background process registry unavailable', {
             code: 'PROCESS_REGISTRY_UNAVAILABLE',
             retryPolicy: 'never',
@@ -241,9 +305,9 @@ export function createRunCommandTool(
         const handle = ctx.processRegistry.spawn({
           command: input.command,
           cwd,
-          executable: environment.executable,
-          args: buildShellInterpreterArgs(environment, command),
-          env: limitedShellEnvironment(environment.kind),
+          executable: spawnExecutable,
+          args: spawnArgs,
+          env: spawnEnv,
           nativeGroup,
           logDir: resultsDirectory,
         });
@@ -251,6 +315,7 @@ export function createRunCommandTool(
           await ctx.onProcessSpawned?.();
         } catch {
           await ctx.processRegistry.kill(handle.handleId).catch(() => {});
+          await sandboxCleanup?.().catch(() => {});
           throw new KapibalaError('Process started but spawn audit failed', {
             code: 'OUTCOME_UNKNOWN',
             retryPolicy: 'after_user_action',
@@ -267,16 +332,21 @@ export function createRunCommandTool(
           status: 'running',
           logPath: handle.logPath,
           shell: environment.kind,
+          ...(activeSandbox ? { sandboxBackend: activeSandbox.kind } : {}),
         };
       }
 
-      const child = spawn(environment.executable, buildShellInterpreterArgs(environment, command), {
+      const child = spawn(spawnExecutable, spawnArgs, {
         cwd,
-        env: limitedShellEnvironment(environment.kind),
+        env: spawnEnv,
         windowsHide: true,
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio:
+          sandboxStdinPayload !== undefined ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
       });
+      if (sandboxStdinPayload !== undefined) {
+        child.stdin?.end(sandboxStdinPayload);
+      }
       const inline: Buffer[] = [];
       let inlineBytes = 0;
       let outputBytes = 0;
@@ -454,6 +524,9 @@ export function createRunCommandTool(
         const inlineBuffer = Buffer.concat(inline);
         // 内联缓冲可能止于多字节字符中间，只回填完整的 UTF-8 字符。
         const output = utf8Prefix(inlineBuffer, INLINE_LIMIT).toString('utf8');
+        const denial = activeSandbox
+          ? activeSandbox.classifyDenial(outcome.value.code, output.slice(-2048))
+          : undefined;
         return {
           exitCode: outcome.value.code,
           output,
@@ -462,12 +535,15 @@ export function createRunCommandTool(
           outputFileTruncated,
           outputBytes,
           shell: environment.kind,
+          ...(activeSandbox ? { sandboxBackend: activeSandbox.kind } : {}),
+          ...(denial?.denied ? { sandboxDenied: true, sandboxDenialReason: denial.reason } : {}),
         };
       } finally {
         clearTimeout(timer);
         clearInterval(progressTimer);
         ctx.signal?.removeEventListener('abort', onAbort);
         if (descriptor !== undefined) fs.closeSync(descriptor);
+        await sandboxCleanup?.().catch(() => {});
       }
     },
   });

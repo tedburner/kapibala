@@ -37,6 +37,10 @@ export {
   utf8Prefix,
   waitForClose,
 } from './capabilities/shell/process-tree.js';
+export * from './capabilities/shell/sandbox-darwin.js';
+export * from './capabilities/shell/sandbox-linux.js';
+export * from './capabilities/shell/sandbox-policy.js';
+export * from './capabilities/shell/sandbox.js';
 export * from './capabilities/shell/tool.js';
 export * from './capabilities/security/sandbox.js';
 export * from './capabilities/security/permissions.js';
