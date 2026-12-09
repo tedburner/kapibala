@@ -36,12 +36,22 @@ import {
   isValidNativeSessionId,
 } from '../types.js';
 import { normalizeAcpPlanUpdate } from './acp/tolerance.js';
+import {
+  ApprovalGate,
+  DEFAULT_CANCEL_SETTLE_GRACE_MS,
+  TurnWatchdog,
+  asRecord,
+  clampCallId,
+  pruneCompletedTools,
+  setBoundedTool,
+} from './shared.js';
 
 const DEFAULT_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
-const CANCEL_SETTLE_GRACE_MS = 5_000;
-const SLEEP_JUMP_TOLERANCE_MS = 10_000;
+const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
+const OUTPUT_REDACT_OVERLAP_CHARS = 256;
+const MAX_TOOL_OUTPUT_CHARS = 256 * 1024;
 
 const CODEX_INSTALL_HINT = 'npm install -g @openai/codex';
 const CODEX_LOGIN_HINT = 'codex login';
@@ -55,12 +65,6 @@ export interface CodexAppServerDriverOptions {
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function isCodexAuthErrorText(text: string): boolean {
@@ -753,13 +757,12 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
     interface ActiveCodexTurn {
       turnId?: string;
       cancelled: boolean;
-      pendingApprovals: number;
       latestUsage?: ViewUsage;
       readonly streamedAgentTextLen: Map<string, number>;
       fallbackStreamedTextLen: number;
       readonly streamedReasoningIds: Set<string>;
       sawFallbackReasoning: boolean;
-      graceTimer?: ReturnType<typeof setTimeout>;
+      readonly watchdog: TurnWatchdog;
       bumpActivity: () => void;
       resolve: (res: ExternalTurnResult) => void;
       reject: (err: unknown) => void;
@@ -767,25 +770,24 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
     }
 
     let activeTurn: ActiveCodexTurn | undefined;
-    const pendingApprovalResolvers = new Map<
-      string,
-      (decision: ExternalApprovalDecision) => void
-    >();
+    const approvalGate = new ApprovalGate();
 
     const settleAllApprovalsCancelled = (): void => {
-      for (const [reqId, settle] of pendingApprovalResolvers) {
-        pendingApprovalResolvers.delete(reqId);
-        settle({ outcome: 'cancelled' });
-      }
+      approvalGate.settleAllCancelled();
     };
 
     const emitToolUpsert = (tool: ViewTool, startedAt?: number, outputBuffer?: string): void => {
       const prev = toolsById.get(tool.callId);
-      toolsById.set(tool.callId, {
-        view: tool,
-        startedAt: startedAt ?? prev?.startedAt ?? Date.now(),
-        outputBuffer: outputBuffer !== undefined ? outputBuffer : (prev?.outputBuffer ?? ''),
-      });
+      setBoundedTool(
+        toolsById,
+        tool.callId,
+        {
+          view: tool,
+          startedAt: startedAt ?? prev?.startedAt ?? Date.now(),
+          outputBuffer: outputBuffer !== undefined ? outputBuffer : (prev?.outputBuffer ?? ''),
+        },
+        (entry) => entry.view.status,
+      );
       input.onEvent({ type: 'tool_upsert', tool });
     };
 
@@ -852,11 +854,19 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
           method === 'item/fileChange/outputDelta'
         ) {
           activeTurn?.bumpActivity();
-          const itemId = typeof p.itemId === 'string' ? clampCodexCallId(p.itemId, '') : '';
+          const itemId = typeof p.itemId === 'string' ? clampCallId(p.itemId, '') : '';
           const delta = typeof p.delta === 'string' ? p.delta : '';
           if (!itemId || !delta) return;
           const tracked = toolsById.get(itemId);
-          const nextBuf = `${tracked?.outputBuffer ?? ''}${delta}`.slice(-256 * 1024);
+          // 仅对尾部 256 字符重叠窗口 + 本次增量执行清洗与脱敏，将总复杂度从 O(N²) 降为 O(N)，同时覆盖跨分片密钥与转义序列。
+          const prevRedacted = tracked?.outputBuffer ?? '';
+          const overlapStart = Math.max(0, prevRedacted.length - OUTPUT_REDACT_OVERLAP_CHARS);
+          const sanitizedWindow = redactCommonSecrets(
+            sanitizeUntrustedOutput(`${prevRedacted.slice(overlapStart)}${delta}`),
+          );
+          const nextBuf = `${prevRedacted.slice(0, overlapStart)}${sanitizedWindow}`.slice(
+            -MAX_TOOL_OUTPUT_CHARS,
+          );
           const baseView = tracked?.view ?? {
             callId: itemId,
             name: method.includes('fileChange') ? 'edit_file' : 'bash',
@@ -868,7 +878,7 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
           emitToolUpsert(
             {
               ...baseView,
-              result: redactCommonSecrets(sanitizeUntrustedOutput(nextBuf)),
+              result: nextBuf,
             },
             tracked?.startedAt,
             nextBuf,
@@ -985,6 +995,7 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
           activeTurn = undefined;
           turn.cleanup();
           settleAllApprovalsCancelled();
+          pruneCompletedTools(toolsById, (entry) => entry.view.status, approvalGate.hasPending());
 
           const status = typeof turnObj.status === 'string' ? turnObj.status.toLowerCase() : '';
           if (
@@ -1110,20 +1121,12 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
           emitToolUpsert(synth);
         }
 
-        activeTurn.pendingApprovals += 1;
         activeTurn.bumpActivity();
 
-        const reqKey = clampCodexCallId(String(id), 'codex-req');
+        const reqKey = clampCallId(String(id), 'codex-req');
         return await new Promise<Record<string, unknown>>((resolve) => {
-          let settled = false;
-          const finish = (decision: ExternalApprovalDecision): void => {
-            if (settled) return;
-            settled = true;
-            pendingApprovalResolvers.delete(reqKey);
-            if (activeTurn) {
-              activeTurn.pendingApprovals = Math.max(0, activeTurn.pendingApprovals - 1);
-              activeTurn.bumpActivity();
-            }
+          const finish = approvalGate.register(reqKey, undefined, (decision) => {
+            activeTurn?.bumpActivity();
             if (decision.outcome === 'cancelled') {
               const tracked = toolsById.get(itemId);
               if (tracked?.view.status === 'running') {
@@ -1155,8 +1158,7 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
               );
             }
             resolve({ decision: isLegacyV1Approval ? 'denied' : 'decline' });
-          };
-          pendingApprovalResolvers.set(reqKey, finish);
+          });
           input.onEvent({
             type: 'approval_requested',
             requestId: reqKey,
@@ -1413,37 +1415,26 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
         }
 
         return await new Promise<ExternalTurnResult>((resolve, reject) => {
-          let lastActivityAt = Date.now();
-          let lastTickAt = Date.now();
-          const checkIntervalMs = Math.max(25, Math.min(2_000, Math.floor(turnWatchdogMs / 4)));
-
-          const watchdogTimer = setInterval(() => {
-            const now = Date.now();
-            const wallJump = now - lastTickAt - checkIntervalMs;
-            lastTickAt = now;
-            if (wallJump > SLEEP_JUMP_TOLERANCE_MS) {
-              lastActivityAt += wallJump;
-            }
-            if (activeTurn && activeTurn.pendingApprovals > 0) {
-              lastActivityAt = now;
-              return;
-            }
-            if (now - lastActivityAt > turnWatchdogMs) {
+          const watchdog = new TurnWatchdog({
+            timeoutMs: turnWatchdogMs,
+            isPaused: () => approvalGate.hasPending(),
+            onTimeout: () => {
               const turn = activeTurn;
               activeTurn = undefined;
               turn?.cleanup();
+              settleAllApprovalsCancelled();
               const timeoutErr = new ExternalHarnessError(
                 'EXTERNAL_TIMEOUT',
                 `Codex 超过 ${Math.round(turnWatchdogMs / 1000)} 秒无响应进展，已中止当前轮次`,
                 { processTerminated: true },
               );
               closingByClient = true;
+              channel.close(timeoutErr);
               void proc.close().finally(() => {
                 reject(timeoutErr);
               });
-            }
-          }, checkIntervalMs);
-          watchdogTimer.unref?.();
+            },
+          });
 
           const onAbort = (): void => {
             void handle.cancel();
@@ -1451,24 +1442,18 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
           signal?.addEventListener('abort', onAbort, { once: true });
 
           const cleanup = (): void => {
-            clearInterval(watchdogTimer);
-            if (currentTurn.graceTimer !== undefined) {
-              clearTimeout(currentTurn.graceTimer);
-              currentTurn.graceTimer = undefined;
-            }
+            watchdog.dispose();
             signal?.removeEventListener('abort', onAbort);
           };
 
           const currentTurn: ActiveCodexTurn = {
             cancelled: false,
-            pendingApprovals: 0,
             streamedAgentTextLen: new Map(),
             fallbackStreamedTextLen: 0,
             streamedReasoningIds: new Set(),
             sawFallbackReasoning: false,
-            bumpActivity: () => {
-              lastActivityAt = Date.now();
-            },
+            watchdog,
+            bumpActivity: () => watchdog.bump(),
             resolve,
             reject,
             cleanup,
@@ -1627,19 +1612,18 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
         }
 
         const snapshotTurn = activeTurn;
-        const graceTimer = setTimeout(() => {
+        snapshotTurn.watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
           if (activeTurn === snapshotTurn) {
             activeTurn = undefined;
             snapshotTurn.cleanup();
             settleAllApprovalsCancelled();
             closingByClient = true;
+            channel.close();
             void proc.close().finally(() => {
               snapshotTurn.resolve({ stopReason: 'cancelled', processTerminated: true });
             });
           }
-        }, CANCEL_SETTLE_GRACE_MS);
-        graceTimer.unref?.();
-        snapshotTurn.graceTimer = graceTimer;
+        });
       },
       async close(): Promise<void> {
         closingByClient = true;
@@ -1649,6 +1633,7 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
           activeTurn = undefined;
           turn.cleanup();
           settleAllApprovalsCancelled();
+          pruneCompletedTools(toolsById, (entry) => entry.view.status, approvalGate.hasPending());
           turn.resolve({ stopReason: 'cancelled', processTerminated: true });
         }
         channel.close();

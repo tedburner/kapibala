@@ -32,7 +32,7 @@ export async function handleMcpOAuthSubcommand(
     return;
   }
 
-  const store = new McpOAuthCredentialStore();
+  const store = new McpOAuthCredentialStore({ homeDirectory: ctx.homeDir });
   if (subCommand === 'logout') {
     const removed = store.delete(serverKey, endpointUrl);
     out.log(

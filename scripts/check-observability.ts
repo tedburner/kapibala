@@ -263,6 +263,10 @@ export function checkObservability(options: CheckObservabilityOptions = {}): voi
             path.join(repositoryRoot, 'packages/host/src/host/mcp.ts'),
             path.join(repositoryRoot, 'packages/mcp/src'),
           ],
+          'mcp-oauth': [
+            path.join(repositoryRoot, 'packages/cli/src/local-host/v019.ts'),
+            path.join(repositoryRoot, 'packages/desktop/src/agent-host/v019-handlers.ts'),
+          ],
           terminal: [
             path.join(repositoryRoot, 'packages/desktop/src/agent-host/terminal-service.ts'),
           ],

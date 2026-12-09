@@ -21,6 +21,7 @@ import type { AgentSession, EventLogger, ResourceProvenance } from '@kiturone/ka
 import {
   type McpConfigDiagnostic,
   type McpConfigFile,
+  McpOAuthCredentialStore,
   type McpPluginInstance,
   type RawServerConfig,
   type ResolvedServerEntry,
@@ -372,10 +373,11 @@ export async function attachMcpToSession(
   const startupCache = new ServerStartupApprovalCache();
   // 2. 配置级逐服务器批准：命中已批准且摘要一致时静默放行，否则交给交互授权并持久化批准。
   //    home / projectRoot 从配置文件位置反推，保证与写入侧同一身份（含桌面隔离环境）。
+  const homeDirectory = hostOptions.globalConfigPath
+    ? path.dirname(path.dirname(hostOptions.globalConfigPath))
+    : os.homedir();
   const approvalStore = new McpServerApprovalStore({
-    homeDir: hostOptions.globalConfigPath
-      ? path.dirname(path.dirname(hostOptions.globalConfigPath))
-      : os.homedir(),
+    homeDir: homeDirectory,
     projectRoot: hostOptions.projectConfigPath
       ? path.dirname(path.dirname(hostOptions.projectConfigPath))
       : undefined,
@@ -399,6 +401,7 @@ export async function attachMcpToSession(
   const plugin = createMcpPlugin(hostOptions.servers, {
     authorizer,
     startupCache,
+    oauthStore: new McpOAuthCredentialStore({ homeDirectory }),
     eventLogger,
     sessionId: session.conversationId,
   });

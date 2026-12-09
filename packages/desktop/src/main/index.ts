@@ -54,7 +54,7 @@ import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './pre
 import { HostSupervisor } from './supervisor.js';
 import { checkForDesktopUpdate } from './update-check.js';
 import { downloadUpdate, isTrustedReleaseUrl } from './update-download.js';
-import { normalizeMainFrameUrl, normalizeUrl } from './url.js';
+import { isAllowedRemoteImageUrl, normalizeMainFrameUrl, normalizeUrl } from './url.js';
 import { ensureWindowsBrandIco, resolveWindowsAppId } from './win-icon.js';
 import {
   WINDOW_SURFACES,
@@ -191,6 +191,7 @@ let guard: HostGuard;
 let supervisor: HostSupervisor | undefined;
 let backend: RpcEndpoint | undefined;
 let renderer: RpcEndpoint | undefined;
+let connecting = false;
 let hostInstanceId = randomUUID();
 let controlEpoch = 0;
 let quitting = false;
@@ -542,8 +543,8 @@ async function handle(
           : buildDiagnosticBundleFromMainDisk(homeDirectory, meta);
       const e2eTarget = isolated ? process.env.KPBL_DESKTOP_E2E_EXPORT_PATH : undefined;
       if (e2eTarget) {
-        fs.mkdirSync(path.dirname(e2eTarget), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`, {
+        await fs.promises.mkdir(path.dirname(e2eTarget), { recursive: true, mode: 0o700 });
+        await fs.promises.writeFile(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`, {
           encoding: 'utf8',
           mode: 0o600,
         });
@@ -562,7 +563,7 @@ async function handle(
       if (picked.canceled || !picked.filePath) {
         return { saved: false, bundle };
       }
-      fs.writeFileSync(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`, {
+      await fs.promises.writeFile(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`, {
         encoding: 'utf8',
         mode: 0o600,
       });
@@ -606,7 +607,8 @@ async function handle(
   const targetBackend = backend;
   let selection: string | undefined;
   if (method === 'workspace.pick') {
-    const picked = await dialog.showOpenDialog(window!, {
+    if (!window || window.isDestroyed()) return null;
+    const picked = await dialog.showOpenDialog(window, {
       title: currentResolvedLocale() === 'en' ? 'Select Project Folder' : '选择项目目录',
       properties: ['openDirectory'],
     });
@@ -681,94 +683,98 @@ async function handle(
   return result;
 }
 async function connect(): Promise<void> {
-  await startup;
-  await cleanup;
-  if (!window || window.isDestroyed()) return;
-  registry.clear();
-  notices.reset();
-  const epoch = ++controlEpoch;
-  const { port1, port2 } = new MessageChannelMain();
-  const targetWindow = window;
-  const lifetime = new ControlLifetime(
-    () => renderer === rpc && !blocked,
-    () => notices.reset(),
-  );
-  const rpc: RpcEndpoint = new RpcEndpoint(
-    { hostInstanceId, controlEpoch: epoch },
-    (frame) => port1.postMessage(frame),
-    () => {},
-    (method, params) => {
-      if (renderer !== rpc) throw new Error('HOST_UNAVAILABLE');
-      return handle(method, params, rpc, lifetime);
-    },
-    () => {
-      port1.close();
-      if (renderer === rpc) {
-        lifetime.detach();
-        renderer = undefined;
-        cleanup =
-          supervisor?.detach().catch(() => {
-            unavailable();
-            throw new Error('SESSION_CLEANUP_FAILED');
-          }) ?? Promise.resolve();
-        void cleanup.catch(() => {});
-      }
-    },
-  );
-  renderer = rpc;
-  if (supervisor && !blocked)
-    try {
-      backend = await supervisor.attach(epoch, async (notification) => {
-        notices.observe(notification);
-        if (renderer !== rpc) return;
-        try {
-          await rpc.sendEvent(notification, notificationLane(notification.type));
-        } catch {
-          // 渲染层通道断开或接收拥塞只关闭当前页面连接，不得冒泡给 supervisor 误触发 Host INVALID_PAYLOAD 熔断。
-          rpc.peer.close('OUTPUT_CONGESTED');
+  if (connecting) return;
+  connecting = true;
+  try {
+    await startup;
+    await cleanup;
+    if (!window || window.isDestroyed()) return;
+    registry.clear();
+    notices.reset();
+    const epoch = ++controlEpoch;
+    const { port1, port2 } = new MessageChannelMain();
+    const targetWindow = window;
+    const lifetime = new ControlLifetime(
+      () => renderer === rpc && !blocked,
+      () => notices.reset(),
+    );
+    const rpc: RpcEndpoint = new RpcEndpoint(
+      { hostInstanceId, controlEpoch: epoch },
+      (frame) => port1.postMessage(frame),
+      () => {},
+      (method, params) => {
+        if (renderer !== rpc) throw new Error('HOST_UNAVAILABLE');
+        return handle(method, params, rpc, lifetime);
+      },
+      () => {
+        port1.close();
+        if (renderer === rpc) {
+          lifetime.detach();
+          renderer = undefined;
+          cleanup =
+            supervisor?.detach().catch(() => {
+              unavailable();
+              throw new Error('SESSION_CLEANUP_FAILED');
+            }) ?? Promise.resolve();
+          void cleanup.catch(() => {});
         }
-      });
-      recordMainEvent({
-        level: 'info',
-        event: 'main.epoch_connected',
-        fields: {
-          epoch,
-          status: 'connected',
-          hostDigest: digestMainValue(hostInstanceId),
-        },
-      });
-    } catch {
-      // attach 失败（握手超时、Host 退出）不能吞掉连接投递：不发 kpbl:connected，renderer 的
-      // ready 会永远等待，故障又被 post 到从未转移的端口直接丢失——安装副本 smoke 曾因此
-      // 静默挂起到自身超时。这里置位 blocked 后继续交付端口与故障，让 renderer 立即失败
-      // 并显示原因；后续业务 RPC 按 HOST_UNAVAILABLE 拒绝，恢复走既有 blocked 流程。
-      unavailable();
+      },
+    );
+    renderer = rpc;
+    let attachFailed = false;
+    if (supervisor && !blocked)
+      try {
+        backend = await supervisor.attach(epoch, async (notification) => {
+          notices.observe(notification);
+          if (renderer !== rpc) return;
+          try {
+            await rpc.sendEvent(notification, notificationLane(notification.type));
+          } catch {
+            // 渲染层通道断开或接收拥塞只关闭当前页面连接，不得冒泡给 supervisor 误触发 Host INVALID_PAYLOAD 熔断。
+            rpc.peer.close('OUTPUT_CONGESTED');
+          }
+        });
+        recordMainEvent({
+          level: 'info',
+          event: 'main.epoch_connected',
+          fields: {
+            epoch,
+            status: 'connected',
+            hostDigest: digestMainValue(hostInstanceId),
+          },
+        });
+      } catch {
+        // attach 失败（握手超时、Host 退出）不能吞掉连接投递：不发 kpbl:connected，renderer 的
+        // ready 会永远等待；这里先置位 blocked 并待端口交付后再发送单条准确故障通知。
+        attachFailed = true;
+        notices.reset();
+        blocked = true;
+        backend = undefined;
+      }
+    port1.on('message', (event) => {
+      if (renderer === rpc && window === targetWindow && !targetWindow.isDestroyed())
+        void rpc.peer.receive(event.data);
+    });
+    port1.on('close', () => rpc.peer.close());
+    port1.start();
+    targetWindow.webContents.postMessage(
+      'kpbl:connected',
+      { hostInstanceId, controlEpoch: epoch },
+      [port2],
+    );
+    if (blocked) {
+      const unavailableCode =
+        !supervisor && !attachFailed ? 'RECOVERY_REQUIRED' : 'HOST_UNAVAILABLE';
+      void rpc
+        .sendEvent(
+          { type: 'host.unavailable', error: safeError(new Error(unavailableCode)) },
+          'control',
+        )
+        .catch(() => {});
     }
-  else if (blocked)
-    // 启动失败通常发生在 renderer 建链之前，当时的 unavailable 通知没有投递对象；
-    // 这里补发给新附加的控制连接，让 renderer 立即失败并显示原因，而不是干等到自身兜底超时。
-    void rpc
-      .sendEvent(
-        { type: 'host.unavailable', error: safeError(new Error('HOST_UNAVAILABLE')) },
-        'control',
-      )
-      .catch(() => {});
-  port1.on('message', (event) => {
-    if (renderer === rpc && window === targetWindow && !targetWindow.isDestroyed())
-      void rpc.peer.receive(event.data);
-  });
-  port1.on('close', () => rpc.peer.close());
-  port1.start();
-  targetWindow.webContents.postMessage('kpbl:connected', { hostInstanceId, controlEpoch: epoch }, [
-    port2,
-  ]);
-  if (blocked)
-    void rpc
-      .sendEvent(
-        { type: 'host.unavailable', error: safeError(new Error('RECOVERY_REQUIRED')) },
-        'control',
-      )
-      .catch(() => {});
+  } finally {
+    connecting = false;
+  }
 }
 function createWindow(): void {
   const state = preferences.read();
@@ -867,9 +873,13 @@ function createWindow(): void {
     const allowedLoopbackPreview =
       !isMainFrameRequest &&
       isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: developmentURL });
-    // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与 http(s)，
-    // 脚本、样式、字体等请求继续被取消，避免把页面网络的缺口一起打开。
-    const allowedRemoteImage = details.resourceType === 'image' && /^https?:\/\//i.test(url);
+    // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与公网 http(s)，
+    // 阻断本机回环、云元数据与内网段以防 SSRF，脚本/样式/字体等请求继续被取消。
+    const allowedRemoteImage = details.resourceType === 'image' && isAllowedRemoteImageUrl(url);
+    // `data:` 仅对图片与字体放行，纵深防御避免子帧或脚本借 `data:` 绕过外链约束。
+    const allowedDataUrl =
+      url.startsWith('data:') &&
+      (details.resourceType === 'image' || details.resourceType === 'font');
     callback({
       cancel:
         !allowedFile &&
@@ -878,7 +888,7 @@ function createWindow(): void {
         !allowedLoopbackPreview &&
         !allowedRemoteImage &&
         !url.startsWith('devtools://') &&
-        !url.startsWith('data:'),
+        !allowedDataUrl,
     });
   });
   win.webContents.on('render-process-gone', (_event, details) => {
@@ -1015,49 +1025,37 @@ else {
     guard = new HostGuard(app.getPath('userData'));
     blocked = guard.inspect().blocked;
     syncNativeMenus();
-    // 首帧同步读取已在内存中的主题枚举；不读取配置，不开放通用同步 RPC。
-    ipcMain.on('kpbl:bootstrap-theme', (event) => {
-      event.returnValue =
-        window &&
-        event.sender === window.webContents &&
-        event.senderFrame === window.webContents.mainFrame &&
-        normalizeMainFrameUrl(event.senderFrame.url) === expectedURL
-          ? displayMode()
-          : 'light';
-    });
-    ipcMain.on('kpbl:ready', (event) => {
+    /** 统一校验 IPC 来源是否为主窗口的主框架且 URL 与预期入口一致。 */
+    const isTrustedMainFrameEvent = (
+      event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
+    ): boolean => {
       if (
         !window ||
         event.sender !== window.webContents ||
         event.senderFrame !== window.webContents.mainFrame ||
-        normalizeMainFrameUrl(event.senderFrame.url) !== expectedURL ||
-        renderer
+        normalizeMainFrameUrl(event.senderFrame.url) !== expectedURL
       )
-        return;
+        return false;
+      return true;
+    };
+    // 首帧同步读取已在内存中的主题枚举；不读取配置，不开放通用同步 RPC。
+    ipcMain.on('kpbl:bootstrap-theme', (event) => {
+      event.returnValue = isTrustedMainFrameEvent(event) ? displayMode() : 'light';
+    });
+    ipcMain.on('kpbl:ready', (event) => {
+      if (!isTrustedMainFrameEvent(event) || renderer || connecting) return;
       void connect().catch(unavailable);
     });
     // 预览只接受来自当前主页面的登记请求：其它帧/来源一律拒绝，避免把任意内容塞进协议表。
     ipcMain.handle('kpbl:preview', (event, html: unknown) => {
-      if (
-        !window ||
-        event.sender !== window.webContents ||
-        event.senderFrame !== window.webContents.mainFrame ||
-        normalizeMainFrameUrl(event.senderFrame?.url ?? '') !== expectedURL
-      )
-        throw new Error('FORBIDDEN');
+      if (!isTrustedMainFrameEvent(event)) throw new Error('FORBIDDEN');
       if (typeof html !== 'string' || html.length > HTML_PREVIEW_LIMIT)
         throw new Error('PREVIEW_INVALID');
       return previewUrl(previews.publish(html));
     });
     // 本地图片预览只接受来自当前主页面的读取请求，且严格限制在已登记工作区、已验真受管工作树与系统临时目录内（硬排除 ~/.kapibala 凭据区）。
     ipcMain.handle('kpbl:preview-file', async (event, params: unknown) => {
-      if (
-        !window ||
-        event.sender !== window.webContents ||
-        event.senderFrame !== window.webContents.mainFrame ||
-        normalizeMainFrameUrl(event.senderFrame?.url ?? '') !== expectedURL
-      )
-        throw new Error('FORBIDDEN');
+      if (!isTrustedMainFrameEvent(event)) throw new Error('FORBIDDEN');
       if (typeof params !== 'object' || params === null) throw new Error('PREVIEW_INVALID');
       const { path: rawPath, root } = params as { path?: unknown; root?: unknown };
       if (typeof rawPath !== 'string' || (root !== undefined && typeof root !== 'string'))

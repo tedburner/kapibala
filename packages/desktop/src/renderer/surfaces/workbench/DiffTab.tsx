@@ -17,6 +17,7 @@ import {
   Select,
   type SelectOption,
 } from '../../ui/index.js';
+import { DiffPatchViewport } from './DiffPatchViewport.js';
 import {
   type ApplyWorktreeMergeResult,
   type DiffRestoreTarget,
@@ -25,11 +26,7 @@ import {
   formatRestoreSuccessMessage,
 } from './DiffWorktreePanel.js';
 import { buildConflictConfirmInput, buildSessionRevertConfirmInput } from './diff-confirm.js';
-import {
-  buildSplitDiffRows,
-  parseUnifiedDiffPatch,
-  resolveDiffStatusBadge,
-} from './diff-parser.js';
+import { resolveDiffStatusBadge } from './diff-parser.js';
 
 /** `DiffTab` 三档对比范围：会话累计、指定轮次检查点、或相对受管工作树基线分支（018 §4.3 & §6.1）。 */
 export type DiffScopeMode = 'session' | 'checkpoint' | 'worktree_base';
@@ -169,10 +166,6 @@ export function DiffTab({
   const activeFile = useMemo(
     () => files.find((f) => f.path === (internalPath ?? selectedFilePath)) ?? files[0],
     [files, internalPath, selectedFilePath],
-  );
-  const parsedHunks = useMemo(
-    () => (activeFile && !activeFile.binary ? parseUnifiedDiffPatch(activeFile.patch) : []),
-    [activeFile],
   );
   useEffect(
     () => () => {
@@ -384,62 +377,7 @@ export function DiffTab({
             })}
           </section>
 
-          {activeFile ? (
-            <div className="kpbl-diff-viewport">
-              {activeFile.truncated ? (
-                <div data-tone="warning" className="kpbl-wb-banner">
-                  <span>{t('diff.patchTruncated')}</span>
-                </div>
-              ) : null}
-
-              {activeFile.binary ? (
-                <div className="p-4">
-                  <EmptyState
-                    icon="file"
-                    title={t('diff.binaryTitle')}
-                    description={t('diff.binaryDesc')}
-                  />
-                </div>
-              ) : parsedHunks.length === 0 ? (
-                <div className="p-4">
-                  <EmptyState icon="info" title={t('diff.noTextDiff')} />
-                </div>
-              ) : (
-                parsedHunks.map((hunk) => (
-                  <section key={hunk.id} className="kpbl-diff-hunk">
-                    <div className="kpbl-diff-hunk-header">{hunk.header}</div>
-                    {viewMode === 'unified'
-                      ? hunk.rows.map((row) => (
-                          <div key={row.id} data-kind={row.kind} className="kpbl-diff-row">
-                            <span className="kpbl-diff-lineno">{row.oldLine ?? ''}</span>
-                            <span className="kpbl-diff-lineno">{row.newLine ?? ''}</span>
-                            <span className="kpbl-diff-sign">{row.sign}</span>
-                            <code className="kpbl-diff-code">{row.content}</code>
-                          </div>
-                        ))
-                      : buildSplitDiffRows(hunk).map((pair) => (
-                          <div key={pair.id} className="kpbl-diff-split-row">
-                            {([pair.left, pair.right] as const).map((cell, side) => (
-                              <div
-                                key={side === 0 ? 'l' : 'r'}
-                                data-kind={cell?.kind}
-                                data-empty={cell ? undefined : 'true'}
-                                className="kpbl-diff-cell"
-                              >
-                                <span className="kpbl-diff-lineno">
-                                  {(side === 0 ? cell?.oldLine : cell?.newLine) ?? ''}
-                                </span>
-                                <span className="kpbl-diff-sign">{cell?.sign ?? ''}</span>
-                                <code className="kpbl-diff-code">{cell?.content ?? ''}</code>
-                              </div>
-                            ))}
-                          </div>
-                        ))}
-                  </section>
-                ))
-              )}
-            </div>
-          ) : null}
+          {activeFile ? <DiffPatchViewport file={activeFile} viewMode={viewMode} /> : null}
         </>
       )}
     </div>

@@ -3427,11 +3427,7 @@ export type DesktopAPI = V019DesktopApiExtension & {
   };
   onEvent(listener: (event: Notification) => void | Promise<void>): () => void;
 };
-/** UTF-8 编码预算用于中文和 emoji，不按 JavaScript 字符长度计数。 */
-export function encodedBytes(value: unknown): number {
-  return new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value))
-    .byteLength;
-}
+export { encodedBytes } from './encoding.js';
 /** 每跳遵守同一业务分类；后台摘要和观察正文不能占用独立停止容量。 */
 export function notificationLane(type: Notification['type']): 'data' | 'control' {
   return type === 'presentation.chunk' ||

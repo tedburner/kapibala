@@ -460,11 +460,7 @@ export class CronService {
     if (dispatches.length > 0) await Promise.all(dispatches);
   }
 
-  /**
-   * 立即试跑（Run Now）：
-   * - 绝不修改原计划的 `nextRunAt` 或 `enabled`；
-   * - 若同一任务正在运行，显式返回 `{ status: 'duplicate' }`。
-   */
+  /** 手动试跑独立于计划状态；任务已在运行时返回 `duplicate`。 */
   async runNow(
     taskId: string,
     now = Date.now(),
@@ -556,42 +552,43 @@ export class CronService {
       .catch(() => {});
 
     try {
-      const res = this.executor
-        ? await this.executor({ task, run, deniedTools: AUTOMATION_DENIED_TOOLS })
-        : {};
-      const completed: AutomationRunRecord = {
-        ...run,
-        status: 'completed',
-        finishedAt: Date.now(),
-        ...(res.sessionId ? { sessionId: res.sessionId } : {}),
-        ...(res.worktreeId ? { worktreeId: res.worktreeId } : {}),
-        ...(res.worktreeCleaned !== undefined ? { worktreeCleaned: res.worktreeCleaned } : {}),
-      };
-      this.appendRunRecord(completed);
-      await this.logger
-        ?.recordAudit({
-          level: 'info',
-          domain: 'host.automation',
-          event: 'automation.completed',
-          sessionId: res.sessionId ?? task.id,
-          fields: {
-            automationTaskId: task.id,
-            automationRunId: run.runId,
-            status: 'completed',
-            worktreeCleaned: Boolean(res.worktreeCleaned),
-          },
-        })
-        .catch(() => {});
-      return completed;
-    } catch (err) {
-      const failed: AutomationRunRecord = {
-        ...run,
-        status: 'failed',
-        finishedAt: Date.now(),
-        error: err instanceof Error ? err.message : String(err),
-      };
-      this.appendRunRecord(failed);
-      return failed;
+      let finished: AutomationRunRecord;
+      try {
+        if (!this.executor) throw new Error('Automation task executor is unavailable');
+        const output = await this.executor({
+          task,
+          run,
+          deniedTools: AUTOMATION_DENIED_TOOLS,
+        });
+        finished = { ...output, ...run, status: 'completed', finishedAt: Date.now() };
+      } catch (err) {
+        finished = {
+          ...run,
+          status: 'failed',
+          finishedAt: Date.now(),
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      this.appendRunRecord(finished);
+      const auditFinished = (event: 'automation.completed' | 'automation.failed') =>
+        this.logger
+          ?.recordAudit({
+            level: finished.status === 'completed' ? 'info' : 'warn',
+            domain: 'host.automation',
+            event,
+            sessionId: finished.sessionId ?? task.id,
+            fields: {
+              automationTaskId: task.id,
+              automationRunId: run.runId,
+              status: finished.status,
+              worktreeCleaned: Boolean(finished.worktreeCleaned),
+            },
+          })
+          .catch(() => {});
+      await (finished.status === 'completed'
+        ? auditFinished('automation.completed')
+        : auditFinished('automation.failed'));
+      return finished;
     } finally {
       this.activeTaskIds.delete(task.id);
     }

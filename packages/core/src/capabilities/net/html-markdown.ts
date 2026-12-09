@@ -76,8 +76,15 @@ const VOID_TAGS = new Set([
   'wbr',
 ]);
 
+/** 按属性名缓存正则，避免解析大型 HTML 文档时在每个标签上重复编译 `new RegExp`。 */
+const ATTRIBUTE_REGEX_CACHE = new Map<string, RegExp>();
+
 function extractAttribute(attrSource: string, name: string): string | undefined {
-  const regex = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
+  let regex = ATTRIBUTE_REGEX_CACHE.get(name);
+  if (!regex) {
+    regex = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
+    ATTRIBUTE_REGEX_CACHE.set(name, regex);
+  }
   const match = regex.exec(attrSource);
   if (!match) return undefined;
   return decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '').trim();

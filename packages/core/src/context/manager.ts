@@ -34,6 +34,14 @@ import {
   indexInteractions,
   normalizeHistory,
 } from './history.js';
+import {
+  type PruningState,
+  type PruningTarget,
+  applyPruningRequest,
+  computePruningTargets,
+  isValidPruningState,
+  retainPruningAfterCheckpoint,
+} from './pruning.js';
 import { supportsSessionState } from './session-store.js';
 import type { MessageStore } from './store/index.js';
 import {
@@ -48,76 +56,7 @@ import {
 const POLICY_VERSION = 1;
 /** 单个上下文检查点最多保留的去重跨会话引用溯源条目上限。 */
 export const MAX_CHECKPOINT_REFERENCES = 20;
-/**
- * L1 可剪枝的内置工具白名单。
- *
- * 取舍：只读探测与可重读编辑类工具的成功结果都能从原始历史或磁盘重取，
- * 因此允许投影为紧凑存根；失败、未知结果与外部副作用不可重放，始终不在此列。
- */
-const PRUNABLE_TOOLS: readonly string[] = [
-  'read_file',
-  'run_command',
-  'grep',
-  'glob',
-  'web_fetch',
-  'edit_file',
-  'multi_edit',
-  'apply_patch',
-];
-
-/** 从工具输入提取简短目标（路径/命令/URL 等）；超长截断，避免存根本身膨胀。 */
-function toolTarget(input: unknown): string {
-  if (!input || typeof input !== 'object') return '';
-  const record = input as Record<string, unknown>;
-  for (const key of [
-    'path',
-    'file_path',
-    'filePath',
-    'command',
-    'url',
-    'query',
-    'pattern',
-    'target',
-  ]) {
-    const value = record[key];
-    if (typeof value === 'string' && value.trim())
-      return Array.from(value.trim().replace(/\s+/g, ' ')).slice(0, 160).join('');
-  }
-  return '';
-}
 type CompactionReason = 'threshold' | 'manual' | 'overflow';
-interface PruningTarget {
-  messageId: string;
-  toolCallId: string;
-  sourceDigest: string;
-  description: string;
-}
-interface PruningState {
-  id: string;
-  baseCheckpointId: string | null;
-  previousPruningId: string | null;
-  policyVersion: number;
-  targets: PruningTarget[];
-  timestamp: number;
-}
-
-/** 摘要仅取代已覆盖消息的剪枝；保留未覆盖目标原来的记录身份，兼容已落盘的检查点内剪枝链。 */
-function retainPruningAfterCheckpoint(
-  history: readonly CanonicalMessage[],
-  checkpoint: Checkpoint,
-  pruning: readonly PruningState[],
-): PruningState[] {
-  if (pruning.length === 0) return [];
-  const firstKept = history.findIndex((message) => message.id === checkpoint.firstKeptMessageId);
-  const retainedIds = new Set(history.slice(firstKept).map((message) => message.id));
-  const retained: PruningState[] = [];
-  for (const record of pruning) {
-    const targets = record.targets.filter((target) => retainedIds.has(target.messageId));
-    if (!targets.length) continue;
-    retained.push({ ...record, targets });
-  }
-  return retained;
-}
 /**
  * 压缩瞬间仍在运行的后台工作摘要；只记录可展示的身份与标签，不携带进程参数或输出。
  * 由宿主在检查点提交时通过 `backgroundWork` 回调提供，恢复后随检查点原样保留。
@@ -379,7 +318,11 @@ export class ContextManager {
         const candidate = record.payload as unknown as Checkpoint;
         if (this.validCheckpoint(history, candidate)) {
           this.checkpoint = structuredClone(candidate);
-          this.pruning = retainPruningAfterCheckpoint(history, candidate, this.pruning);
+          this.pruning = retainPruningAfterCheckpoint(
+            history,
+            candidate.firstKeptMessageId,
+            this.pruning,
+          );
           this.failure = { epoch: '', consecutiveFailures: 0 };
           this.summaryCount++;
         } else
@@ -413,16 +356,22 @@ export class ContextManager {
       ? history.findIndex((m) => m.id === this.checkpoint!.coveredEndMessageId)
       : -1;
     const view = structuredClone(history.slice(end + 1));
-    for (const pruning of this.pruning) {
-      for (const target of pruning.targets) {
-        const message = view.find((m) => m.id === target.messageId);
-        if (!message) continue;
-        for (const block of message.content)
-          if (block.type === 'tool_result' && block.toolUseId === target.toolCallId) {
-            block.content = target.description;
-            block.attachments = undefined;
-            block.nestedInstructions = undefined;
-          }
+    if (this.pruning.length > 0) {
+      const viewById = new Map<string, CanonicalMessage>();
+      for (const message of view) {
+        if (message.id) viewById.set(message.id, message);
+      }
+      for (const pruning of this.pruning) {
+        for (const target of pruning.targets) {
+          const message = viewById.get(target.messageId);
+          if (!message) continue;
+          for (const block of message.content)
+            if (block.type === 'tool_result' && block.toolUseId === target.toolCallId) {
+              block.content = target.description;
+              block.attachments = undefined;
+              block.nestedInstructions = undefined;
+            }
+        }
       }
     }
     if (this.checkpoint) view.unshift(this.summaryMessage(this.checkpoint, history));
@@ -482,24 +431,42 @@ export class ContextManager {
       }
     }
     const effectiveProtectedIds = [...protectedIds];
+    const historyIndexById = new Map<string, number>();
+    for (let i = 0; i < history.length; i++) {
+      const id = history[i]!.id;
+      if (id) historyIndexById.set(id, i);
+    }
     const coveredPosition = this.checkpoint
-      ? history.findIndex((m) => m.id === this.checkpoint!.coveredEndMessageId)
+      ? (historyIndexById.get(this.checkpoint.coveredEndMessageId) ?? -1)
       : -1;
     const eligibleIds = new Set<string>();
     const normalizedBase = normalizeHistory(history.slice(coveredPosition + 1));
     const baseSources = normalizedBase.sources;
     const baseRaw = normalizedBase.messages;
+    const baseById = new Map<string, CanonicalMessage>();
+    const baseIds: (string | undefined)[] = [];
+    for (const original of base) {
+      baseIds.push(original.id);
+      if (original.id) baseById.set(original.id, original);
+    }
+    const preparedById = new Map<string, CanonicalMessage[]>();
+    const knownOrder: (string | undefined)[] = [];
+    for (const m of prepared.messages) {
+      if (m.id) {
+        if (baseById.has(m.id)) knownOrder.push(m.id);
+        let list = preparedById.get(m.id);
+        if (!list) {
+          list = [];
+          preparedById.set(m.id, list);
+        }
+        list.push(m);
+      }
+    }
     // Hook 改写、删除或重排来源时保守停止切分；新增不可追踪内容始终留在最终请求。
-    const knownOrder = prepared.messages
-      .filter((m) => base.some((original) => original.id === m.id))
-      .map((m) => m.id);
-    const orderValid = stableSerialize(knownOrder) === stableSerialize(base.map((m) => m.id));
+    const orderValid =
+      knownOrder.length === baseIds.length && knownOrder.every((id, idx) => id === baseIds[idx]);
     for (const interaction of index.interactions) {
-      if (
-        interaction.messageIds.every(
-          (id) => history.findIndex((m) => m.id === id) <= coveredPosition,
-        )
-      )
+      if (interaction.messageIds.every((id) => (historyIndexById.get(id) ?? -1) <= coveredPosition))
         continue;
       if (
         !this.isClosedInteraction(history, interaction) ||
@@ -514,10 +481,10 @@ export class ContextManager {
       if (this.checkpoint && sourceIds.has(this.checkpoint.firstKeptMessageId))
         viewIds.push(`summary-${this.checkpoint.id}`);
       const changed = viewIds.some((id) => {
-        const original = base.find((m) => m.id === id);
+        const original = id ? baseById.get(id) : undefined;
         // 首条 user 与摘要锚点合并后，其视图身份是锚点。
         if (!original && this.checkpoint && id === this.checkpoint.firstKeptMessageId) return false;
-        const matches = prepared.messages.filter((m) => m.id === id);
+        const matches = id ? (preparedById.get(id) ?? []) : [];
         return (
           !original ||
           matches.length !== 1 ||
@@ -633,126 +600,107 @@ export class ContextManager {
         );
         if (activated) return activated;
       }
-      const fingerprint = digest({
-        history,
-        checkpoint: this.checkpoint?.id,
-        pruning: this.pruning.map((p) => p.id),
-        request: requestFingerprint(prepared, profile.id),
-        policy: POLICY_VERSION,
-      });
-      const shouldSummarize =
+      // 仅在确实命中触发条件（或手动/溢出强制路径）时才计算全历史指纹，避免每步正常请求计算 SHA-256。
+      const needsSummaryCheck =
         reason !== 'threshold' ||
-        (estimate(prepared).total >= budget.trigger &&
-          this.failure.consecutiveFailures < 3 &&
-          this.failure.failedFingerprint !== fingerprint);
-      if (shouldSummarize && this.options.router) {
-        const beforeTokens = estimate(prepared).total;
-        const sourceEnd = history.findIndex((m) => m.id === prefix.at(-1)!.id);
-        const sourceDigest = digest(history.slice(0, sourceEnd + 1));
-        const start = Date.now();
-        yield { type: 'compaction_start', ...eventBase, kind: 'summary', beforeTokens };
-        try {
-          if (request.signal?.aborted) throw new AbortError();
-          const service = new SummaryService({
-            router: this.options.router,
-            projectRoot: this.options.projectRoot,
-            estimator: this.estimator,
-            onUsage: async (attemptId, usage, modelId) => {
-              await this.commit('usage', {
-                attemptId,
-                role: 'summary',
-                modelId,
-                usage: usage ? { ...usage } : undefined,
-                usageKnown: usage !== undefined,
-              });
-              await this.options.onSummaryUsage?.(attemptId, usage, modelId);
-            },
-          });
-          const summary = await service.generate(prefix, this.checkpoint, request.signal);
-          if (request.signal?.aborted) throw new AbortError();
-          const referenceIndex = extractReferenceIndex(
-            history.slice(coveredPosition + 1, sourceEnd + 1),
-            this.checkpoint?.referenceIndex,
-          );
-          const checkpoint: Checkpoint = {
-            id: createMessageId(),
-            previousCheckpointId: this.checkpoint?.id ?? null,
-            policyVersion: POLICY_VERSION,
-            sourceRevision: digest(history),
-            sourceDigest,
-            coveredEndMessageId: history[sourceEnd].id!,
-            firstKeptMessageId: history[sourceEnd + 1].id!,
-            summary: summary.summary,
-            details: summary.details,
-            ...(referenceIndex.length > 0 ? { referenceIndex } : {}),
-            ...(this.backgroundWorkNotes().length
-              ? { activeBackgroundWork: this.backgroundWorkNotes() }
-              : {}),
-            modelId: summary.modelId,
-            timestamp: Date.now(),
-            usage: summary.usage,
-            usageKnown: summary.usageKnown,
-          };
-          const candidate = {
-            ...prepared,
-            messages: normalizeHistory([
-              this.summaryMessage(checkpoint, history),
-              ...prepared.messages.filter((m) => !m.id || !eligibleViewIds.has(m.id)),
-            ]).messages,
-          };
-          const afterTokens = estimate(candidate).total;
-          if (afterTokens >= beforeTokens || afterTokens > budget.inputBudget)
-            throw new Error('Summary candidate did not reduce input within the hard budget');
-          if (!this.validCheckpoint(history, checkpoint))
-            throw new Error('Summary source changed before commit');
-          await this.commit('checkpoint', { ...checkpoint });
-          this.checkpoint = checkpoint;
-          this.pruning = retainPruningAfterCheckpoint(history, checkpoint, this.pruning);
-          this.failure = { epoch, consecutiveFailures: 0 };
-          this.summaryCount++;
-          this.pending = undefined;
-          this.projectionGeneration++;
-          prepared = candidate;
-          this.publishSnapshot(history, prepared, profile, budget, effectiveProtectedIds);
-          yield {
-            type: 'compaction_finish',
-            ...eventBase,
-            kind: 'summary',
-            beforeTokens,
-            afterTokens,
-            checkpointId: checkpoint.id,
-            coveredEndMessageId: checkpoint.coveredEndMessageId,
-            modelId: checkpoint.modelId,
-            durationMs: Date.now() - start,
-          };
-        } catch (error) {
-          if (error instanceof AbortError || request.signal?.aborted) throw new AbortError();
-          if (error instanceof ContextStorageError) throw error;
-          const failed = {
-            epoch,
-            failedFingerprint: fingerprint,
-            consecutiveFailures: this.failure.consecutiveFailures + (reason === 'manual' ? 0 : 1),
-          };
-          await this.commit('compaction_state', { ...failed });
-          this.failure = failed;
-          this.publishSnapshot(history, prepared, profile, budget, effectiveProtectedIds);
-          yield {
-            type: 'compaction_failed',
-            ...eventBase,
-            kind: 'summary',
-            error: '摘要生成或校验失败；保留最近有效投影。',
-            errorCode: summaryFailureCode(error),
-            ...(error instanceof ModelError
-              ? {
-                  modelError: describeModelError(error, {
-                    operation: 'summary',
-                    modelId: this.options.router.getProfile('summary').id,
-                    provider: this.options.router.resolve('summary').name,
-                  }),
-                }
-              : {}),
-            consecutiveFailures: failed.consecutiveFailures,
-          };
+        (estimate(prepared).total >= budget.trigger && this.failure.consecutiveFailures < 3);
+      if (needsSummaryCheck && this.options.router) {
+        const fingerprint = digest({
+          history,
+          checkpoint: this.checkpoint?.id,
+          pruning: this.pruning.map((p) => p.id),
+          request: requestFingerprint(prepared, profile.id),
+          policy: POLICY_VERSION,
+        });
+        const shouldSummarize =
+          reason !== 'threshold' || this.failure.failedFingerprint !== fingerprint;
+        if (shouldSummarize) {
+          const beforeTokens = estimate(prepared).total;
+          const sourceEnd = historyIndexById.get(prefix.at(-1)!.id!) ?? -1;
+          const sourceDigest = digest(history.slice(0, sourceEnd + 1));
+          const start = Date.now();
+          yield { type: 'compaction_start', ...eventBase, kind: 'summary', beforeTokens };
+          try {
+            if (request.signal?.aborted) throw new AbortError();
+            const service = new SummaryService({
+              router: this.options.router,
+              projectRoot: this.options.projectRoot,
+              estimator: this.estimator,
+              onUsage: async (attemptId, usage, modelId) => {
+                await this.commit('usage', {
+                  attemptId,
+                  role: 'summary',
+                  modelId,
+                  usage: usage ? { ...usage } : undefined,
+                  usageKnown: usage !== undefined,
+                });
+                await this.options.onSummaryUsage?.(attemptId, usage, modelId);
+              },
+            });
+            const summary = await service.generate(prefix, this.checkpoint, request.signal);
+            if (request.signal?.aborted) throw new AbortError();
+            const checkpoint = this.buildCheckpoint(
+              history,
+              coveredPosition,
+              sourceEnd,
+              summary,
+              sourceDigest,
+            );
+            const candidate = {
+              ...prepared,
+              messages: normalizeHistory([
+                this.summaryMessage(checkpoint, history),
+                ...prepared.messages.filter((m) => !m.id || !eligibleViewIds.has(m.id)),
+              ]).messages,
+            };
+            const afterTokens = estimate(candidate).total;
+            if (afterTokens >= beforeTokens || afterTokens > budget.inputBudget)
+              throw new Error('Summary candidate did not reduce input within the hard budget');
+            if (!this.validCheckpoint(history, checkpoint))
+              throw new Error('Summary source changed before commit');
+            await this.commitCheckpoint(history, checkpoint, epoch);
+            prepared = candidate;
+            this.publishSnapshot(history, prepared, profile, budget, effectiveProtectedIds);
+            yield {
+              type: 'compaction_finish',
+              ...eventBase,
+              kind: 'summary',
+              beforeTokens,
+              afterTokens,
+              checkpointId: checkpoint.id,
+              coveredEndMessageId: checkpoint.coveredEndMessageId,
+              modelId: checkpoint.modelId,
+              durationMs: Date.now() - start,
+            };
+          } catch (error) {
+            if (error instanceof AbortError || request.signal?.aborted) throw new AbortError();
+            if (error instanceof ContextStorageError) throw error;
+            const failed = {
+              epoch,
+              failedFingerprint: fingerprint,
+              consecutiveFailures: this.failure.consecutiveFailures + (reason === 'manual' ? 0 : 1),
+            };
+            await this.commit('compaction_state', { ...failed });
+            this.failure = failed;
+            this.publishSnapshot(history, prepared, profile, budget, effectiveProtectedIds);
+            yield {
+              type: 'compaction_failed',
+              ...eventBase,
+              kind: 'summary',
+              error: '摘要生成或校验失败；保留最近有效投影。',
+              errorCode: summaryFailureCode(error),
+              ...(error instanceof ModelError
+                ? {
+                    modelError: describeModelError(error, {
+                      operation: 'summary',
+                      modelId: this.options.router.getProfile('summary').id,
+                      provider: this.options.router.resolve('summary').name,
+                    }),
+                  }
+                : {}),
+              consecutiveFailures: failed.consecutiveFailures,
+            };
+          }
         }
       }
     }
@@ -916,32 +864,67 @@ export class ContextManager {
     });
     const summary = await service.generate(prefix, this.checkpoint, signal);
     if (signal?.aborted) throw new AbortError();
+    const checkpoint = this.buildCheckpoint(history, coveredPosition, sourceEnd, summary);
+    if (!this.validCheckpoint(history, checkpoint)) return false;
+    this.pending = { checkpoint, historyDigest: checkpoint.sourceRevision };
+    return true;
+  }
+
+  /** 按当前前缀边界与摘要输出构造待提交或待激活的检查点对象。 */
+  private buildCheckpoint(
+    history: readonly CanonicalMessage[],
+    coveredPosition: number,
+    sourceEnd: number,
+    summary: {
+      summary: ContextSummary;
+      details: FileDetails;
+      modelId: string;
+      usage: Usage;
+      usageKnown: boolean;
+    },
+    sourceDigest = digest(history.slice(0, sourceEnd + 1)),
+  ): Checkpoint {
     const referenceIndex = extractReferenceIndex(
       history.slice(coveredPosition + 1, sourceEnd + 1),
       this.checkpoint?.referenceIndex,
     );
-    const checkpoint: Checkpoint = {
+    const activeBackgroundWork = this.backgroundWorkNotes();
+    return {
       id: createMessageId(),
       previousCheckpointId: this.checkpoint?.id ?? null,
       policyVersion: POLICY_VERSION,
       sourceRevision: digest(history),
-      sourceDigest: digest(history.slice(0, sourceEnd + 1)),
-      coveredEndMessageId: history[sourceEnd].id!,
-      firstKeptMessageId: history[sourceEnd + 1].id!,
+      sourceDigest,
+      coveredEndMessageId: history[sourceEnd]!.id!,
+      firstKeptMessageId: history[sourceEnd + 1]!.id!,
       summary: summary.summary,
       details: summary.details,
       ...(referenceIndex.length > 0 ? { referenceIndex } : {}),
-      ...(this.backgroundWorkNotes().length
-        ? { activeBackgroundWork: this.backgroundWorkNotes() }
-        : {}),
+      ...(activeBackgroundWork.length ? { activeBackgroundWork } : {}),
       modelId: summary.modelId,
       timestamp: Date.now(),
       usage: summary.usage,
       usageKnown: summary.usageKnown,
     };
-    if (!this.validCheckpoint(history, checkpoint)) return false;
-    this.pending = { checkpoint, historyDigest: digest(history) };
-    return true;
+  }
+
+  /** 持久化检查点并同步推进内存中的检查点、剪枝保留链、失败计数与投影代数。 */
+  private async commitCheckpoint(
+    history: readonly CanonicalMessage[],
+    checkpoint: Checkpoint,
+    epoch: string,
+  ): Promise<void> {
+    await this.commit('checkpoint', { ...checkpoint });
+    this.checkpoint = checkpoint;
+    this.pruning = retainPruningAfterCheckpoint(
+      history,
+      checkpoint.firstKeptMessageId,
+      this.pruning,
+    );
+    this.failure = { epoch, consecutiveFailures: 0 };
+    this.summaryCount++;
+    this.pending = undefined;
+    this.projectionGeneration++;
   }
 
   /** 待激活检查点只读快照；供宿主诊断空闲预摘要是否就绪，不暴露摘要正文以外的状态。 */
@@ -1015,13 +998,7 @@ export class ContextManager {
     const start = Date.now();
     yield { type: 'compaction_start', ...eventBase, kind: 'summary', beforeTokens };
     if (prepared.signal?.aborted) throw new AbortError();
-    await this.commit('checkpoint', { ...checkpoint });
-    this.checkpoint = checkpoint;
-    this.pruning = retainPruningAfterCheckpoint(history, checkpoint, this.pruning);
-    this.failure = { epoch, consecutiveFailures: 0 };
-    this.summaryCount++;
-    this.pending = undefined;
-    this.projectionGeneration++;
+    await this.commitCheckpoint(history, checkpoint, epoch);
     this.publishSnapshot(history, candidate, profile, budget, effectiveProtectedIds);
     yield {
       type: 'compaction_finish',
@@ -1238,83 +1215,19 @@ export class ContextManager {
     eligible: ReadonlySet<string>,
     request: ModelRequest,
   ): PruningTarget[] {
-    const existing = new Set(
-      this.pruning.flatMap((p) => p.targets.map((t) => `${t.messageId}:${t.toolCallId}`)),
-    );
-    const targets: PruningTarget[] = [];
-    const completedIds = new Set(
-      indexInteractions(history, this.terminals)
-        .interactions.filter((interaction) => interaction.status === 'completed')
-        .flatMap((interaction) => interaction.messageIds),
-    );
-    for (const message of history) {
-      if (!eligible.has(message.id!) || !completedIds.has(message.id!)) continue;
-      for (const block of message.content) {
-        if (
-          block.type !== 'tool_result' ||
-          block.isError ||
-          block.errorCode ||
-          existing.has(`${message.id}:${block.toolUseId}`)
-        )
-          continue;
-        const call = history
-          .flatMap((m) => (m.role === 'assistant' ? m.content : []))
-          .find((b) => b.type === 'tool_use' && b.id === block.toolUseId);
-        if (
-          !call ||
-          call.type !== 'tool_use' ||
-          call.source !== 'builtin' ||
-          !PRUNABLE_TOOLS.includes(call.name) ||
-          !this.options.builtInToolNames?.().has(call.name)
-        )
-          continue;
-        const target = toolTarget(call.input);
-        const description = `[已剪枝: ${call.name}${target ? ` ${target}` : ''} · 原 ${Array.from(block.content).length} 字符，可重读]`;
-        const hasAttachments = Boolean(block.attachments?.length);
-        if (!hasAttachments && Array.from(description).length >= Array.from(block.content).length)
-          continue;
-        // 合并后的 tool 视图可能继承首条结果的 ID，按调用 ID 定位而不改变事务顺序。
-        if (
-          !request.messages.some((m) =>
-            m.content.some(
-              (b) =>
-                b.type === 'tool_result' &&
-                b.toolUseId === block.toolUseId &&
-                b.content === block.content,
-            ),
-          )
-        )
-          continue;
-        targets.push({
-          messageId: message.id!,
-          toolCallId: block.toolUseId,
-          sourceDigest: digest({ call, result: block }),
-          description,
-        });
-      }
-    }
-    return targets;
+    return computePruningTargets({
+      history,
+      eligible,
+      request,
+      existingPruning: this.pruning,
+      terminals: this.terminals,
+      builtInTools: this.options.builtInToolNames?.(),
+    });
   }
 
   /** 用候选描述替换对应结果正文，工具事务、失败标记及全部其它动态内容不变。 */
   private applyPruningRequest(request: ModelRequest, targets: PruningTarget[]): ModelRequest {
-    return {
-      ...request,
-      messages: request.messages.map((m) => ({
-        ...structuredClone(m),
-        content: m.content.map((b) => {
-          const target =
-            b.type === 'tool_result'
-              ? targets.find((t) => t.toolCallId === b.toolUseId)
-              : undefined;
-          if (target && b.type === 'tool_result') {
-            const { attachments: _omitted, ...rest } = structuredClone(b);
-            return { ...rest, content: target.description };
-          }
-          return structuredClone(b);
-        }),
-      })),
-    };
+    return applyPruningRequest(request, targets);
   }
 
   /** 持久剪枝链在每个检查点后重新开始；上一检查点留下的剪枝只参与投影。 */
@@ -1325,52 +1238,15 @@ export class ContextManager {
 
   /** 恢复剪裁必须满足当前来源、策略、检查点内前驱与保护范围，已覆盖目标不会再次使用。 */
   private validPruning(history: readonly CanonicalMessage[], pruning: PruningState): boolean {
-    try {
-      if (
-        pruning.policyVersion !== POLICY_VERSION ||
-        typeof pruning.id !== 'string' ||
-        !pruning.id ||
-        !Array.isArray(pruning.targets) ||
-        pruning.baseCheckpointId !== (this.checkpoint?.id ?? null) ||
-        pruning.previousPruningId !== this.currentPruningTailId()
-      )
-        return false;
-      const index = indexInteractions(history, this.terminals);
-      const protectedIds = new Set(index.protectedMessageIds);
-      return (
-        pruning.targets.length > 0 &&
-        pruning.targets.every((target) => {
-          const message = history.find((m) => m.id === target.messageId);
-          const result = message?.content.find(
-            (b) => b.type === 'tool_result' && b.toolUseId === target.toolCallId,
-          );
-          const call = history
-            .flatMap((m) => (m.role === 'assistant' ? m.content : []))
-            .find((b) => b.type === 'tool_use' && b.id === target.toolCallId);
-          return (
-            !!message &&
-            !protectedIds.has(message.id!) &&
-            index.interactions.some(
-              (i) => i.status === 'completed' && i.messageIds.includes(message.id!),
-            ) &&
-            !!result &&
-            result.type === 'tool_result' &&
-            !result.isError &&
-            !result.errorCode &&
-            !!call &&
-            call.type === 'tool_use' &&
-            call.source === 'builtin' &&
-            PRUNABLE_TOOLS.includes(call.name) &&
-            this.options.builtInToolNames?.().has(call.name) &&
-            typeof target.description === 'string' &&
-            Array.from(target.description).length <= 1000 &&
-            digest({ call, result }) === target.sourceDigest
-          );
-        })
-      );
-    } catch {
-      return false;
-    }
+    return isValidPruningState({
+      history,
+      pruning,
+      policyVersion: POLICY_VERSION,
+      baseCheckpointId: this.checkpoint?.id ?? null,
+      previousPruningId: this.currentPruningTailId(),
+      terminals: this.terminals,
+      builtInTools: this.options.builtInToolNames?.(),
+    });
   }
 
   /** 状态提交失败独立于摘要熔断；内存模式只更新内存，旧 Store 不假称可恢复。 */

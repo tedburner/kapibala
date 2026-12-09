@@ -2,12 +2,65 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** 文件互斥锁配置项：支持自定义冲突错误码与最长等待退避时间。 */
+/** 文件互斥锁配置项：支持自定义冲突错误码、最长等待退避时间与陈旧死锁回收阈值。 */
 export interface FileLockOptions {
   /** 锁超时未释放时附在错误对象上的稳定业务错误码（默认 `'FILE_LOCK_BUSY'`）。 */
   readonly busyCode?: string;
-  /** 竞争时的最大退避等待毫秒数（默认 `2_000`ms）；仅在进程内/短事务并发写时重试，绝不强行抢占遗留锁。 */
+  /** 竞争时的最大退避等待毫秒数（默认 `2_000`ms）；设为 `0` 时竞争立即报错。 */
   readonly maxWaitMs?: number;
+  /**
+   * 仅当锁文件 `mtime` 超过该阈值（默认 `60_000`ms）**且**记录的 `pid` 经 `process.kill(pid, 0)`
+   * 明确返回 `ESRCH`（进程已不存在）时，才安全回收遗留死锁；存活进程绝不抢占。
+   */
+  readonly staleLockMs?: number;
+}
+
+const DEFAULT_STALE_LOCK_MS = 60_000;
+
+/**
+ * 安全回收崩溃进程遗留的陈旧锁文件。
+ *
+ * 严格前提（全部满足才允许删除）：
+ * 1. 锁文件 `mtime` 已超过 `staleLockMs`（默认 60s）；
+ * 2. 锁文件内记录了合法的 `pid` 与 `owner`；
+ * 3. `process.kill(pid, 0)` 明确抛出 `ESRCH`（进程已彻底退出；`EPERM` 或无异常说明进程存活，绝不抢占）；
+ * 4. 删除前再次核验 `owner` 未被并发进程替换。
+ */
+function tryRecoverStaleLock(lockPath: string, staleLockMs: number): boolean {
+  if (!Number.isFinite(staleLockMs) || staleLockMs <= 0) return false;
+  try {
+    const stat = fs.statSync(lockPath);
+    if (Date.now() - stat.mtimeMs <= staleLockMs) return false;
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as {
+      pid?: unknown;
+      owner?: unknown;
+    };
+    if (
+      typeof parsed.pid !== 'number' ||
+      !Number.isSafeInteger(parsed.pid) ||
+      parsed.pid <= 0 ||
+      typeof parsed.owner !== 'string' ||
+      !parsed.owner
+    ) {
+      return false;
+    }
+    try {
+      process.kill(parsed.pid, 0);
+      // 进程仍存活，严禁抢占
+      return false;
+    } catch (killErr) {
+      if ((killErr as NodeJS.ErrnoException | undefined)?.code !== 'ESRCH') {
+        return false;
+      }
+    }
+    // 再次核验 owner 未变更后回收
+    const recheck = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { owner?: unknown };
+    if (recheck.owner !== parsed.owner) return false;
+    fs.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 进程内按规范化路径串行化的异步排班链，避免同进程并发 `Promise.all` 在锁文件上空转竞争。 */
@@ -119,6 +172,7 @@ export function withFileLockSync<T>(
 ): T {
   const busyCode = options.busyCode ?? 'FILE_LOCK_BUSY';
   const maxWaitMs = options.maxWaitMs ?? 2_000;
+  const staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
   const lockPath = `${path.resolve(targetFile)}.lock`;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
 
@@ -132,6 +186,12 @@ export function withFileLockSync<T>(
       descriptor = fs.openSync(lockPath, 'wx', 0o600);
     } catch (error) {
       if (!isRetryableOpenError(error)) throw error;
+      if (
+        (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST' &&
+        tryRecoverStaleLock(lockPath, staleLockMs)
+      ) {
+        continue;
+      }
       if (Date.now() >= deadline) {
         throw Object.assign(
           new Error(`${busyCode}: 文件锁 ${lockPath} 正被占用，请稍后重试或确认写入进程已退出。`),
@@ -179,6 +239,7 @@ export async function withFileLock<T>(
   const key = normalizeLockKey(targetFile);
   const busyCode = options.busyCode ?? 'FILE_LOCK_BUSY';
   const maxWaitMs = options.maxWaitMs ?? 2_000;
+  const staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
 
   const previous = inProcessQueues.get(key) ?? Promise.resolve();
   let releaseQueue!: () => void;
@@ -204,6 +265,12 @@ export async function withFileLock<T>(
         descriptor = fs.openSync(lockPath, 'wx', 0o600);
       } catch (error) {
         if (!isRetryableOpenError(error)) throw error;
+        if (
+          (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST' &&
+          tryRecoverStaleLock(lockPath, staleLockMs)
+        ) {
+          continue;
+        }
         if (Date.now() >= deadline) {
           throw Object.assign(
             new Error(`${busyCode}: 文件锁 ${lockPath} 正被占用，请稍后重试或确认写入进程已退出。`),

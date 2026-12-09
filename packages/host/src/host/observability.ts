@@ -93,6 +93,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['mcp.approval_decided'],
     description: 'MCP 服务连接池上下线、目录协商与会话启动审批适配',
   },
+  'mcp-oauth': {
+    kind: 'subsystem',
+    domain: 'host.mcp-oauth',
+    auditEvents: ['mcp.oauth.authorized', 'mcp.oauth.revoked'],
+    description: '远程 MCP 授权与撤销审计；连接按已审批服务名和资源端点读取凭据',
+  },
   terminal: {
     kind: 'subsystem',
     domain: 'host.terminal',
@@ -151,7 +157,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   cron: {
     kind: 'subsystem',
     domain: 'host.automation',
-    auditEvents: ['automation.triggered', 'automation.completed'],
+    auditEvents: ['automation.triggered', 'automation.completed', 'automation.failed'],
     description: '本地跨进程原子锁 Cron 调度器、活跃运行认领恢复、Worktree 安全清理与防自繁殖护栏',
   },
 
@@ -250,7 +256,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     kind: 'tool',
     domain: 'core.process',
     auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
-    description: '受命令分类与执行指纹绑定的 Shell 子进程执行（含后台句柄模式）',
+    description: '受命令分类与执行指纹绑定的 Shell 子进程执行；所需沙箱不可用时在启动前失败',
   },
   process_output: {
     kind: 'tool',

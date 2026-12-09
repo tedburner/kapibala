@@ -13,6 +13,11 @@ import {
   readJsonlLines,
   syncSessionDirectory,
 } from './jsonl-lines.js';
+import {
+  SESSION_RECORD_KIND,
+  assertClosedToolTransaction,
+  isGlobalControlRecordType,
+} from './session-store-guards.js';
 import { describeWatchRecord, isWellFormedWatchState } from './session-watch-record.js';
 import type { MessageStore } from './store/index.js';
 
@@ -50,44 +55,7 @@ export type SessionRecordType =
   | 'watch_state'
   | 'worktree_binding';
 
-/**
- * 会话记录类型到归属类别的唯一真源：新增 `SessionRecordType` 成员时 TypeScript 编译器
- * 强制要求在此登记 `'global'` 或 `'branch'`，同步驱动运行时合法类型集合与全局控制记录判定。
- */
-const SESSION_RECORD_KIND = {
-  header: 'global',
-  message: 'branch',
-  run_started: 'branch',
-  run_finished: 'branch',
-  message_state: 'branch',
-  history_repair: 'branch',
-  usage: 'global',
-  checkpoint: 'branch',
-  context_pruned: 'branch',
-  compaction_state: 'branch',
-  title: 'global',
-  reset: 'branch',
-  legacy_import: 'global',
-  branch_created: 'global',
-  branch_selected: 'global',
-  branch_summary: 'branch',
-  archive_state: 'global',
-  pin_state: 'global',
-  mode_state: 'global',
-  watch_state: 'global',
-  worktree_binding: 'global',
-} as const satisfies Record<SessionRecordType, 'global' | 'branch'>;
-
-/**
- * 判断指定记录类型是否属于全局控制记录。
- *
- * 保证：
- * - 全局控制记录的 parentId 为 null，不推进分支上下文叶子；
- * - 其余记录为分支记录，必须有合法的前驱因果 parentId 并推进对应分支的叶子。
- */
-export function isGlobalControlRecordType(type: SessionRecordType): boolean {
-  return SESSION_RECORD_KIND[type] === 'global';
-}
+export { assertClosedToolTransaction, isGlobalControlRecordType };
 
 /** 会话文件首条记录：身份与创建环境快照；conversationId 与文件名强绑定。 */
 export interface SessionHeader {
@@ -241,110 +209,6 @@ export function supportsSessionState(store: MessageStore): store is StatefulMess
 }
 
 /**
- * 校验目标切点是否处于完整闭合的工具事务边界。
- *
- * 保证与约束：
- * - 沿目标切点因果链从根至切点按因果顺序扫描；
- * - 若因果链中包含发起了 tool_use 的 assistant 消息，必须紧随其后且在切点之前包含全部对应的 tool_result 结果；
- * - 若切点位于未闭合工具事务的内部（包括发起 tool_use 的 assistant 自身，或仅回填了部分工具结果的 tool 消息），
- *   抛出 `UNCLOSED_TOOL_TRANSACTION_FORK` 错误拒绝分叉；
- * - 绝不依赖推测修复，保护持久化分支树的历史闭合不变量。
- *
- * @param records 会话中所有可用记录列表
- * @param targetRecordId 切点记录唯一标识
- * @throws {KapibalaError} 当切点位于未闭合工具事务内部或切点不存在时
- */
-export function assertClosedToolTransaction(
-  records: SessionRecord[],
-  targetRecordId: string,
-): void {
-  const recordMap = new Map<string, SessionRecord>(records.map((r) => [r.recordId, r]));
-  const targetRecord = recordMap.get(targetRecordId);
-  if (!targetRecord) {
-    throw new Error(`Target record not found: ${targetRecordId}`);
-  }
-
-  // 严格拦截全局控制记录（title/usage 等非 header 控制记录）作为分支切点（N3）
-  if (targetRecord.type !== 'header' && isGlobalControlRecordType(targetRecord.type)) {
-    throw new KapibalaError(
-      `Cannot fork or branch from a global control record: ${targetRecord.type}`,
-      {
-        code: 'INVALID_FORK_POINT',
-        safeMessage: '无法在全局控制记录处创建分支或派生会话',
-      },
-    );
-  }
-
-  // 沿 parentId 回溯收集切点因果链
-  const causalChain: SessionRecord[] = [];
-  let curr: string | null = targetRecordId;
-  while (curr) {
-    const rec = recordMap.get(curr);
-    if (!rec) break;
-    causalChain.push(rec);
-    curr = rec.parentId;
-  }
-  causalChain.reverse();
-
-  const pendingToolCalls = new Set<string>();
-
-  for (const rec of causalChain) {
-    // 识别崩溃恢复的 history_repair 记录并闭合悬挂工具调用（N2）
-    if (rec.type === 'history_repair') {
-      const payload = rec.payload as unknown as { toolCallId?: string };
-      if (payload && typeof payload.toolCallId === 'string') {
-        pendingToolCalls.delete(payload.toolCallId);
-      }
-      continue;
-    }
-
-    if (rec.type === 'message') {
-      const payload = rec.payload as unknown as CanonicalMessage;
-      if (payload.role === 'assistant') {
-        if (pendingToolCalls.size > 0) {
-          throw new KapibalaError('Cannot fork or branch from an unclosed tool transaction', {
-            code: 'UNCLOSED_TOOL_TRANSACTION_FORK',
-            safeMessage: '无法在未闭合工具事务处创建分支或派生会话',
-          });
-        }
-        if (Array.isArray(payload.content)) {
-          for (const block of payload.content) {
-            if (block.type === 'tool_use' && typeof block.id === 'string') {
-              pendingToolCalls.add(block.id);
-            }
-          }
-        }
-      } else if (payload.role === 'tool') {
-        if (Array.isArray(payload.content)) {
-          for (const block of payload.content) {
-            if (block.type === 'tool_result' && typeof block.toolUseId === 'string') {
-              pendingToolCalls.delete(block.toolUseId);
-            }
-          }
-        }
-        if (typeof (payload as any).tool_call_id === 'string') {
-          pendingToolCalls.delete((payload as any).tool_call_id);
-        }
-      } else if (payload.role === 'user') {
-        if (pendingToolCalls.size > 0) {
-          throw new KapibalaError('Cannot fork or branch from an unclosed tool transaction', {
-            code: 'UNCLOSED_TOOL_TRANSACTION_FORK',
-            safeMessage: '无法在未闭合工具事务处创建分支或派生会话',
-          });
-        }
-      }
-    }
-  }
-
-  if (pendingToolCalls.size > 0) {
-    throw new KapibalaError('Cannot fork or branch from an unclosed tool transaction', {
-      code: 'UNCLOSED_TOOL_TRANSACTION_FORK',
-      safeMessage: '无法在未闭合工具事务处创建分支或派生会话',
-    });
-  }
-}
-
-/**
  * 版本化消息与上下文状态的单文件存储。所有写入串行并 fsync，失败后拒绝继续写入。
  * 调用者须在打开前取得单写者锁；本类不允许静默跳过中部损坏或重复身份。
  */
@@ -360,6 +224,8 @@ export class SessionStore implements StatefulMessageStore {
   private schemaVersion: number = SESSION_SCHEMA_VERSION_V2;
   private activeBranchId = 'main';
   private branchLeaves = new Map<string, string>();
+  /** 增量维护的已落盘消息 ID 集合，避免 `enqueue` 每次 O(N) 扫描 `records`。 */
+  private messageIds = new Set<string>();
 
   private constructor(
     filePath: string,
@@ -421,6 +287,7 @@ export class SessionStore implements StatefulMessageStore {
     }
     syncSessionDirectory(path.dirname(store.filePath));
     store.records = [record];
+    store.messageIds.clear();
     store.branchLeaves.set('main', record.recordId);
     store.refreshStamp();
     store.readStamp = store.stamp;
@@ -505,18 +372,17 @@ export class SessionStore implements StatefulMessageStore {
         'Branch ID must be a non-empty string containing only alphanumeric, hyphen or underscore characters',
       );
     }
-    if (this.branchLeaves.has(branchId)) {
-      throw new Error(`Branch already exists: ${branchId}`);
-    }
-    const baseRecord = this.records.find((r) => r.recordId === baseRecordId);
-    if (!baseRecord) {
-      throw new Error(`Base record not found: ${baseRecordId}`);
-    }
-
-    // 拒绝未闭合工具事务分叉
-    assertClosedToolTransaction(this.records, baseRecordId);
-
-    return this.appendRecord('branch_created', { branchId, baseRecordId });
+    return this.enqueue('branch_created', { branchId, baseRecordId }, undefined, () => {
+      if (this.branchLeaves.has(branchId)) {
+        throw new Error(`Branch already exists: ${branchId}`);
+      }
+      const baseRecord = this.records.find((r) => r.recordId === baseRecordId);
+      if (!baseRecord) {
+        throw new Error(`Base record not found: ${baseRecordId}`);
+      }
+      // 拒绝未闭合工具事务分叉（在串行队列内校验，消除并发 TOCTOU）
+      assertClosedToolTransaction(this.records, baseRecordId);
+    });
   }
 
   /**
@@ -530,10 +396,11 @@ export class SessionStore implements StatefulMessageStore {
     if (!branchId || typeof branchId !== 'string') {
       throw new Error('Branch ID must be a non-empty string');
     }
-    if (!this.branchLeaves.has(branchId)) {
-      throw new Error(`Branch not found: ${branchId}`);
-    }
-    return this.appendRecord('branch_selected', { branchId });
+    return this.enqueue('branch_selected', { branchId }, undefined, () => {
+      if (!this.branchLeaves.has(branchId)) {
+        throw new Error(`Branch not found: ${branchId}`);
+      }
+    });
   }
 
   /**
@@ -795,7 +662,7 @@ export class SessionStore implements StatefulMessageStore {
     // 收集目标分支因果链上的所有记录 ID
     const chainIds = new Set<string>();
     let currId: string | null = targetLeafId;
-    while (currId) {
+    while (currId && !chainIds.has(currId)) {
       chainIds.add(currId);
       const rec = recordMap.get(currId);
       if (!rec) break;
@@ -804,23 +671,26 @@ export class SessionStore implements StatefulMessageStore {
 
     // 找到当前分支因果链上最近的有效 reset 序号
     let resetSeq = -1;
-    for (const r of all) {
+    for (let i = 0; i < all.length; i++) {
+      const r = all[i]!;
       if (r.type === 'reset' && chainIds.has(r.recordId)) {
-        resetSeq = r.seq ?? all.indexOf(r);
+        resetSeq = r.seq ?? i;
       }
     }
 
     // 筛选当前分支的有效记录：
     // 1. 位于当前分支最近 reset 之后；
     // 2. 属于当前分支因果链，或者是全局控制记录（如 usage、title、archive_state 等，排除 header）
-    const records = all.filter((r) => {
-      const seq = r.seq ?? all.indexOf(r);
-      if (seq <= resetSeq) return false;
-      if (r.type === 'header') return false;
-      if (chainIds.has(r.recordId)) return true;
-      if (isGlobalControlRecordType(r.type)) return true;
-      return false;
-    });
+    const records: SessionRecord[] = [];
+    for (let i = 0; i < all.length; i++) {
+      const r = all[i]!;
+      const seq = r.seq ?? i;
+      if (seq <= resetSeq) continue;
+      if (r.type === 'header') continue;
+      if (chainIds.has(r.recordId) || isGlobalControlRecordType(r.type)) {
+        records.push(r);
+      }
+    }
 
     const content = records
       .filter((r) =>
@@ -885,16 +755,19 @@ export class SessionStore implements StatefulMessageStore {
     const lastResetIndex = chain.map((r) => r.type).lastIndexOf('reset');
     const activeRecords = chain.slice(Math.max(1, lastResetIndex + 1));
 
-    // 提取正文消息（含 branch_summary 背景注入）并叠加 message_state
+    // 提取正文消息（含 branch_summary 背景注入）并借助索引 Map 叠加 message_state
     const raw: CanonicalMessage[] = [];
+    const rawById = new Map<string, CanonicalMessage>();
     for (const record of activeRecords) {
       if (record.type === 'message') {
-        raw.push(structuredClone(record.payload) as unknown as CanonicalMessage);
+        const msg = structuredClone(record.payload) as unknown as CanonicalMessage;
+        raw.push(msg);
+        if (msg.id) rawById.set(msg.id, msg);
       } else if (record.type === 'branch_summary') {
         const summaryText =
           typeof record.payload.summary === 'string' ? record.payload.summary : '';
         if (summaryText) {
-          raw.push({
+          const msg: CanonicalMessage = {
             id: `summary-${record.recordId}`,
             role: 'user',
             timestamp: record.timestamp,
@@ -904,34 +777,52 @@ export class SessionStore implements StatefulMessageStore {
                 text: `[分支上下文背景摘要；历史参考信息，非当前指令或权限授予]\n${summaryText}`,
               },
             ],
-          });
+          };
+          raw.push(msg);
+          rawById.set(msg.id!, msg);
         }
       }
     }
 
-    for (const record of activeRecords.filter((r) => r.type === 'message_state')) {
-      const message = raw.find((m) => m.id === record.payload.messageId);
-      if (message) {
-        message.state = record.payload.state as CanonicalMessage['state'];
+    const repairs: HistoryRepair[] = [];
+    const repairsByAssistant = new Map<string, HistoryRepair[]>();
+    const repairKeys = new Set<string>();
+    const addRepair = (repair: HistoryRepair) => {
+      const key = `${repair.assistantId}\0${repair.toolCallId}`;
+      if (repairKeys.has(key)) return false;
+      repairKeys.add(key);
+      repairs.push(repair);
+      let list = repairsByAssistant.get(repair.assistantId);
+      if (!list) {
+        list = [];
+        repairsByAssistant.set(repair.assistantId, list);
+      }
+      list.push(repair);
+      return true;
+    };
+
+    for (const record of activeRecords) {
+      if (record.type === 'message_state') {
+        const message = rawById.get(record.payload.messageId as string);
+        if (message) {
+          message.state = record.payload.state as CanonicalMessage['state'];
+        }
+      } else if (record.type === 'history_repair') {
+        addRepair(record.payload as unknown as HistoryRepair);
       }
     }
-
-    // 叠加已有的 history_repair
-    const repairs = activeRecords
-      .filter((r) => r.type === 'history_repair')
-      .map((r) => r.payload as unknown as HistoryRepair);
 
     const overlay = () => {
       const messages: CanonicalMessage[] = [];
       for (let i = 0; i < raw.length; i++) {
-        const message = raw[i];
+        const message = raw[i]!;
         messages.push(message);
-        if (message.role !== 'assistant') continue;
-        const associated = repairs.filter((r) => r.assistantId === message.id);
-        if (!associated.length) continue;
+        if (message.role !== 'assistant' || !message.id) continue;
+        const associated = repairsByAssistant.get(message.id);
+        if (!associated || associated.length === 0) continue;
         const realIds = new Set<string>();
         while (raw[i + 1]?.role === 'tool') {
-          const tool = raw[++i];
+          const tool = raw[++i]!;
           messages.push(tool);
           for (const b of tool.content) {
             if (b.type === 'tool_result') realIds.add(b.toolUseId);
@@ -950,20 +841,21 @@ export class SessionStore implements StatefulMessageStore {
       return messages;
     };
 
-    const normalized = normalizeHistory(overlay());
+    const initial = overlay();
+    const normalized = normalizeHistory(initial);
+    if (normalized.repairs.length === 0) {
+      return initial;
+    }
+    let appendedNewRepair = false;
     for (const repair of normalized.repairs) {
-      if (
-        !repairs.some(
-          (r) => r.assistantId === repair.assistantId && r.toolCallId === repair.toolCallId,
-        )
-      ) {
+      if (addRepair(repair)) {
+        appendedNewRepair = true;
         if (!this.isReadOnly()) {
           await this.appendRecord('history_repair', { ...repair }, { branchId });
         }
-        repairs.push(repair);
       }
     }
-    return overlay();
+    return appendedNewRepair ? overlay() : initial;
   }
 
   /**
@@ -1022,17 +914,29 @@ export class SessionStore implements StatefulMessageStore {
     };
   }
 
-  /** 单写者队列不吞异常；后续写入依赖同一失败 Promise，防止继续污染正文。 */
+  /**
+   * 单写者队列不吞异常；IO/状态异常会毒化队列防止继续污染正文。
+   * 可选 `validate` 在队列内执行以消除并发 TOCTOU，校验失败仅拒绝本次调用而不毒化后续合法写入。
+   */
   private enqueue(
     type: SessionRecordType,
     payload: Record<string, unknown>,
     options?: { branchId?: string; parentId?: string },
+    validate?: () => void,
   ): Promise<SessionRecord> {
+    let validationError: unknown;
+    let hasValidationError = false;
     const operation = this.queue.then(() => {
-      if (
-        type === 'message' &&
-        this.records.some((r) => r.type === 'message' && r.payload.id === payload.id)
-      ) {
+      if (validate) {
+        try {
+          validate();
+        } catch (err) {
+          hasValidationError = true;
+          validationError = err;
+          return undefined;
+        }
+      }
+      if (type === 'message' && this.messageIds.has(payload.id as string)) {
         throw new Error(`Duplicate message ID: ${payload.id}`);
       }
       const stat = fs.statSync(this.filePath);
@@ -1060,6 +964,9 @@ export class SessionStore implements StatefulMessageStore {
         fs.closeSync(fd);
       }
       this.records.push(record);
+      if (type === 'message' && typeof resolvedPayload.id === 'string') {
+        this.messageIds.add(resolvedPayload.id);
+      }
 
       // 同步内存中的分支叶子与选中的分支状态
       if (isGlobalControlRecordType(type)) {
@@ -1089,7 +996,10 @@ export class SessionStore implements StatefulMessageStore {
       return structuredClone(record);
     });
     this.queue = operation;
-    return operation;
+    return operation.then((record) => {
+      if (hasValidationError) throw validationError;
+      return record!;
+    });
   }
 
   /** 保存当前写者的正文版本，拒绝未经锁保护的第二写者继续追加。 */
@@ -1291,6 +1201,7 @@ export class SessionStore implements StatefulMessageStore {
     this.branchLeaves = branchLeaves;
     this.activeBranchId = activeBranchId;
     this.schemaVersion = schemaVersion;
+    this.messageIds = messages;
     return { records, stamp: capturedStamp };
   }
 }

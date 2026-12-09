@@ -1,7 +1,11 @@
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { ToolRegistry } from '@kiturone/kapibala';
 import { afterEach, describe, expect, it } from 'vitest';
+import { McpServerManager } from '../src/manager.js';
 import {
   McpOAuthCredentialStore,
   assertSafeDiscoveryUrl,
@@ -22,6 +26,71 @@ afterEach(() => {
 });
 
 describe('M4 remote MCP OAuth 2.1', () => {
+  it('uses saved OAuth credentials for managed HTTP startup and reconnection', async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-managed-oauth-'));
+    tempDirs.push(baseDir);
+    const oauthStore = new McpOAuthCredentialStore({ baseDir });
+    const manager = new McpServerManager({ oauthStore, authorizer: async () => 'allow_once' });
+    manager.setToolRegistry(new ToolRegistry());
+    const authorizations: (string | undefined)[] = [];
+    let accessToken = 'fixture-token';
+    const server = http.createServer(async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { id, method } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (method === 'initialize') authorizations.push(req.headers.authorization);
+      if (req.headers.authorization !== `Bearer ${accessToken}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      if (id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      const result =
+        method === 'initialize'
+          ? {
+              protocolVersion: '2024-11-05',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'test', version: '1.0.0' },
+            }
+          : { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] };
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing loopback port');
+    const url = `http://127.0.0.1:${address.port}/mcp`;
+    const save = () =>
+      oauthStore.save('remote', url, {
+        issuer: 'https://issuer.example',
+        tokens: { accessToken, tokenType: 'Bearer' },
+      });
+    try {
+      save();
+      const config = new Map([['remote', { type: 'http' as const, url, required: true }]]);
+      const result = await manager.startupAll(config);
+      expect(authorizations).toEqual(['Bearer fixture-token']);
+      expect(result.readyServers).toEqual(['remote']);
+      expect(manager.getServerTools('remote')[0]?.name).toBe('mcp__remote__echo');
+
+      accessToken = 'renewed-fixture-token';
+      save();
+      await manager.reconnectServer('remote');
+      expect(authorizations).toEqual(['Bearer fixture-token', 'Bearer renewed-fixture-token']);
+      expect(manager.getServerTools('remote')[0]?.name).toBe('mcp__remote__echo');
+    } finally {
+      await manager.teardown();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('blocks SSRF when public MCP endpoint points discovery to loopback/private IP', () => {
     expect(() =>
       assertSafeDiscoveryUrl(
@@ -304,5 +373,41 @@ describe('M4 remote MCP OAuth 2.1', () => {
     );
     expect(tx.status).toBe('refreshed');
     expect(tx.tokens?.accessToken).toBe('acc-new');
+  });
+
+  it('verifies lock owner UUID before unlinking in withRefreshTransaction finally', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-oauth-owner-'));
+    tempDirs.push(dir);
+    const store = new McpOAuthCredentialStore({ baseDir: dir });
+    store.save('srv', 'https://mcp.example.com/mcp', {
+      issuer: 'https://auth.example.com',
+      tokens: { accessToken: 'acc-old', tokenType: 'Bearer', expiresAt: 1 },
+    });
+    const lockPath = `${store.getCredentialPath('srv', 'https://mcp.example.com/mcp')}.lock`;
+
+    await store.withRefreshTransaction(
+      'srv',
+      'https://mcp.example.com/mcp',
+      'https://auth.example.com',
+      async () => {
+        // 模拟锁被另一进程超时接管并写入新的 owner UUID
+        const current = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { owner?: string };
+        expect(typeof current.owner).toBe('string');
+        fs.writeFileSync(
+          lockPath,
+          JSON.stringify({ pid: process.pid, owner: 'other-holder-uuid', createdAt: Date.now() }),
+        );
+        return {
+          accessToken: 'acc-next',
+          tokenType: 'Bearer',
+          expiresAt: Date.now() + 600_000,
+        };
+      },
+    );
+
+    // 旧持有者退出 finally 时不得误删新持有者的锁文件
+    expect(fs.existsSync(lockPath)).toBe(true);
+    const remaining = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { owner?: string };
+    expect(remaining.owner).toBe('other-holder-uuid');
   });
 });

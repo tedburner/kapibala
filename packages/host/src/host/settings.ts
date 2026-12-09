@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +9,13 @@ import {
   resolveContextWindow,
   validatePermissionRules,
 } from '@kiturone/kapibala';
+import { withFileLockSync, writeTextFileAtomic } from './resource/file-lock.js';
+import {
+  getCachedLoadedSettings,
+  invalidateLoadSettingsCache,
+  setCachedLoadedSettings,
+  statSettingsFileSignature,
+} from './settings-cache.js';
 
 /** 场景角色 → 模型 Profile id 的显式绑定；缺省角色运行在 defaultModel 之上。 */
 export interface ModelRoutingConfig {
@@ -743,18 +749,28 @@ export function migrateGlobalSettingsCatalog(
 /**
  * 加载全局配置，并仅在当前项目已被永久信任时合并项目配置。
  * 未信任项目只返回其路径，调用方必须先完成交互确认，不能读取其中内容。
+ *
+ * 性能说明：按 `(globalPath, projectSettingsPath)` 的 `ino/size/mtimeMs/ctimeMs` 签名记忆化，
+ * 返回深拷贝以隔离调用方原地修改，并在 `saveGlobalSettings` 写入时同步失效。
  */
 export function loadSettings(options: LoadSettingsOptions = {}): LoadedSettings {
   const cwd = options.cwd ?? process.cwd();
+  const includeProject = options.includeProject !== false;
   const projectSettingsPath = getProjectSettingsPath(cwd);
   const globalPath = getGlobalSettingsPath(options.homeDir);
+
+  const cacheKey = `${globalPath}\0${includeProject ? projectSettingsPath : ''}`;
+  const globalSig = statSettingsFileSignature(globalPath);
+  const projectSig = includeProject ? statSettingsFileSignature(projectSettingsPath) : 'skipped';
+  const cached = getCachedLoadedSettings<LoadedSettings>(cacheKey, globalSig, projectSig);
+  if (cached) return cached;
 
   let settings: UserSettings = createBaseSettings();
 
   let sourcePath: string | undefined;
 
   // 1. 全局配置兜底
-  if (fs.existsSync(globalPath)) {
+  if (globalSig !== 'missing') {
     try {
       const raw = fs.readFileSync(globalPath, 'utf-8');
       const parsed = JSON.parse(raw);
@@ -779,41 +795,48 @@ export function loadSettings(options: LoadSettingsOptions = {}): LoadedSettings 
     }
   }
 
+  let result: LoadedSettings | undefined;
+
   // 2. 项目配置是仓库输入：未获永久信任前只检测文件存在，不读取其内容。
-  if (options.includeProject !== false && fs.existsSync(projectSettingsPath)) {
+  if (includeProject && projectSig !== 'missing') {
     const realProjectPath = normalizeProjectPath(cwd);
     if (!isProjectTrusted(settings, realProjectPath)) {
-      return {
+      result = {
         settings: remapLegacyReferences(settings),
         sourcePath,
         pendingProject: { projectPath: realProjectPath, settingsPath: projectSettingsPath },
       };
-    }
-
-    try {
-      const raw = fs.readFileSync(projectSettingsPath, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (parsed?.permissionMode === 'FullAccess') {
+    } else {
+      try {
+        const raw = fs.readFileSync(projectSettingsPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed?.permissionMode === 'FullAccess') {
+          console.error(
+            `[kapibala] Project settings cannot default to FullAccess (${projectSettingsPath}); using Approval.`,
+          );
+          const { permissionMode: _rejectedMode, ...safeProjectSettings } = parsed;
+          settings = mergeSettings(settings, safeProjectSettings, false);
+          settings.permissionMode = 'Approval';
+        } else {
+          settings = mergeSettings(settings, parsed, false);
+        }
+        sourcePath = projectSettingsPath;
+      } catch (err: unknown) {
+        if (err instanceof InvalidPermissionSettings || err instanceof InvalidModelSettings)
+          throw err;
         console.error(
-          `[kapibala] Project settings cannot default to FullAccess (${projectSettingsPath}); using Approval.`,
+          `[kapibala] Failed to parse project settings (${projectSettingsPath}): ${(err as Error).message}`,
         );
-        const { permissionMode: _rejectedMode, ...safeProjectSettings } = parsed;
-        settings = mergeSettings(settings, safeProjectSettings, false);
-        settings.permissionMode = 'Approval';
-      } else {
-        settings = mergeSettings(settings, parsed, false);
       }
-      sourcePath = projectSettingsPath;
-    } catch (err: unknown) {
-      if (err instanceof InvalidPermissionSettings || err instanceof InvalidModelSettings)
-        throw err;
-      console.error(
-        `[kapibala] Failed to parse project settings (${projectSettingsPath}): ${(err as Error).message}`,
-      );
     }
   }
 
-  return { settings: remapLegacyReferences(settings), sourcePath };
+  if (!result) {
+    result = { settings: remapLegacyReferences(settings), sourcePath };
+  }
+
+  setCachedLoadedSettings(cacheKey, globalSig, projectSig, result);
+  return result;
 }
 
 /**
@@ -832,29 +855,14 @@ export function saveGlobalSettings(
   // 连同新版本号一起固化进用户文件，否则迁移永不触发。
   const migrated = migrateBuiltinCatalog(settings).settings;
   const globalPath = getGlobalSettingsPath(options.homeDir);
-  const dir = path.dirname(globalPath);
-
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
 
   const content = JSON.stringify(
     { ...migrated, builtinCatalogVersion: BUILTIN_CATALOG_VERSION },
     null,
     2,
   );
-  const temporaryPath = `${globalPath}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporaryPath, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-    fs.renameSync(temporaryPath, globalPath);
-  } catch (error) {
-    try {
-      fs.unlinkSync(temporaryPath);
-    } catch {
-      /* 写入失败或文件尚未建立。 */
-    }
-    throw error;
-  }
+  writeTextFileAtomic(globalPath, content);
+  invalidateLoadSettingsCache();
   Object.assign(settings, migrated, { builtinCatalogVersion: BUILTIN_CATALOG_VERSION });
   try {
     fs.chmodSync(globalPath, 0o600);
@@ -866,7 +874,7 @@ export function saveGlobalSettings(
 
 /**
  * 全局字段变更的唯一生产写入口：独占锁内重读、同步修改、校验并原子替换。
- * 回调不得等待输入或网络；竞争立即报 SETTINGS_BUSY，不按 PID/时间抢占遗留锁。
+ * 回调不得等待输入或网络；竞争立即报 SETTINGS_BUSY（仅对超期 60s 且 PID 已退出的死锁做安全回收）。
  * 损坏配置或回调失败保留原文件，释放时核验随机所有者，绝不删除他人的锁。
  */
 export function mutateGlobalSettings(
@@ -874,40 +882,20 @@ export function mutateGlobalSettings(
   options: Pick<LoadSettingsOptions, 'homeDir'> = {},
 ): string {
   const file = getGlobalSettingsPath(options.homeDir);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const lock = `${file}.lock`;
-  const owner = randomUUID();
-  let descriptor: number;
-  try {
-    descriptor = fs.openSync(lock, 'wx', 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-      throw Object.assign(
-        new Error(
-          `SETTINGS_BUSY: 全局配置锁 ${lock} 已存在；请确认所有写入进程退出后人工核验，不能自动抢锁。`,
-        ),
-        { code: 'SETTINGS_BUSY' },
-      );
-    throw error;
-  }
-  try {
-    fs.writeFileSync(descriptor, JSON.stringify({ owner, pid: process.pid }));
-    const draft = loadGlobalSettingsForWrite(options);
-    const result: unknown = mutate(draft);
-    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      // 非法异步回调即便稍后拒绝也不能变成未处理异常，更不能在锁外落盘。
-      void Promise.resolve(result).catch(() => {});
-      throw new Error('配置事务回调必须同步完成');
-    }
-    return saveGlobalSettings(draft, options);
-  } finally {
-    fs.closeSync(descriptor);
-    try {
-      if (JSON.parse(fs.readFileSync(lock, 'utf8')).owner === owner) fs.unlinkSync(lock);
-    } catch {
-      /* 锁被移除、替换或损坏时保留现场，不删除无法确认身份的文件。 */
-    }
-  }
+  return withFileLockSync(
+    file,
+    () => {
+      const draft = loadGlobalSettingsForWrite(options);
+      const result: unknown = mutate(draft);
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        // 非法异步回调即便稍后拒绝也不能变成未处理异常，更不能在锁外落盘。
+        void Promise.resolve(result).catch(() => {});
+        throw new Error('配置事务回调必须同步完成');
+      }
+      return saveGlobalSettings(draft, options);
+    },
+    { busyCode: 'SETTINGS_BUSY', maxWaitMs: 0 },
+  );
 }
 
 /** 只把项目真实路径写入原始全局信任列表；不将合并后的模型或项目配置反写全局。 */

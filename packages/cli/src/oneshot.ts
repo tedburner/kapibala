@@ -87,6 +87,9 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
   const abortController = new AbortController();
   const profile =
     typeof session.getActiveProfile === 'function' ? session.getActiveProfile() : undefined;
+  const budgetMicros =
+    options.maxBudgetUsd === undefined ? undefined : options.maxBudgetUsd * 1_000_000;
+  let costUsdMicros = 0;
   const structuredRenderer =
     structuredMode && activeGuard
       ? new StreamJsonRenderer({
@@ -94,10 +97,6 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
           guard: activeGuard,
           includeThinking: options.includeThinking,
           budgetUsd: options.maxBudgetUsd,
-          inputPerMillion: (profile as { pricing?: { inputPerMillion?: number } } | undefined)
-            ?.pricing?.inputPerMillion,
-          outputPerMillion: (profile as { pricing?: { outputPerMillion?: number } } | undefined)
-            ?.pricing?.outputPerMillion,
         })
       : undefined;
   // 无头 init 事件必须反映真实 OS 沙箱能力，不能恒报 'none'；探针失败才降级为 none。
@@ -205,6 +204,16 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     for await (const event of options.controller
       ? options.controller.run(prompt, runOpts)
       : session.run(prompt, runOpts)) {
+      // Core 在真正发起模型请求前让出 turn_start；只有需要下一轮时才触发预算熔断。
+      if (
+        event.type === 'turn_start' &&
+        budgetMicros !== undefined &&
+        costUsdMicros >= budgetMicros
+      ) {
+        limitOutcome = 'budget_exceeded';
+        abortController.abort();
+        break;
+      }
       if (event.type === 'error') failed = true;
       if (structuredRenderer) {
         structuredRenderer.render(event);
@@ -212,14 +221,10 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
         renderer.render(event);
       }
       if (event.type === 'turn_finish') {
+        if (event.metrics.currency === 'USD') costUsdMicros += event.metrics.costMicros ?? 0;
         observedTurns += 1;
         if (options.maxTurns !== undefined && observedTurns >= options.maxTurns) {
           limitOutcome = 'max_turns';
-          abortController.abort();
-          break;
-        }
-        if (structuredRenderer?.isBudgetExceeded()) {
-          limitOutcome = 'budget_exceeded';
           abortController.abort();
           break;
         }
@@ -230,7 +235,11 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
       process.stdout.write('\n');
     }
     if (limitOutcome) {
-      structuredRenderer?.emitResult(limitOutcome, HEADLESS_EXIT_CODES.limitExceeded);
+      structuredRenderer?.emitResult(
+        limitOutcome,
+        HEADLESS_EXIT_CODES.limitExceeded,
+        costUsdMicros,
+      );
       resultEmitted = true;
       return HEADLESS_EXIT_CODES.limitExceeded;
     }
@@ -278,7 +287,7 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
         outcome = 'failed';
         code = HEADLESS_EXIT_CODES.failed;
       }
-      structuredRenderer.emitResult(outcome, code);
+      structuredRenderer.emitResult(outcome, code, costUsdMicros);
     }
     ownedGuard?.uninstall();
   }

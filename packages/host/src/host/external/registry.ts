@@ -118,6 +118,26 @@ function renameWithWindowsRetry(tempPath: string, targetPath: string): void {
   }
 }
 
+function writeFileAtomic0600(filePath: string, content: string): void {
+  const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    renameWithWindowsRetry(tempPath, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    /* ignore on Windows */
+  }
+}
+
 function isLiveStatus(status: ViewExternalSessionStatus): boolean {
   return (
     status === 'starting' ||
@@ -292,13 +312,13 @@ export class ExternalSessionRegistry {
       readonly alreadyTruncated?: boolean;
     },
     secrets: readonly string[] = [],
-  ): void {
-    if (!sessionId || isReservedObjectPropertyName(sessionId)) return;
+  ): { readonly truncated: boolean } {
+    if (!sessionId || isReservedObjectPropertyName(sessionId)) return { truncated: false };
     const filePath = this.archivePathOf(sessionId);
     if (payload.messages.length === 0 && this.hasArchive(sessionId)) {
       const existing = this.readArchive(sessionId);
       if (existing && existing.messages.length > 0) {
-        return;
+        return { truncated: Boolean(existing.truncated) };
       }
     }
 
@@ -405,23 +425,8 @@ export class ExternalSessionRegistry {
     }
 
     fs.mkdirSync(this.snapshotsDirPath, { recursive: true, mode: 0o700 });
-    const tempPath = `${filePath}.${randomUUID()}.tmp`;
-    try {
-      fs.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      renameWithWindowsRetry(tempPath, filePath);
-    } catch (err) {
-      try {
-        fs.unlinkSync(tempPath);
-      } catch {
-        /* ignore */
-      }
-      throw err;
-    }
-    try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      /* ignore on Windows */
-    }
+    writeFileAtomic0600(filePath, content);
+    return { truncated };
   }
 
   private archivePathOf(sessionId: string): string {
@@ -573,23 +578,7 @@ export class ExternalSessionRegistry {
         plainSessions[k] = v;
       }
       const content = `${JSON.stringify({ version: 1, sessions: plainSessions }, null, 2)}\n`;
-      const tempPath = `${this.sessionsFilePath}.${randomUUID()}.tmp`;
-      try {
-        fs.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-        renameWithWindowsRetry(tempPath, this.sessionsFilePath);
-      } catch (writeErr) {
-        try {
-          fs.unlinkSync(tempPath);
-        } catch {
-          /* ignore */
-        }
-        throw writeErr;
-      }
-      try {
-        fs.chmodSync(this.sessionsFilePath, 0o600);
-      } catch {
-        /* ignore on Windows */
-      }
+      writeFileAtomic0600(this.sessionsFilePath, content);
       return result;
     } finally {
       fs.closeSync(fd);

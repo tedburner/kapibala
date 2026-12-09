@@ -18,6 +18,22 @@ export interface FileLogSinkOptions {
   sync?: boolean;
 }
 
+/** 从 `<prefix>-YYYY-MM-DD-<seq>.jsonl` 中解析末尾序号，兼容 3 位及 1000 以上多位数序号。 */
+function parseLogSequence(name: string): number {
+  const dash = name.lastIndexOf('-');
+  if (dash < 0 || !name.endsWith('.jsonl')) return 0;
+  const seq = Number(name.slice(dash + 1, -6));
+  return Number.isSafeInteger(seq) && seq >= 0 ? seq : 0;
+}
+
+/** 按日期与数字序号排序自有日志文件，避免 `1000` 按字典序排到 `002` 之前。 */
+function compareLogFileNames(a: string, b: string): number {
+  const dateA = a.slice(0, a.lastIndexOf('-'));
+  const dateB = b.slice(0, b.lastIndexOf('-'));
+  if (dateA !== dateB) return dateA < dateB ? -1 : 1;
+  return parseLogSequence(a) - parseLogSequence(b);
+}
+
 /** 将每条 JSONL 事件完整追加到本地文件，并按日期及文件大小轮转。 */
 export class FileLogSink implements LogSink {
   readonly directory: string;
@@ -25,6 +41,15 @@ export class FileLogSink implements LogSink {
   private readonly maxBytes: number;
   private readonly retentionDays?: number;
   private readonly sync: boolean;
+  /** 预编译的自有日志文件名正则，支持 3 位及 1000+ 序号。 */
+  private readonly ownedFileRe: RegExp;
+  /** 热路径写入状态缓存：避免每条日志都执行 `mkdirSync` + 2× `readdirSync`。 */
+  private dirEnsured = false;
+  private currentDate?: string;
+  private currentPath?: string;
+  private currentSeq = 0;
+  private currentBytes = 0;
+  private lastCleanupDate?: string;
 
   constructor(options: FileLogSinkOptions) {
     this.directory = path.resolve(options.directory);
@@ -32,6 +57,7 @@ export class FileLogSink implements LogSink {
     this.maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
     this.retentionDays = options.prefix === 'audit' ? undefined : options.retentionDays;
     this.sync = options.prefix === 'audit' || (options.sync ?? false);
+    this.ownedFileRe = new RegExp(`^${this.prefix}-\\d{4}-\\d{2}-\\d{2}-\\d{3,}\\.jsonl$`);
   }
 
   async write(event: LogEvent): Promise<void> {
@@ -39,7 +65,10 @@ export class FileLogSink implements LogSink {
     const bytes = Buffer.byteLength(line, 'utf8');
     const date = event.timestamp.slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid log timestamp');
-    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    if (!this.dirEnsured) {
+      fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+      this.dirEnsured = true;
+    }
     const filePath = this.chooseFile(date, bytes);
     const descriptor = fs.openSync(filePath, 'a', 0o600);
     try {
@@ -48,7 +77,11 @@ export class FileLogSink implements LogSink {
     } finally {
       fs.closeSync(descriptor);
     }
-    if (this.retentionDays !== undefined) this.cleanupExpired(date);
+    this.currentBytes += bytes;
+    if (this.retentionDays !== undefined && this.lastCleanupDate !== date) {
+      this.cleanupExpired(date);
+      this.lastCleanupDate = date;
+    }
   }
 
   /** 返回该通道已占用的字节数，供宿主提示长期保留的审计用量。 */
@@ -60,22 +93,49 @@ export class FileLogSink implements LogSink {
       .reduce((total, name) => total + fs.statSync(path.join(this.directory, name)).size, 0);
   }
 
-  /** 优先写入当天未满的最后一个序号文件，超限或无同名文件时开下一个序号。 */
+  /** 优先复用当天已缓存的未满文件；跨日或首次写入时扫描目录，超限时直接推进序号。 */
   private chooseFile(date: string, bytes: number): string {
+    if (this.currentDate === date && this.currentPath !== undefined) {
+      if (this.currentBytes + bytes <= this.maxBytes) {
+        return this.currentPath;
+      }
+      this.currentSeq += 1;
+      this.currentBytes = 0;
+      this.currentPath = path.join(
+        this.directory,
+        `${this.prefix}-${date}-${String(this.currentSeq).padStart(3, '0')}.jsonl`,
+      );
+      return this.currentPath;
+    }
+
+    const dayPrefix = `${this.prefix}-${date}-`;
     const names = fs
       .readdirSync(this.directory)
-      .filter((name) => name.startsWith(`${this.prefix}-${date}-`) && this.isOwnedFile(name))
-      .sort();
+      .filter((name) => name.startsWith(dayPrefix) && this.isOwnedFile(name))
+      .sort(compareLogFileNames);
     const lastName = names.at(-1);
     if (lastName) {
       const lastPath = path.join(this.directory, lastName);
-      if (fs.statSync(lastPath).size + bytes <= this.maxBytes) return lastPath;
+      const size = fs.statSync(lastPath).size;
+      const lastSeq = parseLogSequence(lastName);
+      if (size + bytes <= this.maxBytes) {
+        this.currentDate = date;
+        this.currentPath = lastPath;
+        this.currentSeq = lastSeq;
+        this.currentBytes = size;
+        return lastPath;
+      }
+      this.currentSeq = lastSeq + 1;
+    } else {
+      this.currentSeq = 1;
     }
-    const next = lastName ? Number(lastName.slice(-9, -6)) + 1 : 1;
-    return path.join(
+    this.currentDate = date;
+    this.currentBytes = 0;
+    this.currentPath = path.join(
       this.directory,
-      `${this.prefix}-${date}-${String(next).padStart(3, '0')}.jsonl`,
+      `${this.prefix}-${date}-${String(this.currentSeq).padStart(3, '0')}.jsonl`,
     );
+    return this.currentPath;
   }
 
   /** 按文件名中的日期删除早于保留期的自有文件；删除依据文件名而非文件 mtime。 */
@@ -92,7 +152,7 @@ export class FileLogSink implements LogSink {
   }
 
   private isOwnedFile(name: string): boolean {
-    return new RegExp(`^${this.prefix}-\\d{4}-\\d{2}-\\d{2}-\\d{3}\\.jsonl$`).test(name);
+    return this.ownedFileRe.test(name);
   }
 }
 
@@ -120,8 +180,8 @@ export async function recoverIncompleteAudit(directory: string): Promise<number>
   if (!fs.existsSync(directory)) return 0;
   const files = fs
     .readdirSync(directory)
-    .filter((name) => /^audit-\d{4}-\d{2}-\d{2}-\d{3}\.jsonl$/.test(name))
-    .sort();
+    .filter((name) => /^audit-\d{4}-\d{2}-\d{2}-\d{3,}\.jsonl$/.test(name))
+    .sort(compareLogFileNames);
   const open = new Map<string, LogEvent>();
   for (const name of files) {
     const lines = readline.createInterface({

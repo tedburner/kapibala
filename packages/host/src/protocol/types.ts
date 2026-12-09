@@ -451,8 +451,8 @@ export type PendingApproval = {
 /** 监视列表项：只暴露展示所需字段，不携带轮询句柄或文件内容。 */
 export interface WatchWireItem {
   watchId: string;
-  /** 触发源类型；含工作区文件变化、回环端口就绪与本会话后台进程退出。 */
-  kind: 'file_change' | 'port_ready' | 'process_exit';
+  /** 触发源类型；含工作区文件变化、回环端口就绪、本会话后台进程退出与 GitHub CI 状态。 */
+  kind: 'file_change' | 'port_ready' | 'process_exit' | 'ci_status';
   target: string;
   state: 'armed' | 'fired' | 'timeout' | 'cancelled' | 'orphaned';
   armedAt: number;

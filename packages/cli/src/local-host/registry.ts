@@ -365,17 +365,14 @@ export class SessionRegistry {
       complete: true,
     };
     entry.live = live;
-    const remember = entry.feed.subscribe((event) => {
-      const encoded = JSON.stringify(event);
-      const bytes = Buffer.byteLength(encoded);
+    const remember = entry.feed.subscribe((event, bytes) => {
       if (live.bytes + bytes > DEFAULT_LIMITS.maxSnapshotBytes) {
         live.complete = false;
         abort.abort();
         return;
       }
       if (live.complete) {
-        const parsedEvent = JSON.parse(encoded) as WireEvent;
-        live.rawEvents.push(parsedEvent);
+        live.rawEvents.push(event);
         live.bytes += bytes;
       }
     });

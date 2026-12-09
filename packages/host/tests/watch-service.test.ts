@@ -682,4 +682,55 @@ describe('WatchService', () => {
     expect(env.resumes).toHaveLength(1);
     env.service.dispose();
   });
+
+  it('dispose 发生在 close 异步落盘期间时，绝不发出 post-dispose 僵尸通知或回调', async () => {
+    const now = 1_000_000;
+    let releaseAppend!: () => void;
+    let appendCount = 0;
+    const baseStore = memoryStore();
+    const slowStore: WatchStateStore = {
+      readWatchStates: () => baseStore.readWatchStates(),
+      getActiveBranchId: () => baseStore.getActiveBranchId(),
+      appendWatchState: async (state) => {
+        appendCount += 1;
+        await baseStore.appendWatchState(state);
+        // 第 2 次 append 对应 cancel() 内的 close() 落盘，挂起以模拟 dispose 并发到达
+        if (appendCount === 2) {
+          await new Promise<void>((resolve) => {
+            releaseAppend = resolve;
+          });
+        }
+      },
+    };
+    const notified: WatchNotification[] = [];
+    let changeCount = 0;
+    const service = new WatchService({
+      workspaceRoot: ROOT,
+      store: slowStore,
+      fileSystem: memoryFileSystem(),
+      deliver: async () => true,
+      resume: async () => {},
+      isIdle: () => true,
+      onNotify: (n) => notified.push(n),
+      onChange: () => {
+        changeCount += 1;
+      },
+      now: () => now,
+    });
+    const view = await service.register({
+      kind: 'port_ready',
+      target: '8787',
+      deadlineAt: now + 60_000,
+    });
+    const changesBeforeCancel = changeCount;
+    const cancelPromise = service.cancel(view.watchId);
+    // 等待进入 slowStore.appendWatchState
+    await Promise.resolve();
+    service.dispose();
+    releaseAppend();
+    await cancelPromise;
+
+    expect(notified).toHaveLength(0);
+    expect(changeCount).toBe(changesBeforeCancel);
+  });
 });

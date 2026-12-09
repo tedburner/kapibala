@@ -719,15 +719,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       if (oneShotPrompt && typeof oneShotPrompt === 'string' && oneShotPrompt.trim()) {
         try {
           assertBudgetPricingReady(
-            (
-              activeProfile as {
-                pricing?: {
-                  currency?: string;
-                  inputPerMillion?: number;
-                  outputPerMillion?: number;
-                };
-              }
-            )?.pricing,
+            active.session.getActiveProfile().pricing,
             headless.maxBudgetUsd,
           );
         } catch (err: unknown) {

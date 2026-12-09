@@ -190,6 +190,8 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
     runtime = options.runtime,
   } = options;
   const currentColumns = (): number => (typeof columns === 'function' ? columns() : columns);
+  const rendererTheme = createCliTheme({ isTTY });
+  const sgr = (text: string, code: number): string => rendererTheme.sgr(text, code);
   let isThinking = false;
   let detail = options.outputDetail ?? 'summary';
   let finished = false;
@@ -200,10 +202,17 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
   const details = new Map<string, string>();
   let cacheUsed = 0;
   let cacheTruncated = false;
-  /** 按真实块/工具身份累计安全文本，连关联键也计入上限，不保存原事件或无限空记录。 */
+  /** 按真实块/工具身份累计安全文本，连关联键也计入上限；整串未超预算时跳过逐字符测长。 */
   const cache = (key: string, text: string): void => {
+    if (!text) return;
     const keyCost = details.has(key) ? 0 : Buffer.byteLength(key);
     const remaining = Math.max(0, cacheLimit - cacheUsed - keyCost);
+    const textBytes = Buffer.byteLength(text);
+    if (textBytes <= remaining) {
+      details.set(key, (details.get(key) ?? '') + text);
+      cacheUsed += textBytes + keyCost;
+      return;
+    }
     let retained = '';
     let bytes = 0;
     for (const character of text) {
@@ -216,7 +225,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
       bytes += size;
     }
     if (!retained) {
-      if (text) cacheTruncated = true;
+      cacheTruncated = true;
       return;
     }
     details.set(key, (details.get(key) ?? '') + retained);
@@ -251,7 +260,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
     isThinking = false;
     thinkingKey = undefined;
     markToolLinesStale();
-    write(`${createCliTheme({ isTTY }).reset()}\n\n`);
+    write(`${rendererTheme.reset()}\n\n`);
   };
 
   return {
@@ -275,10 +284,10 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
             : event.type === 'compaction_finish'
               ? `${label}已提交: ${event.beforeTokens} → ${event.afterTokens} 估算 tokens (${event.durationMs}ms, ${event.persistence})`
               : `${label}失败，保留最近有效投影；连续失败 ${event.consecutiveFailures}: ${sanitizeUntrustedOutput(event.error)}`;
-        write(`\n${color(text, event.type === 'compaction_failed' ? 33 : 90, isTTY)}\n`);
+        write(`\n${sgr(text, event.type === 'compaction_failed' ? 33 : 90)}\n`);
         if (event.type === 'compaction_failed' && event.modelError) {
           summaryFailure = event.modelError;
-          write(`\n${color(formatModelError(event.modelError), 33, isTTY)}`);
+          write(`\n${sgr(formatModelError(event.modelError), 33)}`);
         }
       } else if (event.type === 'context_budget_exceeded') {
         finishThinking();
@@ -316,7 +325,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
           const duration = event.log.durationMs !== undefined ? ` [${event.log.durationMs}ms]` : '';
           markToolLinesStale();
           debugWrite(
-            `${color(`⚙ [LOG ${time} | Turn ${event.log.turn} | ${event.log.stage}] ${sanitizeUntrustedOutput(event.log.message)}${duration}`, 90, isTTY)}\n`,
+            `${sgr(`⚙ [LOG ${time} | Turn ${event.log.turn} | ${event.log.stage}] ${sanitizeUntrustedOutput(event.log.message)}${duration}`, 90)}\n`,
           );
         }
       } else if (event.type === 'tool_progress') {
@@ -333,7 +342,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
             : `thinking:${++thinkingSequence}`;
           markToolLinesStale();
           write(
-            `${color(detail === 'detailed' ? '💭 思考过程:' : isTTY ? '💭 思考中（Ctrl+O 查看本轮详情）' : '💭 思考中', 90, isTTY)}\n`,
+            `${sgr(detail === 'detailed' ? '💭 思考过程:' : isTTY ? '💭 思考中（Ctrl+O 查看本轮详情）' : '💭 思考中', 90)}\n`,
           );
           cache(thinkingKey, '\n💭 思考过程:\n');
         }
@@ -351,7 +360,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
         markToolLinesStale();
         const seconds = Math.max(1, Math.round(event.delayMs / 1_000));
         write(
-          `\n${color(`⟳ 模型请求暂时受限，将在 ${seconds}s 后自动重试 (${event.attempt}/${event.maxRetries})…`, 33, isTTY)}\n`,
+          `\n${sgr(`⟳ 模型请求暂时受限，将在 ${seconds}s 后自动重试 (${event.attempt}/${event.maxRetries})…`, 33)}\n`,
         );
       } else if (event.type === 'tool_start') {
         finishThinking();
@@ -366,9 +375,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
           if (interactiveToolLines.length === 0) write('\n');
           interactiveToolLines.push(event.id);
           if (interactiveToolLines.length > 8) markToolLinesStale();
-          write(
-            `${color(formatToolLine(invocation, '…', undefined, currentColumns()), 33, isTTY)}\n`,
-          );
+          write(`${sgr(formatToolLine(invocation, '…', undefined, currentColumns()), 33)}\n`);
         }
         processDetail(
           `tool:${event.id}`,
@@ -388,10 +395,10 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
           const distance = index >= 0 ? interactiveToolLines.length - index : 0;
           if (distance > 0) {
             write(
-              `${CSI}${distance}A\r${CSI}2K${color(line, event.isError ? 31 : 32, isTTY)}${CSI}${distance}B\r`,
+              `${CSI}${distance}A\r${CSI}2K${sgr(line, event.isError ? 31 : 32)}${CSI}${distance}B\r`,
             );
           } else {
-            write(`${color(line, event.isError ? 31 : 32, isTTY)}\n`);
+            write(`${sgr(line, event.isError ? 31 : 32)}\n`);
           }
         } else {
           // 契约被破坏（中间穿插了其他输出，光标位置不可信）、孤儿 tool_finish
@@ -412,10 +419,10 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
         finishThinking();
         const metrics = event.metrics;
         if (metrics.failure && !renderedModelError)
-          write(`\n${color(formatModelError(metrics.failure), 31, isTTY)}`);
+          write(`\n${sgr(formatModelError(metrics.failure), 31)}`);
         if (metrics.status === 'failed') {
           write(
-            `\n${color('本次请求失败，未获得完整答复。可以在当前会话重试；已完成的工具结果仍保留。', 31, isTTY)}\n`,
+            `\n${sgr('本次请求失败，未获得完整答复。可以在当前会话重试；已完成的工具结果仍保留。', 31)}\n`,
           );
         }
         if (metrics.status === 'aborted') write('\n任务已中止；已完成工具结果保留。\n');
@@ -487,7 +494,7 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
           });
         }
         const footer = fitFooter(segments, isTTY ? currentColumns() : Number.POSITIVE_INFINITY);
-        write(`\n${color(footer, 90, isTTY)}\n`);
+        write(`\n${sgr(footer, 90)}\n`);
         renderedModelError = undefined;
         summaryFailure = undefined;
       } else if (event.type === 'error') {
@@ -500,10 +507,10 @@ export function createEventRenderer(options: EventRendererOptions = {}): EventRe
             : undefined);
         if (info) {
           renderedModelError = info;
-          write(`\n${color(formatModelError(info), 31, isTTY)}`);
+          write(`\n${sgr(formatModelError(info), 31)}`);
         } else
           write(
-            `\n${color(`❌ 错误: ${describeRuntimeError(event.error.message) ?? sanitizeModelErrorMessage(event.error.message)}`, 31, isTTY)}\n`,
+            `\n${sgr(`❌ 错误: ${describeRuntimeError(event.error.message) ?? sanitizeModelErrorMessage(event.error.message)}`, 31)}\n`,
           );
       }
     },

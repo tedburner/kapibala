@@ -47,8 +47,6 @@ describe('M2 headless stream-json & stdout runtime guard', () => {
       },
       includeThinking: false,
       budgetUsd: 0.01,
-      inputPerMillion: 10,
-      outputPerMillion: 30,
     });
     renderer.render({ type: 'thinking_delta', thinking: 'secret thought' } as never);
     renderer.render({ type: 'text_delta', text: 'hello' } as never);
@@ -60,7 +58,8 @@ describe('M2 headless stream-json & stdout runtime guard', () => {
     } as never);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toEqual({ type: 'delta', channel: 'text', content: 'hello' });
-    expect(renderer.isBudgetExceeded()).toBe(true);
+    renderer.emitResult('completed', 0, 40_000);
+    expect(lines[1]).toMatchObject({ budgetUsd: 0.01, costUsd: 0.04 });
 
     expect(sanitizeHeadlessSummary('token sk-1234567890abcdef')).toBe('token [REDACTED]');
     expect(() => assertBudgetPricingReady(undefined, 1)).toThrow(/USD-priced/);

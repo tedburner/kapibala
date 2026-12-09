@@ -8156,7 +8156,7 @@
                 ]
               },
               "kind": {
-                "enum": ["file_change", "port_ready", "process_exit"],
+                "enum": ["file_change", "port_ready", "process_exit", "ci_status"],
                 "type": "string"
               },
               "state": {

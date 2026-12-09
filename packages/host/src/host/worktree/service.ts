@@ -33,6 +33,15 @@ import {
   splitNulStrings,
   truncateUtf8Safe,
 } from './git-exec.js';
+import {
+  UNMERGED_PORCELAIN_CODES,
+  computePorcelainContentDigest,
+  findAtRiskEnvFiles,
+  findOverlappingMainDirtyPaths,
+  hasRawGitConflictMarkers,
+  parsePorcelainZ,
+  splitUnifiedDiffByFile,
+} from './git-parse.js';
 import { WorktreeRegistry } from './registry.js';
 import {
   type ApplyWorktreeMergeOptions,
@@ -314,16 +323,15 @@ export class WorktreeService {
         changedFiles: [],
       };
     }
-    const headCommit = await this.readHeadCommit(record.worktreePath);
-    const porcelainEntries = await this.readPorcelainEntries(record.worktreePath);
+    const [headCommit, porcelainEntries, aheadBehind, changedFiles] = await Promise.all([
+      this.readHeadCommit(record.worktreePath),
+      this.readPorcelainEntries(record.worktreePath),
+      this.computeAheadBehind(record),
+      this.computeWorktreeChangedFiles(record.worktreePath, record.baseCommit),
+    ]);
     const untrackedCount = porcelainEntries.filter((e) => e.xy === '??').length;
     const dirty = porcelainEntries.length > 0;
-
-    const { aheadCount, behindCount } = await this.computeAheadBehind(record);
-    const changedFiles = await this.computeWorktreeChangedFiles(
-      record.worktreePath,
-      record.baseCommit,
-    );
+    const { aheadCount, behindCount } = aheadBehind;
 
     let additions = 0;
     let deletions = 0;
@@ -354,14 +362,17 @@ export class WorktreeService {
 
   /**
    * 计算受管工作树相对 `baseCommit` 的完整结构化文件 Diff（含未提交及未跟踪常规文件，带 256 KiB / 2 MiB 预算保护）。
+   *
+   * 性能策略：单次 `git diff` 拉取整棵工作树补丁并在内存中按 `^diff --git ` 切分；
+   * 仅当整包输出触达上限提前截断或极端特殊路径无法匹配时，才对缺失文件回退定向单文件 `git diff`。
    */
   async diff(id: string): Promise<WorktreeDiffResult> {
     const record = this.requireExistingVerifiedRecord(id);
-    const headCommit = await this.readHeadCommit(record.worktreePath);
-    const summaries = await this.computeWorktreeChangedFiles(
-      record.worktreePath,
-      record.baseCommit,
-    );
+    const [headCommit, changed] = await Promise.all([
+      this.readHeadCommit(record.worktreePath),
+      this.computeWorktreeChangedFilesWithUntracked(record.worktreePath, record.baseCommit),
+    ]);
+    const { files: summaries, untrackedList } = changed;
 
     let totalBytes = 0;
     let anyTruncated = false;
@@ -369,7 +380,31 @@ export class WorktreeService {
     let deletions = 0;
     const files: WorktreeFileDiff[] = [];
 
-    const untrackedPaths = new Set(await this.readUntrackedNonIgnoredFiles(record.worktreePath));
+    const untrackedPaths = new Set(untrackedList);
+    const hasTrackedTextFiles = summaries.some(
+      (item) => !item.binary && !untrackedPaths.has(item.path),
+    );
+
+    let batchPatches = new Map<string, Buffer>();
+    if (hasTrackedTextFiles) {
+      const batchRes = await runWorktreeGit({
+        cwd: record.worktreePath,
+        args: [
+          '-c',
+          'core.quotePath=false',
+          'diff',
+          '-M',
+          '--no-ext-diff',
+          '--no-color',
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
+          record.baseCommit,
+        ],
+        baseEnv: this.hostEnv,
+        maxStdoutBytes: MAX_WORKTREE_TOTAL_PATCH_BYTES + MAX_WORKTREE_FILE_PATCH_BYTES,
+      });
+      batchPatches = splitUnifiedDiffByFile(batchRes.stdout, batchRes.stdoutTruncated);
+    }
 
     for (const item of summaries) {
       additions += item.additions;
@@ -399,28 +434,33 @@ export class WorktreeService {
         rawPatch = untrackedPatch.patch;
         streamTruncated = untrackedPatch.truncated;
       } else {
-        const diffPathArgs =
-          item.status === 'renamed' && item.oldPath ? [item.oldPath, item.path] : [item.path];
-        const res = await runWorktreeGit({
-          cwd: record.worktreePath,
-          args: [
-            '--literal-pathspecs',
-            'diff',
-            '-M',
-            '--no-ext-diff',
-            '--no-color',
-            '--src-prefix=a/',
-            '--dst-prefix=b/',
-            record.baseCommit,
-            '--',
-            ...diffPathArgs,
-          ],
-          baseEnv: this.hostEnv,
-          envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
-          maxStdoutBytes: budget + 4,
-        });
-        rawPatch = res.stdout;
-        streamTruncated = res.stdoutTruncated;
+        const fromBatch = batchPatches.get(item.path);
+        if (fromBatch !== undefined) {
+          rawPatch = fromBatch;
+        } else {
+          const diffPathArgs =
+            item.status === 'renamed' && item.oldPath ? [item.oldPath, item.path] : [item.path];
+          const res = await runWorktreeGit({
+            cwd: record.worktreePath,
+            args: [
+              '--literal-pathspecs',
+              'diff',
+              '-M',
+              '--no-ext-diff',
+              '--no-color',
+              '--src-prefix=a/',
+              '--dst-prefix=b/',
+              record.baseCommit,
+              '--',
+              ...diffPathArgs,
+            ],
+            baseEnv: this.hostEnv,
+            envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
+            maxStdoutBytes: budget + 4,
+          });
+          rawPatch = res.stdout;
+          streamTruncated = res.stdoutTruncated;
+        }
       }
 
       const sliced = truncateUtf8Safe(rawPatch, budget);
@@ -658,7 +698,7 @@ export class WorktreeService {
         }
 
         try {
-          fs.rmSync(record.worktreePath, {
+          await fs.promises.rm(record.worktreePath, {
             recursive: true,
             force: true,
             maxRetries: 2,
@@ -748,14 +788,16 @@ export class WorktreeService {
     if (projectRoot && fs.existsSync(projectRoot)) {
       touchedProjects.add(toNativePhysicalPath(path.resolve(projectRoot)));
     }
-    for (const proj of touchedProjects) {
-      await runWorktreeGit({
-        cwd: proj,
-        args: ['worktree', 'prune'],
-        baseEnv: this.hostEnv,
-        allowedExitCodes: [0, 128],
-      });
-    }
+    await Promise.all(
+      [...touchedProjects].map((proj) =>
+        runWorktreeGit({
+          cwd: proj,
+          args: ['worktree', 'prune'],
+          baseEnv: this.hostEnv,
+          allowedExitCodes: [0, 128],
+        }),
+      ),
+    );
 
     if (prunedIds.length > 0) {
       await this.logWorktree('info', 'worktree.pruned', {
@@ -1175,21 +1217,7 @@ export class WorktreeService {
       args,
       baseEnv: this.hostEnv,
     });
-    const tokens = splitNulStrings(res.stdout);
-    const entries: Array<{ xy: string; path: string; origPath?: string }> = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]!;
-      if (token.length < 4) continue;
-      const xy = token.slice(0, 2);
-      const entryPath = token.slice(3);
-      if (xy.includes('R') || xy.includes('C')) {
-        const origPath = tokens[++i];
-        entries.push({ xy, path: entryPath, origPath });
-      } else {
-        entries.push({ xy, path: entryPath });
-      }
-    }
-    return entries;
+    return parsePorcelainZ(res.stdout);
   }
 
   private async computeAheadBehind(
@@ -1214,6 +1242,17 @@ export class WorktreeService {
     worktreePath: string,
     compareCommit: string,
   ): Promise<WorktreeChangedFile[]> {
+    const { files } = await this.computeWorktreeChangedFilesWithUntracked(
+      worktreePath,
+      compareCommit,
+    );
+    return files;
+  }
+
+  private async computeWorktreeChangedFilesWithUntracked(
+    worktreePath: string,
+    compareCommit: string,
+  ): Promise<{ readonly files: WorktreeChangedFile[]; readonly untrackedList: string[] }> {
     const [statusRes, numstatRes, untrackedList] = await Promise.all([
       runWorktreeGit({
         cwd: worktreePath,
@@ -1300,7 +1339,7 @@ export class WorktreeService {
         binary: num.binary,
       });
     }
-    return files;
+    return { files, untrackedList };
   }
 
   private async readUntrackedNonIgnoredFiles(worktreePath: string): Promise<string[]> {
@@ -1455,8 +1494,9 @@ export class WorktreeService {
 
     const changedFiles = await this.computeWorktreeChangedFiles(record.worktreePath, compareBase);
 
-    const wtEntries = await this.readPorcelainEntries(record.worktreePath, 'all');
-    const mainEntries = await this.readPorcelainEntries(record.projectRoot, 'all');
+    // 直接复用同一次 `git status` 快照输出解析，消除 previewToken 与冲突判定之间的 TOCTOU 及 2 次冗余 git 派生。
+    const wtEntries = parsePorcelainZ(wtPorcelainRes.stdout);
+    const mainEntries = parsePorcelainZ(mainPorcelainRes.stdout);
     const mainIgnoredEntries = await this.readIgnoredOverlapEntries(
       record.projectRoot,
       changedFiles,
@@ -1865,204 +1905,4 @@ function buildUntrackedUnifiedPatch(
     patch: raw.length > maxBytes ? raw.subarray(0, maxBytes) : raw,
     truncated: bounded.truncated || raw.length > maxBytes,
   };
-}
-
-/**
- * 扫描工作树内非 `node_modules` 子树下的 `.env` / `.env.*` 常规文件，识别在主仓中不存在或内容相对主仓已修改的敏感文件。
- */
-function findAtRiskEnvFiles(projectRoot: string, worktreePath: string): string[] {
-  const atRisk: string[] = [];
-  const walk = (relDir: string, depth: number) => {
-    if (depth > 5) return;
-    const currentDir = relDir ? path.join(worktreePath, relDir) : worktreePath;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (
-        entry.name === '.git' ||
-        entry.name === '.kapibala' ||
-        entry.name === 'node_modules' ||
-        entry.isSymbolicLink()
-      ) {
-        continue;
-      }
-      const relPosix = relDir ? `${relDir}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(relPosix, depth + 1);
-        continue;
-      }
-      if (!entry.isFile() || !/^\.env($|\.)/i.test(entry.name)) {
-        continue;
-      }
-      const wtFile = path.join(worktreePath, relPosix);
-      const mainFile = path.join(projectRoot, relPosix);
-      try {
-        if (!fs.existsSync(mainFile) || !fs.lstatSync(mainFile).isFile()) {
-          atRisk.push(relPosix);
-          continue;
-        }
-        const wtHash = createHash('sha256').update(fs.readFileSync(wtFile)).digest('hex');
-        const mainHash = createHash('sha256').update(fs.readFileSync(mainFile)).digest('hex');
-        if (wtHash !== mainHash) {
-          atRisk.push(relPosix);
-        }
-      } catch {
-        atRisk.push(relPosix);
-      }
-    }
-  };
-  walk('', 0);
-  return atRisk.sort();
-}
-
-const UNMERGED_PORCELAIN_CODES = new Set(['UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD']);
-
-function normalizeMergeRelKey(relPath: string): string {
-  const posix = relPath.replaceAll('\\', '/');
-  return process.platform === 'win32' ? posix.toLowerCase() : posix;
-}
-
-/**
- * 计算主工作区未提交/未跟踪改动中与工作树待合入路径重叠的路径集合。
- *
- * 兼容边界：
- * - Windows 大小写不敏感文件系统下折叠大小写比对，拦截仅大小写不同的文件碰撞；
- * - 同时检测目录前缀包含关系（`dir/` 目录条目或文件/目录同名互换碰撞），防止 `--ff-only` 阶段才报错。
- */
-function findOverlappingMainDirtyPaths(
-  changedFiles: readonly WorktreeChangedFile[],
-  mainEntries: ReadonlyArray<{
-    readonly xy: string;
-    readonly path: string;
-    readonly origPath?: string;
-  }>,
-): string[] {
-  if (changedFiles.length === 0 || mainEntries.length === 0) return [];
-
-  const affectedExactKeys = new Set<string>();
-  const affectedDirPrefixes = new Set<string>();
-  for (const file of changedFiles) {
-    for (const raw of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
-      const key = normalizeMergeRelKey(raw).replace(/\/+$/, '');
-      if (!key) continue;
-      affectedExactKeys.add(key);
-      const parts = key.split('/');
-      for (let i = 1; i < parts.length; i++) {
-        affectedDirPrefixes.add(parts.slice(0, i).join('/'));
-      }
-    }
-  }
-
-  const affectedKeyList = [...affectedExactKeys];
-  const matched = new Set<string>();
-
-  for (const entry of mainEntries) {
-    const candidates = entry.origPath ? [entry.path, entry.origPath] : [entry.path];
-    for (const rawCandidate of candidates) {
-      const norm = normalizeMergeRelKey(rawCandidate);
-      if (!norm) continue;
-      if (norm.endsWith('/')) {
-        if (affectedKeyList.some((k) => k.startsWith(norm) || `${k}/` === norm)) {
-          matched.add(rawCandidate);
-        }
-        continue;
-      }
-      if (affectedExactKeys.has(norm) || affectedDirPrefixes.has(norm)) {
-        matched.add(rawCandidate);
-        continue;
-      }
-      const parts = norm.split('/');
-      for (let i = 1; i < parts.length; i++) {
-        if (affectedExactKeys.has(parts.slice(0, i).join('/'))) {
-          matched.add(rawCandidate);
-          break;
-        }
-      }
-    }
-  }
-
-  return [...matched];
-}
-
-/**
- * 扫描工作树脏常规文本文件中是否仍残留标准三段式 Git 合并冲突标记（`<<<<<<<` / `=======` / `>>>>>>>`），
- * 防止用户在未清理冲突标记的情况下误触发自动暂存并快进污染主分支。
- */
-function hasRawGitConflictMarkers(
-  worktreePath: string,
-  entries: ReadonlyArray<{ readonly xy: string; readonly path: string }>,
-): boolean {
-  for (const entry of entries) {
-    if (entry.xy.endsWith('D')) continue;
-    const full = path.join(worktreePath, entry.path);
-    try {
-      const stat = fs.lstatSync(full);
-      if (!stat.isFile() || stat.size === 0 || stat.size > 2 * 1024 * 1024) continue;
-      const buf = fs.readFileSync(full);
-      const probeLen = Math.min(buf.length, 8192);
-      let binary = false;
-      for (let i = 0; i < probeLen; i++) {
-        if (buf[i] === 0) {
-          binary = true;
-          break;
-        }
-      }
-      if (binary) continue;
-      const lines = buf.toString('utf8').split(/\r?\n/);
-      let stage: 0 | 1 | 2 = 0;
-      for (const line of lines) {
-        if (stage === 0 && line.startsWith('<<<<<<< ')) {
-          stage = 1;
-        } else if (stage === 1 && line === '=======') {
-          stage = 2;
-        } else if (stage === 2 && line.startsWith('>>>>>>> ')) {
-          return true;
-        }
-      }
-    } catch {
-      /* 文件并发消失或不可读时跳过，由后续 Git 状态校验兜底。 */
-    }
-  }
-  return false;
-}
-
-/**
- * 对 `git status --porcelain` 中的未提交/未跟踪条目计算内容摘要，确保二次修改同一脏文件后 `previewToken` 立即失效。
- */
-function computePorcelainContentDigest(
-  repoRoot: string,
-  entries: ReadonlyArray<{
-    readonly xy: string;
-    readonly path: string;
-    readonly origPath?: string;
-  }>,
-): string {
-  if (entries.length === 0) return '';
-  const hash = createHash('sha256');
-  for (const entry of entries) {
-    hash.update(`${entry.xy}:${entry.path}:${entry.origPath ?? ''}\0`);
-    const full = path.join(repoRoot, entry.path);
-    try {
-      const stat = fs.lstatSync(full);
-      if (stat.isSymbolicLink()) {
-        hash.update(`symlink:${fs.readlinkSync(full)}\0`);
-      } else if (stat.isFile()) {
-        if (stat.size <= 16 * 1024 * 1024) {
-          hash.update(fs.readFileSync(full));
-          hash.update('\0');
-        } else {
-          hash.update(`large:${stat.size}:${stat.mtimeMs}\0`);
-        }
-      } else {
-        hash.update(`other:${stat.mode}\0`);
-      }
-    } catch {
-      hash.update('absent\0');
-    }
-  }
-  return hash.digest('hex');
 }

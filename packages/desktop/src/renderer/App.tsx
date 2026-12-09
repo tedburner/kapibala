@@ -4,6 +4,7 @@ import * as Dialogs from './app/DesktopDialogs.js';
 import { HostRecoveryBanner, failureMessage } from './app/desktop-helpers.js';
 import { useDesktopRuntime } from './app/useDesktopRuntime.js';
 import { useSessionActions } from './app/useSessionActions.js';
+import { useSessionCallbacks } from './app/useSessionCallbacks.js';
 import { useWorkbenchController } from './app/useWorkbenchController.js';
 import { useI18n } from './i18n.js';
 import { formatStagedTurnHint } from './mode-labels.js';
@@ -42,12 +43,15 @@ export function App() {
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const rt = useDesktopRuntime(api);
   const actions = useSessionActions(api, rt);
-  const sendContinue = () =>
-    void actions.handleSend({ text: t('composer.continuePrompt'), references: [] });
-  const workbenchProps = useWorkbenchController(api, rt, (childId, wsId) => {
-    const sp = rt.spaces.find((s) => s.id === wsId) ?? rt.workspace;
-    if (sp) void rt.act(() => actions.openConversation(childId, sp));
-  });
+  const {
+    handleContinue,
+    handleJumpToChildSession,
+    handleRegenerate,
+    handleRestoreAndRetry,
+    handleRestoreCheckpoint,
+    handleEditUserMessage,
+  } = useSessionCallbacks(rt, actions, t);
+  const workbenchProps = useWorkbenchController(api, rt, handleJumpToChildSession);
 
   const wsSpaces = useWorkspaceStore((s) => s.spaces);
   const wsHistories = useWorkspaceStore((s) => s.historiesByWorkspace);
@@ -370,23 +374,12 @@ export function App() {
                 rt.activeExternal ? actions.closeActiveExternalProcess : undefined
               }
               onCloseSession={() => void actions.closeCurrentSession()}
-              onJumpToChildSession={(childId, wsId) => {
-                const sp = rt.spaces.find((s) => s.id === wsId) ?? rt.workspace;
-                if (sp) void rt.act(() => actions.openConversation(childId, sp));
-              }}
-              onRegenerate={(turn) => actions.regenerateLastTurn(false, turn)}
-              onRestoreAndRetry={(turn) => actions.regenerateLastTurn(true, turn)}
-              onRestoreCheckpoint={(turn) => {
-                if (turn.checkpointOrdinal !== undefined) {
-                  actions.openTurnCheckpointDiff(turn.checkpointOrdinal);
-                }
-              }}
-              onEditUserMessage={(text) => {
-                if (!rt.activeThread) return;
-                useSessionStore.getState().setDraft(rt.activeThread.sessionKey, text);
-                window.dispatchEvent(new Event('kapibala:focus-composer'));
-              }}
-              onContinue={rt.opened ? sendContinue : undefined}
+              onJumpToChildSession={handleJumpToChildSession}
+              onRegenerate={handleRegenerate}
+              onRestoreAndRetry={handleRestoreAndRetry}
+              onRestoreCheckpoint={handleRestoreCheckpoint}
+              onEditUserMessage={handleEditUserMessage}
+              onContinue={rt.opened ? handleContinue : undefined}
               onReport={rt.setError}
             />
           ) : null

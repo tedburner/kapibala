@@ -271,13 +271,29 @@ export function createRunCommandTool(
       let sandboxCleanup: (() => Promise<void>) | undefined;
       let activeSandbox: OsSandboxBackend | undefined;
 
-      if (options?.sandboxBackend && input.sandbox_escalation !== 'unsandboxed') {
-        const probe = await options.sandboxBackend.probe();
-        if (probe.available) {
+      if (input.sandbox_escalation !== 'unsandboxed') {
+        const backend = options?.sandboxBackend;
+        const probe = await backend?.probe();
+        // 只放开网络的授权始终要求文件隔离；Linux 缺少 Bubblewrap 时也必须显式失败。
+        if (
+          !probe?.available &&
+          (input.sandbox_escalation === 'network-only' || backend?.kind === 'bwrap')
+        ) {
+          throw new KapibalaError('OS sandbox is required for this command', {
+            code: 'SANDBOX_UNAVAILABLE',
+            retryPolicy: 'after_user_action',
+            dispatchOutcome: 'not_sent',
+            safeMessage:
+              backend?.kind === 'bwrap'
+                ? 'Bubblewrap sandbox is unavailable. Install or enable bwrap before retrying.'
+                : 'Network-only escalation requires an available filesystem sandbox.',
+          });
+        }
+        if (backend && probe?.available) {
           const policy = buildDefaultSandboxPolicy(workspaceRoot, {
             network: input.sandbox_escalation === 'network-only' ? 'allowed' : 'denied',
           });
-          const wrapped = await options.sandboxBackend.wrapSpawn({
+          const wrapped = await backend.wrapSpawn({
             executable: spawnExecutable,
             args: spawnArgs,
             cwd,
@@ -289,7 +305,7 @@ export function createRunCommandTool(
           spawnEnv = wrapped.env;
           sandboxStdinPayload = wrapped.stdinPayload;
           sandboxCleanup = wrapped.cleanup;
-          activeSandbox = options.sandboxBackend;
+          activeSandbox = backend;
         }
       }
 

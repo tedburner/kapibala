@@ -43,6 +43,12 @@ export interface V019LocalRpcContext {
   readonly observability: HostObservabilityHub;
   /** 客户端未在 initialize 中声明对应能力时抛出 FORBIDDEN。 */
   requireCapability(capability: string): void;
+  /** 校验绝对路径并核查项目信任态，返回规范化物理项目根路径。 */
+  resolveTrustedWorkspace(workspaceRoot: string): { readonly root: string };
+  /** 启动环回回调监听前预检并发上限，避免超限时泄漏监听端口。 */
+  assertOAuthCallbackCapacity?(): void;
+  /** 登记活跃 OAuth 环回回调服务，返回幂等注销句柄；停机时统一关闭。 */
+  trackOAuthCallback?(callback: { close(): void }): () => void;
 }
 
 /** 把调度规则转成人类可读摘要；wire 投影只暴露摘要，不回传内部字段。 */
@@ -137,6 +143,7 @@ export async function handleV019LocalRpc(
     case 'automation/create': {
       context.requireCapability('automations');
       const p = request.params;
+      const { root } = context.resolveTrustedWorkspace(p.workspaceRoot);
       const schedule =
         p.schedule ??
         (p.cronExpression ? { kind: 'cron' as const, expression: p.cronExpression } : undefined);
@@ -144,7 +151,7 @@ export async function handleV019LocalRpc(
       if (schedule.kind === 'cron') parseCronExpression(schedule.expression);
       const task = automation().createTask({
         name: p.name,
-        workspaceRoot: p.workspaceRoot,
+        workspaceRoot: root,
         prompt: p.prompt,
         schedule,
         ...(p.mode ? { mode: p.mode } : {}),
@@ -199,6 +206,7 @@ export async function handleV019LocalRpc(
     }
     case 'mcp/oauthLogin': {
       context.requireCapability('mcp-oauth');
+      context.assertOAuthCallbackCapacity?.();
       const p = request.params;
       const discovery = await discoverMcpOAuth({
         mcpEndpointUrl: p.endpointUrl,
@@ -208,29 +216,41 @@ export async function handleV019LocalRpc(
         },
         fetchImpl: createSecureMcpFetch(),
       });
+      context.assertOAuthCallbackCapacity?.();
       const { codeVerifier, codeChallenge, state } = generatePkceAndState();
       const callback = await startLoopbackCallbackServer({
         expectedState: state,
         ...(p.callbackPort ? { callbackPort: p.callbackPort } : {}),
       });
-      const registration =
-        !p.clientId && discovery.registrationEndpoint
-          ? await registerOAuthClient({
-              registrationEndpoint: discovery.registrationEndpoint,
-              redirectUri: callback.redirectUri,
-              scopes: discovery.scopes,
-              fetchImpl: createSecureMcpFetch(),
-            })
-          : undefined;
-      const effectiveClientId = p.clientId ?? registration?.clientId ?? 'kapibala-cli';
-      const clientSecret = p.clientId ? undefined : registration?.clientSecret;
-      const authorizeUrl = buildOAuthAuthorizeUrl({
-        discovery,
-        clientId: effectiveClientId,
-        redirectUri: callback.redirectUri,
-        codeChallenge,
-        state,
-      });
+      let releaseCallback: (() => void) | undefined;
+      let effectiveClientId: string;
+      let clientSecret: string | undefined;
+      let authorizeUrl: string;
+      try {
+        releaseCallback = context.trackOAuthCallback?.(callback);
+        const registration =
+          !p.clientId && discovery.registrationEndpoint
+            ? await registerOAuthClient({
+                registrationEndpoint: discovery.registrationEndpoint,
+                redirectUri: callback.redirectUri,
+                scopes: discovery.scopes,
+                fetchImpl: createSecureMcpFetch(),
+              })
+            : undefined;
+        effectiveClientId = p.clientId ?? registration?.clientId ?? 'kapibala-cli';
+        clientSecret = p.clientId ? undefined : registration?.clientSecret;
+        authorizeUrl = buildOAuthAuthorizeUrl({
+          discovery,
+          clientId: effectiveClientId,
+          redirectUri: callback.redirectUri,
+          codeChallenge,
+          state,
+        });
+      } catch (error) {
+        releaseCallback?.();
+        callback.close();
+        throw error;
+      }
       const store = oauthStore();
       const oauthLogger = context.observability.forDomain('host.mcp-oauth', 'local-host');
       void callback
@@ -257,7 +277,10 @@ export async function handleV019LocalRpc(
             .catch(() => {});
         })
         .catch(() => {})
-        .finally(() => callback.close());
+        .finally(() => {
+          releaseCallback?.();
+          callback.close();
+        });
       return {
         authorizeUrl,
         issuer: discovery.issuer,

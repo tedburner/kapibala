@@ -15,7 +15,6 @@
  *    任务失败或取消时无条件级联取消所有后代任务，并等待后代清理完成后才释放自身槽位与写入终态。
  */
 
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { AgentDefinition, AgentRegistry } from '../../capabilities/agents/index.js';
 import type { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
@@ -29,10 +28,19 @@ import {
 } from '../../capabilities/security/subagent-policy.js';
 import type { ForkContextSnapshot } from '../../capabilities/tools/index.js';
 import { KapibalaError, createDelegationError } from '../../errors/index.js';
-import type { PricingCurrency, PrimaryModelRole } from '../../models/router.js';
+import type { PricingCurrency } from '../../models/router.js';
 import { createMessageId } from '../../types/identity.js';
 import type { Usage } from '../../types/index.js';
 import { SubagentOutbox } from './outbox.js';
+import {
+  MAX_RETAINED_IDEMPOTENT_REQUESTS,
+  evictStaleTerminalTasks,
+  isPrimaryModelRole,
+  recordBoundedEntry,
+  resumeRequestSignature,
+  spawnRequestSignature,
+  waitForListenerOrAbort,
+} from './runtime-helpers.js';
 import {
   type AgentTaskLimits,
   type AgentTaskOrigin,
@@ -219,6 +227,8 @@ export class AgentRuntime {
   private readonly resumePrompts = new Map<string, string>();
   /** 续聊受理前的终态快照；仅用于父事务未提交时回滚。 */
   private readonly resumeSnapshots = new Map<string, ResumeSnapshot>();
+  /** 记录每个 agentId 已完成终态落账的 runGeneration，防止 cancelTask 与 runTask.finally 双重入箱或覆盖状态。 */
+  private readonly terminalFinalizedGeneration = new Map<string, number>();
   private runner: SubagentSessionRunner;
   private resumer?: SubagentSessionResumer;
   private worktreeProvider?: SubagentWorktreeProvider;
@@ -807,7 +817,7 @@ export class AgentRuntime {
     if (requestId && requestSignature) {
       // 回执快照同时挂在任务记录上，宿主创建委派会话时可原样转写进 header。
       taskRecord.requestReceipt = receipt;
-      this.idempotentRequests.set(`spawn:${requestId}`, { signature: requestSignature, receipt });
+      this.recordIdempotentRequest(`spawn:${requestId}`, { signature: requestSignature, receipt });
     }
 
     return receipt;
@@ -850,7 +860,10 @@ export class AgentRuntime {
       task.status = 'cancelled';
       task.error = 'Parent transaction aborted before commit';
       task.finishedAt = Date.now();
+      task.forkSnapshot = undefined;
+      this.terminalFinalizedGeneration.set(task.agentId, task.runGeneration ?? 1);
       this.releaseTaskSlotOnce(task);
+      this.evictStaleTerminalState();
       this.notifyStateChange();
     }
   }
@@ -973,7 +986,7 @@ export class AgentRuntime {
       runGeneration: task.runGeneration,
     };
     if (requestId && requestSignature) {
-      this.idempotentRequests.set(`send:${requestId}`, { signature: requestSignature, receipt });
+      this.recordIdempotentRequest(`send:${requestId}`, { signature: requestSignature, receipt });
     }
     this.notifyStateChange();
     return receipt;
@@ -1036,9 +1049,9 @@ export class AgentRuntime {
     task.startedAt = snapshot.startedAt;
     task.runGeneration = snapshot.runGeneration;
     task.continuationOf = snapshot.continuationOf;
-    task.slotReleased = false;
     if (snapshot.requestId) this.idempotentRequests.delete(`send:${snapshot.requestId}`);
     this.releaseActiveSlot(task.origin.rootTaskId);
+    task.slotReleased = true;
     this.notifyStateChange();
   }
 
@@ -1222,21 +1235,25 @@ export class AgentRuntime {
       // detached 任务保留运行上下文：sessionId 已给出，续聊仍需同一租约协调器与父标题快照。
       // ephemeral 会话终态即销毁，上下文一并释放，避免按已结束任务累积内存。
       if (task.mode !== 'detached') this.runnerContexts.delete(task.agentId);
+      // forkSnapshot 仅用于首次派发缓存前缀初始化，首轮结束后立即释放以回收内存。
+      task.forkSnapshot = undefined;
       this.resumePrompts.delete(task.agentId);
       this.resumeSnapshots.delete(task.agentId);
       this.clearTaskTimer(task.agentId);
       this.controllers.delete(task.agentId);
 
-      if (!isTerminalTaskStatus(task.status)) {
-        task.status = 'failed';
-        task.error = runError?.message ?? 'Unknown execution failure';
-      }
+      const finalStatus: AgentTaskStatus = isTerminalTaskStatus(task.status)
+        ? task.status
+        : 'failed';
+      const finalError = !isTerminalTaskStatus(task.status)
+        ? (runError?.message ?? 'Unknown execution failure')
+        : task.error;
 
       // 失败任务在此无条件级联取消后代：墙钟超时与取消信号下 runner 正常返回的路径
       // 不经过 catch，级联只在异常路径做会漏掉它们（违反文件头约束 4）。
       // cancelled 的后代由 cancelTask 发起时已经级联，这里不重复触发，避免覆盖调用方原因。
-      if (task.status === 'failed') {
-        await this.cascadeCancelChildren(task.agentId, task.error ?? 'Parent task failed');
+      if (finalStatus === 'failed') {
+        await this.cascadeCancelChildren(task.agentId, finalError ?? 'Parent task failed');
       }
 
       if (task.worktree && this.worktreeProvider) {
@@ -1244,21 +1261,14 @@ export class AgentRuntime {
           await this.worktreeProvider.release({
             binding: structuredClone(task.worktree),
             mode: task.mode,
-            status: task.status,
+            status: finalStatus,
           });
         } catch {
           /* 工作树回收异常不得阻断活动槽位释放与终态通知入箱 */
         }
       }
 
-      task.finishedAt = Date.now();
-
-      // 幂等安全释放活动槽位（避免与 cancelTask 重复扣减）
-      this.releaseTaskSlotOnce(task);
-      // 续聊复用同一 agentId/generation，终态通知必须换 revision，否则会被当作重复事件丢弃。
-      const runGeneration = task.runGeneration ?? 1;
-      this.outbox.enqueueFromTask(task, runGeneration > 1 ? `run-${runGeneration}` : 'final');
-      this.notifyStateChange();
+      this.finalizeTaskTerminal(task, finalStatus, finalError);
     }
   }
 
@@ -1358,13 +1368,7 @@ export class AgentRuntime {
     this.clearTaskTimer(agentId);
     this.controllers.delete(agentId);
 
-    task.status = 'cancelled';
-    task.finishedAt = Date.now();
-
-    this.releaseTaskSlotOnce(task);
-    const runGeneration = task.runGeneration ?? 1;
-    this.outbox.enqueueFromTask(task, runGeneration > 1 ? `run-${runGeneration}` : 'final');
-    this.notifyStateChange();
+    this.finalizeTaskTerminal(task, 'cancelled', task.error);
   }
 
   /**
@@ -1475,6 +1479,55 @@ export class AgentRuntime {
   }
 
   /**
+   * 原子收敛任务至终态并生成唯一一次发件箱通知。
+   *
+   * 约束与边界：
+   * - 按 `(agentId, runGeneration)` 幂等守卫，确保 `cancelTask` 与 `runTask.finally` 并发收口时
+   *   不会覆盖已落定的终态或向发件箱重复入队同一代次的终态通知；
+   * - 同步释放活动槽位、清理首轮 `forkSnapshot` 并触发超限终态记录淘汰。
+   */
+  private finalizeTaskTerminal(
+    task: AgentTaskRecord,
+    status: AgentTaskStatus,
+    error?: string,
+  ): boolean {
+    const runGeneration = task.runGeneration ?? 1;
+    if (this.terminalFinalizedGeneration.get(task.agentId) === runGeneration) {
+      return false;
+    }
+    this.terminalFinalizedGeneration.set(task.agentId, runGeneration);
+    task.status = status;
+    if (error !== undefined) {
+      task.error = error;
+    }
+    task.finishedAt = Date.now();
+    task.forkSnapshot = undefined;
+
+    this.releaseTaskSlotOnce(task);
+    // 续聊复用同一 agentId/generation，终态通知必须换 revision，否则会被当作重复事件丢弃。
+    this.outbox.enqueueFromTask(task, runGeneration > 1 ? `run-${runGeneration}` : 'final');
+    this.evictStaleTerminalState();
+    this.notifyStateChange();
+    return true;
+  }
+
+  /** 登记幂等条目并在超出上限时按插入序淘汰最旧条目。 */
+  private recordIdempotentRequest(key: string, entry: IdempotentRequestEntry): void {
+    recordBoundedEntry(this.idempotentRequests, key, entry, MAX_RETAINED_IDEMPOTENT_REQUESTS);
+  }
+
+  /** 按上限淘汰最旧的已终结任务，并清理已无存活记录的任务树累计计数，防止长驻进程内存泄漏。 */
+  private evictStaleTerminalState(): void {
+    evictStaleTerminalTasks({
+      tasks: this.tasks,
+      runnerContexts: this.runnerContexts,
+      terminalFinalizedGeneration: this.terminalFinalizedGeneration,
+      treeActiveCounts: this.treeActiveCounts,
+      treeTotalCounts: this.treeTotalCounts,
+    });
+  }
+
+  /**
    * 幂等释放指定任务占用的活动容量槽位。
    * 防止取消操作与主轮次 finally 重复扣减导致槽位泄漏。
    */
@@ -1489,8 +1542,10 @@ export class AgentRuntime {
       this.totalActiveCount--;
     }
     const treeCount = this.treeActiveCounts.get(rootTaskId) ?? 0;
-    if (treeCount > 0) {
+    if (treeCount > 1) {
       this.treeActiveCounts.set(rootTaskId, treeCount - 1);
+    } else if (treeCount === 1) {
+      this.treeActiveCounts.delete(rootTaskId);
     }
   }
 
@@ -1555,66 +1610,6 @@ export class AgentRuntime {
   }
 
   private waitForNextStateChange(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.resolve();
-    return new Promise((resolve) => {
-      const cleanup = () => {
-        this.stateListeners.delete(onStateChange);
-        signal.removeEventListener('abort', onAbort);
-      };
-      const onStateChange = () => {
-        cleanup();
-        resolve();
-      };
-      const onAbort = () => {
-        cleanup();
-        resolve();
-      };
-      this.stateListeners.add(onStateChange);
-      signal.addEventListener('abort', onAbort);
-    });
+    return waitForListenerOrAbort(this.stateListeners, signal);
   }
-}
-
-/**
- * 生成参数签名：字段顺序固定的规范化对象再取 sha256。
- *
- * 约束：只用于「同 requestId 是否同参」判定，不作为安全凭证；
- * 未给出的可选参数统一写成显式默认值，避免 undefined 与缺省值被判成不同派发。
- */
-function buildRequestSignature(normalized: Record<string, unknown>): string {
-  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
-}
-
-/** 场景角色集合；代理声明 model 时可复用同一路由槽位而非已启用 profile。 */
-const PRIMARY_MODEL_ROLES = new Set<PrimaryModelRole>(['default', 'planning', 'execution', 'fast']);
-
-function isPrimaryModelRole(value: string): value is PrimaryModelRole {
-  return PRIMARY_MODEL_ROLES.has(value as PrimaryModelRole);
-}
-
-/** spawn_agent 的参数签名；description/prompt 去首尾空白后参与比较。 */
-function spawnRequestSignature(params: SpawnAgentParams): string {
-  return buildRequestSignature({
-    description: params.description?.trim() ?? '',
-    prompt: params.prompt?.trim() ?? '',
-    role: params.role ?? '',
-    agent: params.agent ?? '',
-    forkContext: params.forkContext === true,
-    omitProjectInstructions: params.omitProjectInstructions ?? null,
-    allowedTools: params.allowedTools ?? [],
-    cwd: params.cwd ?? '',
-    isolation: params.isolation ?? 'inherit',
-    mode: params.mode ?? 'ephemeral',
-    modelOverride: params.modelOverride ?? '',
-    maxSteps: params.limits?.maxSteps ?? null,
-    timeoutMs: params.limits?.timeoutMs ?? null,
-  });
-}
-
-/** send_agent 的参数签名：目标 agentId 与新一轮输入共同决定幂等身份。 */
-function resumeRequestSignature(params: SendAgentParams): string {
-  return buildRequestSignature({
-    agentId: params.agentId,
-    prompt: params.prompt?.trim() ?? '',
-  });
 }

@@ -21,6 +21,9 @@ export { applyPatchTool, askQuestionTool, multiEditTool, webFetchTool };
 
 import type { Tool, ToolContext, ToolExecutionResult } from '../index.js';
 import { MAX_DIFF_BYTES, countLineDiff, countTextLines } from './file-diff.js';
+import { globWithNodeFallback, grepWithNodeFallback } from './fs-search-fallback.js';
+import { compileSimpleGlob } from './glob-matcher.js';
+import { grepWithRipgrep, searchFilesWithRipgrep } from './ripgrep.js';
 
 /** 写入工具的成功返回：正文保持原有字符串语义，另附可落盘的行数事实。 */
 interface FileWriteOutput {
@@ -452,24 +455,6 @@ export const editFileTool = defineTool({
   },
 });
 
-/**
- * 文件树扫描（glob / grep）统一剪枝的依赖、虚拟环境与缓存目录集合：
- * 多仓库工作区（如含数十个 Python `.venv` 或前端 `node_modules`）若不剪枝，单次扫描会遍历数十万第三方文件阻塞 20s+。
- */
-const IGNORED_SCAN_DIRECTORIES = new Set([
-  'node_modules',
-  '.git',
-  'dist',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.next',
-  '.nuxt',
-  '.tox',
-  '.mypy_cache',
-  '.pytest_cache',
-]);
-
 // 4. glob
 export const globTool = defineTool({
   name: 'glob',
@@ -509,46 +494,34 @@ export const globTool = defineTool({
       throw new ToolError(`Directory not found: ${input.subDirectory ?? '.'}`);
     }
 
-    const results: string[] = [];
     const maxResults = 100;
-    // 广度优先 + 逐层排序：保证根目录与浅层目标文件优先命中，避免深度优先先钻入首个子目录的深层树耗尽预算。
-    const queue: string[] = [searchRoot];
+    const matchPattern = compileSimpleGlob(input.pattern);
+    let results = await searchFilesWithRipgrep({
+      searchRoot,
+      relBase,
+      pattern: input.pattern,
+      matchPattern,
+      maxResults,
+      signal: ctx.signal,
+    });
 
-    while (queue.length > 0 && results.length < maxResults) {
-      if (ctx.signal?.aborted) throw new AbortError();
-      const currentDir = queue.shift()!;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(currentDir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      const subDirs: string[] = [];
-      const files: string[] = [];
-      for (const entry of entries) {
-        if (IGNORED_SCAN_DIRECTORIES.has(entry.name)) continue;
-        if (entry.isSymbolicLink()) continue;
-        if (entry.isDirectory()) {
-          subDirs.push(entry.name);
-        } else {
-          files.push(entry.name);
-        }
-      }
-      files.sort((a, b) => a.localeCompare(b));
-      subDirs.sort((a, b) => a.localeCompare(b));
-
-      for (const name of files) {
-        const fullPath = path.join(currentDir, name);
-        const relPath = path.relative(relBase, fullPath).replace(/\\/g, '/');
-        if (simpleMatch(name, input.pattern) || simpleMatch(relPath, input.pattern)) {
-          results.push(relPath);
-          if (results.length >= maxResults) break;
-        }
-      }
-      if (results.length >= maxResults) break;
-      for (const dirName of subDirs) {
-        queue.push(path.join(currentDir, dirName));
-      }
+    if (results === null) {
+      ctx.eventLogger
+        ?.record({
+          level: 'debug',
+          domain: 'core.tool',
+          event: 'tool.search.fallback',
+          sessionId: ctx.sessionId ?? 'unknown',
+          fields: { toolName: 'glob', reason: 'ripgrep_unavailable' },
+        })
+        .catch(() => {});
+      results = globWithNodeFallback({
+        searchRoot,
+        relBase,
+        matchPattern,
+        maxResults,
+        signal: ctx.signal,
+      });
     }
 
     return results.length > 0 ? results.join('\n') : 'No matching files found.';
@@ -601,127 +574,61 @@ export const grepTool = defineTool({
     const rawInclude = (input as { include?: unknown }).include;
     const includeFilter =
       typeof rawInclude === 'string' && rawInclude.trim() ? rawInclude.trim() : undefined;
-    const needle = input.pattern.toLowerCase();
-    const matches: string[] = [];
-    const maxMatches = 50;
-    let outputBytes = 0;
-
-    async function searchFile(filePath: string): Promise<void> {
-      if (matches.length >= maxMatches) return;
-      const maxLineBytes = 512 * 1024;
-      const maxOutputBytes = 512 * 1024;
-      const stream = fs.createReadStream(filePath, { encoding: 'utf-8' });
-      const relPath = path.relative(relBase, filePath).replace(/\\/g, '/');
-      let lineNumber = 0;
-      let pending = '';
-      let skippingLongLine = false;
-
-      const inspectLine = (line: string): void => {
-        lineNumber++;
-        if (skippingLongLine || Buffer.byteLength(line, 'utf-8') > maxLineBytes) {
-          skippingLongLine = false;
-          if (line.toLowerCase().includes(needle)) {
-            throw new ToolError(`Search line exceeds ${maxLineBytes} byte limit`);
-          }
-          return;
-        }
-        if (!line.toLowerCase().includes(needle)) return;
-        const match = `${relPath}:${lineNumber}: ${line.trim()}`;
-        const bytes = Buffer.byteLength(match, 'utf-8') + (matches.length > 0 ? 1 : 0);
-        if (outputBytes + bytes > maxOutputBytes) {
-          throw new ToolError(`Search results exceed ${maxOutputBytes} byte limit`);
-        }
-        matches.push(match);
-        outputBytes += bytes;
-      };
-
-      try {
-        for await (const chunk of stream) {
-          if (ctx.signal?.aborted) throw new AbortError();
-          pending += chunk;
-          let newlineIndex = pending.indexOf('\n');
-          while (newlineIndex >= 0) {
-            inspectLine(pending.slice(0, newlineIndex).replace(/\r$/, ''));
-            pending = pending.slice(newlineIndex + 1);
-            if (matches.length >= maxMatches) return;
-            newlineIndex = pending.indexOf('\n');
-          }
-          if (Buffer.byteLength(pending, 'utf-8') > maxLineBytes) {
-            if (pending.toLowerCase().includes(needle)) {
-              throw new ToolError(`Search line exceeds ${maxLineBytes} byte limit`);
-            }
-            skippingLongLine = true;
-            pending = needle.length > 1 ? pending.slice(1 - needle.length) : '';
-          }
-        }
-        if (pending.length > 0) inspectLine(pending.replace(/\r$/, ''));
-      } catch (error: unknown) {
-        if (error instanceof AbortError || error instanceof ToolError) throw error;
-        // 无法读取的文件不阻断其它搜索结果。
-      } finally {
-        stream.destroy();
-      }
-    }
-    async function walk(dirPath: string): Promise<void> {
-      if (matches.length >= maxMatches) return;
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-      for (const entry of entries) {
-        if (ctx.signal?.aborted) throw new AbortError();
-        if (IGNORED_SCAN_DIRECTORIES.has(entry.name)) {
-          continue;
-        }
-        if (entry.isSymbolicLink()) continue;
-        const fullPath = path.join(dirPath, entry.name);
-        if (entry.isDirectory()) {
-          await walk(fullPath);
-        } else {
-          if (includeFilter) {
-            const relPath = path.relative(relBase, fullPath).replace(/\\/g, '/');
-            if (!simpleMatch(entry.name, includeFilter) && !simpleMatch(relPath, includeFilter)) {
-              continue;
-            }
-          }
-          await searchFile(fullPath);
-        }
-        if (matches.length >= maxMatches) return;
-      }
-    }
-
+    const matchInclude = includeFilter ? compileSimpleGlob(includeFilter) : undefined;
     const stat = fs.statSync(target);
-    if (stat.isFile()) {
-      if (includeFilter) {
-        const relPath = path.relative(relBase, target).replace(/\\/g, '/');
-        const baseName = path.basename(target);
-        if (simpleMatch(baseName, includeFilter) || simpleMatch(relPath, includeFilter)) {
-          await searchFile(target);
-        }
-      } else {
-        await searchFile(target);
+    const isFile = stat.isFile();
+
+    if (isFile && matchInclude) {
+      const relPath = path.relative(relBase, target).replace(/\\/g, '/');
+      const baseName = path.basename(target);
+      if (!matchInclude(baseName) && !matchInclude(relPath)) {
+        return 'No matches found.';
       }
-    } else {
-      await walk(target);
+    }
+
+    const maxMatches = 50;
+    const maxLineBytes = 512 * 1024;
+    const maxOutputBytes = 512 * 1024;
+
+    let matches = await grepWithRipgrep({
+      target,
+      isFile,
+      relBase,
+      pattern: input.pattern,
+      includeFilter,
+      matchInclude,
+      maxMatches,
+      maxLineBytes,
+      maxOutputBytes,
+      signal: ctx.signal,
+    });
+
+    if (matches === null) {
+      ctx.eventLogger
+        ?.record({
+          level: 'debug',
+          domain: 'core.tool',
+          event: 'tool.search.fallback',
+          sessionId: ctx.sessionId ?? 'unknown',
+          fields: { toolName: 'grep', reason: 'ripgrep_unavailable' },
+        })
+        .catch(() => {});
+      matches = await grepWithNodeFallback({
+        target,
+        isFile,
+        relBase,
+        pattern: input.pattern,
+        matchInclude,
+        maxMatches,
+        maxLineBytes,
+        maxOutputBytes,
+        signal: ctx.signal,
+      });
     }
 
     return matches.length > 0 ? matches.join('\n') : 'No matches found.';
   },
 });
-
-function simpleMatch(str: string, pattern: string): boolean {
-  if (pattern === '*' || pattern === '**') return true;
-  // 单趟替换，同时完成特殊字符转义与通配符展开：
-  // 1. 避免 pattern 里的 ( + [ 等字符炸出非法正则或意外语义；
-  // 2. 支持 `/**/` 匹配零层或多层子目录（如 `src/**/*.ts` 同时命中 `src/a.ts` 与 `src/sub/b.ts`）；
-  // 3. 通配符不存在嵌套歧义回溯，天然规避 ReDoS。
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]|\/\*\*\/|\*\*\/|\/\*\*|\*{1,2}/g, (match) => {
-    if (match === '/**/') return '(?:/|/.+/)';
-    if (match === '**/') return '(?:.+/)?';
-    if (match === '/**') return '(?:/.*)?';
-    if (match === '**') return '.*';
-    if (match === '*') return '[^/]*';
-    return `\\${match}`;
-  });
-  return new RegExp(`^${escaped}$`, 'i').test(str);
-}
 
 /**
  * 内置工具聚合：文件读写与原子编辑工具（`read_file`/`write_file`/`edit_file`/`multi_edit`/`apply_patch`/`glob`/`grep`，

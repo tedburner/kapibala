@@ -25,6 +25,14 @@ import {
   type ExternalTurnResult,
   isValidNativeSessionId,
 } from '../../types.js';
+import {
+  ApprovalGate,
+  DEFAULT_CANCEL_SETTLE_GRACE_MS,
+  TurnWatchdog,
+  asRecord,
+  pruneCompletedTools,
+  setBoundedTool,
+} from '../shared.js';
 import { type AcpHarnessFlavor, isAcpAuthRequiredError, resolveAcpFlavor } from './flavors.js';
 import { ExternalTranscriptProjector } from './projector.js';
 import {
@@ -51,9 +59,7 @@ const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 /** 轮次无进展静默看门狗上限（10 分钟；有实质输出即顺延，审批挂起期间暂停）。 */
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
 /** 发送 `session/cancel` 后等待外部代理收口响应的宽限时间（5 秒）。 */
-const CANCEL_SETTLE_GRACE_MS = 5_000;
-/** 操作系统休眠唤醒时钟跳变容忍阈值（10 秒）。 */
-const SLEEP_JUMP_TOLERANCE_MS = 10_000;
+const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
 
 /** `AcpStdioDriver` 可调参数（支持单测缩短超时与注入宿主环境）。 */
 export interface AcpStdioDriverOptions {
@@ -64,12 +70,6 @@ export interface AcpStdioDriverOptions {
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function pickAuthMethodId(
@@ -636,10 +636,7 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
     });
 
     const knownTools = new Map<string, ViewTool>();
-    const pendingApprovalResolvers = new Map<
-      string,
-      (decision: ExternalApprovalDecision) => void
-    >();
+    const approvalGate = new ApprovalGate();
     let boundSessionId: string | undefined = input.nativeSessionId?.trim();
     let replayingLoad = false;
     let replayProjector: ExternalTranscriptProjector | undefined;
@@ -650,17 +647,14 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
       | {
           cancelled: boolean;
           cancel: () => Promise<void>;
+          bumpActivity: () => void;
         }
       | undefined;
-    let lastActivityAt = Date.now();
     let userClosed = false;
     let fatalChannelError: ExternalHarnessError | undefined;
 
     const settlePendingApprovalsAsCancelled = (): void => {
-      for (const [reqId, resolveDecision] of pendingApprovalResolvers) {
-        pendingApprovalResolvers.delete(reqId);
-        resolveDecision({ outcome: 'cancelled' });
-      }
+      approvalGate.settleAllCancelled();
     };
 
     const proc = ExternalProcessSupervisor.spawn({
@@ -684,7 +678,7 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
     });
 
     const emitOrCapture = (event: ExternalEvent): void => {
-      lastActivityAt = Date.now();
+      activeTurnState?.bumpActivity();
       if (replayingLoad && replayProjector) {
         replayProjector.applyEvent(event);
         if (event.type === 'plan_updated' || event.type === 'config_updated') {
@@ -751,7 +745,7 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
             const prev = existingId ? knownTools.get(existingId) : undefined;
             const merged = normalizeAcpToolUpdate(update, prev);
             if (merged) {
-              knownTools.set(merged.callId, merged);
+              setBoundedTool(knownTools, merged.callId, merged, (t) => t.status);
               emitOrCapture({ type: 'tool_upsert', tool: merged, replay: replayingLoad });
             }
             break;
@@ -849,19 +843,14 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
           fallbackCallId,
         );
 
-        knownTools.set(normalized.tool.callId, normalized.tool);
+        setBoundedTool(knownTools, normalized.tool.callId, normalized.tool, (t) => t.status);
         onEvent({ type: 'tool_upsert', tool: normalized.tool });
 
         const decision = await new Promise<ExternalApprovalDecision>((resolve) => {
-          let settled = false;
-          const finish = (res: ExternalApprovalDecision): void => {
-            if (settled) return;
-            settled = true;
-            pendingApprovalResolvers.delete(requestKey);
-            lastActivityAt = Date.now();
+          const finish = approvalGate.register(requestKey, undefined, (res) => {
+            activeTurnState?.bumpActivity();
             resolve(res);
-          };
-          pendingApprovalResolvers.set(requestKey, finish);
+          });
           onEvent({
             type: 'approval_requested',
             requestId: requestKey,
@@ -880,7 +869,7 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
             const currentTool = knownTools.get(normalized.tool.callId);
             if (currentTool?.status === 'running') {
               const rejectedTool: ViewTool = { ...currentTool, status: 'failed' };
-              knownTools.set(rejectedTool.callId, rejectedTool);
+              setBoundedTool(knownTools, rejectedTool.callId, rejectedTool, (t) => t.status);
               onEvent({ type: 'tool_upsert', tool: rejectedTool });
             }
           }
@@ -894,7 +883,7 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
         const cancelledTool = knownTools.get(normalized.tool.callId);
         if (cancelledTool?.status === 'running') {
           const interruptedTool: ViewTool = { ...cancelledTool, status: 'interrupted' };
-          knownTools.set(interruptedTool.callId, interruptedTool);
+          setBoundedTool(knownTools, interruptedTool.callId, interruptedTool, (t) => t.status);
           onEvent({ type: 'tool_upsert', tool: interruptedTool });
         }
         return {
@@ -1176,7 +1165,6 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
       const resumable = Boolean(validBoundId && init.loadMethod && flavor.verifiedResumable);
 
       const watchdogLimitMs = this.options.turnWatchdogMs ?? DEFAULT_TURN_WATCHDOG_MS;
-      const checkIntervalMs = Math.max(25, Math.min(1_000, Math.floor(watchdogLimitMs / 4)));
 
       const handle: ExternalDriverSessionHandle = {
         pid: proc.pid,
@@ -1191,11 +1179,26 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
             throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '外部会话尚未绑定 sessionId');
           }
 
-          lastActivityAt = Date.now();
           let cancelRequested = false;
           let timedOutByWatchdog = false;
-          let graceTimer: ReturnType<typeof setTimeout> | undefined;
           const turnAbortController = new AbortController();
+
+          const watchdog = new TurnWatchdog({
+            timeoutMs: watchdogLimitMs,
+            isPaused: () => approvalGate.hasPending(),
+            onTimeout: () => {
+              if (!timedOutByWatchdog && !cancelRequested) {
+                timedOutByWatchdog = true;
+                settlePendingApprovalsAsCancelled();
+                try {
+                  channel.notify('session/cancel', { sessionId: boundSessionId });
+                } catch {
+                  /* ignore */
+                }
+                turnAbortController.abort();
+              }
+            },
+          });
 
           const sendCancelAndSettle = async (): Promise<void> => {
             if (cancelRequested || timedOutByWatchdog) return;
@@ -1207,43 +1210,20 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
             } catch {
               /* ignore closed pipe */
             }
-            graceTimer = setTimeout(() => {
+            watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
               turnAbortController.abort();
-            }, CANCEL_SETTLE_GRACE_MS);
-            graceTimer.unref?.();
+            });
           };
 
-          activeTurnState = { cancelled: false, cancel: sendCancelAndSettle };
+          activeTurnState = {
+            cancelled: false,
+            cancel: sendCancelAndSettle,
+            bumpActivity: () => watchdog.bump(),
+          };
           const onExternalAbort = (): void => {
             void sendCancelAndSettle();
           };
           turnSignal?.addEventListener('abort', onExternalAbort, { once: true });
-
-          let lastTickAt = Date.now();
-          const watchdogInterval = setInterval(() => {
-            const now = Date.now();
-            const tickDelta = now - lastTickAt;
-            lastTickAt = now;
-            if (tickDelta > SLEEP_JUMP_TOLERANCE_MS) {
-              lastActivityAt += tickDelta;
-              return;
-            }
-            if (pendingApprovalResolvers.size > 0) {
-              lastActivityAt = now;
-              return;
-            }
-            if (!timedOutByWatchdog && !cancelRequested && now - lastActivityAt > watchdogLimitMs) {
-              timedOutByWatchdog = true;
-              settlePendingApprovalsAsCancelled();
-              try {
-                channel.notify('session/cancel', { sessionId: boundSessionId });
-              } catch {
-                /* ignore */
-              }
-              turnAbortController.abort();
-            }
-          }, checkIntervalMs);
-          watchdogInterval.unref?.();
 
           try {
             const promptRes = await channel.request(
@@ -1321,10 +1301,10 @@ export class AcpStdioDriver implements ExternalHarnessDriver {
             }
             throw err;
           } finally {
-            if (graceTimer !== undefined) clearTimeout(graceTimer);
-            clearInterval(watchdogInterval);
+            watchdog.dispose();
             turnSignal?.removeEventListener('abort', onExternalAbort);
             activeTurnState = undefined;
+            pruneCompletedTools(knownTools, (t) => t.status, approvalGate.hasPending());
           }
         },
         setConfigOption: async (req, reqSignal): Promise<ExternalSetConfigResult> => {

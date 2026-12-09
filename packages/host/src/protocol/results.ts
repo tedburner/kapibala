@@ -261,7 +261,7 @@ const page = { chunk: text, cursor: nullable(id) } as const;
 /** 监视项与 wire 类型逐字段对齐：可选事实统一用 null 表达，避免 optional 与 Schema 结构不一致。 */
 const watchItem = object({
   watchId: id,
-  kind: { type: 'string', enum: ['file_change', 'port_ready', 'process_exit'] },
+  kind: { type: 'string', enum: ['file_change', 'port_ready', 'process_exit', 'ci_status'] },
   target: text,
   state: {
     type: 'string',

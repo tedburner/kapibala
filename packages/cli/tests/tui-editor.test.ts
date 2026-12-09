@@ -111,4 +111,27 @@ describe('terminal multiline editor', () => {
     expect(view.lines.join('')).toBe('a\\u009b2J\\u202eb');
     expect(editor.snapshot().text).toBe('a\u009b2J\u202eb');
   });
+
+  it('maintains ASCII fast-path parity with Unicode editing and layout', () => {
+    const editor = new TerminalEditor();
+    editor.insert('hello world\nsecond line');
+    expect(editor.snapshot()).toEqual({ text: 'hello world\nsecond line', cursor: 23 });
+    editor.move(-1);
+    editor.move(-1);
+    editor.backspace();
+    expect(editor.snapshot()).toEqual({ text: 'hello world\nsecond lne', cursor: 20 });
+    editor.deleteForward();
+    expect(editor.snapshot()).toEqual({ text: 'hello world\nsecond le', cursor: 20 });
+    editor.replace({ text: 'abcdef\nghijkl', cursor: 99 });
+    expect(editor.snapshot()).toEqual({ text: 'abcdef\nghijkl', cursor: 13 });
+
+    const asciiLayout = layoutEditor({ text: 'abcdef\nghijkl', cursor: 6 }, 4, 4, measure);
+    expect(asciiLayout.lines).toEqual(['abcd', 'ef', 'ghij', 'kl']);
+    expect(asciiLayout.cursor).toEqual({ row: 1, column: 2 });
+
+    // Edge case: inserting printable ASCII immediately before a combining mark must still snap past the cluster
+    editor.replace({ text: '\u0301', cursor: 0 });
+    editor.insert('e');
+    expect(editor.snapshot()).toEqual({ text: 'e\u0301', cursor: 2 });
+  });
 });

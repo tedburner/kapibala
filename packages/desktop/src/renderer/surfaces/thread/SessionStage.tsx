@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useCallback, useRef } from 'react';
 import type {
   UnifiedPreviewableCodeBlock,
   UnifiedThreadViewModel,
@@ -73,18 +73,32 @@ export function SessionStage({
     .reverse()
     .find((notice) => notice.level === 'error')?.text;
 
-  const handleWorkbenchTarget = (target: UnifiedWorkbenchTarget) => {
-    if (onOpenWorkbenchTarget) {
-      onOpenWorkbenchTarget(target);
+  const targetCtxRef = useRef({
+    onOpenWorkbenchTarget,
+    onJumpToChildSession,
+    workspaceId: thread.workspaceId,
+    sessionKey: thread.sessionKey,
+  });
+  targetCtxRef.current = {
+    onOpenWorkbenchTarget,
+    onJumpToChildSession,
+    workspaceId: thread.workspaceId,
+    sessionKey: thread.sessionKey,
+  };
+
+  const handleWorkbenchTarget = useCallback((target: UnifiedWorkbenchTarget) => {
+    const ctx = targetCtxRef.current;
+    if (ctx.onOpenWorkbenchTarget) {
+      ctx.onOpenWorkbenchTarget(target);
       return;
     }
     if (target.kind === 'delegation') {
-      onJumpToChildSession?.(target.childSessionId, thread.workspaceId);
+      ctx.onJumpToChildSession?.(target.childSessionId, ctx.workspaceId);
       return;
     }
     const shell = useShellStore.getState();
     if (target.kind === 'diff') {
-      shell.openWorkbenchTab(thread.sessionKey, {
+      shell.openWorkbenchTab(ctx.sessionKey, {
         kind: 'diff',
         targetKey: target.filePath,
         payload: {
@@ -97,7 +111,7 @@ export function SessionStage({
       return;
     }
     if (target.kind === 'preview') {
-      shell.openWorkbenchTab(thread.sessionKey, {
+      shell.openWorkbenchTab(ctx.sessionKey, {
         kind: 'preview',
         targetKey: target.callId,
         payload: {
@@ -111,22 +125,25 @@ export function SessionStage({
       });
       return;
     }
-    shell.openWorkbenchTab(thread.sessionKey, {
+    shell.openWorkbenchTab(ctx.sessionKey, {
       kind: 'inspector',
       targetKey: target.callId,
       payload: { callId: target.callId },
     });
-  };
+  }, []);
 
-  const handleCodePreview = (codeBlock: UnifiedPreviewableCodeBlock) => {
-    handleWorkbenchTarget({
-      kind: 'preview',
-      callId: codeBlock.id,
-      previewKind: codeBlock.language,
-      label: codeBlock.label,
-      html: codeBlock.rawCode,
-    });
-  };
+  const handleCodePreview = useCallback(
+    (codeBlock: UnifiedPreviewableCodeBlock) => {
+      handleWorkbenchTarget({
+        kind: 'preview',
+        callId: codeBlock.id,
+        previewKind: codeBlock.language,
+        label: codeBlock.label,
+        html: codeBlock.rawCode,
+      });
+    },
+    [handleWorkbenchTarget],
+  );
 
   return (
     <section aria-label={t('thread.stageAria')} className="kpbl-session-stage">

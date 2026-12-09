@@ -14,44 +14,11 @@ import {
   redactCommonSecrets,
 } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
+import { tokenizeQuotedArgs } from './args.js';
 import type { CommandContext, CommandHandler } from './dispatcher.js';
 
 const WORKTREES_USAGE =
   '/worktrees [list | create [name] [--branch <branch>] [--base <ref>] | status <id> | diff <id> | merge <id> [--commit <msg>] | remove <id> [--force] | prune]';
-
-function tokenizeWorktreesArgs(raw: string): { tokens: string[]; unclosedQuote: boolean } {
-  const tokens: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  let sawQuote = false;
-
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      sawQuote = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (current.length > 0 || sawQuote) {
-        tokens.push(current);
-        current = '';
-        sawQuote = false;
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current.length > 0 || sawQuote) {
-    tokens.push(current);
-  }
-  return { tokens, unclosedQuote: quote !== null };
-}
 
 /**
  * 判定 `/worktrees` 单次调用是否产生状态变更（供 `CommandDispatcher` 在运行忙碌期拦截写操作）。
@@ -59,7 +26,7 @@ function tokenizeWorktreesArgs(raw: string): { tokens: string[]; unclosedQuote: 
 export function isWorktreesCommandMutating(args: string[]): boolean {
   const raw = (args[0] ?? '').trim();
   if (!raw) return false;
-  const { tokens } = tokenizeWorktreesArgs(raw);
+  const { tokens } = tokenizeQuotedArgs(raw);
   const sub = tokens[0]?.toLowerCase() ?? 'list';
   return sub === 'create' || sub === 'merge' || sub === 'remove' || sub === 'prune';
 }
@@ -70,7 +37,7 @@ export function isWorktreesCommandMutating(args: string[]): boolean {
 export function validateWorktreesCommandArgs(args: string[]): string | undefined {
   const raw = (args[0] ?? '').trim();
   if (!raw) return undefined;
-  const { tokens, unclosedQuote } = tokenizeWorktreesArgs(raw);
+  const { tokens, unclosedQuote } = tokenizeQuotedArgs(raw);
   if (unclosedQuote) return '参数引号未闭合';
   const sub = tokens[0]?.toLowerCase();
   if (!sub || sub === 'list' || sub === 'prune') {
@@ -144,7 +111,7 @@ export const worktreesCommand: CommandHandler = async (args, ctx) => {
   const projectRoot =
     ctx.projectRoot ?? ctx.controller?.manager.project.projectRoot ?? ctx.session.workspaceRoot;
   const raw = (args[0] ?? '').trim();
-  const { tokens } = tokenizeWorktreesArgs(raw);
+  const { tokens } = tokenizeQuotedArgs(raw);
   const sub = (tokens[0] ?? 'list').toLowerCase();
 
   if (sub === 'list') {

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPolicy } from '../src/capabilities/security/permissions.js';
 import {
   DarwinSeatbeltBackend,
@@ -10,9 +10,11 @@ import {
 } from '../src/capabilities/shell/sandbox-darwin.js';
 import { buildBwrapArgs } from '../src/capabilities/shell/sandbox-linux.js';
 import {
+  type OsSandboxBackend,
   buildDefaultDeniedReadPaths,
   buildDefaultSandboxPolicy,
 } from '../src/capabilities/shell/sandbox-policy.js';
+import { createRunCommandTool } from '../src/capabilities/shell/tool.js';
 
 const tempDirs: string[] = [];
 
@@ -23,6 +25,73 @@ afterEach(() => {
 });
 
 describe('M1a POSIX OS sandbox & permission escalation', () => {
+  it.each([{ sandbox_escalation: 'network-only' as const }, {}])(
+    'rejects execution when the requested Linux sandbox is unavailable (%j)',
+    async (input) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-sandbox-unavailable-'));
+      tempDirs.push(root);
+      const wrapSpawn = vi.fn();
+      const tool = createRunCommandTool(
+        { kind: 'bash', executable: process.execPath, executableDigest: 'test', cwd: root },
+        {
+          sandboxBackend: {
+            kind: 'bwrap',
+            supportsNetworkIsolation: true,
+            probe: async () => ({
+              kind: 'bwrap',
+              available: false,
+              supportsNetworkIsolation: false,
+              reason: 'bwrap_not_installed',
+            }),
+            wrapSpawn,
+            classifyDenial: () => ({ denied: false, reason: 'unknown' }),
+          },
+        },
+      );
+
+      const context = { rootDir: root, managedResultsDir: path.join(root, 'results') };
+      await expect(tool.execute({ command: ':', ...input }, context)).rejects.toMatchObject({
+        code: 'SANDBOX_UNAVAILABLE',
+      });
+      await expect(
+        tool.execute({ command: ':', run_in_background: true, ...input }, context),
+      ).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE' });
+      expect(wrapSpawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the workspace and sensitive-file policy when only network access is elevated', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-sandbox-network-only-'));
+    tempDirs.push(root);
+    const wrapSpawn = vi.fn<OsSandboxBackend['wrapSpawn']>(async ({ env }) => ({
+      executable: process.execPath,
+      args: ['-e', ''],
+      env,
+    }));
+    const tool = createRunCommandTool(
+      { kind: 'bash', executable: process.execPath, executableDigest: 'test', cwd: root },
+      {
+        sandboxBackend: {
+          kind: 'bwrap',
+          supportsNetworkIsolation: true,
+          probe: async () => ({ kind: 'bwrap', available: true, supportsNetworkIsolation: true }),
+          wrapSpawn,
+          classifyDenial: () => ({ denied: false, reason: 'unknown' }),
+        },
+      },
+    );
+    const result = await tool.execute(
+      { command: ':', sandbox_escalation: 'network-only' },
+      { rootDir: root, managedResultsDir: path.join(root, 'results') },
+    );
+
+    expect(result).toMatchObject({ exitCode: 0, sandboxBackend: 'bwrap' });
+    expect(wrapSpawn.mock.calls[0]?.[0].policy).toEqual({
+      ...buildDefaultSandboxPolicy(root),
+      network: 'allowed',
+    });
+  });
+
   it('deniedReadPaths isolates sensitive ~/.kapibala subpaths without blocking current managed worktree', () => {
     const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-home-'));
     tempDirs.push(fakeHome);

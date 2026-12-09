@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { type EventLogger, SessionManager, WorkspaceLeaseCoordinator } from '@kiturone/kapibala';
+import {
+  type EventLogger,
+  SessionManager,
+  type SessionWorktreeBinding,
+  WorkspaceLeaseCoordinator,
+} from '@kiturone/kapibala';
 import { WorktreeService } from '../worktree/service.js';
 import { type AutomationTaskExecutor, CronService } from './service.js';
 import { shouldAutoRemoveAutomationWorktree } from './types.js';
@@ -14,6 +19,7 @@ export type AutomationSessionFactory = (input: {
   readonly approvalChannel: { requestApproval: () => Promise<'deny_once'> };
   readonly leaseCoordinator: WorkspaceLeaseCoordinator;
   readonly worktrees: WorktreeService;
+  readonly worktree?: SessionWorktreeBinding;
   readonly process: 'daemon';
   readonly forcedDenyTools: readonly string[];
   readonly initialProfileId?: string;
@@ -44,7 +50,7 @@ export interface CronHostRuntimeOptions {
 /**
  * 构造默认宿主自动化执行器：
  * - 为每次运行落盘独立会话并记录自动化触发消息；
- * - 若任务启用 `worktree` 隔离且工作区为合法 Git 仓库，则在独立 Worktree 中执行；
+ * - 选择 `worktree` 时必须创建并绑定独立工作树，创建失败直接交给调度器记录；
  * - 运行结束后仅在「无未提交改动且无新增 commit」时自动摘除 Worktree，否则保留供人工审阅。
  */
 export function createDefaultAutomationExecutor(
@@ -56,34 +62,29 @@ export function createDefaultAutomationExecutor(
 
   return async ({ task, deniedTools }) => {
     let executionRoot = task.workspaceRoot;
-    let worktreeId: string | undefined;
-    let baseCommit: string | undefined;
+    let worktree: SessionWorktreeBinding | undefined;
     let worktreeCleaned: boolean | undefined;
 
-    if (task.isolation === 'worktree' && fs.existsSync(task.workspaceRoot)) {
-      try {
-        const created = await worktrees.create({
-          projectRoot: task.workspaceRoot,
-          name: `cron-${task.id}`,
-        });
-        executionRoot = created.executionCwd;
-        worktreeId = created.record.id;
-        baseCommit = created.record.baseCommit;
-      } catch {
-        // 非 Git 仓库或无基线提交时回退到原工作区，不阻断只读/记录型自动化任务。
-      }
+    if (task.isolation === 'worktree') {
+      const created = await worktrees.create({
+        projectRoot: task.workspaceRoot,
+        name: `cron-${task.id}`,
+      });
+      executionRoot = created.executionCwd;
+      worktree = created.binding;
     }
 
+    const projectRoot = worktree?.projectRoot ?? task.workspaceRoot;
     let sessionId: string | undefined;
     try {
       if (fs.existsSync(executionRoot)) {
         if (options.onRunTurn) {
           const manager = new SessionManager({
-            workspaceRoot: executionRoot,
+            workspaceRoot: projectRoot,
             projectRootMode: 'exact',
             homeDirectory: options.homeDirectory,
           });
-          const handle = await manager.create();
+          const handle = await manager.create(worktree ? { worktree } : undefined);
           sessionId = handle.conversationId;
           try {
             await handle.store.append({
@@ -111,11 +112,12 @@ export function createDefaultAutomationExecutor(
             });
           const managed = await factory({
             workspaceRoot: executionRoot,
-            projectRoot: task.workspaceRoot,
+            projectRoot,
             homeDirectory: resolvedHome,
             approvalChannel: { requestApproval: async () => 'deny_once' },
             leaseCoordinator,
             worktrees,
+            ...(worktree ? { worktree } : {}),
             process: 'daemon',
             forcedDenyTools: deniedTools,
             ...(task.modelProfileId ? { initialProfileId: task.modelProfileId } : {}),
@@ -137,16 +139,16 @@ export function createDefaultAutomationExecutor(
         }
       }
     } finally {
-      if (worktreeId && baseCommit) {
+      if (worktree) {
         try {
-          const st = await worktrees.status(worktreeId);
+          const st = await worktrees.status(worktree.id);
           const canAutoRemove = shouldAutoRemoveAutomationWorktree({
             hasUncommittedChanges: st.dirty || st.untrackedCount > 0,
-            headCommit: st.headCommit ?? baseCommit,
-            baseCommit,
+            headCommit: st.headCommit ?? worktree.baseCommit,
+            baseCommit: worktree.baseCommit,
           });
           if (canAutoRemove) {
-            const removed = await worktrees.remove({ id: worktreeId });
+            const removed = await worktrees.remove({ id: worktree.id });
             worktreeCleaned = removed.removed;
           } else {
             worktreeCleaned = false;
@@ -159,7 +161,7 @@ export function createDefaultAutomationExecutor(
 
     return {
       ...(sessionId ? { sessionId } : {}),
-      ...(worktreeId ? { worktreeId } : {}),
+      ...(worktree ? { worktreeId: worktree.id } : {}),
       ...(worktreeCleaned !== undefined ? { worktreeCleaned } : {}),
     };
   };

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { KapibalaError } from '../errors/index.js';
 
@@ -108,5 +109,25 @@ export function syncSessionDirectory(directory: string): void {
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+/**
+ * 原子写入 JSON 缓存文件：以独占临时文件完整写入后再 `renameSync` 覆盖目标路径，
+ * 避免并发读或进程崩溃时产生半截 JSON；异常时自动清理残留临时文件。
+ */
+export function writeAtomicJsonFile(targetPath: string, data: unknown): void {
+  const temp = `${targetPath}.tmp-${randomUUID()}`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(data), { flag: 'wx', encoding: 'utf8' });
+    fs.renameSync(temp, targetPath);
+  } finally {
+    if (fs.existsSync(temp)) {
+      try {
+        fs.unlinkSync(temp);
+      } catch {
+        /* 清理临时文件失败不覆盖主异常 */
+      }
+    }
   }
 }

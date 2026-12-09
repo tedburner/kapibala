@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,8 +11,14 @@ import {
   readHistoryBytes,
   readJsonlLines,
   syncSessionDirectory,
+  writeAtomicJsonFile,
 } from './jsonl-lines.js';
 import { removeSessionToolResults, sessionToolResultsDirectory } from './managed-results.js';
+import {
+  type ProjectIdentity,
+  normalizedProjectRoot,
+  resolveSessionProject,
+} from './project-probe.js';
 import { SessionLock } from './session-lock.js';
 import {
   type DelegationHeader,
@@ -27,83 +32,9 @@ import {
   isGlobalControlRecordType,
   isSessionMode,
 } from './session-store.js';
-import { computeProjectKey, toNativePhysicalPath } from './workspace.js';
+import { toNativePhysicalPath } from './workspace.js';
 
-/** 会话桶的项目身份：会话按工作树根隔离存储在项目桶目录下。 */
-export interface ProjectIdentity {
-  /** 真实工作树根（非 Git 目录时为真实 cwd），作为会话归属与来源基准。 */
-  projectRoot: string;
-  /** 解析符号链接后的真实 cwd。 */
-  cwd: string;
-  /** 规范化根目录的 SHA-256，决定 ~/.kapibala/sessions 下的桶目录。 */
-  projectKey: string;
-  /** detached HEAD 或非 Git 目录时缺省。 */
-  gitBranch?: string;
-  /** true 表示 cwd 位于 Git 工作树内；同工作树子目录共用同一桶。 */
-  gitWorktree?: boolean;
-}
-
-/** Windows 桶和头部使用相同大小写规范，POSIX 保持路径大小写语义。 */
-export function normalizedProjectRoot(root: string): string {
-  return process.platform === 'win32' ? root.replaceAll('\\', '/').toLowerCase() : root;
-}
-
-/** 同 cwd 的 Git 探测在启动流程内只做一次：信任检查与 SessionManager 先后各调一次。 */
-const PROJECT_PROBE_TTL_MS = 10_000;
-let projectProbeCache:
-  | { cwd: string; mode: 'git' | 'exact'; at: number; identity: ProjectIdentity }
-  | undefined;
-
-/** 选择历史桶身份；exact 不提升显式根，git 保留同工作树子目录共桶的兼容行为。 */
-export function resolveSessionProject(cwd: string, mode: 'git' | 'exact' = 'git'): ProjectIdentity {
-  const realCwd = toNativePhysicalPath(cwd);
-  const cached = projectProbeCache;
-  // 只缓存短时间内的同一 cwd：启动期复用省掉重复 Git 子进程，跨时间仍按当前分支重新探测。
-  if (
-    cached &&
-    cached.mode === mode &&
-    cached.cwd === realCwd &&
-    Date.now() - cached.at < PROJECT_PROBE_TTL_MS
-  )
-    return { ...cached.identity };
-  let root = realCwd;
-  let gitBranch: string | undefined;
-  let gitWorktree = false;
-  const remember = (identity: ProjectIdentity): ProjectIdentity => {
-    projectProbeCache = { cwd: realCwd, mode, at: Date.now(), identity };
-    return { ...identity };
-  };
-  try {
-    const gitRoot = toNativePhysicalPath(
-      execFileSync('git', ['-C', realCwd, 'rev-parse', '--show-toplevel'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim(),
-    );
-    if (mode === 'git') root = gitRoot;
-    if (normalizedProjectRoot(gitRoot) !== normalizedProjectRoot(root))
-      return remember({
-        projectRoot: root,
-        cwd: realCwd,
-        projectKey: computeProjectKey(root),
-      });
-    gitWorktree = true;
-    gitBranch =
-      execFileSync('git', ['-C', realCwd, 'symbolic-ref', '--short', '-q', 'HEAD'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim() || undefined;
-  } catch {
-    /* 非 Git 或 detached HEAD 保留已确定的工作树根。 */
-  }
-  return remember({
-    projectRoot: root,
-    cwd: realCwd,
-    projectKey: computeProjectKey(root),
-    gitBranch,
-    gitWorktree,
-  });
-}
+export { type ProjectIdentity, normalizedProjectRoot, resolveSessionProject };
 
 /**
  * 会话 sidecar 缓存元数据；可随时从正文重建，校验失败即丢弃，不是恢复依据。
@@ -1075,37 +1006,52 @@ export class SessionManager {
   private async attach(store: SessionStore, lock: SessionLock): Promise<ManagedSession> {
     const state = await store.loadState();
     const header = state.header;
+    let currentMeta: SessionMetadata | undefined;
     try {
-      this.writeMetadata(
-        store.filePath,
-        this.buildMetadata(store.filePath, await store.readRecords()),
-      );
+      const initial = this.buildMetadata(store.filePath, await store.readRecords());
+      this.writeMetadata(store.filePath, initial);
+      currentMeta = initial;
     } catch {
       this.report('Session metadata cache update failed');
     }
     store.setAppendObserver(
       (record) => {
-        // 此时正文已变化，缓存仍可用于增量更新，不能用旧 stat 判断为无效。
-        const previous = JSON.parse(
-          readHistoryBytes(this.metadataPath(store.filePath), this.readOptions).toString('utf8'),
-        ) as SessionMetadata;
+        // 优先复用内存缓存避免每条记录追加都同步重读并 JSON.parse `.meta.json`；
+        // 缓存缺失时再回退磁盘读取。
+        const previous =
+          currentMeta !== undefined
+            ? { ...currentMeta }
+            : (JSON.parse(
+                readHistoryBytes(this.metadataPath(store.filePath), this.readOptions).toString(
+                  'utf8',
+                ),
+              ) as SessionMetadata);
         const currentPrev = record.prevRecordId ?? record.parentId;
         if (
           previous.conversationId !== header.conversationId ||
           (currentPrev !== null && currentPrev !== (previous.logRevision ?? previous.revision))
-        )
+        ) {
+          currentMeta = undefined;
           throw new Error('Metadata source mismatch');
+        }
         this.applyRecord(previous, record);
         const stat = fs.statSync(store.filePath);
         previous.activeBranchId = store.getActiveBranchId();
         previous.activeLeafId = store.getBranchLeaves().get(previous.activeBranchId) ?? null;
-        this.writeMetadata(store.filePath, {
+        const updated: SessionMetadata = {
           ...previous,
           size: stat.size,
           mtimeMs: stat.mtimeMs,
           revision: record.recordId,
           logRevision: record.recordId,
-        });
+        };
+        try {
+          this.writeMetadata(store.filePath, updated);
+          currentMeta = updated;
+        } catch (error) {
+          currentMeta = undefined;
+          throw error;
+        }
       },
       (message) => this.report(message),
     );
@@ -1351,14 +1297,7 @@ export class SessionManager {
 
   /** 临时 sidecar 完整写入后替换，可重建缓存不承担正文提交职责。 */
   private writeMetadata(file: string, meta: SessionMetadata): void {
-    const target = this.metadataPath(file);
-    const temp = `${target}.tmp-${createMessageId()}`;
-    try {
-      fs.writeFileSync(temp, JSON.stringify(meta), { flag: 'wx' });
-      fs.renameSync(temp, target);
-    } finally {
-      if (fs.existsSync(temp)) fs.unlinkSync(temp);
-    }
+    writeAtomicJsonFile(this.metadataPath(file), meta);
   }
 
   private metadataPath(file: string): string {

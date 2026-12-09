@@ -179,14 +179,18 @@ export class McpOAuthCredentialStore {
     fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
     const deadline = Date.now() + (options.lockWaitMs ?? 5_000);
     const staleMs = options.staleLockMs ?? 30_000;
+    const owner = randomUUID();
     let fd: number | undefined;
     while (fd === undefined) {
       try {
         fd = fs.openSync(lockPath, 'wx', 0o600);
         try {
-          fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, createdAt: Date.now() })}\n`);
+          fs.writeFileSync(
+            fd,
+            `${JSON.stringify({ pid: process.pid, owner, createdAt: Date.now() })}\n`,
+          );
         } catch {
-          /* 锁文件已独占创建，诊断载荷写入失败不影响互斥。 */
+          /* 锁文件已独占创建，诊断载荷写入失败时在释放阶段不会误删他人锁。 */
         }
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
@@ -226,9 +230,14 @@ export class McpOAuthCredentialStore {
     } finally {
       fs.closeSync(fd);
       try {
-        fs.unlinkSync(lockPath);
+        // 仅当锁文件的 owner 与当前持有者一致时才 unlink，防止在锁被超时回收后误删新持有者的锁。
+        const lockContent = fs.readFileSync(lockPath, 'utf8');
+        const parsed = JSON.parse(lockContent) as { owner?: unknown };
+        if (parsed.owner === owner) {
+          fs.unlinkSync(lockPath);
+        }
       } catch {
-        /* 忽略清理竞态。 */
+        /* 锁文件已被替换或清理，忽略释放竞态。 */
       }
     }
   }

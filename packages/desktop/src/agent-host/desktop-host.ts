@@ -17,7 +17,6 @@ import {
   SessionReferenceReader,
   type SessionWorktreeBinding,
   WorkspaceLeaseCoordinator,
-  computeProjectKey,
   digestLogPath,
   isSamePath,
   toNativePhysicalPath,
@@ -58,8 +57,7 @@ import {
   type Method,
   type Notification,
   type Output,
-  PARAMS,
-  PresentationEventSchema,
+  type Params,
   RESULTS,
   type RunReceipt,
   encodedBytes,
@@ -394,6 +392,48 @@ export class DesktopHost {
     }
   >();
 
+  /**
+   * 对已由外层 `RpcEndpoint.receive()` 完成 Zod 边界校验的请求参数做零开销类型收窄。
+   * 前置约束：仅限 `dispatch()` 内部按当前 `case` 的 `method` 字面量调用。
+   */
+  private validatedParams<M extends Method>(_method: M, raw: unknown): Params<M> {
+    return raw as Params<M>;
+  }
+
+  /** 将 `BlobStore` 暂存结果投影为内容寻址图片附件 DTO（零 Base64）。 */
+  private toImageAttachmentDto(staged: {
+    readonly blobSha256?: string;
+    readonly mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+    readonly byteLength: number;
+    readonly width?: number;
+    readonly height?: number;
+    readonly name?: string;
+    readonly sourcePath?: string;
+  }): Output<'media.stageBlob'> {
+    return {
+      blobSha256: staged.blobSha256!,
+      mediaType: staged.mediaType,
+      byteLength: staged.byteLength,
+      ...(staged.width !== undefined ? { width: staged.width } : {}),
+      ...(staged.height !== undefined ? { height: staged.height } : {}),
+      ...(staged.name !== undefined ? { name: staged.name } : {}),
+      ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
+    };
+  }
+
+  /**
+   * 校验外部代理会话归属当前工作区并返回已验证的工作区与快照。
+   * 失败边界：工作区未登记或会话归属不匹配时抛出 `FORBIDDEN`。
+   */
+  private requireOwnedExternalSession(workspaceId: string, sessionId: string) {
+    const ws = this.workspaces.get(workspaceId, true);
+    const snap = this.external.getSnapshot(sessionId, ws.root);
+    if (this.externalOwnerWorkspaceId(snap.session) !== ws.id) {
+      throw new Error('FORBIDDEN');
+    }
+    return { ws, snap };
+  }
+
   /** 仅接收 Main 复核过的业务请求；每个分支仍校验当前 Host 内的资源归属。 */
   async dispatch(method: Method, params: unknown, selection?: string): Promise<unknown> {
     if (this.dead) throw new Error('HOST_UNAVAILABLE');
@@ -405,170 +445,170 @@ export class DesktopHost {
         if (!selection) throw new Error('FORBIDDEN');
         return this.workspaces.registerProject(selection);
       case 'workspace.addProject': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.workspaces.addProject(p.workspaceId, p.name, p.trustToken, p.acceptTrust);
       }
       case 'workspace.confirmTrust': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.workspaces.confirm(p.workspaceId, p.trustToken, p.accept);
       }
       case 'workspace.listFiles': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.listFiles(p.workspaceId, p.query, p.worktreeId);
       }
       case 'workspace.readFile': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.readFile(p.workspaceId, p.path, p.worktreeId);
       }
       case 'settings.read':
-        return this.settings.read(PARAMS[method].parse(params).workspaceId);
+        return this.settings.read(this.validatedParams(method, params).workspaceId);
       case 'settings.saveProfile': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.settings.saveProfile(p.profile, p.apiKey, p.editId);
       }
       case 'settings.saveProfiles': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.settings.saveProfiles(p.profiles, p.disableIds, p.apiKey);
       }
       case 'settings.listModels': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return {
           models: await this.settings.listModels(p.baseURL, p.apiKey, p.profileId, p.provider),
         };
       }
       case 'settings.setDefault':
-        this.settings.setDefault(PARAMS[method].parse(params).profileId);
+        this.settings.setDefault(this.validatedParams(method, params).profileId);
         return {};
       case 'settings.setPermissionMode':
-        this.settings.setPermissionMode(PARAMS[method].parse(params).mode);
+        this.settings.setPermissionMode(this.validatedParams(method, params).mode);
         return {};
       case 'settings.setEnabled': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.settings.setEnabled(p.profileId, p.enabled);
         return {};
       }
       case 'settings.deleteProfile':
-        this.settings.deleteProfile(PARAMS[method].parse(params).profileId);
+        this.settings.deleteProfile(this.validatedParams(method, params).profileId);
         return {};
       case 'settings.testProfile':
-        return this.settings.testProfile(PARAMS[method].parse(params).profileId);
+        return this.settings.testProfile(this.validatedParams(method, params).profileId);
       case 'settings.setRouting': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.settings.setRouting(p.role, p.profileId);
         return {};
       }
       case 'resources.readMcp':
-        return this.resources.readMcp(PARAMS[method].parse(params).workspaceId);
+        return this.resources.readMcp(this.validatedParams(method, params).workspaceId);
       case 'resources.saveMcpServer': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.saveMcpServer(p);
       }
       case 'resources.deleteMcpServer': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.deleteMcpServer(p);
       }
       case 'resources.toggleMcpServer': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.toggleMcpServer(p);
       }
       case 'resources.approveMcpServer': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.approveMcpServer(p);
       }
       case 'resources.revokeMcpServer': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.revokeMcpServer(p);
       }
       case 'resources.inspectMcpImport': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.inspectMcpImport(p);
       }
       case 'resources.importMcp': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.importMcp(p);
       }
       case 'resources.readSkills': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.readSkills(p.workspaceId);
       }
       case 'resources.setSkillsEnabled': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.setSkillsEnabled(p);
       }
       case 'resources.setSkillDisabled': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.setSkillDisabled(p);
       }
       case 'resources.inspectSkills': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.inspectSkills(p);
       }
       case 'resources.importSkills': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.importSkills(p);
       }
       case 'resources.installRemoteSkill': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.installRemoteSkill(p);
       }
       case 'resources.updateRemoteSkill': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.updateRemoteSkill(p);
       }
       case 'resources.uninstallRemoteSkill': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.uninstallRemoteSkill(p);
       }
       case 'resources.readPlugins': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.readPlugins(p.workspaceId);
       }
       case 'resources.togglePlugin': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.togglePlugin(p);
       }
       case 'resources.approveProjectPlugin': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.approveProjectPlugin(p);
       }
       case 'resources.readAgents': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.readAgents(p.workspaceId);
       }
       case 'resources.inspectAgent': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.inspectAgent(p);
       }
       case 'resources.scanAgentImports': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.scanAgentImports(p);
       }
       case 'resources.importAgents': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.importAgents(p);
       }
       case 'memory.state': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.memoryState(p);
       }
       case 'memory.write': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.memoryWrite(p);
       }
       case 'memory.read': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.resources.memoryRead(p);
       }
       case 'insights.snapshot': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.insightsSnapshot(p);
       }
       case 'insights.rebuild': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.resources.rebuildInsights(p);
       }
       case 'run.command':
-        return await this.command(PARAMS[method].parse(params));
+        return await this.command(this.validatedParams(method, params));
       case 'run.commandList':
         return {
           commands: this.commands
@@ -583,9 +623,9 @@ export class DesktopHost {
             })),
         };
       case 'run.skillCatalog':
-        return this.skillCatalog(PARAMS[method].parse(params));
+        return this.skillCatalog(this.validatedParams(method, params));
       case 'interaction.reply': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const pending = this.interactionPending.get(p.requestId);
         if (!pending || pending.sessionId !== p.sessionId) throw new Error('INTERACTION_UNKNOWN');
         clearTimeout(pending.timer);
@@ -603,21 +643,21 @@ export class DesktopHost {
         return {};
       }
       case 'session.runtimeSubscribe': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.runtimeStream.subscribe(p.subscriptionId);
         return this.runtimeSnapshot();
       }
       case 'session.runtimeUnsubscribe':
-        this.runtimeStream.unsubscribe(PARAMS[method].parse(params).subscriptionId);
+        this.runtimeStream.unsubscribe(this.validatedParams(method, params).subscriptionId);
         return {};
       case 'session.inspect': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         if (slot.view?.id !== p.subscriptionId) throw new Error('PRESENTATION_STALE');
         return this.inspect(slot);
       }
       case 'session.list': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const manager = this.workspaces.manager(p.workspaceId);
         const keyword = p.query?.toLowerCase();
         // 每次列表读取只捕获一次凭证集合，避免搜索每条标题都重新读取配置。
@@ -632,7 +672,7 @@ export class DesktopHost {
         return this.projectHistory(list, redact);
       }
       case 'session.archived': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const manager = this.workspaces.manager(p.workspaceId);
         const redact = this.settings.captureRedactor(p.workspaceId);
         // 过滤先于分页在 SessionManager 内完成，页码与总数只统计归档项。
@@ -644,44 +684,44 @@ export class DesktopHost {
         return this.projectHistory(list, redact);
       }
       case 'session.readArchived': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.readArchivedConversation(p.workspaceId, p.conversationId);
       }
       case 'session.create': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.open(p.workspaceId, undefined, p.profileId, p.worktree);
       }
       case 'session.open': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return this.open(p.workspaceId, p.conversationId);
       }
       case 'session.close':
-        await this.close(this.slot(PARAMS[method].parse(params)));
+        await this.close(this.slot(this.validatedParams(method, params)));
         return {};
       case 'session.archive':
       case 'session.restore':
       case 'session.delete': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         await this.mutateSession(p.workspaceId, p.conversationId, method);
         return {};
       }
       case 'session.rename': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         await this.renameConversation(p.workspaceId, p.conversationId, p.title);
         return {};
       }
       case 'session.pin': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         await this.pinConversation(p.workspaceId, p.conversationId, p.pinned);
         return {};
       }
       case 'session.evidence': {
         // 只读聚合：直接复用 managed 会话的同一口径，不在这里另写统计。
-        const slot = this.slot(PARAMS[method].parse(params));
+        const slot = this.slot(this.validatedParams(method, params));
         return slot.handle.evidence();
       }
       case 'session.contextInspect': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         if (p.externalSessionId) {
           const ws = this.workspaces.get(p.workspaceId, true);
           const snap = this.external.getSnapshot(p.externalSessionId);
@@ -698,7 +738,7 @@ export class DesktopHost {
         return await slot.handle.inspectContext();
       }
       case 'session.branchWithSummary': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.branchConversationWithSummary(
           p.workspaceId,
           p.conversationId,
@@ -707,7 +747,7 @@ export class DesktopHost {
         );
       }
       case 'session.answerQuestion': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         const pending = this.pendingQuestions.get(p.requestId);
         if (!pending || pending.slot !== slot) {
@@ -717,7 +757,7 @@ export class DesktopHost {
         return { resolved: true as const };
       }
       case 'session.configure': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         this.workspaces.get(p.workspaceId, true);
         if (slot.cleanupFailed) throw new Error('SESSION_CLEANUP_FAILED');
@@ -731,25 +771,17 @@ export class DesktopHost {
         return slot.handle.configuration();
       }
       case 'run.start':
-        return await this.startWithOptionalRestore(PARAMS[method].parse(params));
+        return await this.startWithOptionalRestore(this.validatedParams(method, params));
       case 'media.stageBlob': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const staged = await this.blobStore.stageBase64(p.base64, {
           name: p.name,
           sourcePath: p.sourcePath,
         });
-        return {
-          blobSha256: staged.blobSha256!,
-          mediaType: staged.mediaType,
-          byteLength: staged.byteLength,
-          ...(staged.width !== undefined ? { width: staged.width } : {}),
-          ...(staged.height !== undefined ? { height: staged.height } : {}),
-          ...(staged.name !== undefined ? { name: staged.name } : {}),
-          ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
-        };
+        return this.toImageAttachmentDto(staged);
       }
       case 'media.stageBlobChunk': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const now = Date.now();
         // 清理超过 2 分钟的未完成分片暂存，防止内存泄漏。
         for (const [id, entry] of this.pendingBlobUploads) {
@@ -793,37 +825,21 @@ export class DesktopHost {
         });
         return {
           done: true,
-          attachment: {
-            blobSha256: staged.blobSha256!,
-            mediaType: staged.mediaType,
-            byteLength: staged.byteLength,
-            ...(staged.width !== undefined ? { width: staged.width } : {}),
-            ...(staged.height !== undefined ? { height: staged.height } : {}),
-            ...(staged.name !== undefined ? { name: staged.name } : {}),
-            ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
-          },
+          attachment: this.toImageAttachmentDto(staged),
         };
       }
       case 'media.stageWorkspaceFile': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const root = this.resolveVerifiedExecutionRoot(p.workspaceId, p.worktreeId);
         const sandbox = new PathSandbox({ workspaceRoot: root });
         const safePath = sandbox.resolveSafePath(p.relativePath, { mode: 'read' });
         const staged = await this.blobStore.stageFile(safePath, {
           sourcePath: p.relativePath,
         });
-        return {
-          blobSha256: staged.blobSha256!,
-          mediaType: staged.mediaType,
-          byteLength: staged.byteLength,
-          ...(staged.width !== undefined ? { width: staged.width } : {}),
-          ...(staged.height !== undefined ? { height: staged.height } : {}),
-          ...(staged.name !== undefined ? { name: staged.name } : {}),
-          ...(staged.sourcePath !== undefined ? { sourcePath: staged.sourcePath } : {}),
-        };
+        return this.toImageAttachmentDto(staged);
       }
       case 'media.readBlobDataUrl': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const dataUrl = await this.readCachedBlobDataUrl(p.blobSha256, p.mediaType);
         if (!dataUrl) return { dataUrl: null };
         const CHUNK_SIZE = 500_000;
@@ -840,9 +856,9 @@ export class DesktopHost {
         };
       }
       case 'run.regenerate':
-        return await this.regenerate(PARAMS[method].parse(params));
+        return await this.regenerate(this.validatedParams(method, params));
       case 'run.cancel': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         if (!slot.run || slot.run.runId !== p.runId) throw new Error('OPERATION_UNKNOWN');
         if (slot.run.phase !== 'idle') {
@@ -860,12 +876,12 @@ export class DesktopHost {
         return { ...slot.run };
       }
       case 'run.status': {
-        const slot = this.slot(PARAMS[method].parse(params));
+        const slot = this.slot(this.validatedParams(method, params));
         this.settleIfDone(slot);
         return slot.run ?? null;
       }
       case 'approval.reply': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         const pending = this.approvals.get(p.approvalId);
         if (!pending || pending.slot !== slot || pending.runId !== p.runId)
@@ -878,7 +894,7 @@ export class DesktopHost {
         return {};
       }
       case 'reference.candidates': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         const redact = this.settings.captureRedactor(p.workspaceId);
         const reader = new SessionReferenceReader({
@@ -900,7 +916,7 @@ export class DesktopHost {
         };
       }
       case 'reference.search': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         const redact = this.settings.captureRedactor(p.workspaceId);
         const sanitizedQuery = p.query.trim().startsWith('re:')
@@ -908,36 +924,50 @@ export class DesktopHost {
           : p.query.replace(/\bproject:\S+/gi, '').trim();
         if (!sanitizedQuery) return { hits: [] };
         const catalog = new CrossProjectSessionCatalog({ homeDirectory: this.workspaces.home });
-        const bucketEntries = await catalog.scanSessions({
-          projectKey: computeProjectKey(ws.root),
-          projectRoot: ws.root,
-        });
-        const titleBySession = new Map(
-          bucketEntries.map((entry) => [
-            entry.conversationId,
-            sanitizeDisplayText(redact(entry.title), 200) ?? entry.conversationId.slice(0, 8),
-          ]),
-        );
         const res = await catalog.search(sanitizedQuery, {
           project: ws.root,
           limit: p.limit ?? 20,
         });
+        const matchedHits = res.hits.filter((hit) => isSamePath(hit.projectRoot, ws.root));
+        if (matchedHits.length === 0) return { hits: [] };
+        // 仅按命中的会话 ID 惰性读取标题，避免在 catalog.search() 之外重复全盘扫描所有会话文件。
+        const reader = new SessionReferenceReader({
+          homeDirectory: this.workspaces.home,
+          maxReadBytes: LIMITS.history,
+        });
+        const uniqueSessionIds = [...new Set(matchedHits.map((hit) => hit.conversationId))];
+        const titleBySession = new Map<string, string>();
+        await Promise.all(
+          uniqueSessionIds.map(async (sessionId) => {
+            try {
+              const summary = await reader.read({
+                projectRoot: ws.root,
+                sessionId,
+                limit: 1,
+              });
+              if (summary.title) {
+                const safeTitle = sanitizeDisplayText(redact(summary.title), 200);
+                if (safeTitle) titleBySession.set(sessionId, safeTitle);
+              }
+            } catch {
+              /* 单个历史会话不可读时回退短 ID，不中断其余命中结果。 */
+            }
+          }),
+        );
         return {
-          hits: res.hits
-            .filter((hit) => isSamePath(hit.projectRoot, ws.root))
-            .map((hit) => ({
-              sessionId: hit.conversationId,
-              title: titleBySession.get(hit.conversationId) ?? hit.conversationId.slice(0, 8),
-              recordId: hit.recordId,
-              branchId: hit.branchId,
-              role: hit.role,
-              snippet: sanitizeDisplayText(redact(hit.snippet), 400) ?? '',
-              timestamp: hit.timestamp,
-            })),
+          hits: matchedHits.map((hit) => ({
+            sessionId: hit.conversationId,
+            title: titleBySession.get(hit.conversationId) ?? hit.conversationId.slice(0, 8),
+            recordId: hit.recordId,
+            branchId: hit.branchId,
+            role: hit.role,
+            snippet: sanitizeDisplayText(redact(hit.snippet), 400) ?? '',
+            timestamp: hit.timestamp,
+          })),
         };
       }
       case 'reference.read': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         const redact = this.settings.captureRedactor(p.workspaceId);
         const reader = new SessionReferenceReader({
@@ -970,23 +1000,23 @@ export class DesktopHost {
         };
       }
       case 'checkpoint.list': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.listCheckpointsRpc(p);
       }
       case 'checkpoint.diff': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.diffCheckpointsRpc(p);
       }
       case 'checkpoint.restore': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.restoreCheckpointRpc(p);
       }
       case 'worktree.list': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.listWorktrees(p.workspaceId);
       }
       case 'worktree.create': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         const created = await this.worktrees.create({
           projectRoot: ws.root,
@@ -1005,7 +1035,7 @@ export class DesktopHost {
         };
       }
       case 'worktree.status': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         this.requireOwnedWorktree(p.id, ws.root);
         const st = await this.worktrees.status(p.id);
@@ -1036,7 +1066,7 @@ export class DesktopHost {
         };
       }
       case 'worktree.diff': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         this.requireOwnedWorktree(p.id, ws.root);
         const redact = this.settings.captureRedactor(p.workspaceId);
@@ -1064,7 +1094,7 @@ export class DesktopHost {
         };
       }
       case 'worktree.previewMerge': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         this.requireOwnedWorktree(p.id, ws.root);
         const preview = await this.worktrees.previewMerge(p.id);
@@ -1090,7 +1120,7 @@ export class DesktopHost {
         };
       }
       case 'worktree.applyMerge': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         this.requireOwnedWorktree(p.id, ws.root);
         const outcome = await this.worktrees.applyMerge({
@@ -1112,7 +1142,7 @@ export class DesktopHost {
         };
       }
       case 'worktree.remove': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         this.requireOwnedWorktree(p.id, ws.root);
         const outcome = await this.worktrees.remove({
@@ -1135,7 +1165,7 @@ export class DesktopHost {
         };
       }
       case 'terminal.listShells': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.workspaces.get(p.workspaceId, true);
         return {
           shells: this.terminals.listShells(),
@@ -1143,7 +1173,7 @@ export class DesktopHost {
         };
       }
       case 'terminal.ensure': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const target = await this.resolveTerminalTarget(p.workspaceId, p.sessionKey);
         return await this.terminals.ensure({
           workspaceId: p.workspaceId,
@@ -1156,7 +1186,7 @@ export class DesktopHost {
         });
       }
       case 'terminal.create': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const target = await this.resolveTerminalTarget(p.workspaceId, p.sessionKey);
         return await this.terminals.create({
           workspaceId: p.workspaceId,
@@ -1170,36 +1200,36 @@ export class DesktopHost {
         });
       }
       case 'terminal.write': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.workspaces.get(p.workspaceId, true);
         this.terminals.write(p);
         return {};
       }
       case 'terminal.resize': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.workspaces.get(p.workspaceId, true);
         this.terminals.resize(p);
         return {};
       }
       case 'terminal.clear': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.workspaces.get(p.workspaceId, true);
         this.terminals.clear(p);
         return {};
       }
       case 'terminal.close': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.workspaces.get(p.workspaceId, true);
         return await this.terminals.close(p);
       }
       case 'presentation.subscribe':
       case 'presentation.resync': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.subscribe(this.slot(p), p.subscriptionId);
         return {};
       }
       case 'presentation.unsubscribe': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         if (slot.view?.id === p.subscriptionId) {
           slot.view.unsubscribe();
@@ -1209,7 +1239,7 @@ export class DesktopHost {
         return {};
       }
       case 'presentation.installed': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const slot = this.slot(p);
         const view = slot.view;
         if (
@@ -1228,17 +1258,17 @@ export class DesktopHost {
         return {};
       }
       case 'external.harnesses': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         if (p.workspaceId) this.workspaces.get(p.workspaceId);
         return this.external.listHarnesses();
       }
       case 'external.quota': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         this.workspaces.get(p.workspaceId, true);
         return await this.external.queryQuota(p.harnessId);
       }
       case 'external.saveHarness': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const harnesses = p.builtin
           ? this.external.saveBuiltinOverride(p.id, {
               ...(p.command !== undefined ? { command: p.command } : {}),
@@ -1258,19 +1288,19 @@ export class DesktopHost {
         return { harnesses };
       }
       case 'external.resetHarness': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return { harnesses: this.external.resetBuiltinOverride(p.id) };
       }
       case 'external.toggleHarness': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return { harnesses: this.external.toggleHarness(p.id, p.enabled) };
       }
       case 'external.deleteHarness': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return { harnesses: this.external.deleteCustomHarness(p.id) };
       }
       case 'external.testHarness': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const wsRoot = p.workspaceId ? this.workspaces.get(p.workspaceId, true).root : undefined;
         if (p.draft) {
           return await this.external.testHarness(
@@ -1290,12 +1320,12 @@ export class DesktopHost {
         return await this.external.testHarness(p.id, wsRoot);
       }
       case 'external.list': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         return { items: this.external.listSessions(ws.root) };
       }
       case 'external.open': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         const initialPrompt = p.prompt?.trim();
         let allocatedWorktree: Awaited<ReturnType<WorktreeService['create']>> | undefined;
@@ -1350,21 +1380,13 @@ export class DesktopHost {
         return opened;
       }
       case 'external.snapshot': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const snap = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(snap.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { snap } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         return snap;
       }
       case 'external.subscribe': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const snap = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(snap.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { snap } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         const existing = this.externalStreams.get(p.subscriptionId);
         if (existing) {
           existing.unsubscribe();
@@ -1412,7 +1434,7 @@ export class DesktopHost {
         return snap;
       }
       case 'external.unsubscribe': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const sub = this.externalStreams.get(p.subscriptionId);
         if (sub) {
           sub.unsubscribe();
@@ -1422,12 +1444,8 @@ export class DesktopHost {
         return {};
       }
       case 'external.prompt': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const current = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(current.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         return await this.external.dispatchPrompt({
           sessionId: current.session.id,
           text: p.text,
@@ -1437,12 +1455,8 @@ export class DesktopHost {
         });
       }
       case 'external.setConfig': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const current = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(current.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         return await this.external.setSessionConfig({
           sessionId: current.session.id,
           configId: p.configId,
@@ -1452,12 +1466,8 @@ export class DesktopHost {
         });
       }
       case 'external.approve': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const current = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(current.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         await this.external.approveSession({
           sessionId: current.session.id,
           approvalId: p.approvalId,
@@ -1468,33 +1478,21 @@ export class DesktopHost {
         return {};
       }
       case 'external.cancel': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const current = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(current.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         await this.external.cancelSession(current.session.id, ws.root);
         return {};
       }
       case 'external.close': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const current = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(current.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         await this.terminals.closeBySession(`external:${current.session.id}`);
         await this.external.closeSession(current.session.id, ws.root);
         return {};
       }
       case 'external.delete': {
-        const p = PARAMS[method].parse(params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const current = this.external.getSnapshot(p.sessionId, ws.root);
-        if (this.externalOwnerWorkspaceId(current.session) !== ws.id) {
-          throw new Error('FORBIDDEN');
-        }
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
         const ownedWorktreeId = current.worktree?.id ?? current.session.worktree?.id;
         await this.terminals.closeBySession(`external:${current.session.id}`);
         for (const [subId, sub] of this.externalStreams) {
@@ -1511,19 +1509,18 @@ export class DesktopHost {
         return { deleted };
       }
       case 'diagnostics.queryLogs': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.observability.query(p);
       }
       case 'diagnostics.getLogStats': {
-        PARAMS[method].parse(params);
         return await this.observability.stats();
       }
       case 'diagnostics.buildBundle': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         return await this.observability.buildDiagnosticBundle(p);
       }
       case 'diagnostics.recordMainEvent': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         await this.observability.logger.record({
           level: p.level,
           domain: 'desktop.main',
@@ -1535,7 +1532,7 @@ export class DesktopHost {
         return {};
       }
       case 'diagnostics.reportClientError': {
-        const p = PARAMS[method].parse(params);
+        const p = this.validatedParams(method, params);
         const now = Date.now();
         while (
           this.clientErrorTimestamps.length > 0 &&
@@ -1717,6 +1714,7 @@ export class DesktopHost {
         executionCoordinator: this.executionCoordinator,
         observability: this.observability,
         blobStore: this.blobStore,
+        mcpOAuthCodec: this.safeStorageCodec,
         process: 'agent-host',
         homeDirectory: this.workspaces.home,
         conversationId,
@@ -2772,6 +2770,7 @@ export class DesktopHost {
       executionCoordinator: this.executionCoordinator,
       observability: this.observability,
       blobStore: this.blobStore,
+      mcpOAuthCodec: this.safeStorageCodec,
       process: 'agent-host',
       homeDirectory: this.workspaces.home,
       conversationId,
@@ -3577,7 +3576,8 @@ export class DesktopHost {
       type: 'presentation.event',
       ...slot.scope,
       subscriptionId: view.id,
-      event: PresentationEventSchema.parse(event),
+      // 外层 `RpcEndpoint.sendEvent()` 已统一校验 `NOTIFICATION`（含 `PresentationEventSchema`），此处不重复 parse。
+      event: event as Extract<Notification, { type: 'presentation.event' }>['event'],
     };
     if (encodedBytes(notification) > LIMITS.frame - 1024) {
       this.invalidate(slot, view, 'PRESENTATION_STALE');

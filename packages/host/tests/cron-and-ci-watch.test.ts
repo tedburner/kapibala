@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTOMATION_DENIED_TOOLS,
   CronHostRuntime,
@@ -15,6 +15,7 @@ import {
   isAllowedCiEnvName,
   parseCiWatchTarget,
 } from '../src/host/watch/ci-status.js';
+import { WorktreeService } from '../src/host/worktree/service.js';
 
 const tempDirs: string[] = [];
 
@@ -25,6 +26,89 @@ afterEach(() => {
 });
 
 describe('M3 CronService & CI Watch', () => {
+  it('fails a worktree task before it can create a session if isolation could not be set up', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-isolation-'));
+    tempDirs.push(home);
+    const worktrees = new WorktreeService({ homeDir: home });
+    vi.spyOn(worktrees, 'create').mockRejectedValueOnce(new Error('worktree unavailable'));
+    const sessionFactory = vi.fn(async () => ({
+      conversationId: 'unexpected-session',
+      configure: async () => {},
+      run: async () => {},
+      dispose: async () => {},
+    }));
+    const { service } = new CronHostRuntime({ homeDirectory: home, worktrees, sessionFactory });
+    const task = service.createTask({
+      name: 'isolated task',
+      workspaceRoot: home,
+      prompt: 'check repo',
+      schedule: { kind: 'manual' },
+    });
+
+    expect((await service.runNow(task.id)).run?.status).toBe('failed');
+    expect(sessionFactory).not.toHaveBeenCalled();
+  });
+
+  it('uses the created worktree binding and its repository root for a task from a subdirectory', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-binding-'));
+    tempDirs.push(home);
+    const workspaceRoot = fs.mkdtempSync(path.join(home, 'packages-'));
+    const executionCwd = fs.mkdtempSync(path.join(home, 'worktree-'));
+    const worktrees = new WorktreeService({ homeDir: home });
+    const binding = {
+      id: 'abcd',
+      projectRoot: home,
+      worktreePath: executionCwd,
+      branch: 'kpbl/cron-abcd',
+      baseRef: 'main',
+      baseCommit: 'abc',
+      createdAt: 1,
+    };
+    vi.spyOn(worktrees, 'create').mockResolvedValueOnce({
+      binding,
+      executionCwd,
+      copiedIncludeFiles: [],
+      record: { ...binding, bucket: binding.id, updatedAt: binding.createdAt },
+    });
+    const sessionFactory = vi.fn(async () => ({
+      conversationId: 'worktree-session',
+      configure: async () => {},
+      run: async () => {},
+      dispose: async () => {},
+    }));
+    const { service } = new CronHostRuntime({ homeDirectory: home, worktrees, sessionFactory });
+    const task = service.createTask({
+      name: 'isolated task',
+      workspaceRoot,
+      prompt: 'check repo',
+      schedule: { kind: 'manual' },
+    });
+
+    expect((await service.runNow(task.id)).run?.status).toBe('completed');
+    expect(sessionFactory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktree: binding,
+        projectRoot: binding.projectRoot,
+        workspaceRoot: executionCwd,
+      }),
+    );
+  });
+
+  it('records a failed run when no executor is configured', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-no-executor-'));
+    tempDirs.push(dir);
+    const service = new CronService({ cronDir: dir });
+    const task = service.createTask({
+      name: 'manual task',
+      workspaceRoot: dir,
+      prompt: 'check repo',
+      schedule: { kind: 'manual' },
+    });
+
+    expect((await service.runNow(task.id)).run?.status).toBe('failed');
+    expect(service.listRuns(task.id)[0]?.status).toBe('failed');
+  });
+
   it('enforces Run Now single-flight duplicate detection without mutating nextRunAt', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-'));
     tempDirs.push(dir);
@@ -216,5 +300,27 @@ describe('M3 CronService & CI Watch', () => {
     expect(second.run?.sessionId).toBe('session-2');
     expect(seen[0]?.denied).toEqual([...AUTOMATION_DENIED_TOOLS]);
     expect(seen[1]?.lease).toBe(seen[0]?.lease);
+  });
+
+  it('watch/list wire schema validates ci_status watch items', async () => {
+    const { validateMethodResult } = await import('../src/protocol/results.js');
+    const payload = {
+      items: [
+        {
+          watchId: 'w-ci-1',
+          kind: 'ci_status' as const,
+          target: 'github:octocat/hello-world#42',
+          state: 'armed' as const,
+          armedAt: 1_700_000_000_000,
+          deadlineAt: 1_700_003_600_000,
+          closedAt: null,
+          detail: null,
+        },
+      ],
+    };
+    expect(validateMethodResult('watch/list', { sessionId: 'sess-1' }, payload)).toEqual({
+      ok: true,
+      value: payload,
+    });
   });
 });

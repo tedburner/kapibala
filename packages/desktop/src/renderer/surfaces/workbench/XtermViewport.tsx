@@ -3,8 +3,11 @@ import { clampTerminalFontSize } from '../../../shared/i18n/index.js';
 import { classifyPreviewUrl } from '../../../shared/preview-url.js';
 import type { TerminalViewportRenderProps } from './TerminalTab.js';
 import {
+  clearTerminalReplayTail,
   focusTerminalSafely,
+  getTerminalReplayTail,
   resolveXtermThemeFromTokens,
+  setTerminalReplayTail,
   subscribeTerminalStreamData,
 } from './xterm-theme.js';
 
@@ -52,7 +55,17 @@ export function XtermViewport({
 
     let cancelled = false;
     let cleanupInstance: (() => void) | undefined;
-    const baseReplay = latestReplayRef.current;
+    const snapshotReplay = latestReplayRef.current;
+    const externalTail = getTerminalReplayTail(sessionKey, terminal.id);
+    const baseReplay =
+      generation > 0 && snapshotReplay === ''
+        ? ''
+        : externalTail !== undefined
+          ? snapshotReplay && !externalTail.startsWith(snapshotReplay)
+            ? `${snapshotReplay}${externalTail}`.slice(-200_000)
+            : externalTail
+          : snapshotReplay;
+    setTerminalReplayTail(sessionKey, terminal.id, baseReplay);
     if (generation > 0) lastReplayLengthRef.current = baseReplay.length;
     const pendingChunks: string[] = [];
     let liveWriter: ((chunk: string) => void) | null = null;
@@ -193,17 +206,20 @@ export function XtermViewport({
     const wasExited = prevStatusRef.current === 'exited';
     prevStatusRef.current = terminal.status;
     if (wasExited && (terminal.status === 'running' || terminal.status === 'starting')) {
-      resetTriggerRef.current?.(terminal.replayBuffer ?? '');
+      const nextReplay = terminal.replayBuffer ?? '';
+      setTerminalReplayTail(sessionKey, terminal.id, nextReplay);
+      resetTriggerRef.current?.(nextReplay);
     }
-  }, [terminal.replayBuffer, terminal.status]);
+  }, [sessionKey, terminal.id, terminal.replayBuffer, terminal.status]);
 
   useEffect(() => {
     const nextLen = terminal.replayBuffer?.length ?? 0;
     if (lastReplayLengthRef.current > 0 && nextLen === 0) {
+      clearTerminalReplayTail(sessionKey, terminal.id);
       clearTriggerRef.current?.();
     }
     lastReplayLengthRef.current = nextLen;
-  }, [terminal.replayBuffer]);
+  }, [sessionKey, terminal.id, terminal.replayBuffer]);
 
   useEffect(() => {
     if (!active) return undefined;

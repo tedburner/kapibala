@@ -30,7 +30,11 @@ import {
   isSessionMode,
   sanitizeSessionTitle,
 } from '@kiturone/kapibala';
-import { type McpPluginInstance, createMcpPlugin } from '@kiturone/kapibala-mcp';
+import {
+  McpOAuthCredentialStore,
+  type McpPluginInstance,
+  createMcpPlugin,
+} from '@kiturone/kapibala-mcp';
 import { toWireErrorCode } from '../protocol/index.js';
 import type { JsonValue } from '../protocol/index.js';
 import {
@@ -206,6 +210,8 @@ export interface ManagedSessionOptions {
   observability?: HostObservabilityHub;
   /** 可选共享内容寻址图片库；缺省按 `homeDirectory` 自动构造并接入 `core.media` 日志。 */
   blobStore?: BlobStore;
+  /** 桌面注入登录使用的编解码器；留空时只有同一 homeDirectory 下的 CLI 凭据可读。 */
+  mcpOAuthCodec?: import('@kiturone/kapibala-mcp').SafeStorageCodec;
   /** 未显式注入 `observability` 时创建默认中枢所用的宿主进程角色（默认 `'cli'`）。 */
   process?: LogProcess;
   homeDirectory: string;
@@ -737,6 +743,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       });
       mountMcp = async (runSignal) => {
         mcpPlugin = createMcpPlugin(mcp.servers, {
+          oauthStore: new McpOAuthCredentialStore({
+            homeDirectory,
+            safeStorageCodec: options.mcpOAuthCodec,
+          }),
           eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
           sessionId: mcpSession.conversationId,
           authorizer: createApprovedStartAuthorizer({
@@ -926,6 +936,9 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       disposal = (async () => {
         activeController?.abort();
         approvalHub.dispose();
+        // 无条件优先释放监视器与后台任务句柄，避免后续 runtime/session 清理抛错导致定时器与 watcher 泄漏。
+        tasks.close();
+        watches?.dispose();
         const failures: unknown[] = [];
         try {
           await cancelChildren();
@@ -959,8 +972,6 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
         if (handleReleased) {
           disposed = true;
-          tasks.close();
-          watches?.dispose();
           stopInspectionEvents();
           inspectionListeners.clear();
           presentation.close();

@@ -8,54 +8,11 @@ import {
 } from '@kiturone/kapibala';
 import { HostObservabilityHub, PermissionsConfigService } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
+import { scanQuotedTokenSpans } from './args.js';
 import type { CommandContext, CommandHandler } from './dispatcher.js';
 import { modeCommand } from './mode.js';
 
 const MODE_ARGS = new Set(['approval', 'plan', 'auto', 'full-access']);
-
-interface CommandToken {
-  readonly value: string;
-  readonly quoted: boolean;
-}
-
-/** 解析 `/permissions` 原始尾串为支持引号的词元数组，保留含空格或 `--` 前缀的受引号保护规则模式（如 `"pnpm test*"`、`"--foo"`）。 */
-function tokenizeCommandTail(raw: string): CommandToken[] {
-  const tokens: CommandToken[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  let hasQuote = false;
-  let hasContent = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      hasQuote = true;
-      hasContent = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (hasContent) {
-        tokens.push({ value: current, quoted: hasQuote });
-        current = '';
-        hasQuote = false;
-        hasContent = false;
-      }
-      continue;
-    }
-    current += ch;
-    hasContent = true;
-  }
-  if (hasContent) tokens.push({ value: current, quoted: hasQuote });
-  return tokens;
-}
 
 /** 解析后的 `/permissions` 子命令结构。 */
 export type ParsedPermissionsArgs =
@@ -87,7 +44,7 @@ export function parsePermissionsCommandArgs(args: readonly string[]): {
 } {
   const raw = args.join(' ').trim();
   if (!raw) return { value: { kind: 'overview' } };
-  const tokens = tokenizeCommandTail(raw);
+  const tokens = scanQuotedTokenSpans(raw).spans;
   if (tokens.length === 0) return { value: { kind: 'overview' } };
 
   const sub = tokens[0]!.value.toLowerCase();

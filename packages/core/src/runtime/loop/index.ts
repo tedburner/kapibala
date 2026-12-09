@@ -59,30 +59,15 @@ async function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<vo
   if (signal?.aborted) throw new AbortError();
   if (delayMs <= 0) return;
   await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      signal?.removeEventListener('abort', onAbort);
-    };
     const onAbort = () => {
-      if (settled) return;
-      settled = true;
       clearTimeout(timer);
-      cleanup();
       reject(new AbortError());
     };
     const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
+      signal?.removeEventListener('abort', onAbort);
       resolve();
     }, delayMs);
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -169,12 +154,12 @@ export class AgentLoop {
     // 标记循环是否已"有结论"地结束(正常回答/熔断/模型错误)。
     // while 条件自然退出 = 每一轮都以工具调用收尾直到步数耗尽，需要显式告知消费方。
     let completed = false;
-    let overflowRetried = false;
     const toolSnapshot: ToolRegistrySnapshot =
       'snapshot' in this.tools ? this.tools.snapshot() : this.tools;
 
     while (step < this.maxSteps) {
       step++;
+      let overflowRetried = false;
       const turnStartTime = Date.now();
       yield { type: 'turn_start', turn: step };
 
@@ -182,10 +167,10 @@ export class AgentLoop {
         throw new AbortError();
       }
 
-      // 1. 构建请求
+      // 1. 构建请求（projectHistory 已返回独立副本，避免重复 structuredClone）
       let request: ModelRequest = {
         systemPrompt: this.systemPrompt,
-        messages: structuredClone(this.projectHistory?.(history) ?? history),
+        messages: this.projectHistory ? this.projectHistory(history) : structuredClone(history),
         tools: this.toolDefinitions
           ? structuredClone([...this.toolDefinitions])
           : filterToolsForModel(
@@ -880,6 +865,7 @@ export class AgentLoop {
 
       const toolStartTime = Date.now();
       const progressQueue: SessionEvent[] = [];
+      let progressHead = 0;
       let progressWake: (() => void) | undefined;
       let toolsFinished = false;
       const budgetMessages = this.onToolBatchUpdate ? [structuredClone(assistantMessage)] : [];
@@ -902,26 +888,27 @@ export class AgentLoop {
           progressWake?.();
         },
       );
-      void toolRun.then(
-        () => {
-          toolsFinished = true;
-          progressWake?.();
-        },
-        () => {
-          toolsFinished = true;
-          progressWake?.();
-        },
-      );
+      const markToolsFinished = () => {
+        toolsFinished = true;
+        progressWake?.();
+      };
+      void toolRun.then(markToolsFinished, markToolsFinished);
       let toolResults: ToolResultBlock[];
       let toolMessages: CanonicalMessage[];
       try {
-        while (!toolsFinished || progressQueue.length > 0) {
-          const next = progressQueue.shift();
-          if (next) yield next;
-          else
+        while (!toolsFinished || progressHead < progressQueue.length) {
+          if (progressHead < progressQueue.length) {
+            const next = progressQueue[progressHead++]!;
+            yield next;
+            if (progressHead > 64 && progressHead * 2 >= progressQueue.length) {
+              progressQueue.splice(0, progressHead);
+              progressHead = 0;
+            }
+          } else {
             await new Promise<void>((resolve) => {
               progressWake = resolve;
             });
+          }
           progressWake = undefined;
         }
       } finally {

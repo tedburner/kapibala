@@ -3,9 +3,7 @@
  * 约束：只负责触发源布置、水位推进、背景消息落盘与空闲续跑；所有外部依赖均可注入。
  */
 
-import { createHash, randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
   type BackgroundProcessHandle,
   type ChildProcessRegistry,
@@ -26,7 +24,16 @@ import {
   pollGitHubCiStatus,
   validateCiWatchSpec,
 } from './ci-status.js';
+import {
+  type WatchFileSystem,
+  defaultWatchFileSystem,
+  initialWatchFileSignature,
+  inspectWatchFile,
+  resolveWatchFileTarget,
+} from './file-inspect.js';
 import { probeLocalPort } from './port-probe.js';
+
+export type { WatchFileSystem };
 
 /** 自动续跑注入的用户消息正文；宿主与文档共用这一份，避免两端措辞漂移。 */
 export const WATCH_RESUME_INPUT = '（会话监视事件已触发，请根据上一条通知继续。）';
@@ -45,12 +52,8 @@ const MIN_RESUME_INTERVAL_MS = 60_000;
 const MAX_ARMED_PER_SESSION = 8;
 /** 同一宿主进程内全部会话合计的监视上限。 */
 const MAX_ARMED_GLOBAL = 32;
-/** 单文件内容哈希上限；超过只依赖 size + mtime 判定，避免把大文件整体读进内存。 */
-const MAX_HASH_BYTES = 10 * 1024 * 1024;
 /** 端口探测的建连超时。 */
 const PORT_PROBE_TIMEOUT_MS = 500;
-/** file_change 明确忽略的目录段：这三类变化不构成「外部条件」。 */
-const IGNORED_SEGMENTS = new Set(['.git', 'node_modules', 'dist']);
 /** 同一通知的最大连续投递尝试；达到上限即放弃并转 orphaned，防止每秒无限重试回读历史。 */
 const MAX_DELIVERY_ATTEMPTS = 5;
 /** 进程内保留的终态条目上限；超过后按关闭时间淘汰最旧，只清内存，不影响落盘记录。 */
@@ -76,16 +79,6 @@ export interface WatchStateStore {
   readWatchStates(): Promise<WatchState[]>;
   appendWatchState(state: WatchState): Promise<unknown>;
   getActiveBranchId(): string;
-}
-
-/** 文件系统子集；注入后可用内存实现做确定性测试。 */
-export interface WatchFileSystem {
-  /** 读取签名（size + mtimeMs）；文件不存在或不可读时返回 undefined。 */
-  stat(file: string): { size: number; mtimeMs: number } | undefined;
-  /** 读取内容用于哈希；不可读时返回 undefined。 */
-  read(file: string): Buffer | undefined;
-  /** 规范化真实路径；不存在或越界时返回 undefined。 */
-  realpath(file: string): string | undefined;
 }
 
 /** {@link WatchService} 的构造参数；除工作区与存储外全部依赖都是注入的。 */
@@ -137,39 +130,6 @@ interface PendingDelivery {
   branchId: string;
 }
 
-/** 默认文件系统实现：全部错误都收敛为 undefined，由调用方按「不可判定」处理。 */
-const defaultFileSystem: WatchFileSystem = {
-  stat(file) {
-    try {
-      const stat = fs.statSync(file);
-      return stat.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs } : undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  read(file) {
-    try {
-      return fs.readFileSync(file);
-    } catch {
-      return undefined;
-    }
-  },
-  realpath(file) {
-    try {
-      return fs.realpathSync.native(file);
-    } catch {
-      return undefined;
-    }
-  },
-};
-
-/** 仅用于展示的路径包含判断：Windows 下大小写不敏感，避免同一文件被判成越界。 */
-function isInside(root: string, candidate: string): boolean {
-  const normalize = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
-  const relative = path.relative(normalize(root), normalize(candidate));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-}
-
 /** 单行化事实摘要；通知正文与 `/watches` 共用同一份截断规则。 */
 function brief(value: string, limit = 120): string {
   const single = value.replace(/\s+/g, ' ').trim();
@@ -205,7 +165,7 @@ export class WatchService {
   private disposed = false;
 
   constructor(private readonly options: WatchServiceOptions) {
-    this.fileSystem = options.fileSystem ?? defaultFileSystem;
+    this.fileSystem = options.fileSystem ?? defaultWatchFileSystem;
     this.now = options.now ?? Date.now;
     this.resumeInput = options.resumeInput ?? WATCH_RESUME_INPUT;
   }
@@ -315,20 +275,7 @@ export class WatchService {
 
   /** 当前视图列表；按登记顺序返回，终态条目在内存中按关闭时间保留最近若干条。 */
   list(): WatchView[] {
-    return [...this.entries.values()].map((entry) => ({
-      watchId: entry.state.watchId,
-      kind: entry.state.spec.kind,
-      target: entry.state.spec.target,
-      state: entry.state.state,
-      armedAt: entry.state.armedAt,
-      deadlineAt: entry.state.spec.deadlineAt,
-      lastSeenAt: entry.state.lastSeenAt,
-      ...(entry.state.lastNotifiedAt !== undefined
-        ? { lastNotifiedAt: entry.state.lastNotifiedAt }
-        : {}),
-      ...(entry.state.closedAt !== undefined ? { closedAt: entry.state.closedAt } : {}),
-      ...(entry.detail ? { detail: entry.detail } : {}),
-    }));
+    return [...this.entries.values()].map((entry) => this.viewOf(entry));
   }
 
   /**
@@ -570,26 +517,7 @@ export class WatchService {
 
   /** 把相对/绝对目标解析为工作区内的真实路径；越界与被忽略目录明确拒绝，目标可以尚未创建。 */
   private resolveFileTarget(target: string): string {
-    const absolute = path.resolve(this.options.workspaceRoot, target);
-    if (!isInside(this.options.workspaceRoot, absolute))
-      throw new KapibalaError('Watch target escapes workspace', {
-        code: 'WATCH_TARGET_OUTSIDE',
-        safeMessage: '监视目标必须位于当前工作区内',
-      });
-    for (const segment of path.relative(this.options.workspaceRoot, absolute).split(/[\\/]/))
-      if (IGNORED_SEGMENTS.has(segment))
-        throw new KapibalaError('Watch target is ignored', {
-          code: 'WATCH_TARGET_IGNORED',
-          safeMessage: '不能监视 .git / node_modules / dist 内部路径',
-        });
-    // 只对已存在的路径做物理身份校验；目标可以尚未创建（等待首次出现）。
-    const real = this.fileSystem.realpath(absolute);
-    if (real && !isInside(this.options.workspaceRoot, real))
-      throw new KapibalaError('Watch target escapes workspace', {
-        code: 'WATCH_TARGET_OUTSIDE',
-        safeMessage: '监视目标必须位于当前工作区内',
-      });
-    return real ?? absolute;
+    return resolveWatchFileTarget(this.options.workspaceRoot, target, this.fileSystem);
   }
 
   /** 跨实例统计仍在监视中的条目；只用于全局上限，不参与单会话判定。 */
@@ -601,7 +529,20 @@ export class WatchService {
   }
 
   private viewOf(entry: ArmedEntry): WatchView {
-    return this.list().find((item) => item.watchId === entry.state.watchId)!;
+    return {
+      watchId: entry.state.watchId,
+      kind: entry.state.spec.kind,
+      target: entry.state.spec.target,
+      state: entry.state.state,
+      armedAt: entry.state.armedAt,
+      deadlineAt: entry.state.spec.deadlineAt,
+      lastSeenAt: entry.state.lastSeenAt,
+      ...(entry.state.lastNotifiedAt !== undefined
+        ? { lastNotifiedAt: entry.state.lastNotifiedAt }
+        : {}),
+      ...(entry.state.closedAt !== undefined ? { closedAt: entry.state.closedAt } : {}),
+      ...(entry.detail ? { detail: entry.detail } : {}),
+    };
   }
 
   /** 排下一次 tick：不超过截止时间，也不低于轮询下限。 */
@@ -660,8 +601,8 @@ export class WatchService {
         }
         entry.backoffMs = res.backoffMs;
       } else {
-        this.inspectFile(entry);
-        if (entry.state.state !== 'armed') return;
+        await this.inspectFile(entry);
+        if (this.disposed || entry.state.state !== 'armed') return;
       }
     } catch (error) {
       // 目标物理身份已脱离工作区（如被替换为外链符号链接），继续轮询没有意义。
@@ -675,32 +616,22 @@ export class WatchService {
     this.arm(entry);
   }
 
-  /**
-   * 文件变化检测：先比对 `size + mtimeMs` 签名，签名未变时复用条目上的缓存哈希、零读盘；
-   * 签名变化才读内容算哈希确认（设计 008 §5：变化后才计算内容哈希）。
-   * 同内容只更新缓存不触发；窗口内重复变化只保留最后一次。
-   */
-  private inspectFile(entry: ArmedEntry): void {
-    const file = this.resolveFileTarget(entry.state.spec.target);
-    const stat = this.fileSystem.stat(file);
-    if (!stat) return;
-    const signature = `${stat.size}:${Math.round(stat.mtimeMs)}`;
-    if (entry.signature === signature) return;
-    entry.signature = signature;
-    // 超过哈希上限或暂时不可读的文件降级为仅签名判定，不把内容整体读进内存。
-    if (stat.size > MAX_HASH_BYTES) {
-      this.scheduleFileFire(entry, `${stat.size} 字节`);
-      return;
+  private async inspectFile(entry: ArmedEntry): Promise<void> {
+    const result = await inspectWatchFile({
+      workspaceRoot: this.options.workspaceRoot,
+      target: entry.state.spec.target,
+      fileSystem: this.fileSystem,
+      useCustomFileSystem: Boolean(this.options.fileSystem),
+      prevSignature: entry.signature,
+      prevHash: entry.hash,
+      isActive: () => !this.disposed && entry.state.state === 'armed',
+    });
+    if (!result) return;
+    entry.signature = result.signature;
+    if (result.hash !== undefined) entry.hash = result.hash;
+    if (result.changedSummary !== undefined) {
+      this.scheduleFileFire(entry, result.changedSummary);
     }
-    const content = this.fileSystem.read(file);
-    if (!content) {
-      this.scheduleFileFire(entry, `${stat.size} 字节`);
-      return;
-    }
-    const hash = createHash('sha256').update(content).digest('hex');
-    if (entry.hash !== undefined && entry.hash === hash) return;
-    entry.hash = hash;
-    this.scheduleFileFire(entry, `${content.length} 字节，摘要 ${hash.slice(0, 12)}`);
   }
 
   /** 进入去抖窗口后投递 fired；窗口内同路径重复变化只保留最后一次。 */
@@ -713,18 +644,8 @@ export class WatchService {
     entry.debounce.unref?.();
   }
 
-  /**
-   * 登记时的初始签名与内容哈希；之后 tick 只在签名变化时才重新读盘。
-   * 超过哈希上限或不可读时降级为仅签名比较（hash 缺省）。
-   */
   private initialFileSignature(file: string): { signature: string; hash?: string } | undefined {
-    const stat = this.fileSystem.stat(file);
-    if (!stat) return undefined;
-    const signature = `${stat.size}:${Math.round(stat.mtimeMs)}`;
-    if (stat.size > MAX_HASH_BYTES) return { signature };
-    const content = this.fileSystem.read(file);
-    if (!content) return { signature };
-    return { signature, hash: createHash('sha256').update(content).digest('hex') };
+    return initialWatchFileSignature(file, this.fileSystem);
   }
 
   /**
@@ -739,7 +660,7 @@ export class WatchService {
     state: WatchTerminalStatus,
     detail: string,
   ): Promise<void> {
-    if (entry.state.state !== 'armed') return;
+    if (this.disposed || entry.state.state !== 'armed') return;
     this.clearTimers(entry);
     const firedAt = this.now();
     const terminal: WatchState = { ...entry.state, state, closedAt: firedAt };
@@ -750,11 +671,13 @@ export class WatchService {
     } catch {
       /* 落盘失败不阻断投递：水位仍落后，重启后会补投。 */
     }
+    if (this.disposed) return;
     await this.logWatch(state === 'orphaned' ? 'warn' : 'info', `watch.${state}`, {
       watchId: terminal.watchId,
       watchKind: terminal.spec.kind,
       status: state,
     });
+    if (this.disposed) return;
     const notification: WatchNotification = {
       eventId: terminal.watchId,
       watchId: terminal.watchId,

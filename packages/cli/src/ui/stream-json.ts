@@ -209,7 +209,6 @@ export class StreamJsonRenderer {
   private readonly textChunks: string[] = [];
   private readonly startedAt = Date.now();
   private usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-  private estimatedCostUsd = 0;
 
   constructor(
     private readonly options: {
@@ -217,8 +216,6 @@ export class StreamJsonRenderer {
       readonly guard: StdoutRuntimeGuard;
       readonly includeThinking?: boolean;
       readonly budgetUsd?: number;
-      readonly inputPerMillion?: number;
-      readonly outputPerMillion?: number;
     },
   ) {}
 
@@ -252,7 +249,7 @@ export class StreamJsonRenderer {
     });
   }
 
-  /** 消费一条 `SessionEvent` 并更新累计用量/估算费用。 */
+  /** 消费一条 `SessionEvent` 并更新累计用量；费用由运行入口按 Core 账本累加。 */
   render(event: SessionEvent): void {
     if (event.type === 'text_delta') {
       this.textChunks.push(event.text);
@@ -314,31 +311,18 @@ export class StreamJsonRenderer {
       this.usage.inputTokens += promptTokens;
       this.usage.outputTokens += completionTokens;
       this.usage.totalTokens += u.totalTokens ?? promptTokens + completionTokens;
-      if (
-        typeof this.options.inputPerMillion === 'number' &&
-        typeof this.options.outputPerMillion === 'number'
-      ) {
-        this.estimatedCostUsd +=
-          (promptTokens * this.options.inputPerMillion) / 1_000_000 +
-          (completionTokens * this.options.outputPerMillion) / 1_000_000;
-      }
     }
   }
 
-  /** 当前累计估算费用是否已达到或超过预算熔断阈值。 */
-  isBudgetExceeded(): boolean {
-    return this.options.budgetUsd !== undefined && this.estimatedCostUsd >= this.options.budgetUsd;
-  }
-
-  /** 输出终态 `result` 事件（`stream-json` 与 `json` 模式均输出）。 */
-  emitResult(outcome: HeadlessOutcome, exitCode: number): void {
+  /** 输出终态 `result`，费用以运行入口累计的微美元为准。 */
+  emitResult(outcome: HeadlessOutcome, exitCode: number, costUsdMicros: number): void {
     this.options.guard.writeJsonLine({
       type: 'result',
       schemaVersion: 1,
       outcome,
       exitCode,
       usage: this.usage,
-      costUsd: Number(this.estimatedCostUsd.toFixed(6)),
+      costUsd: costUsdMicros / 1_000_000,
       ...(this.options.budgetUsd !== undefined ? { budgetUsd: this.options.budgetUsd } : {}),
       durationMs: Date.now() - this.startedAt,
       ...(this.options.format === 'json' ? { text: this.textChunks.join('') } : {}),

@@ -38,12 +38,22 @@ import {
   isValidNativeSessionId,
 } from '../types.js';
 import { normalizeAcpPlanUpdate } from './acp/tolerance.js';
+import {
+  ApprovalGate,
+  DEFAULT_CANCEL_SETTLE_GRACE_MS,
+  TurnWatchdog,
+  asRecord,
+  clampCallId as clampSharedCallId,
+  extractToolResultText as extractSharedToolResultText,
+  parseUsage,
+  pruneCompletedTools,
+  setBoundedTool,
+} from './shared.js';
 
 const DEFAULT_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
-const CANCEL_SETTLE_GRACE_MS = 5_000;
-const SLEEP_JUMP_TOLERANCE_MS = 10_000;
+const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
 
 const CLAUDE_INSTALL_HINT = 'npm install -g @anthropic-ai/claude-code';
 const CLAUDE_LOGIN_HINT = 'claude auth login';
@@ -57,12 +67,6 @@ export interface ClaudeCliDriverOptions {
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function isClaudeAuthErrorText(text: string): boolean {
@@ -369,8 +373,7 @@ function extractClaudeToolTarget(input: Record<string, unknown>): {
 }
 
 function clampCallId(raw: string, fallback = 'claude-tool'): string {
-  const trimmed = raw.trim().slice(0, 256);
-  return trimmed || fallback;
+  return clampSharedCallId(raw, fallback);
 }
 
 function buildClaudeViewTool(
@@ -422,50 +425,11 @@ function buildClaudeViewTool(
 }
 
 function extractToolResultText(content: unknown): string | undefined {
-  if (typeof content === 'string') {
-    return redactCommonSecrets(sanitizeUntrustedOutput(content));
-  }
-  if (Array.isArray(content)) {
-    const parts: string[] = [];
-    for (const entry of content) {
-      const item = asRecord(entry);
-      if (typeof item?.text === 'string' && item.text) {
-        parts.push(item.text);
-      }
-    }
-    if (parts.length > 0) {
-      return redactCommonSecrets(sanitizeUntrustedOutput(parts.join('\n')));
-    }
-  }
-  if (content !== undefined && content !== null) {
-    return redactCommonSecrets(sanitizeUntrustedOutput(formatToolDetail(content)));
-  }
-  return undefined;
-}
-
-function clampUsageCount(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(value));
+  return extractSharedToolResultText(content, formatToolDetail);
 }
 
 function parseClaudeUsage(raw: unknown): ViewUsage | undefined {
-  const u = asRecord(raw);
-  if (!u) return undefined;
-  const input = clampUsageCount(u.input_tokens);
-  const cacheRead = clampUsageCount(u.cache_read_input_tokens);
-  const cacheWrite = clampUsageCount(u.cache_creation_input_tokens);
-  const output = clampUsageCount(u.output_tokens);
-  const promptTokens = Math.min(Number.MAX_SAFE_INTEGER, input + cacheRead + cacheWrite);
-  const completionTokens = output;
-  const totalTokens = Math.min(Number.MAX_SAFE_INTEGER, promptTokens + completionTokens);
-  if (totalTokens <= 0) return undefined;
-  return {
-    promptTokens,
-    completionTokens,
-    totalTokens,
-  };
+  return parseUsage(raw);
 }
 
 /**
@@ -785,16 +749,10 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
     };
 
     const toolsByCallId = new Map<string, { view: ViewTool; startedAt: number }>();
-    const pendingApprovalResolvers = new Map<
-      string,
-      (decision: ExternalApprovalDecision, suppressReply?: boolean) => void
-    >();
+    const approvalGate = new ApprovalGate();
 
     const settleAllApprovalsCancelled = (suppressReply = false): void => {
-      for (const [reqId, settle] of pendingApprovalResolvers) {
-        pendingApprovalResolvers.delete(reqId);
-        settle({ outcome: 'cancelled' }, suppressReply);
-      }
+      approvalGate.settleAllCancelled(suppressReply);
     };
 
     interface ActiveClaudeTurn {
@@ -802,7 +760,7 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
       sawStreamThinking: boolean;
       emittedAnyText: boolean;
       cancelled: boolean;
-      pendingApprovals: number;
+      readonly watchdog: TurnWatchdog;
       bumpActivity: () => void;
       resolve: (res: ExternalTurnResult) => void;
       reject: (err: unknown) => void;
@@ -830,10 +788,15 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
 
     const emitToolUpsert = (tool: ViewTool, startedAt?: number): void => {
       const prev = toolsByCallId.get(tool.callId);
-      toolsByCallId.set(tool.callId, {
-        view: tool,
-        startedAt: startedAt ?? prev?.startedAt ?? Date.now(),
-      });
+      setBoundedTool(
+        toolsByCallId,
+        tool.callId,
+        {
+          view: tool,
+          startedAt: startedAt ?? prev?.startedAt ?? Date.now(),
+        },
+        (entry) => entry.view.status,
+      );
       input.onEvent({ type: 'tool_upsert', tool });
     };
 
@@ -1108,11 +1071,7 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
               ? clampCallId(payload.request_id, '')
               : '';
           if (cancelledId) {
-            const settle = pendingApprovalResolvers.get(cancelledId);
-            if (settle) {
-              pendingApprovalResolvers.delete(cancelledId);
-              settle({ outcome: 'cancelled' }, true);
-            }
+            approvalGate.settle(cancelledId, { outcome: 'cancelled' }, true);
             input.onEvent({ type: 'approval_cancelled', requestId: cancelledId });
           }
           return;
@@ -1169,72 +1128,65 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
                   )
                 : undefined;
 
-            activeTurn.pendingApprovals += 1;
             activeTurn.bumpActivity();
 
-            let responded = false;
-            const finishApproval = (
-              decision: ExternalApprovalDecision,
-              suppressReply = false,
-            ): void => {
-              if (responded) return;
-              responded = true;
-              pendingApprovalResolvers.delete(requestId);
-              if (activeTurn) {
-                activeTurn.pendingApprovals = Math.max(0, activeTurn.pendingApprovals - 1);
-                activeTurn.bumpActivity();
-              }
-              if (suppressReply) return;
-              const allowed = decision.outcome === 'selected' && decision.optionId === 'allow_once';
-              if (!allowed) {
-                const tracked = toolsByCallId.get(toolUseId);
-                if (tracked?.view.status === 'running') {
-                  emitToolUpsert(
-                    {
-                      ...tracked.view,
-                      status: decision.outcome === 'cancelled' ? 'interrupted' : 'failed',
-                    },
-                    tracked.startedAt,
-                  );
-                }
-              }
-              try {
-                if (allowed) {
-                  channel.send({
-                    type: 'control_response',
-                    response: {
-                      subtype: 'success',
-                      request_id: requestId,
-                      response: {
-                        behavior: 'allow',
-                        updatedInput: toolInput,
-                        toolUseID: toolUseId,
+            const respondApproval = approvalGate.register(
+              requestId,
+              undefined,
+              (decision, suppressReply) => {
+                activeTurn?.bumpActivity();
+                if (suppressReply) return;
+                const allowed =
+                  decision.outcome === 'selected' && decision.optionId === 'allow_once';
+                if (!allowed) {
+                  const tracked = toolsByCallId.get(toolUseId);
+                  if (tracked?.view.status === 'running') {
+                    emitToolUpsert(
+                      {
+                        ...tracked.view,
+                        status: decision.outcome === 'cancelled' ? 'interrupted' : 'failed',
                       },
-                    },
-                  });
-                } else {
-                  channel.send({
-                    type: 'control_response',
-                    response: {
-                      subtype: 'success',
-                      request_id: requestId,
-                      response: {
-                        behavior: 'deny',
-                        message:
-                          decision.outcome === 'cancelled'
-                            ? '审批超时或本轮已取消'
-                            : '用户拒绝了本次工具调用',
-                        interrupt: decision.outcome === 'cancelled',
-                        toolUseID: toolUseId,
-                      },
-                    },
-                  });
+                      tracked.startedAt,
+                    );
+                  }
                 }
-              } catch {
-                /* ignore write error if process already closed */
-              }
-            };
-            pendingApprovalResolvers.set(requestId, finishApproval);
+                try {
+                  if (allowed) {
+                    channel.send({
+                      type: 'control_response',
+                      response: {
+                        subtype: 'success',
+                        request_id: requestId,
+                        response: {
+                          behavior: 'allow',
+                          updatedInput: toolInput,
+                          toolUseID: toolUseId,
+                        },
+                      },
+                    });
+                  } else {
+                    channel.send({
+                      type: 'control_response',
+                      response: {
+                        subtype: 'success',
+                        request_id: requestId,
+                        response: {
+                          behavior: 'deny',
+                          message:
+                            decision.outcome === 'cancelled'
+                              ? '审批超时或本轮已取消'
+                              : '用户拒绝了本次工具调用',
+                          interrupt: decision.outcome === 'cancelled',
+                          toolUseID: toolUseId,
+                        },
+                      },
+                    });
+                  }
+                } catch {
+                  /* ignore write error if process already closed */
+                }
+              },
+            );
             input.onEvent({
               type: 'approval_requested',
               requestId,
@@ -1249,7 +1201,7 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
                 { optionId: 'allow_once', label: '允许本次', kind: 'allow_once' },
                 { optionId: 'reject_once', label: '拒绝本次', kind: 'reject_once' },
               ],
-              respond: (decision: ExternalApprovalDecision) => finishApproval(decision, false),
+              respond: respondApproval,
             });
             return;
           }
@@ -1290,6 +1242,11 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
           activeTurn = undefined;
           turn.cleanup();
           settleAllApprovalsCancelled(true);
+          pruneCompletedTools(
+            toolsByCallId,
+            (entry) => entry.view.status,
+            approvalGate.hasPending(),
+          );
 
           const usage = parseClaudeUsage(payload.usage);
           const subtype = typeof payload.subtype === 'string' ? payload.subtype : '';
@@ -1494,37 +1451,26 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
         }
 
         return await new Promise<ExternalTurnResult>((resolve, reject) => {
-          let lastActivityAt = Date.now();
-          let lastTickAt = Date.now();
-          const checkIntervalMs = Math.max(25, Math.min(2_000, Math.floor(turnWatchdogMs / 4)));
-
-          const watchdogTimer = setInterval(() => {
-            const now = Date.now();
-            const wallJump = now - lastTickAt - checkIntervalMs;
-            lastTickAt = now;
-            if (wallJump > SLEEP_JUMP_TOLERANCE_MS) {
-              lastActivityAt += wallJump;
-            }
-            if (activeTurn && activeTurn.pendingApprovals > 0) {
-              lastActivityAt = now;
-              return;
-            }
-            if (now - lastActivityAt > turnWatchdogMs) {
+          const watchdog = new TurnWatchdog({
+            timeoutMs: turnWatchdogMs,
+            isPaused: () => approvalGate.hasPending(),
+            onTimeout: () => {
               const turn = activeTurn;
               activeTurn = undefined;
               turn?.cleanup();
+              settleAllApprovalsCancelled(true);
               const timeoutErr = new ExternalHarnessError(
                 'EXTERNAL_TIMEOUT',
                 `Claude Code 超过 ${Math.round(turnWatchdogMs / 1000)} 秒无响应进展，已中止当前轮次`,
                 { processTerminated: true },
               );
               closingByClient = true;
+              channel.close(timeoutErr);
               void proc.close().finally(() => {
                 reject(timeoutErr);
               });
-            }
-          }, checkIntervalMs);
-          watchdogTimer.unref?.();
+            },
+          });
 
           const onAbort = (): void => {
             void handle.cancel();
@@ -1532,7 +1478,7 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
           signal?.addEventListener('abort', onAbort, { once: true });
 
           const cleanup = (): void => {
-            clearInterval(watchdogTimer);
+            watchdog.dispose();
             signal?.removeEventListener('abort', onAbort);
           };
 
@@ -1541,10 +1487,8 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
             sawStreamThinking: false,
             emittedAnyText: false,
             cancelled: false,
-            pendingApprovals: 0,
-            bumpActivity: () => {
-              lastActivityAt = Date.now();
-            },
+            watchdog,
+            bumpActivity: () => watchdog.bump(),
             resolve,
             reject,
             cleanup,
@@ -1658,18 +1602,18 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
         }
 
         const snapshotTurn = activeTurn;
-        const graceTimer = setTimeout(() => {
+        snapshotTurn.watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
           if (activeTurn === snapshotTurn) {
             activeTurn = undefined;
             snapshotTurn.cleanup();
             settleAllApprovalsCancelled(true);
             closingByClient = true;
+            channel.close();
             void proc.close().finally(() => {
               snapshotTurn.resolve({ stopReason: 'cancelled', processTerminated: true });
             });
           }
-        }, CANCEL_SETTLE_GRACE_MS);
-        graceTimer.unref?.();
+        });
       },
       async close(): Promise<void> {
         closingByClient = true;

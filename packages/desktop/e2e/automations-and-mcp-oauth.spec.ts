@@ -84,7 +84,8 @@ test.describe
       expect(typeof sandboxStatus.available).toBe('boolean');
       expect(['seatbelt', 'bwrap', 'windows-mxc', 'none']).toContain(sandboxStatus.kind);
 
-      // 删除任务回到空态
+      // 删除任务回到空态（AutomationsStage 触发原生 confirm 确认框，E2E 需显式接受）
+      page.once('dialog', (dialog) => void dialog.accept());
       await stage.getByRole('button', { name: '删除任务', exact: true }).click();
       await expect(stage.getByText('暂无定时任务', { exact: true })).toBeVisible();
       expect(pageErrors).toEqual([]);

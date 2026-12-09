@@ -1,6 +1,6 @@
 import {
   type CronSchedule,
-  CronService,
+  getSharedCronRuntime,
   parseCronExpression,
 } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
@@ -32,7 +32,7 @@ export const cronCommand: CommandHandler = async (args, context) => {
   const raw = (args[0] ?? '').trim();
   const tokens = raw ? raw.split(/\s+/) : [];
   const sub = (tokens[0] ?? 'list').toLowerCase();
-  const service = new CronService();
+  const { service } = getSharedCronRuntime({ homeDirectory: context.homeDir });
   const output = resolveCommandOutput(context);
   const out = (line: string) => output.log(line);
 

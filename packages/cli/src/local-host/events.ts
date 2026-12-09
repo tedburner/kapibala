@@ -91,7 +91,7 @@ export function projectLiveEventsForClient(
  * - 未声明对应扩展能力的旧客户端既不会收到未知事件类型，也不会观察到序号跳号触发 `RESYNC_REQUIRED`。
  */
 export class SessionEventFeed {
-  private readonly subscribers = new Map<(event: WireEvent) => void, number>();
+  private readonly subscribers = new Map<(event: WireEvent, bytes: number) => void, number>();
   private readonly seqByMask: [number, number, number, number] = [0, 0, 0, 0];
 
   constructor(
@@ -115,7 +115,7 @@ export class SessionEventFeed {
     return [this.seqByMask[0], this.seqByMask[1], this.seqByMask[2], this.seqByMask[3]];
   }
 
-  /** JSON 克隆隔离调用者后续修改；每个订阅者获得与其能力组合匹配的独立连续序号帧。 */
+  /** 校验单帧上限并仅对存在活跃订阅者的能力掩码惰性投影连续序号，避免逐订阅者 JSON 往返。 */
   publish(change: EventChange): WireEvent {
     const candidate = {
       ...change,
@@ -131,26 +131,37 @@ export class SessionEventFeed {
     if (bytes > DEFAULT_LIMITS.maxFrameBytes - 128)
       throw new Error('Event requires bounded projection');
 
-    const encodedByMask: Array<string | undefined> = [undefined, undefined, undefined, undefined];
+    const acceptedByMask: [boolean, boolean, boolean, boolean] = [false, false, false, false];
     for (let mask = 0; mask < 4; mask++) {
       if (acceptsEventForMask(validated.value, mask)) {
         this.seqByMask[mask] += 1;
-        const seq = this.seqByMask[mask]!;
-        encodedByMask[mask] =
-          seq === validated.value.seq ? fullEncoded : JSON.stringify({ ...validated.value, seq });
+        acceptedByMask[mask] = true;
       }
     }
 
-    for (const [subscriber, mask] of [...this.subscribers.entries()]) {
-      const payload = encodedByMask[mask];
-      if (!payload) continue;
-      try {
-        subscriber(JSON.parse(payload));
-      } catch {
-        /* 观察者不能破坏事件的单调性。 */
+    if (this.subscribers.size > 0) {
+      const eventByMask: Array<WireEvent | undefined> = [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ];
+      for (const [subscriber, mask] of [...this.subscribers.entries()]) {
+        if (!acceptedByMask[mask]) continue;
+        let event = eventByMask[mask];
+        if (!event) {
+          const seq = this.seqByMask[mask]!;
+          event = seq === validated.value.seq ? validated.value : { ...validated.value, seq };
+          eventByMask[mask] = event;
+        }
+        try {
+          subscriber(event, bytes);
+        } catch {
+          /* 观察者不能破坏事件的单调性。 */
+        }
       }
     }
-    return JSON.parse(fullEncoded);
+    return validated.value;
   }
 
   /** 是否存在未协商 `retry` 能力的订阅者（用于决定是否允许流中重置重试）。 */
@@ -162,7 +173,10 @@ export class SessionEventFeed {
   }
 
   /** 返回幂等取消句柄；按连接能力组合屏蔽未声明的扩展事件帧并重排连续序号。 */
-  subscribe(listener: (event: WireEvent) => void, options?: EventCapabilityFilter): () => void {
+  subscribe(
+    listener: (event: WireEvent, bytes: number) => void,
+    options?: EventCapabilityFilter,
+  ): () => void {
     const mask =
       options === undefined
         ? 3
