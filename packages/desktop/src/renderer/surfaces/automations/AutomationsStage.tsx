@@ -39,6 +39,8 @@ export interface AutomationsStageProps {
   readonly tasks: readonly DesktopAutomationTask[];
   readonly runs: readonly DesktopAutomationRun[];
   readonly busy?: boolean;
+  /** 上次加载/操作失败的本地化错误文案；为空表示无错误。 */
+  readonly error?: string;
   readonly onCreateTask?: (input: {
     name: string;
     cronExpression: string;
@@ -50,11 +52,17 @@ export interface AutomationsStageProps {
   readonly onRunNow?: (taskId: string) => Promise<{ status: string } | undefined>;
   readonly onDeleteTask?: (taskId: string) => Promise<void> | void;
   readonly onOpenSession?: (sessionId: string) => void;
+  readonly onDismissError?: () => void;
 }
 
 function formatRunTime(ts?: number): string {
   if (!ts) return '—';
   return new Date(ts).toLocaleString();
+}
+
+/** 把 RPC/Zod 异常收敛为可展示的短文案，避免抛出 `[object Object]`。 */
+function formatError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function statusTone(
@@ -78,11 +86,13 @@ export function AutomationsStage({
   tasks,
   runs,
   busy = false,
+  error,
   onCreateTask,
   onToggleTask,
   onRunNow,
   onDeleteTask,
   onOpenSession,
+  onDismissError,
 }: AutomationsStageProps) {
   const { t } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(tasks[0]?.id ?? null);
@@ -103,20 +113,43 @@ export function AutomationsStage({
     [activeTask, runs],
   );
 
+  const statusLabel = (status: DesktopAutomationRun['status']): string => {
+    switch (status) {
+      case 'queued':
+        return t('automations.runStatusQueued');
+      case 'running':
+        return t('automations.runStatusRunning');
+      case 'completed':
+        return t('automations.runStatusCompleted');
+      case 'failed':
+        return t('automations.runStatusFailed');
+      case 'interrupted':
+        return t('automations.runStatusInterrupted');
+      case 'skipped_overlap':
+        return t('automations.runStatusSkippedOverlap');
+      case 'missed':
+        return t('automations.runStatusMissed');
+    }
+  };
+
   const handleCreate = async () => {
     if (!onCreateTask || !name.trim() || !prompt.trim()) return;
     setNotice('');
-    await onCreateTask({
-      name: name.trim(),
-      cronExpression: cronExpression.trim(),
-      prompt: prompt.trim(),
-      mode,
-      isolation,
-    });
-    setName('');
-    setPrompt('');
-    setCreating(false);
-    setNotice(t('automations.createdNotice'));
+    try {
+      await onCreateTask({
+        name: name.trim(),
+        cronExpression: cronExpression.trim(),
+        prompt: prompt.trim(),
+        mode,
+        isolation,
+      });
+      setName('');
+      setPrompt('');
+      setCreating(false);
+      setNotice(t('automations.createdNotice'));
+    } catch (err) {
+      setNotice(t('automations.errorNotice', { message: formatError(err) }));
+    }
   };
 
   return (
@@ -140,6 +173,17 @@ export function AutomationsStage({
           {creating ? t('automations.cancelNew') : t('automations.newTask')}
         </Button>
       </header>
+
+      {error ? (
+        <output className="kpbl-settings-banner" data-tone="danger">
+          <span>{error}</span>
+          {onDismissError ? (
+            <Button size="xs" variant="ghost" onClick={onDismissError}>
+              {t('automations.dismiss')}
+            </Button>
+          ) : null}
+        </output>
+      ) : null}
 
       {notice ? (
         <output className="kpbl-settings-banner" data-tone="success">
@@ -194,11 +238,17 @@ export function AutomationsStage({
                       variant="outline"
                       disabled={busy}
                       onClick={async () => {
-                        const res = await onRunNow?.(task.id);
-                        if (res && res.status === 'duplicate') {
-                          setNotice(t('automations.runDuplicateNotice', { name: task.name }));
-                        } else {
-                          setNotice(t('automations.runStartedNotice', { name: task.name }));
+                        try {
+                          const res = await onRunNow?.(task.id);
+                          if (res && res.status === 'duplicate') {
+                            setNotice(t('automations.runDuplicateNotice', { name: task.name }));
+                          } else if (res && res.status === 'worktree_limit') {
+                            setNotice(t('automations.runWorktreeLimitNotice', { name: task.name }));
+                          } else {
+                            setNotice(t('automations.runStartedNotice', { name: task.name }));
+                          }
+                        } catch (err) {
+                          setNotice(t('automations.errorNotice', { message: formatError(err) }));
                         }
                       }}
                     >
@@ -208,7 +258,11 @@ export function AutomationsStage({
                       size="xs"
                       variant="ghost"
                       disabled={busy}
-                      onClick={() => void onToggleTask?.(task.id, !task.enabled)}
+                      onClick={() =>
+                        void Promise.resolve(onToggleTask?.(task.id, !task.enabled)).catch((err) =>
+                          setNotice(t('automations.errorNotice', { message: formatError(err) })),
+                        )
+                      }
                     >
                       {task.enabled
                         ? t('automations.statusPaused')
@@ -300,7 +354,15 @@ export function AutomationsStage({
                       size="xs"
                       variant="ghost"
                       disabled={busy}
-                      onClick={() => void onDeleteTask(activeTask.id)}
+                      onClick={() => {
+                        if (
+                          !window.confirm(t('automations.deleteConfirm', { name: activeTask.name }))
+                        )
+                          return;
+                        void Promise.resolve(onDeleteTask(activeTask.id)).catch((err) =>
+                          setNotice(t('automations.errorNotice', { message: formatError(err) })),
+                        );
+                      }}
                     >
                       {t('automations.deleteTask')}
                     </Button>
@@ -330,7 +392,7 @@ export function AutomationsStage({
                       style={{ borderColor: 'var(--kpbl-line-subtle)' }}
                     >
                       <div className="flex min-w-0 items-center gap-2">
-                        <Badge tone={statusTone(run.status)}>{run.status}</Badge>
+                        <Badge tone={statusTone(run.status)}>{statusLabel(run.status)}</Badge>
                         <span>
                           {run.trigger === 'manual'
                             ? t('automations.triggerManual')

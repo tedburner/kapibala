@@ -1,4 +1,5 @@
 export {
+  OAuthTokenRequestError,
   assertSafeDiscoveryUrl,
   buildOAuthAuthorizeUrl,
   discoverMcpOAuth,
@@ -6,9 +7,12 @@ export {
   generatePkceAndState,
   isLoopbackOrPrivateHost,
   parseWwwAuthenticateBearer,
+  refreshOAuthToken,
+  registerOAuthClient,
   startLoopbackCallbackServer,
   validateOAuthCallbackParams,
 } from './client.js';
+export type { OAuthClientRegistration } from './client.js';
 export { createOAuthMcpFetch } from './fetch-wrapper.js';
 export {
   McpOAuthCredentialStore,

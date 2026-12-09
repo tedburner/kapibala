@@ -69,6 +69,90 @@ export function generatePkceAndState(): {
 }
 
 /**
+ * OAuth 令牌端点错误；仅 `invalid_grant` / `invalid_client` 表示本地凭据已不可恢复。
+ *
+ * 设计取舍：网络故障与 5xx 必须保留刷新令牌（服务端临时不可用不应逼迫重新授权），
+ * 因此把错误码与 HTTP 状态显式建模，而不是依赖错误文案。
+ */
+export class OAuthTokenRequestError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    readonly detail?: string,
+  ) {
+    super(
+      `OAUTH_TOKEN_REQUEST_FAILED: HTTP ${status}${code ? ` (${code})` : ''}${detail ? ` - ${detail}` : ''}`,
+    );
+    this.name = 'OAuthTokenRequestError';
+  }
+
+  /** 仅当授权服务器明确判定凭据失效时才为 true。 */
+  get credentialInvalid(): boolean {
+    return this.code === 'invalid_grant' || this.code === 'invalid_client';
+  }
+}
+
+async function parseTokenError(res: Response): Promise<OAuthTokenRequestError> {
+  let code = '';
+  let detail: string | undefined;
+  try {
+    const data = (await res.json()) as { error?: string; error_description?: string };
+    code = data.error ?? '';
+    detail = data.error_description;
+  } catch {
+    /* 非 JSON 错误体按无错误码处理，交由调用方按 5xx/网络故障保守处理。 */
+  }
+  return new OAuthTokenRequestError(code, res.status, detail);
+}
+
+/** RFC 7591 动态客户端注册结果（公共客户端通常无 clientSecret）。 */
+export interface OAuthClientRegistration {
+  readonly clientId: string;
+  readonly clientSecret?: string;
+}
+
+/**
+ * 按 RFC 7591 向授权服务器执行动态客户端注册（DCR）。
+ *
+ * 前置约束：`registrationEndpoint` 必须已通过发现阶段的 HTTPS/SSRF 校验；
+ * 仅在配置未提供静态 `clientId` 且 AS 暴露 `registration_endpoint` 时调用。
+ * 失败边界：HTTP 非 2xx 或响应缺少 `client_id` 时抛 `OAUTH_REGISTRATION_FAILED`。
+ */
+export async function registerOAuthClient(input: {
+  readonly registrationEndpoint: string;
+  readonly redirectUri: string;
+  readonly clientName?: string;
+  readonly scopes?: readonly string[];
+  readonly fetchImpl?: typeof fetch;
+}): Promise<OAuthClientRegistration> {
+  const fetchFn = input.fetchImpl ?? fetch;
+  const res = await fetchFn(input.registrationEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      client_name: input.clientName ?? 'Kapibala',
+      redirect_uris: [input.redirectUri],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      // 本实现强制 PKCE，默认按公共客户端注册；AS 若仍下发 secret 则在令牌请求中携带。
+      token_endpoint_auth_method: 'none',
+      ...(input.scopes && input.scopes.length > 0 ? { scope: input.scopes.join(' ') } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`OAUTH_REGISTRATION_FAILED: HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { client_id?: string; client_secret?: string };
+  if (!data.client_id) {
+    throw new Error('OAUTH_REGISTRATION_FAILED: missing client_id');
+  }
+  return {
+    clientId: data.client_id,
+    ...(data.client_secret ? { clientSecret: data.client_secret } : {}),
+  };
+}
+
+/**
  * 执行 RFC 9728 → RFC 8414/OIDC OAuth 2.1 完整发现与绑定校验。
  *
  * 强制校验：
@@ -205,6 +289,7 @@ export function validateOAuthCallbackParams(
 export async function exchangeOAuthCode(input: {
   readonly discovery: OAuthDiscoveryResult;
   readonly clientId: string;
+  readonly clientSecret?: string;
   readonly redirectUri: string;
   readonly code: string;
   readonly codeVerifier: string;
@@ -219,13 +304,14 @@ export async function exchangeOAuthCode(input: {
     code_verifier: input.codeVerifier,
     resource: input.discovery.resource,
   });
+  if (input.clientSecret) body.set('client_secret', input.clientSecret);
   const res = await fetchFn(input.discovery.tokenEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: body.toString(),
   });
   if (!res.ok) {
-    throw new Error(`OAUTH_TOKEN_EXCHANGE_FAILED: HTTP ${res.status}`);
+    throw await parseTokenError(res);
   }
   const data = (await res.json()) as {
     access_token?: string;
@@ -244,7 +330,64 @@ export async function exchangeOAuthCode(input: {
     ...(data.refresh_token ? { refreshToken: data.refresh_token } : {}),
     ...(data.scope ? { scope: data.scope } : {}),
     clientId: input.clientId,
+    ...(input.clientSecret ? { clientSecret: input.clientSecret } : {}),
     tokenEndpoint: input.discovery.tokenEndpoint,
+  };
+}
+
+/**
+ * 使用 `refresh_token` 向原授权服务器刷新 OAuth 2.1 访问令牌（RFC 6749 §6 + RFC 8707 `resource` 绑定）。
+ *
+ * 失败边界：HTTP 非 2xx 或响应缺少 `access_token` 时抛出 `OAUTH_TOKEN_REFRESH_FAILED`。
+ */
+export async function refreshOAuthToken(input: {
+  readonly tokenEndpoint: string;
+  readonly refreshToken: string;
+  readonly resource: string;
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+  readonly scope?: string;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<McpOAuthTokenPayload> {
+  const fetchFn = input.fetchImpl ?? fetch;
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: input.refreshToken,
+    resource: input.resource,
+  });
+  if (input.clientId) body.set('client_id', input.clientId);
+  if (input.clientSecret) body.set('client_secret', input.clientSecret);
+  if (input.scope) body.set('scope', input.scope);
+
+  const res = await fetchFn(input.tokenEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: body.toString(),
+  });
+  if (!res.ok) {
+    throw await parseTokenError(res);
+  }
+  const data = (await res.json()) as {
+    access_token?: string;
+    token_type?: string;
+    expires_in?: number;
+    refresh_token?: string;
+    scope?: string;
+  };
+  if (!data.access_token) throw new Error('OAUTH_TOKEN_REFRESH_FAILED: missing access_token');
+  const nextRefresh = data.refresh_token ?? input.refreshToken;
+  const nextScope = data.scope ?? input.scope;
+  return {
+    accessToken: data.access_token,
+    tokenType: data.token_type ?? 'Bearer',
+    ...(typeof data.expires_in === 'number'
+      ? { expiresAt: Date.now() + data.expires_in * 1000 }
+      : {}),
+    ...(nextRefresh ? { refreshToken: nextRefresh } : {}),
+    ...(nextScope ? { scope: nextScope } : {}),
+    ...(input.clientId ? { clientId: input.clientId } : {}),
+    ...(input.clientSecret ? { clientSecret: input.clientSecret } : {}),
+    tokenEndpoint: input.tokenEndpoint,
   };
 }
 

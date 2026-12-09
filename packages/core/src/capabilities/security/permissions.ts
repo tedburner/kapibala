@@ -255,8 +255,12 @@ export class PermissionPolicy {
     ) {
       return { decision: 'ask', source: 'mode_default' };
     }
-    // 任何脱离默认内核沙箱边界的提权执行（network-only / unsandboxed）强制单次人工确认，禁止命中缓存或 Auto。
-    if (request.shell?.sandboxEscalation && request.shell.sandboxEscalation !== 'none') {
+    // 非 FullAccess 模式下，任何脱离默认内核沙箱边界的提权执行（network-only / unsandboxed）强制单次人工确认，禁止命中缓存或 Auto。
+    if (
+      request.mode !== 'FullAccess' &&
+      request.shell?.sandboxEscalation &&
+      request.shell.sandboxEscalation !== 'none'
+    ) {
       return { decision: 'ask', source: 'mode_default' };
     }
     if (request.cachedApproval) return { decision: 'allow', source: 'session_cache' };

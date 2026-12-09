@@ -46,7 +46,7 @@ export const LEGACY_FILE_LINE_CAPS: Readonly<Record<string, number>> = {
   'packages/cli/src/index.ts': 793,
   'packages/cli/src/input-coordinator.ts': 611,
   'packages/cli/src/local-host/registry.ts': 673,
-  'packages/cli/src/local-host/server.ts': 2284,
+  'packages/cli/src/local-host/server.ts': 2279,
   'packages/core/src/capabilities/net/ip-security.ts': 611,
   'packages/core/src/capabilities/security/rules.ts': 1039,
   'packages/core/src/capabilities/shell/command-class.ts': 1882,

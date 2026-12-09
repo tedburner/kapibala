@@ -1,8 +1,28 @@
 import fs from 'node:fs';
-import { type EventLogger, SessionManager } from '@kiturone/kapibala';
+import os from 'node:os';
+import path from 'node:path';
+import { type EventLogger, SessionManager, WorkspaceLeaseCoordinator } from '@kiturone/kapibala';
 import { WorktreeService } from '../worktree/service.js';
 import { type AutomationTaskExecutor, CronService } from './service.js';
 import { shouldAutoRemoveAutomationWorktree } from './types.js';
+
+/** 受管会话工厂签名；生产路径延迟加载真实实现，测试可注入轻量替身验证注入契约。 */
+export type AutomationSessionFactory = (input: {
+  readonly workspaceRoot: string;
+  readonly projectRoot: string;
+  readonly homeDirectory: string;
+  readonly approvalChannel: { requestApproval: () => Promise<'deny_once'> };
+  readonly leaseCoordinator: WorkspaceLeaseCoordinator;
+  readonly worktrees: WorktreeService;
+  readonly process: 'daemon';
+  readonly forcedDenyTools: readonly string[];
+  readonly initialProfileId?: string;
+}) => Promise<{
+  readonly conversationId: string;
+  configure(input: { mode: 'Approval' | 'Plan' | 'Auto' }): Promise<void>;
+  run(prompt: string, signal: AbortSignal): Promise<void>;
+  dispose(): Promise<void>;
+}>;
 
 /** 宿主级定时自动化常驻运行时配置。 */
 export interface CronHostRuntimeOptions {
@@ -17,6 +37,8 @@ export interface CronHostRuntimeOptions {
     readonly mode: 'Approval' | 'Plan' | 'Auto';
     readonly deniedTools: readonly string[];
   }) => Promise<void>;
+  /** 仅测试使用：替换默认受管会话工厂，避免单测拉起真实 Provider。 */
+  readonly sessionFactory?: AutomationSessionFactory;
 }
 
 /**
@@ -29,6 +51,8 @@ export function createDefaultAutomationExecutor(
   options: CronHostRuntimeOptions,
 ): AutomationTaskExecutor {
   const worktrees = options.worktrees ?? new WorktreeService({ homeDir: options.homeDirectory });
+  // 运行期共享同一租约协调器：每次 run 新建会丢掉跨运行的工作区互斥，导致并发任务互相踩踏。
+  const leaseCoordinator = new WorkspaceLeaseCoordinator();
 
   return async ({ task, deniedTools }) => {
     let executionRoot = task.workspaceRoot;
@@ -53,19 +77,19 @@ export function createDefaultAutomationExecutor(
     let sessionId: string | undefined;
     try {
       if (fs.existsSync(executionRoot)) {
-        const manager = new SessionManager({
-          workspaceRoot: executionRoot,
-          projectRootMode: 'exact',
-          homeDirectory: options.homeDirectory,
-        });
-        const handle = await manager.create();
-        sessionId = handle.conversationId;
-        try {
-          await handle.store.append({
-            role: 'user',
-            content: [{ type: 'text', text: `[automation:${task.id}] ${task.prompt}` }],
+        if (options.onRunTurn) {
+          const manager = new SessionManager({
+            workspaceRoot: executionRoot,
+            projectRootMode: 'exact',
+            homeDirectory: options.homeDirectory,
           });
-          if (options.onRunTurn) {
+          const handle = await manager.create();
+          sessionId = handle.conversationId;
+          try {
+            await handle.store.append({
+              role: 'user',
+              content: [{ type: 'text', text: `[automation:${task.id}] ${task.prompt}` }],
+            });
             await options.onRunTurn({
               executionRoot,
               sessionId,
@@ -73,9 +97,43 @@ export function createDefaultAutomationExecutor(
               mode: task.mode,
               deniedTools,
             });
+          } finally {
+            await handle.release();
           }
-        } finally {
-          await handle.release();
+        } else {
+          // 默认宿主路径：走完整受管会话执行真实代理轮次，并强制注入禁止自繁殖工具集（含子代理继承）。
+          const resolvedHome = path.resolve(options.homeDirectory ?? os.homedir());
+          const factory =
+            options.sessionFactory ??
+            (async (input) => {
+              const { createManagedSession } = await import('../managed-session.js');
+              return createManagedSession(input);
+            });
+          const managed = await factory({
+            workspaceRoot: executionRoot,
+            projectRoot: task.workspaceRoot,
+            homeDirectory: resolvedHome,
+            approvalChannel: { requestApproval: async () => 'deny_once' },
+            leaseCoordinator,
+            worktrees,
+            process: 'daemon',
+            forcedDenyTools: deniedTools,
+            ...(task.modelProfileId ? { initialProfileId: task.modelProfileId } : {}),
+          });
+          sessionId = managed.conversationId;
+          try {
+            await managed.configure({ mode: task.mode });
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), task.timeoutMs);
+            timer.unref?.();
+            try {
+              await managed.run(`[automation:${task.id}] ${task.prompt}`, controller.signal);
+            } finally {
+              clearTimeout(timer);
+            }
+          } finally {
+            await managed.dispose();
+          }
         }
       }
     } finally {

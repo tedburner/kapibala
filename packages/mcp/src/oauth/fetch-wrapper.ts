@@ -1,11 +1,14 @@
-import { parseWwwAuthenticateBearer } from './client.js';
+import { OAuthTokenRequestError, parseWwwAuthenticateBearer } from './client.js';
 import type { McpOAuthCredentialStore } from './store.js';
 import type { McpOAuthAuthState, McpOAuthTokenPayload } from './types.js';
 
 function isToolCallJsonRpc(init?: RequestInit): boolean {
   if (typeof init?.body !== 'string') return false;
   try {
-    const parsed = JSON.parse(init.body) as { method?: string };
+    const parsed = JSON.parse(init.body) as { method?: string } | Array<{ method?: string }>;
+    if (Array.isArray(parsed)) {
+      return parsed.some((item) => item?.method === 'tools/call');
+    }
     return parsed?.method === 'tools/call';
   } catch {
     return false;
@@ -95,9 +98,12 @@ export function createOAuthMcpFetch(options: {
           );
           return options.baseFetch(input, { ...init, headers: retryHeaders });
         }
-      } catch {
-        // invalid_grant / invalid_client 清除失效令牌并转入 needs_auth。
-        options.store.delete(options.serverKey, options.resourceUrl);
+      } catch (err) {
+        // 仅 invalid_grant / invalid_client 才清除失效令牌；网络故障与 5xx 必须保留刷新令牌。
+        if (err instanceof OAuthTokenRequestError && err.credentialInvalid) {
+          options.store.delete(options.serverKey, options.resourceUrl);
+        }
+        // 其余异常统一落到下方 needs_auth 上报，不隐式重放 tools/call。
       }
     }
 

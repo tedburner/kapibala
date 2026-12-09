@@ -14,14 +14,12 @@ import {
   isSamePath,
 } from '@kiturone/kapibala';
 import {
-  BUILTIN_PROFILES,
   BlobStore,
   CheckpointService,
   ExecutionRootCoordinator,
   ExternalSessionService,
   HooksConfigService,
   HostObservabilityHub,
-  InsightsService,
   LspService,
   PermissionsConfigService,
   PluginsService,
@@ -55,13 +53,14 @@ import {
   toExternalSnapshotWire,
   toExternalTemplateWire,
 } from './external-wire.js';
+import { createHostInsightsService } from './insights.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
 import { SnapshotPager } from './snapshots.js';
 import type { ResourceFactory } from './types.js';
+import { handleV019LocalRpc } from './v019.js';
 import { projectWatchListItems } from './watch-projection.js';
-
 /** socket 必须提供 token；stdio 依赖父进程管道，不能公开到网络。 */
 export interface LocalHostOptions extends ResourceFactory {
   token?: string;
@@ -2051,7 +2050,10 @@ export class LocalHostServer {
         }
         case 'insights/snapshot':
         case 'insights/rebuild': {
-          const insights = this.createInsightsService();
+          const insights = createHostInsightsService({
+            ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
+            observability: this.observability,
+          });
           const snapshot =
             request.method === 'insights/rebuild'
               ? insights.rebuild()
@@ -2078,6 +2080,22 @@ export class LocalHostServer {
           if (request.method === 'lsp/revoke')
             return service.revoke(request.params.languageId) as unknown as JsonValue;
           return service.snapshot() as unknown as JsonValue;
+        }
+        case 'sandbox/status':
+        case 'automation/list':
+        case 'automation/create':
+        case 'automation/update':
+        case 'automation/delete':
+        case 'automation/runNow':
+        case 'automation/history':
+        case 'mcp/oauthStatus':
+        case 'mcp/oauthLogin':
+        case 'mcp/oauthLogout': {
+          return await handleV019LocalRpc(request, {
+            ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
+            observability: this.observability,
+            requireCapability: (capability) => this.requireClientCapability(clientId, capability),
+          });
         }
         case 'host/shutdown':
           await this.stopRegistry();
@@ -2133,21 +2151,10 @@ export class LocalHostServer {
     });
   }
 
-  /** 构造全局洞察服务：扫描用户级会话根，单价来自内置目录与用户配置。 */
-  private createInsightsService(): InsightsService {
-    const home = this.options.homeDir ?? os.homedir();
-    const { settings } = loadSettings({ homeDir: home });
-    const pricing = new Map(
-      [...BUILTIN_PROFILES, ...settings.profiles]
-        .filter((profile) => profile.pricing)
-        .map((profile) => [profile.id, profile.pricing!]),
-    );
-    return new InsightsService({
-      homeDirectory: home,
-      sessionsDirectory: path.join(home, '.kapibala', 'sessions'),
-      resolvePricing: (modelId) => pricing.get(modelId),
-      eventLogger: this.observability.forDomain('host.insights'),
-    });
+  /** 会话级能力声明门禁：客户端未在 `initialize` 中声明对应能力时拒绝新切片 RPC。 */
+  private requireClientCapability(clientId: string, capability: string): void {
+    const caps = this.peerCapabilities.get(clientId);
+    if (!caps?.has(capability)) throw new Error('FORBIDDEN');
   }
 
   /**

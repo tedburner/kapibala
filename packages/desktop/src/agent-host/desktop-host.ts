@@ -45,6 +45,7 @@ import {
   ExternalSessionService,
   HooksConfigService,
   PermissionsConfigService,
+  type SafeStorageCodec,
   WorktreeError,
   WorktreeService,
   importSkills,
@@ -78,7 +79,6 @@ import { Workspaces } from './workspaces.js';
 
 /** 单帧 Diff `files` 数组 JSON 序列化总 UTF-8 字节预算（768 KiB），留足 RPC 信封开销以恒低于 `LIMITS.frame`（1 MiB）。 */
 const MAX_DESKTOP_DIFF_JSON_BYTES = 768 * 1024;
-
 /**
  * 按 JSON 序列化后 UTF-8 字节预算在安全 Unicode 字符边界截断字符串（不切裂多字节 UTF-8 或 UTF-16 代理对）。
  */
@@ -272,6 +272,7 @@ export class DesktopHost {
     private readonly notify: (event: Notification, lane?: Lane) => Promise<void>,
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
+    private readonly safeStorageCodec?: SafeStorageCodec,
   ) {
     this.runtimeStream = new LatestSnapshot(
       (subscriptionId, snapshot) =>
@@ -1579,6 +1580,7 @@ export class DesktopHost {
         const res = await handleV019DesktopRpc(method, params, {
           homeDir: this.workspaces.home,
           observability: this.observability,
+          ...(this.safeStorageCodec ? { safeStorageCodec: this.safeStorageCodec } : {}),
         });
         if (res.handled) return res.result;
         throw new Error('FORBIDDEN');

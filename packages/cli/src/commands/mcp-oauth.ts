@@ -1,9 +1,11 @@
 import {
   McpOAuthCredentialStore,
   buildOAuthAuthorizeUrl,
+  createSecureMcpFetch,
   discoverMcpOAuth,
   exchangeOAuthCode,
   generatePkceAndState,
+  registerOAuthClient,
   startLoopbackCallbackServer,
 } from '@kiturone/kapibala-mcp';
 import { resolveCommandOutput } from '../command-output.js';
@@ -53,14 +55,29 @@ export async function handleMcpOAuthSubcommand(
       ...(clientId ? { clientId } : {}),
       ...(callbackPort && Number.isInteger(callbackPort) ? { callbackPort } : {}),
     },
+    // 发现链独立走安全网关，避免公网 MCP 借发现跳转本机/私网（SSRF / DNS Rebinding）。
+    fetchImpl: createSecureMcpFetch(),
   });
-  const effectiveClientId = clientId ?? 'kapibala-cli';
   const { codeVerifier, codeChallenge, state } = generatePkceAndState();
   const callback = await startLoopbackCallbackServer({
     expectedState: state,
     ...(callbackPort && Number.isInteger(callbackPort) ? { callbackPort } : {}),
   });
   try {
+    let effectiveClientId = clientId;
+    let clientSecret: string | undefined;
+    // 仅在未配置静态 clientId 且 AS 支持 RFC 7591 时注册；redirect_uri 需先由回环回调确定。
+    if (!effectiveClientId && discovery.registrationEndpoint) {
+      const registration = await registerOAuthClient({
+        registrationEndpoint: discovery.registrationEndpoint,
+        redirectUri: callback.redirectUri,
+        scopes: discovery.scopes,
+        fetchImpl: createSecureMcpFetch(),
+      });
+      effectiveClientId = registration.clientId;
+      clientSecret = registration.clientSecret;
+    }
+    effectiveClientId ??= 'kapibala-cli';
     const authUrl = buildOAuthAuthorizeUrl({
       discovery,
       clientId: effectiveClientId,
@@ -73,9 +90,11 @@ export async function handleMcpOAuthSubcommand(
     const tokens = await exchangeOAuthCode({
       discovery,
       clientId: effectiveClientId,
+      ...(clientSecret ? { clientSecret } : {}),
       redirectUri: callback.redirectUri,
       code,
       codeVerifier,
+      fetchImpl: createSecureMcpFetch(),
     });
     store.save(
       serverKey,

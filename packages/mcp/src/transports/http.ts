@@ -47,6 +47,7 @@ import {
   type McpOAuthAuthState,
   McpOAuthCredentialStore,
   createOAuthMcpFetch,
+  refreshOAuthToken,
 } from '../oauth/index.js';
 
 /**
@@ -430,6 +431,20 @@ export function createManagedHttpTransport(
         serverKey: options.oauth.serverKey,
         resourceUrl: url.toString(),
         store: options.oauth.store ?? new McpOAuthCredentialStore(),
+        refreshToken: async (curr) => {
+          if (!curr.tokenEndpoint || !curr.refreshToken) {
+            throw new Error('OAUTH_REFRESH_UNAVAILABLE: missing tokenEndpoint or refreshToken');
+          }
+          return refreshOAuthToken({
+            tokenEndpoint: curr.tokenEndpoint,
+            refreshToken: curr.refreshToken,
+            resource: url.toString(),
+            ...(curr.clientId ? { clientId: curr.clientId } : {}),
+            ...(curr.clientSecret ? { clientSecret: curr.clientSecret } : {}),
+            ...(curr.scope ? { scope: curr.scope } : {}),
+            fetchImpl: secureFetch,
+          });
+        },
         onAuthStateChange: options.oauth.onAuthStateChange,
       })
     : secureFetch;

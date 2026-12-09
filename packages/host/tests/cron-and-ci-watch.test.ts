@@ -142,6 +142,17 @@ describe('M3 CronService & CI Watch', () => {
     ).toBe(true);
   });
 
+  it('applies standard cron DOM/DOW OR semantics when both fields are restricted', () => {
+    // 2026-01-01 为周四；「0 0 15 * 1」应命中 1/5（周一）、1/12（周一）、1/15（日字段）。
+    const from = new Date(2026, 0, 1, 0, 0).getTime();
+    const first = computeNextRunAt({ kind: 'cron', expression: '0 0 15 * 1' }, from)!;
+    expect(new Date(first).getDate()).toBe(5);
+    const second = computeNextRunAt({ kind: 'cron', expression: '0 0 15 * 1' }, first)!;
+    expect(new Date(second).getDate()).toBe(12);
+    const third = computeNextRunAt({ kind: 'cron', expression: '0 0 15 * 1' }, second)!;
+    expect(new Date(third).getDate()).toBe(15);
+  });
+
   it('CronHostRuntime 默认执行器落盘独立会话并透传禁止自繁殖工具集', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-rt-'));
     const ws = path.join(home, 'workspace');
@@ -168,5 +179,42 @@ describe('M3 CronService & CI Watch', () => {
     expect(res.run?.status).toBe('completed');
     expect(res.run?.sessionId).toBeTruthy();
     expect(seenDenied).toEqual([[...AUTOMATION_DENIED_TOOLS]]);
+  });
+
+  it('默认受管会话路径共享同一租约协调器且始终注入禁止工具集', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-cron-rt-session-'));
+    const ws = path.join(home, 'workspace');
+    fs.mkdirSync(ws, { recursive: true });
+    tempDirs.push(home);
+
+    const seen: { denied: readonly string[]; lease: unknown }[] = [];
+    const runtime = new CronHostRuntime({
+      homeDirectory: home,
+      sessionFactory: async (input) => {
+        seen.push({ denied: input.forcedDenyTools, lease: input.leaseCoordinator });
+        return {
+          conversationId: `session-${seen.length}`,
+          configure: async () => {},
+          run: async () => {},
+          dispose: async () => {},
+        };
+      },
+    });
+    const task = runtime.service.createTask({
+      name: '默认受管会话',
+      workspaceRoot: ws,
+      prompt: '检查健康态',
+      schedule: { kind: 'cron', expression: '0 9 * * *' },
+      isolation: 'none',
+    });
+    const first = await runtime.service.runNow(task.id);
+    const second = await runtime.service.runNow(task.id);
+    runtime.stop();
+
+    expect(first.run?.status).toBe('completed');
+    expect(first.run?.sessionId).toBe('session-1');
+    expect(second.run?.sessionId).toBe('session-2');
+    expect(seen[0]?.denied).toEqual([...AUTOMATION_DENIED_TOOLS]);
+    expect(seen[1]?.lease).toBe(seen[0]?.lease);
   });
 });

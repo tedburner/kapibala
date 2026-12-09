@@ -406,6 +406,12 @@
     "agents/inspect",
     "agents/list",
     "approval/request",
+    "automation/create",
+    "automation/delete",
+    "automation/history",
+    "automation/list",
+    "automation/runNow",
+    "automation/update",
     "checkpoint/diff",
     "checkpoint/list",
     "checkpoint/restore",
@@ -439,6 +445,9 @@
     "lsp/approve",
     "lsp/revoke",
     "lsp/status",
+    "mcp/oauthLogin",
+    "mcp/oauthLogout",
+    "mcp/oauthStatus",
     "media/readBlob",
     "media/stageBlob",
     "memory/state",
@@ -457,6 +466,7 @@
     "run/answerQuestion",
     "run/cancel",
     "run/start",
+    "sandbox/status",
     "session/attach",
     "session/close",
     "session/create",
@@ -781,6 +791,245 @@
         "sessionAllowed",
         "expiresAt"
       ],
+      "type": "object"
+    },
+    "automation/create": {
+      "additionalProperties": false,
+      "properties": {
+        "cronExpression": {
+          "maxLength": 120,
+          "minLength": 5,
+          "type": "string"
+        },
+        "isolation": {
+          "enum": ["none", "worktree"],
+          "type": "string"
+        },
+        "maxTurns": {
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "enum": ["Approval", "Plan", "Auto"],
+          "type": "string"
+        },
+        "modelProfileId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prompt": {
+          "maxLength": 16000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": ["manual"],
+                  "type": "string"
+                }
+              },
+              "required": ["kind"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": ["once"],
+                  "type": "string"
+                },
+                "runAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": ["kind", "runAt"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": ["hourly"],
+                  "type": "string"
+                },
+                "minuteOffset": {
+                  "maximum": 59,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": ["kind", "minuteOffset"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "hour": {
+                  "maximum": 23,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": ["daily"],
+                  "type": "string"
+                },
+                "minute": {
+                  "maximum": 59,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": ["kind", "hour", "minute"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "hour": {
+                  "maximum": 23,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": ["weekly"],
+                  "type": "string"
+                },
+                "minute": {
+                  "maximum": 59,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "weekdays": {
+                  "items": {
+                    "maximum": 6,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 7,
+                  "type": "array"
+                }
+              },
+              "required": ["kind", "weekdays", "hour", "minute"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "expression": {
+                  "maxLength": 120,
+                  "minLength": 5,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["cron"],
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "expression"],
+              "type": "object"
+            }
+          ]
+        },
+        "timezone": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["name", "workspaceRoot", "prompt"],
+      "type": "object"
+    },
+    "automation/delete": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "automation/history": {
+      "additionalProperties": false,
+      "properties": {
+        "taskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "automation/list": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "automation/runNow": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "automation/update": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "isolation": {
+          "enum": ["none", "worktree"],
+          "type": "string"
+        },
+        "mode": {
+          "enum": ["Approval", "Plan", "Auto"],
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prompt": {
+          "maxLength": 16000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["id"],
       "type": "object"
     },
     "checkpoint/diff": {
@@ -1441,6 +1690,67 @@
       "required": [],
       "type": "object"
     },
+    "mcp/oauthLogin": {
+      "additionalProperties": false,
+      "properties": {
+        "callbackPort": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "clientId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "endpointUrl": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["serverKey", "endpointUrl"],
+      "type": "object"
+    },
+    "mcp/oauthLogout": {
+      "additionalProperties": false,
+      "properties": {
+        "endpointUrl": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["serverKey", "endpointUrl"],
+      "type": "object"
+    },
+    "mcp/oauthStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "endpointUrl": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["serverKey", "endpointUrl"],
+      "type": "object"
+    },
     "media/readBlob": {
       "additionalProperties": false,
       "properties": {
@@ -2077,6 +2387,12 @@
       "required": ["sessionId", "streamEpoch", "controlEpoch", "clientOperationId", "input"],
       "type": "object"
     },
+    "sandbox/status": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
     "session/attach": {
       "additionalProperties": false,
       "properties": {
@@ -2403,6 +2719,12 @@
     "agents/inspect": ["agents/inspect"],
     "agents/list": ["agents/list"],
     "approval/request": ["approval/request"],
+    "automation/create": ["automation/create"],
+    "automation/delete": ["automation/delete"],
+    "automation/history": ["automation/history"],
+    "automation/list": ["automation/list"],
+    "automation/runNow": ["automation/runNow"],
+    "automation/update": ["automation/update"],
     "checkpoint/diff": ["checkpoint/diff"],
     "checkpoint/list": ["checkpoint/list"],
     "checkpoint/restore": ["checkpoint/restore"],
@@ -2436,6 +2758,9 @@
     "lsp/approve": ["lsp/approve"],
     "lsp/revoke": ["lsp/revoke"],
     "lsp/status": ["lsp/status"],
+    "mcp/oauthLogin": ["mcp/oauthLogin"],
+    "mcp/oauthLogout": ["mcp/oauthLogout"],
+    "mcp/oauthStatus": ["mcp/oauthStatus"],
     "media/readBlob": ["media/readBlob"],
     "media/stageBlob": ["media/stageBlob"],
     "memory/state": ["memory/state"],
@@ -2454,6 +2779,7 @@
     "run/answerQuestion": ["run/answerQuestion"],
     "run/cancel": ["run/cancel"],
     "run/start": ["run/start"],
+    "sandbox/status": ["sandbox/status"],
     "session/attach": ["snapshot:first"],
     "session/close": ["session/close"],
     "session/create": ["session/create"],
@@ -2916,6 +3242,319 @@
         }
       },
       "required": ["choice"],
+      "type": "object"
+    },
+    "automation/create": {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "additionalProperties": false,
+          "properties": {
+            "cronExpression": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "isolation": {
+              "enum": ["none", "worktree"],
+              "type": "string"
+            },
+            "mode": {
+              "enum": ["Approval", "Plan", "Auto"],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "nextRunAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "scheduleSummary": {
+              "type": "string"
+            },
+            "workspaceRoot": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "workspaceRoot",
+            "prompt",
+            "scheduleSummary",
+            "enabled",
+            "mode",
+            "isolation"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["task"],
+      "type": "object"
+    },
+    "automation/delete": {
+      "additionalProperties": false,
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": ["deleted"],
+      "type": "object"
+    },
+    "automation/history": {
+      "additionalProperties": false,
+      "properties": {
+        "runs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "finishedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sessionId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "startedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "completed",
+                  "failed",
+                  "interrupted",
+                  "skipped_overlap",
+                  "missed"
+                ],
+                "type": "string"
+              },
+              "taskId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "trigger": {
+                "enum": ["schedule", "manual"],
+                "type": "string"
+              }
+            },
+            "required": ["runId", "taskId", "trigger", "status", "startedAt"],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["runs"],
+      "type": "object"
+    },
+    "automation/list": {
+      "additionalProperties": false,
+      "properties": {
+        "tasks": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cronExpression": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "isolation": {
+                "enum": ["none", "worktree"],
+                "type": "string"
+              },
+              "mode": {
+                "enum": ["Approval", "Plan", "Auto"],
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "nextRunAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "scheduleSummary": {
+                "type": "string"
+              },
+              "workspaceRoot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "workspaceRoot",
+              "prompt",
+              "scheduleSummary",
+              "enabled",
+              "mode",
+              "isolation"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["tasks"],
+      "type": "object"
+    },
+    "automation/runNow": {
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "finishedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "runId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sessionId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "startedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "queued",
+                "running",
+                "completed",
+                "failed",
+                "interrupted",
+                "skipped_overlap",
+                "missed"
+              ],
+              "type": "string"
+            },
+            "taskId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "trigger": {
+              "enum": ["schedule", "manual"],
+              "type": "string"
+            }
+          },
+          "required": ["runId", "taskId", "trigger", "status", "startedAt"],
+          "type": "object"
+        },
+        "status": {
+          "enum": ["started", "duplicate", "worktree_limit"],
+          "type": "string"
+        }
+      },
+      "required": ["status"],
+      "type": "object"
+    },
+    "automation/update": {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "additionalProperties": false,
+          "properties": {
+            "cronExpression": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "isolation": {
+              "enum": ["none", "worktree"],
+              "type": "string"
+            },
+            "mode": {
+              "enum": ["Approval", "Plan", "Auto"],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "nextRunAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "scheduleSummary": {
+              "type": "string"
+            },
+            "workspaceRoot": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "workspaceRoot",
+            "prompt",
+            "scheduleSummary",
+            "enabled",
+            "mode",
+            "isolation"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["task"],
       "type": "object"
     },
     "checkpoint/diff": {
@@ -6240,6 +6879,52 @@
       "required": ["projectRootDigest", "enabled", "servers"],
       "type": "object"
     },
+    "mcp/oauthLogin": {
+      "additionalProperties": false,
+      "properties": {
+        "authorizeUrl": {
+          "type": "string"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "state": {
+          "enum": ["authorized", "needs_auth"],
+          "type": "string"
+        }
+      },
+      "required": ["authorizeUrl", "issuer", "state"],
+      "type": "object"
+    },
+    "mcp/oauthLogout": {
+      "additionalProperties": false,
+      "properties": {
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": ["removed"],
+      "type": "object"
+    },
+    "mcp/oauthStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "state": {
+          "enum": ["authorized", "expiring_soon", "needs_auth", "issuer_changed"],
+          "type": "string"
+        }
+      },
+      "required": ["state"],
+      "type": "object"
+    },
     "media/readBlob": {
       "additionalProperties": false,
       "properties": {
@@ -7059,6 +7744,26 @@
         }
       },
       "required": ["runId", "accepted"],
+      "type": "object"
+    },
+    "sandbox/status": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": ["seatbelt", "bwrap", "windows-mxc", "none"],
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "supportsNetworkIsolation": {
+          "type": "boolean"
+        }
+      },
+      "required": ["available", "kind", "supportsNetworkIsolation"],
       "type": "object"
     },
     "session/close": {

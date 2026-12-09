@@ -37,8 +37,8 @@ describe('M1a POSIX OS sandbox & permission escalation', () => {
     expect(denied).not.toContain(path.join(realHome, '.kapibala'));
     expect(denied).toContain(path.join(realHome, '.kapibala', 'mcp-oauth'));
     expect(denied).toContain(path.join(realHome, '.ssh'));
-    expect(denied).toContain(fs.realpathSync.native(otherWt).replace(/\/other$/, ''));
-    expect(denied).not.toContain(fs.realpathSync.native(activeWt).replace(/\/repo$/, ''));
+    expect(denied).toContain(path.dirname(fs.realpathSync.native(otherWt)));
+    expect(denied).not.toContain(path.dirname(fs.realpathSync.native(activeWt)));
   });
 
   it('Linux bwrap keeps --unshare-net for loopback and blocks missing protected paths', () => {
@@ -111,6 +111,19 @@ describe('M1a POSIX OS sandbox & permission escalation', () => {
         capabilities: [],
       }).decision,
     ).toBe('ask');
+
+    expect(
+      policy.decide({
+        mode: 'FullAccess',
+        toolName: 'run_command',
+        capabilities: ['exec'],
+        dangerous: true,
+        shell: { ...baseShell, sandboxEscalation: 'network-only' },
+        commandClass: 'network',
+        sandboxActive: true,
+        sandboxSupportsNetworkIsolation: true,
+      }).decision,
+    ).toBe('allow');
   });
 
   it.skipIf(process.platform !== 'darwin')(

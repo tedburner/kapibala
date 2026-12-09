@@ -313,14 +313,19 @@ export class CronService {
 
     if (writeFreshLock(this.fencingToken + 1)) return true;
 
-    // 锁文件已存在：检验持有者 PID 是否存活及心跳是否超时。
+    // 锁文件已存在：在互斥文件锁内复核持有者 PID 与心跳是否陈旧，避免跨进程互相误删新锁（TOCTOU）。
     try {
-      const current = JSON.parse(fs.readFileSync(this.lockFile, 'utf8')) as SchedulerLockPayload;
-      const alive = isPidAlive(current.pid);
-      const stale = now - current.heartbeatAt > SCHEDULER_STALE_MS;
-      if (alive && !stale) return false;
-      fs.unlinkSync(this.lockFile);
-      return writeFreshLock((current.fencingToken ?? 0) + 1);
+      return withFileLockSync(this.lockFile, () => {
+        if (!fs.existsSync(this.lockFile)) {
+          return writeFreshLock(this.fencingToken + 1);
+        }
+        const current = JSON.parse(fs.readFileSync(this.lockFile, 'utf8')) as SchedulerLockPayload;
+        const alive = isPidAlive(current.pid);
+        const stale = now - current.heartbeatAt > SCHEDULER_STALE_MS;
+        if (alive && !stale) return false;
+        fs.unlinkSync(this.lockFile);
+        return writeFreshLock((current.fencingToken ?? 0) + 1);
+      });
     } catch {
       return false;
     }
@@ -364,6 +369,15 @@ export class CronService {
         heartbeatAt: Date.now(),
       };
       try {
+        const current = JSON.parse(fs.readFileSync(this.lockFile, 'utf8')) as SchedulerLockPayload;
+        if (
+          current.hostId !== this.hostId ||
+          current.pid !== process.pid ||
+          current.fencingToken !== this.fencingToken
+        ) {
+          this.holdsLock = false;
+          return;
+        }
         writeTextFileAtomic(this.lockFile, `${JSON.stringify(payload)}\n`);
       } catch {
         this.holdsLock = false;
@@ -403,10 +417,10 @@ export class CronService {
   /** 单次调度扫描：推进到期任务并防止休眠漏跑风暴。 */
   async tick(now = Date.now()): Promise<void> {
     const tasks = this.listTasks();
+    const dispatches: Promise<unknown>[] = [];
     for (const task of tasks) {
       if (!task.enabled || task.nextRunAt === undefined) continue;
       if (task.nextRunAt > now) continue;
-
       if (task.schedule.kind === 'once' && now - task.nextRunAt > 60_000) {
         this.appendRunRecord({
           runId: `run_${randomBytes(4).toString('hex')}`,
@@ -420,7 +434,6 @@ export class CronService {
         this.updateTask(task.id, { enabled: false });
         continue;
       }
-
       // 先推进到下一个未来时刻，绝不堆积补跑。
       const next = computeNextRunAt(task.schedule, now, {
         taskId: task.id,
@@ -439,9 +452,12 @@ export class CronService {
           this.writeTasksLocked(all);
         }
       });
-
-      await this.dispatchRun(task, 'schedule', now);
+      // 并行派发：长跑任务不得阻塞其他到期任务的调度、记录与下一轮扫描。
+      dispatches.push(
+        this.dispatchRun(task, 'schedule', now).catch((e) => console.warn('[cron]', task.id, e)),
+      );
     }
+    if (dispatches.length > 0) await Promise.all(dispatches);
   }
 
   /**
@@ -458,7 +474,13 @@ export class CronService {
   }> {
     const task = this.listTasks().find((t) => t.id === taskId);
     if (!task) throw new Error(`Automation task not found: ${taskId}`);
-    if (this.activeTaskIds.has(taskId)) {
+    const hasLiveCrossProcessRun = this.listRuns(taskId).some(
+      (r) =>
+        (r.status === 'queued' || r.status === 'running') &&
+        r.ownerPid !== undefined &&
+        isPidAlive(r.ownerPid),
+    );
+    if (this.activeTaskIds.has(taskId) || hasLiveCrossProcessRun) {
       return { status: 'duplicate' };
     }
     if (

@@ -127,6 +127,8 @@ interface ArmedEntry {
   unsubscribeExit?: () => void;
   signature?: string;
   hash?: string;
+  /** CI 限流时由 `Retry-After` / `X-RateLimit-Reset` 得出的下次轮询下限；成功轮询后清除。 */
+  backoffMs?: number;
 }
 
 /** 待投递通知；`branchId` 在触发时冻结，保证通知落回登记时的分支。 */
@@ -609,8 +611,10 @@ export class WatchService {
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = undefined;
     const interval = Math.max(MIN_INTERVAL_MS, entry.state.spec.intervalMs ?? DEFAULT_INTERVAL_MS);
+    // 限流退避只拉长下一次轮询，绝不改变监视本身的截止时间。
+    const effectiveInterval = Math.max(interval, entry.backoffMs ?? 0);
     const untilDeadline = entry.state.spec.deadlineAt - this.now();
-    const delay = Math.max(0, Math.min(interval, untilDeadline, 2_147_483_647));
+    const delay = Math.max(0, Math.min(effectiveInterval, untilDeadline, 2_147_483_647));
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       // tick 自身已处理已知错误并重新布置轮询；能到达这里的只剩关闭路径的意外崩溃，记诊断即可。
@@ -654,6 +658,7 @@ export class WatchService {
           await this.close(entry, 'fired', res.detail ?? 'CI 状态条件已满足');
           return;
         }
+        entry.backoffMs = res.backoffMs;
       } else {
         this.inspectFile(entry);
         if (entry.state.state !== 'armed') return;

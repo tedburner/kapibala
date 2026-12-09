@@ -260,4 +260,49 @@ describe('M4 remote MCP OAuth 2.1', () => {
     expect(listRes.status).toBe(200);
     expect(callAttempts).toBe(2);
   });
+
+  it('refreshOAuthToken exchanges refresh_token and store recovers stale locks', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-oauth-refresh-'));
+    tempDirs.push(dir);
+    const { refreshOAuthToken } = await import('../src/oauth/client.js');
+
+    const refreshed = await refreshOAuthToken({
+      tokenEndpoint: 'https://auth.example.com/token',
+      refreshToken: 'ref-old',
+      resource: 'https://mcp.example.com/mcp',
+      clientId: 'kapibala-desktop',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            access_token: 'acc-new',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: 'ref-new',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+    expect(refreshed.accessToken).toBe('acc-new');
+    expect(refreshed.refreshToken).toBe('ref-new');
+
+    const store = new McpOAuthCredentialStore({ baseDir: dir });
+    store.save('srv', 'https://mcp.example.com/mcp', {
+      issuer: 'https://auth.example.com',
+      tokens: { accessToken: 'acc-1', tokenType: 'Bearer', refreshToken: 'ref-1', expiresAt: 1 },
+    });
+    const lockPath = `${store.getCredentialPath('srv', 'https://mcp.example.com/mcp')}.lock`;
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, createdAt: 1 }));
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(lockPath, oldTime, oldTime);
+
+    const tx = await store.withRefreshTransaction(
+      'srv',
+      'https://mcp.example.com/mcp',
+      'https://auth.example.com',
+      async () => refreshed,
+      { staleLockMs: 5_000, lockWaitMs: 1_000 },
+    );
+    expect(tx.status).toBe('refreshed');
+    expect(tx.tokens?.accessToken).toBe('acc-new');
+  });
 });

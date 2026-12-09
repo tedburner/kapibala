@@ -51,7 +51,10 @@ import { HostObservabilityHub } from './observability.js';
 import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.js';
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
 import { PermissionsConfigService } from './resource/permissions-config.js';
-import { attachManagedSessionCapabilities } from './session-capabilities.js';
+import {
+  applyManagedSessionSettings,
+  attachManagedSessionCapabilities,
+} from './session-capabilities.js';
 import {
   BUILTIN_PROFILES,
   type UserSettings,
@@ -227,6 +230,8 @@ export interface ManagedSessionOptions {
    * 审批路由与取消管线；缺省直接走受管会话内部的 `run(input, signal)`。
    */
   onAutoResume?(input: string, signal: AbortSignal): Promise<void>;
+  /** 宿主强制拒绝的工具名列表（如自动化禁止自繁殖），自动注入会话及子代理权限规则。 */
+  forcedDenyTools?: readonly string[];
 }
 
 /** 本次会话选择；仅空闲时应用，不持久化全局默认或自动提升权限。 */
@@ -445,9 +450,11 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   const projectRoot = fs.realpathSync.native(options.projectRoot ?? workspaceRoot);
   if (!fs.statSync(projectRoot).isDirectory()) throw new ManagedHostError('WORKSPACE_UNAVAILABLE');
   const loaded = loadSettings({ cwd: projectRoot, homeDir: homeDirectory });
-  const settings = options.initialProfileId
-    ? { ...loaded.settings, defaultModel: options.initialProfileId }
-    : loaded.settings;
+  const settings = applyManagedSessionSettings(
+    loaded.settings,
+    options.initialProfileId,
+    options.forcedDenyTools,
+  );
   const trusted = isProjectTrusted(settings, projectRoot);
   if (
     loaded.pendingProject ||
@@ -589,44 +596,27 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       ).map((rule) => ({ scope: 'session', rule }));
       return [...sessionRules, ...permissionsConfig.getEffectiveScopedRules()];
     };
+    const subagentDeps = () => ({
+      homeDirectory,
+      manager,
+      models,
+      settings,
+      preference,
+      isTrusted: trusted,
+      approvalChannel: approval,
+      approvalHub,
+      runtime,
+      leaseCoordinator: leases,
+      eventLogger: observability.logger,
+      resolvePermissionRuleEntries: resolveSubagentScopedRules,
+      resolveImageBlob,
+      stageImageBlob,
+      ...(coordinator ? { executionCoordinator: coordinator } : {}),
+    });
     runtime = new AgentRuntime({
-      runner: (...args) =>
-        createCliSubagentRunner({
-          homeDirectory,
-          manager,
-          models,
-          settings,
-          preference,
-          isTrusted: trusted,
-          approvalChannel: approval,
-          approvalHub,
-          runtime,
-          leaseCoordinator: leases,
-          eventLogger: observability.logger,
-          resolvePermissionRuleEntries: resolveSubagentScopedRules,
-          resolveImageBlob,
-          stageImageBlob,
-          ...(coordinator ? { executionCoordinator: coordinator } : {}),
-        })(...args),
+      runner: (...args) => createCliSubagentRunner(subagentDeps())(...args),
       // 续聊与首次派发共享同一租约、审批中枢、权限规则源、图片库与模型装配，避免独立入口绕过父宿主安全边界。
-      resumer: (...args) =>
-        createCliSubagentResumer({
-          homeDirectory,
-          manager,
-          models,
-          settings,
-          preference,
-          isTrusted: trusted,
-          approvalChannel: approval,
-          approvalHub,
-          runtime,
-          leaseCoordinator: leases,
-          eventLogger: observability.logger,
-          resolvePermissionRuleEntries: resolveSubagentScopedRules,
-          resolveImageBlob,
-          stageImageBlob,
-          ...(coordinator ? { executionCoordinator: coordinator } : {}),
-        })(...args),
+      resumer: (...args) => createCliSubagentResumer(subagentDeps())(...args),
       ...(worktrees ? { worktreeProvider: worktrees.asSubagentWorktreeProvider() } : {}),
       // 进程重启后从委派头重建幂等索引，同一 requestId 不重复派发。
       restoredRequests: readDelegationRequestEntries(manager),

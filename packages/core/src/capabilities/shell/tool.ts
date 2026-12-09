@@ -311,6 +311,13 @@ export function createRunCommandTool(
           nativeGroup,
           logDir: resultsDirectory,
         });
+        // 后台进程退出后释放沙箱临时资源（策略文件/包装脚本），避免长跑句柄泄漏。
+        if (sandboxCleanup) {
+          const cleanup = sandboxCleanup;
+          ctx.processRegistry.onExit(handle.handleId, () => {
+            void cleanup().catch(() => {});
+          });
+        }
         try {
           await ctx.onProcessSpawned?.();
         } catch {

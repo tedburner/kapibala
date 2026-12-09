@@ -1,4 +1,9 @@
-import type { AgentRuntime, AgentSession, MemoryFileStore } from '@kiturone/kapibala';
+import type {
+  AgentRuntime,
+  AgentSession,
+  MemoryFileStore,
+  PermissionRule,
+} from '@kiturone/kapibala';
 import { startSharedCronService } from './cron/index.js';
 import { createDelegateExternalTool } from './external/delegate-tool.js';
 import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
@@ -68,4 +73,17 @@ export function attachManagedSessionCapabilities(params: {
     });
     attachPostEditDiagnostics(params.session, lsp, params.root);
   }
+}
+
+/** 合并会话级初始模型与宿主强制拒绝工具列表（如自动化禁止自繁殖，优先级高于用户规则）。 */
+export function applyManagedSessionSettings<
+  T extends {
+    readonly defaultModel?: string;
+    readonly permissionRules?: readonly PermissionRule[];
+  },
+>(base: T, initialProfileId?: string, forcedDenyTools?: readonly string[]): T {
+  const withModel = initialProfileId ? { ...base, defaultModel: initialProfileId } : base;
+  if (!forcedDenyTools?.length) return withModel;
+  const denyRules: PermissionRule[] = forcedDenyTools.map((tool) => ({ action: 'deny', tool }));
+  return { ...withModel, permissionRules: [...denyRules, ...(withModel.permissionRules ?? [])] };
 }

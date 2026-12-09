@@ -22,6 +22,8 @@ export interface McpOAuthTokenPayload {
   readonly refreshToken?: string;
   readonly scope?: string;
   readonly clientId?: string;
+  /** DCR 下发的客户端密钥（RFC 7591）；公共客户端省略。 */
+  readonly clientSecret?: string;
   readonly tokenEndpoint?: string;
 }
 

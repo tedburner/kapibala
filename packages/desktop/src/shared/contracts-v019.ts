@@ -4,6 +4,27 @@ const empty = z.object({}).strict();
 
 const automationModeSchema = z.enum(['Approval', 'Plan', 'Auto']);
 const automationIsolationSchema = z.enum(['none', 'worktree']);
+const automationScheduleSchema = z.union([
+  z.object({ kind: z.literal('manual') }).strict(),
+  z.object({ kind: z.literal('once'), runAt: z.number().int().positive() }).strict(),
+  z.object({ kind: z.literal('hourly'), minuteOffset: z.number().int().min(0).max(59) }).strict(),
+  z
+    .object({
+      kind: z.literal('daily'),
+      hour: z.number().int().min(0).max(23),
+      minute: z.number().int().min(0).max(59),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('weekly'),
+      weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+      hour: z.number().int().min(0).max(23),
+      minute: z.number().int().min(0).max(59),
+    })
+    .strict(),
+  z.object({ kind: z.literal('cron'), expression: z.string().min(5).max(120) }).strict(),
+]);
 const automationTaskSchema = z
   .object({
     id: z.string(),
@@ -48,12 +69,20 @@ export const V019_PARAMS = {
     .object({
       name: z.string().min(1).max(120),
       workspaceRoot: z.string().min(1),
-      cronExpression: z.string().min(5).max(120),
+      /** 兼容旧调用方的 5 段 Cron 简写；与 `schedule` 二选一。 */
+      cronExpression: z.string().min(5).max(120).optional(),
+      schedule: automationScheduleSchema.optional(),
+      timezone: z.string().min(1).max(64).optional(),
       prompt: z.string().min(1).max(16_000),
       mode: automationModeSchema.optional(),
       isolation: automationIsolationSchema.optional(),
+      modelProfileId: z.string().min(1).max(200).optional(),
+      maxTurns: z.number().int().min(1).max(500).optional(),
     })
-    .strict(),
+    .strict()
+    .refine((value) => value.cronExpression !== undefined || value.schedule !== undefined, {
+      message: 'automation.create requires cronExpression or schedule',
+    }),
   'automation.update': z
     .object({
       id: z.string().min(1),

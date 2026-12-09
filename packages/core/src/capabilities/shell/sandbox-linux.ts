@@ -51,7 +51,15 @@ export function buildBwrapArgs(input: {
     bwrapArgs.push('--unshare-net');
   }
 
-  // 先遮蔽高敏禁读路径（仅处理磁盘上已存在的目标，避免污染无关目录）。
+  // 显式开放可写根（含受管工作区或 ~/.kapibala/worktrees/<bucket> 与受管临时目录）。
+  // 必须先于 deniedReadPaths 挂载，防止工作区根为 $HOME 等祖先目录时 --bind 覆盖敏感路径遮蔽。
+  for (const root of input.policy.writableRoots) {
+    if (fs.existsSync(root)) {
+      bwrapArgs.push('--bind', root, root);
+    }
+  }
+
+  // 遮蔽高敏禁读路径（仅处理磁盘上已存在的目标，避免污染无关目录）。
   for (const deniedPath of input.policy.deniedReadPaths) {
     try {
       const stat = fs.lstatSync(deniedPath);
@@ -62,13 +70,6 @@ export function buildBwrapArgs(input: {
       }
     } catch {
       /* 不存在的敏感目录无需挂遮蔽。 */
-    }
-  }
-
-  // 显式开放可写根（含受管工作区或 ~/.kapibala/worktrees/<bucket> 与受管临时目录）。
-  for (const root of input.policy.writableRoots) {
-    if (fs.existsSync(root)) {
-      bwrapArgs.push('--bind', root, root);
     }
   }
 

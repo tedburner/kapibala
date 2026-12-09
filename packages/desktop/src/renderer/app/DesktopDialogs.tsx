@@ -20,8 +20,24 @@ type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
 type ActionsBag = ReturnType<typeof useSessionActions>;
 
 /** 一级自动化与定时任务装配容器。 */
-export function ConnectedAutomationsStage({ rt }: { readonly rt: RuntimeBag }) {
-  return <AutomationsStageContainer workspaceRoot={rt.workspace?.root ?? ''} />;
+export function ConnectedAutomationsStage({
+  rt,
+  actions,
+}: {
+  readonly rt: RuntimeBag;
+  readonly actions: ActionsBag;
+}) {
+  return (
+    <AutomationsStageContainer
+      workspaceRoot={rt.workspace?.root ?? ''}
+      onOpenSession={(sessionId) => {
+        const space = rt.workspace;
+        if (!space) return;
+        useShellStore.getState().returnToWorkspace();
+        void rt.act(() => actions.openConversation(sessionId, space));
+      }}
+    />
+  );
 }
 
 /**

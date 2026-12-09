@@ -7,6 +7,10 @@ interface ParsedCronFields {
   readonly daysOfMonth: ReadonlySet<number>;
   readonly months: ReadonlySet<number>;
   readonly daysOfWeek: ReadonlySet<number>;
+  /** 日字段是否显式受限（首字符不是星号），用于标准 cron 的「日与周任一匹配」语义。 */
+  readonly daysOfMonthRestricted: boolean;
+  /** 周字段是否显式受限（首字符不是星号）。 */
+  readonly daysOfWeekRestricted: boolean;
 }
 
 function parseField(raw: string, min: number, max: number): Set<number> {
@@ -54,12 +58,16 @@ export function parseCronExpression(expression: string): ParsedCronFields {
     dow.delete(7);
     dow.add(0);
   }
+  // Vixie cron 以首字符是否为星号判定「未受限」；星号加步长的写法同样视为未受限。
+  const isRestricted = (raw: string): boolean => !raw.trim().startsWith('*');
   return {
     minutes: parseField(parts[0]!, 0, 59),
     hours: parseField(parts[1]!, 0, 23),
     daysOfMonth: parseField(parts[2]!, 1, 31),
     months: parseField(parts[3]!, 1, 12),
     daysOfWeek: dow,
+    daysOfMonthRestricted: isRestricted(parts[2]!),
+    daysOfWeekRestricted: isRestricted(parts[4]!),
   };
 }
 
@@ -154,12 +162,16 @@ export function computeNextRunAt(
         p.hour === schedule.hour &&
         p.minute === schedule.minute;
     } else if (parsed) {
+      // 标准 cron：日与周同时受限时任一匹配即触发，否则两者都需匹配（未受限字段恒真）。
+      const dayHit =
+        parsed.daysOfMonthRestricted && parsed.daysOfWeekRestricted
+          ? parsed.daysOfMonth.has(p.day) || parsed.daysOfWeek.has(p.weekday)
+          : parsed.daysOfMonth.has(p.day) && parsed.daysOfWeek.has(p.weekday);
       hit =
         parsed.minutes.has(p.minute) &&
         parsed.hours.has(p.hour) &&
-        parsed.daysOfMonth.has(p.day) &&
         parsed.months.has(p.month) &&
-        parsed.daysOfWeek.has(p.weekday);
+        dayHit;
     }
     if (hit) {
       lastMatchedWallKey = wallKey;

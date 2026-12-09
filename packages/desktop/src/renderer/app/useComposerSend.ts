@@ -1,6 +1,12 @@
 import type { DesktopAPI, Workspace } from '../../shared/contracts.js';
 import { buildNativeSessionKey } from '../adapters/index.js';
-import { type ReferenceChip, buildDraftScopeKey, useSessionStore } from '../stores/index.js';
+import { translateDesktop } from '../i18n.js';
+import {
+  type ReferenceChip,
+  buildDraftScopeKey,
+  useSessionStore,
+  useSettingsStore,
+} from '../stores/index.js';
 import type {
   CommandFeedbackItem,
   ComposerSendPayload,
@@ -162,7 +168,15 @@ export async function executeComposerSend(params: {
           const created = await createNativeSession(rt.workspace!);
           const result = await api.run.command({ ...scopeOf(created), input: rawInput });
           if (!result.handled) {
-            rt.setError(`未知命令：${rawInput.split(/\s+/)[0]}`);
+            rt.setError(
+              translateDesktop(
+                useSettingsStore.getState().resolvedLocale,
+                'composer.unknownCommand',
+                {
+                  command: rawInput.split(/\s+/)[0] ?? '',
+                },
+              ),
+            );
             return;
           }
           handledOk = true;
@@ -182,7 +196,11 @@ export async function executeComposerSend(params: {
     await rt.act(async () => {
       const result = await api.run.command({ ...scopeOf(rt.opened!), input: rawInput });
       if (!result.handled) {
-        rt.setError(`未知命令：${rawInput.split(/\s+/)[0]}`);
+        rt.setError(
+          translateDesktop(useSettingsStore.getState().resolvedLocale, 'composer.unknownCommand', {
+            command: rawInput.split(/\s+/)[0] ?? '',
+          }),
+        );
         return;
       }
       handledOk = true;

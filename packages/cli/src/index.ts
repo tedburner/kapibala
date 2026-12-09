@@ -12,6 +12,7 @@ import {
   WatchInbox,
   WorkspaceLeaseCoordinator,
   isSamePath,
+  probeOsSandbox,
   resolveSessionProject,
 } from '@kiturone/kapibala';
 import { attachMcpToSession, resolveCliMcpOptions } from '@kiturone/kapibala-host/internal';
@@ -119,6 +120,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     return;
   }
   const { options: headless, stdoutGuard } = headlessInit;
+  // 启动即预热 OS 沙箱探针缓存，使首条工具调用与无头 init 事件零阻塞命中；失败静默，后续按需重探。
+  void probeOsSandbox().catch(() => {});
   const requestedRole = parsePrimaryModelRole(args.role);
   const outputDetail = parseOutputDetail(args['output-detail']);
 

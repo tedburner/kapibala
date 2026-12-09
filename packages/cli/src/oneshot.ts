@@ -1,4 +1,5 @@
 import type { AgentRuntime, AgentSession } from '@kiturone/kapibala';
+import { probeOsSandbox } from '@kiturone/kapibala';
 import type { CheckpointService, ExecutionRootCoordinator } from '@kiturone/kapibala-host/internal';
 import type { ActiveSessionController } from './active-session.js';
 import { CliInputCoordinator } from './input-coordinator.js';
@@ -73,7 +74,7 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
   if (options.dontAsk) {
     options.approvalChannel?.bind(async (request) => {
       approvalBlocked = true;
-      structuredRenderer?.emitApprovalBlocked(request.toolName, request.toolName);
+      structuredRenderer?.emitApprovalBlocked(request.callId ?? request.toolName, request.toolName);
       if ((options.onApprovalBlocked ?? 'abort') === 'abort') {
         abortController.abort();
       }
@@ -99,11 +100,20 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
             ?.pricing?.outputPerMillion,
         })
       : undefined;
+  // 无头 init 事件必须反映真实 OS 沙箱能力，不能恒报 'none'；探针失败才降级为 none。
+  let sandboxKind = options.sandboxKind;
+  if (!sandboxKind && structuredMode) {
+    try {
+      sandboxKind = (await probeOsSandbox()).kind;
+    } catch {
+      sandboxKind = 'none';
+    }
+  }
   structuredRenderer?.emitInit({
     sessionId: session.conversationId,
     model: profile?.modelName ?? profile?.id ?? 'unknown',
     mode: typeof session.getMode === 'function' ? session.getMode() : 'Approval',
-    sandbox: options.sandboxKind ?? 'none',
+    sandbox: sandboxKind ?? 'none',
   });
 
   // 只负责中止：退出码与 destroy 统一走主流程的 catch/finally，

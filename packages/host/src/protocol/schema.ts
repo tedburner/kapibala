@@ -14,6 +14,8 @@ export interface WireSchema {
   maxItems?: number;
 }
 
+import { V019_REQUEST_SCHEMAS } from './schema-v019.js';
+
 const string = { type: 'string', minLength: 1, maxLength: 1_048_576 } as const;
 const id = { ...string, maxLength: 256 } as const;
 const integer = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } as const;
@@ -175,6 +177,7 @@ const questionResolutionSchema = object({
 
 /** 初始化和方法参数 Schema 为协议单一白名单；额外参数不作隐式忽略。 */
 export const REQUEST_SCHEMAS = {
+  ...V019_REQUEST_SCHEMAS,
   initialize,
   ping: empty,
   'session/list': object(

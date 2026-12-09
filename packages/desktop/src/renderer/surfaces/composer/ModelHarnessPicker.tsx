@@ -4,6 +4,7 @@ import type {
   ViewExternalTransport,
 } from '@kiturone/kapibala-host/view-model';
 import { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../../i18n.js';
 import { AnchoredPopover, Badge, Button, Icon, SearchField } from '../../ui/index.js';
 
 /** 本地可选模型摘要项。 */
@@ -14,13 +15,11 @@ export interface PickerModelOption {
   readonly providerKey: string;
   readonly supportsVision?: boolean;
 }
-
 /** 服务商分组名项。 */
 export interface PickerProviderOption {
   readonly key: string;
   readonly name: string;
 }
-
 /** 已启用的外部代理目录项；quotaSupported 决定输入框是否显示独立额度入口。 */
 export interface PickerHarnessOption {
   readonly id: string;
@@ -111,6 +110,7 @@ export interface ModelHarnessPickerProps {
 
 /** 本地模型与外部代理三栏检索选择器（`ModelHarnessPicker`）。 */
 export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
+  const { t } = useI18n();
   const { models, providers = [], harnesses = [], selectedHarness, role = 'default' } = props;
   const contextMode = props.contextMode ?? 'new';
   const disabled = props.disabled ?? false;
@@ -319,8 +319,8 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
           <SearchField
             ref={searchInputRef}
             autoFocus
-            aria-label="搜索代理或模型"
-            placeholder="搜索代理或模型…"
+            aria-label={t('composer.searchHarness')}
+            placeholder={t('composer.searchHarnessPlaceholder')}
             value={query}
             onValueChange={setQuery}
             onKeyDown={(e) => {

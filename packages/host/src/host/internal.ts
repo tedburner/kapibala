@@ -133,11 +133,14 @@ export type {
 export {
   McpOAuthCredentialStore,
   buildOAuthAuthorizeUrl,
+  createSecureMcpFetch,
   discoverMcpOAuth,
   exchangeOAuthCode,
   generatePkceAndState,
+  registerOAuthClient,
   startLoopbackCallbackServer,
 } from '@kiturone/kapibala-mcp';
+export type { SafeStorageCodec } from '@kiturone/kapibala-mcp';
 export { createWatchTools } from './watch/tools.js';
 export type { WatchCancelInput, WatchStartInput } from './watch/tools.js';
 export {

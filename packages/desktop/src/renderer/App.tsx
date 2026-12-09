@@ -21,7 +21,6 @@ import { AppShell } from './surfaces/shell/index.js';
 import { SessionStage } from './surfaces/thread/index.js';
 import { WorkbenchStage } from './surfaces/workbench/index.js';
 import type { ToastItem } from './ui/index.js';
-
 const api: DesktopAPI = window.kapibala;
 
 function detectPlatform(): 'darwin' | 'win32' | 'linux' {
@@ -41,9 +40,10 @@ export function App() {
   const { locale, t } = useI18n();
   const [platform] = useState(detectPlatform);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
-
   const rt = useDesktopRuntime(api);
   const actions = useSessionActions(api, rt);
+  const sendContinue = () =>
+    void actions.handleSend({ text: t('composer.continuePrompt'), references: [] });
   const workbenchProps = useWorkbenchController(api, rt, (childId, wsId) => {
     const sp = rt.spaces.find((s) => s.id === wsId) ?? rt.workspace;
     if (sp) void rt.act(() => actions.openConversation(childId, sp));
@@ -384,12 +384,9 @@ export function App() {
               onEditUserMessage={(text) => {
                 if (!rt.activeThread) return;
                 useSessionStore.getState().setDraft(rt.activeThread.sessionKey, text);
+                window.dispatchEvent(new Event('kapibala:focus-composer'));
               }}
-              onContinue={
-                rt.opened
-                  ? () => void actions.handleSend({ text: '继续', references: [] })
-                  : undefined
-              }
+              onContinue={rt.opened ? sendContinue : undefined}
               onReport={rt.setError}
             />
           ) : null
@@ -398,7 +395,7 @@ export function App() {
         settingsStage={<Dialogs.ConnectedSettingsStage api={api} rt={rt} actions={actions} />}
         insightsStage={<Dialogs.ConnectedInsightsStage rt={rt} />}
         onOpenInsights={() => useShellStore.getState().openInsights()}
-        automationsStage={<Dialogs.ConnectedAutomationsStage rt={rt} />}
+        automationsStage={<Dialogs.ConnectedAutomationsStage rt={rt} actions={actions} />}
         onOpenAutomations={() => useShellStore.getState().openAutomations()}
         onNewConversation={() => void rt.act(() => actions.showNewConversation(rt.workspace))}
         onCreateProject={() => setProjectDialogOpen(true)}

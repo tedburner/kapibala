@@ -4,11 +4,14 @@ import {
   type AutomationTask,
   type HostObservabilityHub,
   McpOAuthCredentialStore,
+  type SafeStorageCodec,
   buildOAuthAuthorizeUrl,
+  createSecureMcpFetch,
   discoverMcpOAuth,
   exchangeOAuthCode,
   generatePkceAndState,
   parseCronExpression,
+  registerOAuthClient,
   startLoopbackCallbackServer,
   startSharedCronService,
 } from '@kiturone/kapibala-host/internal';
@@ -64,13 +67,17 @@ export async function handleV019DesktopRpc(
   context: {
     readonly homeDir: string;
     readonly observability: HostObservabilityHub;
+    readonly safeStorageCodec?: SafeStorageCodec;
   },
 ): Promise<{ readonly handled: true; readonly result: unknown } | { readonly handled: false }> {
   const cron = startSharedCronService({
     homeDirectory: context.homeDir,
     logger: context.observability.forDomain('host.automation', 'desktop-host'),
   });
-  const oauthStore = new McpOAuthCredentialStore({ homeDirectory: context.homeDir });
+  const oauthStore = new McpOAuthCredentialStore({
+    homeDirectory: context.homeDir,
+    ...(context.safeStorageCodec ? { safeStorageCodec: context.safeStorageCodec } : {}),
+  });
 
   switch (method) {
     case 'sandbox.status': {
@@ -85,14 +92,23 @@ export async function handleV019DesktopRpc(
     case 'automation.create': {
       const p: z.infer<(typeof V019_PARAMS)['automation.create']> =
         V019_PARAMS['automation.create'].parse(params);
-      parseCronExpression(p.cronExpression);
+      const schedule =
+        p.schedule ??
+        (p.cronExpression ? { kind: 'cron' as const, expression: p.cronExpression } : undefined);
+      if (!schedule) {
+        throw new Error('automation.create requires schedule or cronExpression');
+      }
+      if (schedule.kind === 'cron') parseCronExpression(schedule.expression);
       const task = cron.createTask({
         name: p.name,
         workspaceRoot: p.workspaceRoot,
         prompt: p.prompt,
-        schedule: { kind: 'cron', expression: p.cronExpression },
+        schedule,
         mode: p.mode,
         isolation: p.isolation,
+        ...(p.timezone ? { timezone: p.timezone } : {}),
+        ...(p.modelProfileId ? { modelProfileId: p.modelProfileId } : {}),
+        ...(p.maxTurns !== undefined ? { maxTurns: p.maxTurns } : {}),
       });
       return { handled: true, result: { task: projectTask(task) } };
     }
@@ -144,20 +160,33 @@ export async function handleV019DesktopRpc(
       };
     }
     case 'mcp.oauthLogin': {
-      const p = V019_PARAMS['mcp.oauthLogin'].parse(params);
+      const p: z.infer<(typeof V019_PARAMS)['mcp.oauthLogin']> =
+        V019_PARAMS['mcp.oauthLogin'].parse(params);
       const discovery = await discoverMcpOAuth({
         mcpEndpointUrl: p.endpointUrl,
         staticConfig: {
           ...(p.clientId ? { clientId: p.clientId } : {}),
           ...(p.callbackPort ? { callbackPort: p.callbackPort } : {}),
         },
+        // 发现链独立创建安全网关实例，阻断公网 MCP 借发现跳转本机/私网。
+        fetchImpl: createSecureMcpFetch(),
       });
-      const effectiveClientId = p.clientId ?? 'kapibala-desktop';
       const { codeVerifier, codeChallenge, state } = generatePkceAndState();
       const callback = await startLoopbackCallbackServer({
         expectedState: state,
         ...(p.callbackPort ? { callbackPort: p.callbackPort } : {}),
       });
+      const registration =
+        !p.clientId && discovery.registrationEndpoint
+          ? await registerOAuthClient({
+              registrationEndpoint: discovery.registrationEndpoint,
+              redirectUri: callback.redirectUri,
+              scopes: discovery.scopes,
+              fetchImpl: createSecureMcpFetch(),
+            })
+          : undefined;
+      const effectiveClientId = p.clientId ?? registration?.clientId ?? 'kapibala-desktop';
+      const clientSecret = p.clientId ? undefined : registration?.clientSecret;
       const authorizeUrl = buildOAuthAuthorizeUrl({
         discovery,
         clientId: effectiveClientId,
@@ -173,9 +202,11 @@ export async function handleV019DesktopRpc(
           const tokens = await exchangeOAuthCode({
             discovery,
             clientId: effectiveClientId,
+            ...(clientSecret ? { clientSecret } : {}),
             redirectUri: callback.redirectUri,
             code,
             codeVerifier,
+            fetchImpl: createSecureMcpFetch(),
           });
           oauthStore.save(
             p.serverKey,

@@ -77,7 +77,12 @@ export class McpOAuthCredentialStore {
   read(serverKey: string, resourceUrl: string): ReadOAuthCredentialResult {
     const filePath = this.getCredentialPath(serverKey, resourceUrl);
     if (!fs.existsSync(filePath)) return { status: 'missing' };
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as McpOAuthCredentialEnvelope;
+    let raw: McpOAuthCredentialEnvelope;
+    try {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as McpOAuthCredentialEnvelope;
+    } catch {
+      return { status: 'missing' };
+    }
     if (raw.schemaVersion !== 1 || !raw.issuer || !raw.resource) {
       return { status: 'missing' };
     }
@@ -160,7 +165,11 @@ export class McpOAuthCredentialStore {
     resourceUrl: string,
     expectedIssuer: string,
     refreshFn: (current: McpOAuthTokenPayload) => Promise<McpOAuthTokenPayload>,
-    options: { readonly refreshMarginMs?: number; readonly lockWaitMs?: number } = {},
+    options: {
+      readonly refreshMarginMs?: number;
+      readonly lockWaitMs?: number;
+      readonly staleLockMs?: number;
+    } = {},
   ): Promise<{
     readonly status: 'refreshed' | 'reused' | 'issuer_changed' | 'needs_auth';
     readonly tokens?: McpOAuthTokenPayload;
@@ -169,11 +178,29 @@ export class McpOAuthCredentialStore {
     const lockPath = `${filePath}.lock`;
     fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
     const deadline = Date.now() + (options.lockWaitMs ?? 5_000);
+    const staleMs = options.staleLockMs ?? 30_000;
     let fd: number | undefined;
     while (fd === undefined) {
       try {
         fd = fs.openSync(lockPath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, createdAt: Date.now() })}\n`);
+        } catch {
+          /* 锁文件已独占创建，诊断载荷写入失败不影响互斥。 */
+        }
       } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          try {
+            const stat = fs.statSync(lockPath);
+            if (Date.now() - stat.mtimeMs > staleMs) {
+              fs.unlinkSync(lockPath);
+              continue;
+            }
+          } catch {
+            /* 锁文件已被释放，立即重试抢锁。 */
+            continue;
+          }
+        }
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() >= deadline) {
           throw err;
         }

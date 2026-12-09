@@ -1,5 +1,5 @@
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
-import { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef } from 'react';
+import { type ChangeEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { shouldSubmitComposerKey } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
@@ -237,6 +237,18 @@ export function OmniComposer(props: OmniComposerProps) {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft, scopeKey]);
+
+  // 编辑历史消息回填草稿后主动聚焦并把光标移到末尾，省去用户二次点击输入框。
+  useEffect(() => {
+    const onFocusRequest = () => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    };
+    window.addEventListener('kapibala:focus-composer', onFocusRequest);
+    return () => window.removeEventListener('kapibala:focus-composer', onFocusRequest);
+  }, []);
 
   const handleTextareaChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     e.currentTarget.style.height = 'auto';

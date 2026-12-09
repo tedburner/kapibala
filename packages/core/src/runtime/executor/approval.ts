@@ -125,6 +125,7 @@ export function prepareToolApproval(input: {
   };
 
   const request: ApprovalRequest = {
+    callId: call.id,
     toolName: call.name,
     capabilities,
     input: finalInput,
