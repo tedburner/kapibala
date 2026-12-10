@@ -2,25 +2,12 @@ import { detectShell } from '@kiturone/kapibala';
 import { RpcEndpoint, safeError } from '../shared/rpc.js';
 import type { ControlIdentity } from '../shared/transport.js';
 import { DesktopHost } from './desktop-host.js';
-import { createAesGcmSafeStorageCodec } from './oauth-codec.js';
 
 const parent = process.parentPort;
 if (!parent) throw new Error('Utility Host requires Electron parent port');
 const forwarded = process.env.KPBL_EXTERNAL_FORWARDED_ENV;
 // biome-ignore lint/performance/noDelete: process.env 赋值 undefined 会写入字面字符串。
 delete process.env.KPBL_EXTERNAL_FORWARDED_ENV;
-// 主进程经 safeStorage 保护的主密钥只在此处消费一次，读取后立即从环境变量移除。
-const oauthMasterKey = process.env.KPBL_MCP_OAUTH_KEY;
-// biome-ignore lint/performance/noDelete: 同上，必须真正移除而不是留空字符串。
-delete process.env.KPBL_MCP_OAUTH_KEY;
-const safeStorageCodec = (() => {
-  if (!oauthMasterKey) return undefined;
-  try {
-    return createAesGcmSafeStorageCodec(oauthMasterKey);
-  } catch {
-    return undefined;
-  }
-})();
 const externalHostEnv: NodeJS.ProcessEnv = { ...process.env };
 if (forwarded) {
   try {
@@ -87,7 +74,6 @@ parent.on('message', (event) => {
         (notification, lane) => rpc.sendEvent(notification, lane),
         undefined,
         externalHostEnv,
-        safeStorageCodec,
       );
       const rpc: RpcEndpoint = new RpcEndpoint(
         identity,

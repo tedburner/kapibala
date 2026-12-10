@@ -2,6 +2,7 @@ export {
   OAuthTokenRequestError,
   assertSafeDiscoveryUrl,
   buildOAuthAuthorizeUrl,
+  classifyOAuthLoginErrorCode,
   discoverMcpOAuth,
   exchangeOAuthCode,
   generatePkceAndState,

@@ -17,6 +17,7 @@ export function McpOAuthActionButtons({ serverName, url, disabled }: McpOAuthAct
         variant="outline"
         size="xs"
         aria-label={t('mcp.oauthLoginAria', { name: serverName })}
+        title={t('mcp.oauthStorageHint')}
         disabled={disabled}
         onClick={() => {
           if (typeof window === 'undefined' || !window.kapibala?.mcpOAuth) return;

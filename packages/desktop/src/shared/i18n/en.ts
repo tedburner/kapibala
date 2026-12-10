@@ -1021,4 +1021,6 @@ export const EN_MESSAGES = {
   'mcp.oauthLoginAria': 'OAuth sign in for {name}',
   'mcp.oauthLogout': 'Sign Out',
   'mcp.oauthLogoutAria': 'Sign out of {name}',
+  'mcp.oauthStorageHint':
+    'OAuth credentials are stored as plaintext files in ~/.kapibala/mcp-oauth/ (0600 on POSIX, filesystem ACLs on Windows, without OS keychain)',
 } as const satisfies Record<TranslationKey, string>;

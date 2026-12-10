@@ -44,7 +44,6 @@ import {
   ExternalSessionService,
   HooksConfigService,
   PermissionsConfigService,
-  type SafeStorageCodec,
   WorktreeError,
   WorktreeService,
   importSkills,
@@ -270,7 +269,6 @@ export class DesktopHost {
     private readonly notify: (event: Notification, lane?: Lane) => Promise<void>,
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
-    private readonly safeStorageCodec?: SafeStorageCodec,
   ) {
     this.runtimeStream = new LatestSnapshot(
       (subscriptionId, snapshot) =>
@@ -1577,7 +1575,6 @@ export class DesktopHost {
         const res = await handleV019DesktopRpc(method, params, {
           homeDir: this.workspaces.home,
           observability: this.observability,
-          ...(this.safeStorageCodec ? { safeStorageCodec: this.safeStorageCodec } : {}),
         });
         if (res.handled) return res.result;
         throw new Error('FORBIDDEN');
@@ -1714,7 +1711,6 @@ export class DesktopHost {
         executionCoordinator: this.executionCoordinator,
         observability: this.observability,
         blobStore: this.blobStore,
-        mcpOAuthCodec: this.safeStorageCodec,
         process: 'agent-host',
         homeDirectory: this.workspaces.home,
         conversationId,
@@ -2770,7 +2766,6 @@ export class DesktopHost {
       executionCoordinator: this.executionCoordinator,
       observability: this.observability,
       blobStore: this.blobStore,
-      mcpOAuthCodec: this.safeStorageCodec,
       process: 'agent-host',
       homeDirectory: this.workspaces.home,
       conversationId,

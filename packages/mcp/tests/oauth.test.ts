@@ -235,6 +235,36 @@ describe('M4 remote MCP OAuth 2.1', () => {
       }),
     ).toThrow(/OAUTH_CREDENTIAL_OWNED_BY_DESKTOP/);
 
+    // 显式 allowOverwriteDesktop: true 可将历史加密信封覆盖重建为 plain 信封
+    const legacyOverwriteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-oauth-overwrite-'));
+    tempDirs.push(legacyOverwriteDir);
+    const legacyWriter = new McpOAuthCredentialStore({
+      baseDir: legacyOverwriteDir,
+      safeStorageCodec: codec,
+    });
+    legacyWriter.save('srv1', 'https://mcp.example.com/mcp', {
+      issuer: 'https://auth.example.com',
+      tokens: { accessToken: 'legacy-tok', tokenType: 'Bearer' },
+    });
+    const plainStore = new McpOAuthCredentialStore({ baseDir: legacyOverwriteDir });
+    expect(plainStore.read('srv1', 'https://mcp.example.com/mcp').status).toBe(
+      'encrypted_by_desktop',
+    );
+    plainStore.save(
+      'srv1',
+      'https://mcp.example.com/mcp',
+      {
+        issuer: 'https://auth.example.com',
+        tokens: { accessToken: 'rebuilt-plain-tok', tokenType: 'Bearer' },
+      },
+      { allowOverwriteDesktop: true },
+    );
+    const rebuilt = plainStore.read('srv1', 'https://mcp.example.com/mcp');
+    expect(rebuilt.status).toBe('ok');
+    if (rebuilt.status === 'ok') {
+      expect(rebuilt.tokens.accessToken).toBe('rebuilt-plain-tok');
+    }
+
     // 跨进程锁刷新事务：Issuer 漂移阻断 & 正常刷新落盘 & 未过期直接复用
     const drift = await desktopStore.withRefreshTransaction(
       'srv1',
@@ -409,5 +439,57 @@ describe('M4 remote MCP OAuth 2.1', () => {
     expect(fs.existsSync(lockPath)).toBe(true);
     const remaining = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { owner?: string };
     expect(remaining.owner).toBe('other-holder-uuid');
+  });
+
+  it('does not restore deleted credentials or overwrite concurrent re-login during refresh', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-oauth-race-'));
+    tempDirs.push(dir);
+    const storeA = new McpOAuthCredentialStore({ baseDir: dir });
+    const storeB = new McpOAuthCredentialStore({ baseDir: dir });
+    const url = 'https://mcp.example.com/mcp';
+
+    storeA.save('srv', url, {
+      issuer: 'https://auth.example.com',
+      tokens: { accessToken: 'old-tok', tokenType: 'Bearer', expiresAt: 1 },
+    });
+    const logoutRace = await storeA.withRefreshTransaction(
+      'srv',
+      url,
+      'https://auth.example.com',
+      async () => {
+        storeB.delete('srv', url);
+        return { accessToken: 'stale-refreshed', tokenType: 'Bearer' };
+      },
+    );
+    expect(logoutRace.status).toBe('needs_auth');
+    expect(storeB.read('srv', url).status).toBe('missing');
+
+    storeA.save('srv', url, {
+      issuer: 'https://auth.example.com',
+      tokens: { accessToken: 'old-tok', tokenType: 'Bearer', expiresAt: 1 },
+    });
+    const reloginRace = await storeA.withRefreshTransaction(
+      'srv',
+      url,
+      'https://auth.example.com',
+      async () => {
+        storeB.save('srv', url, {
+          issuer: 'https://auth.example.com',
+          tokens: {
+            accessToken: 'relogin-fresh-tok',
+            tokenType: 'Bearer',
+            expiresAt: Date.now() + 3600_000,
+          },
+        });
+        return { accessToken: 'stale-refreshed', tokenType: 'Bearer' };
+      },
+    );
+    expect(reloginRace.status).toBe('reused');
+    expect(reloginRace.tokens?.accessToken).toBe('relogin-fresh-tok');
+    const persisted = storeB.read('srv', url);
+    expect(persisted.status).toBe('ok');
+    if (persisted.status === 'ok') {
+      expect(persisted.tokens.accessToken).toBe('relogin-fresh-tok');
+    }
   });
 });

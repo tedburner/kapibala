@@ -10,7 +10,7 @@ Kapibala 采用独立扩展包 `@kiturone/kapibala-mcp` 受控接入 Model Conte
 | **配置与命名** | `mcp.json` 判别联合、严格正则命名、整项覆盖、禁用不回退、受控 CRUD 与从外部工具一次性导入 | 不自动改写外部工具自身配置文件 |
 | **启动安全** | 逐服务器配置摘要批准（`mcp-approvals.json`）、会话缓存、Credential Alert、Windows 设备名防御 | 项目信任不等于免审启动；FullAccess 不豁免硬拒绝 |
 | **传输协议** | Stdio 进程与 Streamable HTTP（计划第 4、7 组） | 旧版 HTTP+SSE 弃用；不自动降级不安全传输 |
-| **能力发现** | Tools 有界目录、Prompts 模板任务准备（计划第 5、8 组） | 暂不提供 Resources 动态读取、OAuth 认证流、Sampling、Elicitation、MCP Apps |
+| **能力发现** | Tools 有界目录、Prompts 模板任务准备（计划第 5、8 组）、远程 Streamable HTTP OAuth 2.1（v0.1.9） | 暂不提供 Resources 动态读取、Sampling、Elicitation、MCP Apps |
 
 ## 配置文件位置与命名规范
 
@@ -203,7 +203,7 @@ Server 名称必须满足严格命名规范：
 ### 1. 协议与传输支持矩阵
 - **规范传输支持**：采用官方 `StreamableHTTPClientTransport`，支持 `legacy` (2024-11-05)、`modern` (2025-11-25) 与 `auto` 协议协商；
 - **拒绝旧版 SSE**：明确拒绝旧版 HTTP+SSE 传输协议（如 `sse://`、`http+sse://`），配置包含此类协议时直接报错拒绝；
-- **OAuth 延期说明**：本版明确延期 OAuth 2.0 动态交互鉴权流；HTTP 凭据统一采用 `${VAR_NAME}` 环境变量引用的固定 Header（如 `Authorization: Bearer ${API_KEY}`）；
+- **OAuth 2.1 动态鉴权（v0.1.9）**：远程 Streamable HTTP MCP 支持 RFC 9728 → RFC 8414 自动发现、强制 PKCE `S256`、DCR 与静态覆盖，以及 `~/.kapibala/mcp-oauth/` 下 `0600` 隔离凭据存储（桌面与 CLI 共享，不依赖系统钥匙串）；同时继续兼容通过 `${VAR_NAME}` 环境变量引用的固定 Header（如 `Authorization: Bearer ${API_KEY}`），两者互斥不覆盖；
 - **凭据隔离不串用**：每个 HTTP Server 独立配置与维护传输实例，Server 间凭据相互隔离，绝不交叉串用。
 
 ### 2. 静态安全网关与 SSRF 全网段拦截

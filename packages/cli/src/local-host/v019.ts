@@ -8,6 +8,7 @@ import type {
 import {
   McpOAuthCredentialStore,
   buildOAuthAuthorizeUrl,
+  classifyOAuthLoginErrorCode,
   createSecureMcpFetch,
   discoverMcpOAuth,
   exchangeOAuthCode,
@@ -265,7 +266,12 @@ export async function handleV019LocalRpc(
             codeVerifier,
             fetchImpl: createSecureMcpFetch(),
           });
-          store.save(p.serverKey, p.endpointUrl, { issuer: discovery.issuer, tokens });
+          store.save(
+            p.serverKey,
+            p.endpointUrl,
+            { issuer: discovery.issuer, tokens },
+            { allowOverwriteDesktop: true },
+          );
           await oauthLogger
             .recordAudit({
               level: 'info',
@@ -276,7 +282,17 @@ export async function handleV019LocalRpc(
             })
             .catch(() => {});
         })
-        .catch(() => {})
+        .catch((err) => {
+          void oauthLogger
+            .record({
+              level: 'warn',
+              domain: 'host.mcp-oauth',
+              event: 'mcp.oauth.login_failed',
+              sessionId: 'local-host',
+              fields: { mcpServer: p.serverKey, errorCode: classifyOAuthLoginErrorCode(err) },
+            })
+            .catch(() => {});
+        })
         .finally(() => {
           releaseCallback?.();
           callback.close();

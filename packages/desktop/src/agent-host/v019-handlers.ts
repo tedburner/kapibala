@@ -4,8 +4,8 @@ import {
   type AutomationTask,
   type HostObservabilityHub,
   McpOAuthCredentialStore,
-  type SafeStorageCodec,
   buildOAuthAuthorizeUrl,
+  classifyOAuthLoginErrorCode,
   createSecureMcpFetch,
   discoverMcpOAuth,
   exchangeOAuthCode,
@@ -67,7 +67,6 @@ export async function handleV019DesktopRpc(
   context: {
     readonly homeDir: string;
     readonly observability: HostObservabilityHub;
-    readonly safeStorageCodec?: SafeStorageCodec;
   },
 ): Promise<{ readonly handled: true; readonly result: unknown } | { readonly handled: false }> {
   const cron = startSharedCronService({
@@ -76,7 +75,6 @@ export async function handleV019DesktopRpc(
   });
   const oauthStore = new McpOAuthCredentialStore({
     homeDirectory: context.homeDir,
-    ...(context.safeStorageCodec ? { safeStorageCodec: context.safeStorageCodec } : {}),
   });
 
   switch (method) {
@@ -176,24 +174,32 @@ export async function handleV019DesktopRpc(
         expectedState: state,
         ...(p.callbackPort ? { callbackPort: p.callbackPort } : {}),
       });
-      const registration =
-        !p.clientId && discovery.registrationEndpoint
-          ? await registerOAuthClient({
-              registrationEndpoint: discovery.registrationEndpoint,
-              redirectUri: callback.redirectUri,
-              scopes: discovery.scopes,
-              fetchImpl: createSecureMcpFetch(),
-            })
-          : undefined;
-      const effectiveClientId = p.clientId ?? registration?.clientId ?? 'kapibala-desktop';
-      const clientSecret = p.clientId ? undefined : registration?.clientSecret;
-      const authorizeUrl = buildOAuthAuthorizeUrl({
-        discovery,
-        clientId: effectiveClientId,
-        redirectUri: callback.redirectUri,
-        codeChallenge,
-        state,
-      });
+      let effectiveClientId: string;
+      let clientSecret: string | undefined;
+      let authorizeUrl: string;
+      try {
+        const registration =
+          !p.clientId && discovery.registrationEndpoint
+            ? await registerOAuthClient({
+                registrationEndpoint: discovery.registrationEndpoint,
+                redirectUri: callback.redirectUri,
+                scopes: discovery.scopes,
+                fetchImpl: createSecureMcpFetch(),
+              })
+            : undefined;
+        effectiveClientId = p.clientId ?? registration?.clientId ?? 'kapibala-desktop';
+        clientSecret = p.clientId ? undefined : registration?.clientSecret;
+        authorizeUrl = buildOAuthAuthorizeUrl({
+          discovery,
+          clientId: effectiveClientId,
+          redirectUri: callback.redirectUri,
+          codeChallenge,
+          state,
+        });
+      } catch (err) {
+        callback.close();
+        throw err;
+      }
       const oauthLogger = context.observability.forDomain('host.mcp-oauth', 'desktop-host');
       // 异步等待浏览器回调完成换票落盘；回调超时或失败后可靠释放本地监听端口。
       void callback
@@ -224,7 +230,17 @@ export async function handleV019DesktopRpc(
             })
             .catch(() => {});
         })
-        .catch(() => {})
+        .catch((err) => {
+          void oauthLogger
+            .record({
+              level: 'warn',
+              domain: 'host.mcp-oauth',
+              event: 'mcp.oauth.login_failed',
+              sessionId: 'desktop-host',
+              fields: { mcpServer: p.serverKey, errorCode: classifyOAuthLoginErrorCode(err) },
+            })
+            .catch(() => {});
+        })
         .finally(() => callback.close());
       return {
         handled: true,

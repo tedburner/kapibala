@@ -973,6 +973,8 @@ export const ZH_CN_MESSAGES = {
   'mcp.oauthLoginAria': 'OAuth 登录 {name}',
   'mcp.oauthLogout': '退出登录',
   'mcp.oauthLogoutAria': '退出登录 {name}',
+  'mcp.oauthStorageHint':
+    'OAuth 凭据以明文文件保存在 ~/.kapibala/mcp-oauth/（POSIX 权限 0600，Windows 受文件系统 ACL 保护，不依赖系统钥匙串）',
 } as const;
 
 /** 编译期强约束翻译键集合。 */
