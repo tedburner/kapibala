@@ -625,6 +625,7 @@
       "mcp:SafeStorageCodec",
       "mcp:assertSafeDiscoveryUrl",
       "mcp:buildOAuthAuthorizeUrl",
+      "mcp:classifyOAuthLoginErrorCode",
       "mcp:computeOAuthCredentialKey",
       "mcp:createOAuthMcpFetch",
       "mcp:discoverMcpOAuth",

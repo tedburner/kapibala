@@ -92,6 +92,50 @@ export class OAuthTokenRequestError extends Error {
   }
 }
 
+const KNOWN_OAUTH_TOKEN_ERROR_CODES = new Set([
+  'invalid_grant',
+  'invalid_client',
+  'invalid_request',
+  'unauthorized_client',
+  'unsupported_grant_type',
+  'invalid_scope',
+  'access_denied',
+  'server_error',
+  'temporarily_unavailable',
+]);
+
+const KNOWN_OAUTH_LOGIN_ERROR_PREFIXES = [
+  'OAUTH_CALLBACK_TIMEOUT',
+  'OAUTH_CALLBACK_ERROR',
+  'OAUTH_STATE_MISMATCH',
+  'OAUTH_CODE_MISSING',
+  'OAUTH_TOKEN_EXCHANGE_FAILED',
+  'OAUTH_CREDENTIAL_OWNED_BY_DESKTOP',
+  'OAUTH_SSRF_BLOCKED',
+  'OAUTH_HTTPS_REQUIRED',
+] as const;
+
+/**
+ * 将 OAuth 登录回调或换票阶段的异常映射为受控白名单错误码，
+ * 避免将原始异常消息或响应正文片段写入审计/运行日志。
+ */
+export function classifyOAuthLoginErrorCode(err: unknown): string {
+  if (err instanceof OAuthTokenRequestError) {
+    if (KNOWN_OAUTH_TOKEN_ERROR_CODES.has(err.code)) {
+      return `OAUTH_TOKEN_${err.code.toUpperCase()}`;
+    }
+    return `OAUTH_TOKEN_HTTP_${err.status}`;
+  }
+  if (err instanceof Error) {
+    for (const prefix of KNOWN_OAUTH_LOGIN_ERROR_PREFIXES) {
+      if (err.message === prefix || err.message.startsWith(`${prefix}:`)) {
+        return prefix;
+      }
+    }
+  }
+  return 'OAUTH_LOGIN_FAILED';
+}
+
 async function parseTokenError(res: Response): Promise<OAuthTokenRequestError> {
   let code = '';
   let detail: string | undefined;

@@ -49,6 +49,16 @@ export async function handleMcpOAuthSubcommand(
   const callbackPort = portIdx >= 0 ? Number(args[portIdx + 1]) : undefined;
   const allowOverwriteDesktop = args.includes('--reauth');
 
+  if (
+    !allowOverwriteDesktop &&
+    store.read(serverKey, endpointUrl).status === 'encrypted_by_desktop'
+  ) {
+    out.log(
+      `检测到 ${serverKey} 的历史加密凭据，当前版本不再经系统钥匙串解密，请在原命令末尾追加 --reauth 后重试以覆盖重建。`,
+    );
+    return;
+  }
+
   const discovery = await discoverMcpOAuth({
     mcpEndpointUrl: endpointUrl,
     staticConfig: {

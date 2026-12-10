@@ -133,6 +133,7 @@ export type {
 export {
   McpOAuthCredentialStore,
   buildOAuthAuthorizeUrl,
+  classifyOAuthLoginErrorCode,
   createSecureMcpFetch,
   discoverMcpOAuth,
   exchangeOAuthCode,

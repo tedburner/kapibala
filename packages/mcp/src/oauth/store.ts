@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { McpOAuthCredentialEnvelope, McpOAuthTokenPayload } from './types.js';
 
-/** 可选的桌面 Electron safeStorage 编解码器（CLI / 纯 Node 端不注入）。 */
+/** 兼容历史桌面加密信封的可选编解码器；当前桌面与 CLI 均不注入。 */
 export interface SafeStorageCodec {
   encrypt(plaintext: string): string;
   decrypt(ciphertextBase64: string): string;
@@ -46,9 +46,10 @@ function writeAtomic0600(filePath: string, content: string): void {
  * 远程 MCP OAuth 2.1 凭据隔离存储（`~/.kapibala/mcp-oauth/<hash>.json`）。
  *
  * 边界与所有权红线：
- * - 绝不写入项目目录；POSIX 强制 `0600` 权限；
- * - 桌面端写入 `storageKind: 'electron-safe-storage'`；离线 CLI 遇到桌面密文时绝不静默覆盖，
- *   除非用户显式执行 `reauth` 重建；
+ * - 绝不写入项目目录；POSIX 强制 `0600` 权限；桌面端与 CLI 一律以明文信封落盘，
+ *   不依赖系统钥匙串，避免无 GUI 会话或钥匙串锁定时阻塞主进程；
+ * - 兼容读取历史 `storageKind: 'electron-safe-storage'` 信封：无 codec 时返回
+ *   `encrypted_by_desktop`，由显式 `reauth` 允许覆盖重建；
  * - 跨进程刷新通过 `<hash>.json.lock`（`wx` 独占锁）串行化「锁内重读 → 复用或刷新 → 原子落盘」，
  *   兼容 Refresh Token Rotation。
  */
@@ -110,7 +111,8 @@ export class McpOAuthCredentialStore {
   }
 
   /**
-   * 原子保存凭据；若磁盘上存在桌面加密信封且当前为无 codec 的 CLI，默认拒绝覆盖（需显式 `allowOverwriteDesktop: true`）。
+   * 原子保存凭据；若磁盘上存在历史桌面加密信封且未注入 codec，默认拒绝覆盖
+   * （需显式 `allowOverwriteDesktop: true` 或用户 `reauth`）。
    */
   save(
     serverKey: string,
@@ -123,7 +125,7 @@ export class McpOAuthCredentialStore {
       const existing = this.read(serverKey, resourceUrl);
       if (existing.status === 'encrypted_by_desktop') {
         throw new Error(
-          'OAUTH_CREDENTIAL_OWNED_BY_DESKTOP: 当前凭据由桌面端加密托管，请在桌面端刷新或使用 --reauth 重建 CLI 凭据。',
+          'OAUTH_CREDENTIAL_OWNED_BY_DESKTOP: 检测到历史加密凭据，当前版本不再经系统钥匙串解密，请重新登录（CLI 使用 --reauth）以覆盖重建。',
         );
       }
     }
@@ -224,7 +226,23 @@ export class McpOAuthCredentialStore {
       if (current.tokens.expiresAt && current.tokens.expiresAt - Date.now() > margin) {
         return { status: 'reused', tokens: current.tokens };
       }
+      const preRefreshRaw = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : undefined;
       const nextTokens = await refreshFn(current.tokens);
+      // 刷新期间另一端可能已退出登录（删除凭据）或重新登录（覆盖凭据），写回前必须复核快照。
+      if (!fs.existsSync(filePath)) {
+        return { status: 'needs_auth' };
+      }
+      const afterRaw = fs.readFileSync(filePath, 'utf8');
+      if (afterRaw !== preRefreshRaw) {
+        const latest = this.read(serverKey, resourceUrl);
+        if (latest.status !== 'ok') {
+          return { status: 'needs_auth' };
+        }
+        if (latest.issuer !== expectedIssuer) {
+          return { status: 'issuer_changed' };
+        }
+        return { status: 'reused', tokens: latest.tokens };
+      }
       this.save(serverKey, resourceUrl, { issuer: expectedIssuer, tokens: nextTokens });
       return { status: 'refreshed', tokens: nextTokens };
     } finally {

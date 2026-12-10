@@ -210,7 +210,7 @@ export interface ManagedSessionOptions {
   observability?: HostObservabilityHub;
   /** 可选共享内容寻址图片库；缺省按 `homeDirectory` 自动构造并接入 `core.media` 日志。 */
   blobStore?: BlobStore;
-  /** 桌面注入登录使用的编解码器；留空时只有同一 homeDirectory 下的 CLI 凭据可读。 */
+  /** 可选 OAuth 凭据编解码器（供自定义宿主注入加密层）；内置桌面端与 CLI 默认不传入，统一使用明文文件存储。 */
   mcpOAuthCodec?: import('@kiturone/kapibala-mcp').SafeStorageCodec;
   /** 未显式注入 `observability` 时创建默认中枢所用的宿主进程角色（默认 `'cli'`）。 */
   process?: LogProcess;
