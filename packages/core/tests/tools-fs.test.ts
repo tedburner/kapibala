@@ -12,6 +12,10 @@ import {
   readFileTool,
   writeFileTool,
 } from '../src/capabilities/tools/builtin/fs.js';
+import {
+  resetRipgrepCache,
+  resolveRipgrepBinary,
+} from '../src/capabilities/tools/builtin/ripgrep.js';
 import { ToolRegistry } from '../src/capabilities/tools/registry.js';
 import { ToolError } from '../src/errors/index.js';
 
@@ -434,6 +438,117 @@ describe('builtin fs tools', () => {
       } finally {
         fs.rmSync(exemptDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('glob / grep 双引擎行为（ripgrep 优先 + 纯 Node 兜底）', () => {
+    function withEnvRgPath<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+      const prev = process.env.KAPIBALA_RG_PATH;
+      if (value === undefined) {
+        Reflect.deleteProperty(process.env, 'KAPIBALA_RG_PATH');
+      } else {
+        process.env.KAPIBALA_RG_PATH = value;
+      }
+      resetRipgrepCache();
+      return fn().finally(() => {
+        if (prev === undefined) {
+          Reflect.deleteProperty(process.env, 'KAPIBALA_RG_PATH');
+        } else {
+          process.env.KAPIBALA_RG_PATH = prev;
+        }
+        resetRipgrepCache();
+      });
+    }
+
+    it('rg 引擎应遵循 .gitignore、跳过二进制、支持隐藏目录且免疫参数注入', async (testContext) => {
+      resetRipgrepCache();
+      if (!resolveRipgrepBinary()) {
+        testContext.skip();
+        return;
+      }
+
+      fs.mkdirSync(path.join(rootDir, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      fs.mkdirSync(path.join(rootDir, '.github'), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, 'build-out'), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, '.gitignore'), 'ignored.ts\nbuild-out/\n');
+      fs.writeFileSync(path.join(rootDir, 'src', 'kept.ts'), 'const marker = "--pre=echo";\n');
+      fs.writeFileSync(path.join(rootDir, 'src', 'ignored.ts'), 'const marker = "ignored";\n');
+      fs.writeFileSync(path.join(rootDir, 'build-out', 'bundle.ts'), 'const marker = "build";\n');
+      fs.writeFileSync(path.join(rootDir, '.github', 'ci.yml'), 'name: marker-ci\n');
+      fs.writeFileSync(
+        path.join(rootDir, 'src', 'blob.bin'),
+        Buffer.from([0x00, 0x01, 0x02, ...Buffer.from('marker-in-binary')]),
+      );
+
+      const globResult = await globTool.execute({ pattern: '*.ts' }, { rootDir });
+      expect(globResult).toContain('src/kept.ts');
+      expect(globResult).not.toContain('ignored.ts');
+      expect(globResult).not.toContain('build-out');
+
+      const hiddenGlob = await globTool.execute({ pattern: '*.yml' }, { rootDir });
+      expect(hiddenGlob).toContain('.github/ci.yml');
+
+      const grepResult = await grepTool.execute({ pattern: 'marker' }, { rootDir });
+      expect(grepResult).toContain('src/kept.ts:1:');
+      expect(grepResult).toContain('.github/ci.yml:1:');
+      expect(grepResult).not.toContain('ignored.ts');
+      expect(grepResult).not.toContain('build-out');
+      expect(grepResult).not.toContain('blob.bin');
+
+      // 以 '-' 开头的搜索词不得被当作 rg CLI 标志解析（参数注入防护）
+      const flagInjection = await grepTool.execute({ pattern: '--pre=echo' }, { rootDir });
+      expect(flagInjection).toBe('src/kept.ts:1: const marker = "--pre=echo";');
+    });
+
+    it('KAPIBALA_RG_PATH=disabled 时应透明降级到纯 Node 实现并保持完整契约', async () => {
+      fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, 'node_modules'), { recursive: true });
+      fs.mkdirSync(path.join(rootDir, 'deep', 'l1'), { recursive: true });
+      fs.writeFileSync(path.join(rootDir, 'root-first.ts'), 'const Alpha = 1;\n');
+      fs.writeFileSync(path.join(rootDir, 'deep', 'l1', 'z.ts'), 'const alpha = 2;\n');
+      fs.writeFileSync(path.join(rootDir, 'src', 'literal.txt'), 'foo (a+)+$ bar\n');
+      fs.writeFileSync(path.join(rootDir, 'node_modules', 'dep.ts'), 'const alpha = 3;\n');
+      fs.writeFileSync(
+        path.join(rootDir, 'src', 'binary.dat'),
+        Buffer.from([0x00, 0xff, ...Buffer.from('alpha-binary')]),
+      );
+
+      await withEnvRgPath('disabled', async () => {
+        expect(resolveRipgrepBinary()).toBeNull();
+
+        const globLines = (await globTool.execute({ pattern: '*.ts' }, { rootDir })).split('\n');
+        expect(globLines[0]).toBe('root-first.ts');
+        expect(globLines).toContain('deep/l1/z.ts');
+        expect(globLines.join('\n')).not.toContain('node_modules');
+
+        const grepOut = await grepTool.execute({ pattern: 'alpha' }, { rootDir });
+        expect(grepOut).toContain('root-first.ts:1:');
+        expect(grepOut).toContain('deep/l1/z.ts:1:');
+        expect(grepOut).not.toContain('node_modules');
+        expect(grepOut).not.toContain('binary.dat');
+
+        const literalOut = await grepTool.execute(
+          { pattern: '(a+)+$', include: '*.txt' } as { pattern: string; path?: string },
+          { rootDir },
+        );
+        expect(literalOut).toBe('src/literal.txt:1: foo (a+)+$ bar');
+      });
+    });
+
+    it('KAPIBALA_RG_PATH 指向不存在路径时应自动降级到纯 Node', async () => {
+      fs.writeFileSync(path.join(rootDir, 'fallback.ts'), 'const fallbackMarker = true;\n');
+
+      await withEnvRgPath('/nonexistent/path/to/rg-binary', async () => {
+        expect(resolveRipgrepBinary()).toBeNull();
+        await expect(globTool.execute({ pattern: '*.ts' }, { rootDir })).resolves.toContain(
+          'fallback.ts',
+        );
+        await expect(grepTool.execute({ pattern: 'fallbackMarker' }, { rootDir })).resolves.toBe(
+          'fallback.ts:1: const fallbackMarker = true;',
+        );
+      });
     });
   });
 

@@ -189,7 +189,7 @@ export function ApprovalDeck({
           </div>
 
           <div className="inline-flex items-center gap-2">
-            <Badge>{`1 / ${approvals.length}`}</Badge>
+            {approvals.length > 1 ? <Badge>{`1 / ${approvals.length}`}</Badge> : null}
             {remainingSec !== undefined ? (
               <span
                 className="font-mono text-xs kpbl-tabular"

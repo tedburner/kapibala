@@ -100,6 +100,7 @@ export function DiffWorktreePanel({
     try {
       const next = await onPreviewMerge(worktree.id);
       if (next) setLocalPreview(next);
+      else setStatusNotice({ tone: 'danger', text: '未获取到合并预检结果，请重试。' });
     } catch (err) {
       setStatusNotice({
         tone: 'danger',
@@ -123,6 +124,7 @@ export function DiffWorktreePanel({
         setConflictFiles(outcome.conflictedFiles);
       } else if (outcome.status === 'merged') {
         setConflictFiles([]);
+        setLocalPreview(null);
         setStatusNotice({
           tone: 'success',
           text: `已无冲突快进合并回 ${baseRef}${outcome.commit ? ` (${outcome.commit.slice(0, 7)})` : ''}`,

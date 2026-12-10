@@ -83,6 +83,25 @@ export class BoundedPeer {
       sequence: state.sent + 1,
       body,
     });
+    return this.sendFrame(frame, lane);
+  }
+
+  /** 发送已预序列化为合法 JSON 字符串的载荷体，避免调用方测长与传输层重复 `JSON.stringify`。 */
+  sendRawBody(serializedBody: string, lane: Lane = 'data'): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('CONTROL_CLOSED'));
+    const state = this.lanes[lane];
+    const envelopePrefix = JSON.stringify({
+      ...this.identity,
+      kind: 'payload',
+      lane,
+      sequence: state.sent + 1,
+    });
+    const frame = `${envelopePrefix.slice(0, -1)},"body":${serializedBody}}`;
+    return this.sendFrame(frame, lane);
+  }
+
+  private sendFrame(frame: string, lane: Lane): Promise<void> {
+    const state = this.lanes[lane];
     const bytes = encodedBytes(frame);
     const window = lane === 'data' ? LIMITS.dataWindow : LIMITS.controlWindow;
     if (
@@ -107,8 +126,9 @@ export class BoundedPeer {
   async receive(raw: unknown): Promise<void> {
     if (this.closed) return;
     try {
-      if (typeof raw !== 'string' || encodedBytes(raw) > LIMITS.frame)
-        throw new Error('INVALID_FRAME');
+      if (typeof raw !== 'string') throw new Error('INVALID_FRAME');
+      const bytes = encodedBytes(raw);
+      if (bytes > LIMITS.frame) throw new Error('INVALID_FRAME');
       const frame = frameSchema.parse(JSON.parse(raw));
       if (
         frame.hostInstanceId !== this.identity.hostInstanceId ||
@@ -133,7 +153,6 @@ export class BoundedPeer {
         state.acked = frame.sequence;
         return;
       }
-      const bytes = encodedBytes(raw);
       const window = frame.lane === 'data' ? LIMITS.dataWindow : LIMITS.controlWindow;
       if (
         frame.sequence !== state.received + 1 ||

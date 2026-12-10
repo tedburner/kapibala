@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isSensitiveEnvVarName } from '@kiturone/kapibala-mcp';
 import { redactCommonSecrets } from '../redaction.js';
+import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
 import { stableJson } from '../resource/mcp-approval.js';
 import {
   ENV_VAR_NAME_PATTERN,
@@ -548,75 +549,52 @@ export function listResolvedExternalHarnesses(
 /**
  * `harnesses.json` 独占锁短事务：锁内重读 → 同步修改 → 全量结构与凭据安全校验 → `tmp + rename` 原子替换。
  *
- * 与 `mutateMcpConfig` 保持同一锁纪律：竞争立即抛 `EXTERNAL_CONFIG_BUSY`（绝不自动抢占锁），释放时校验随机 `owner`。
+ * 复用 `withFileLockSync` 与 `writeTextFileAtomic`：竞争立即抛 `EXTERNAL_CONFIG_BUSY`
+ * （仅对超期 60s 且 PID 已退出的遗留死锁做安全回收），释放时校验随机 `owner`。
  */
 export function mutateExternalHarnessesConfig<T>(
   mutate: (draft: ExternalHarnessesConfigFile) => T,
   options: { readonly homeDir?: string } = {},
 ): T {
   const filePath = getExternalHarnessesConfigPath(options.homeDir);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-
-  const lockPath = `${filePath}.lock`;
-  const owner = randomUUID();
-  let lockFd: number;
   try {
-    lockFd = fs.openSync(lockPath, 'wx', 0o600);
+    return withFileLockSync(
+      filePath,
+      () => {
+        const draft = readExternalHarnessesConfig(options);
+        const out = mutate(draft);
+        const rawOut: unknown = out;
+        if (rawOut && typeof (rawOut as PromiseLike<unknown>).then === 'function') {
+          void Promise.resolve(rawOut).catch(() => {});
+          throw new ExternalHarnessError(
+            'EXTERNAL_CONFIG_INVALID',
+            '外部代理配置事务回调必须同步完成',
+          );
+        }
+
+        const validated = parseAndValidateConfigObject(draft);
+        const serialized = `${JSON.stringify(validated, null, 2)}\n`;
+        writeTextFileAtomic(filePath, serialized);
+        try {
+          fs.chmodSync(filePath, 0o600);
+        } catch {
+          /* ignore chmod on Windows */
+        }
+        return out;
+      },
+      { busyCode: 'EXTERNAL_CONFIG_BUSY', maxWaitMs: 0 },
+    );
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+    if (
+      !(err instanceof ExternalHarnessError) &&
+      (err as { code?: string } | undefined)?.code === 'EXTERNAL_CONFIG_BUSY'
+    ) {
       throw new ExternalHarnessError(
         'EXTERNAL_CONFIG_BUSY',
-        `外部代理配置锁 ${lockPath} 已被占用；请等待并发写入结束后重试`,
+        `外部代理配置锁 ${filePath}.lock 已被占用；请等待并发写入结束后重试`,
       );
     }
     throw err;
-  }
-
-  try {
-    fs.writeFileSync(lockFd, JSON.stringify({ owner, pid: process.pid }));
-    const draft = readExternalHarnessesConfig(options);
-    const out = mutate(draft);
-    const rawOut: unknown = out;
-    if (rawOut && typeof (rawOut as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(rawOut).catch(() => {});
-      throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', '外部代理配置事务回调必须同步完成');
-    }
-
-    const validated = parseAndValidateConfigObject(draft);
-    const serialized = `${JSON.stringify(validated, null, 2)}\n`;
-    const tempPath = `${filePath}.${randomUUID()}.tmp`;
-    try {
-      fs.writeFileSync(tempPath, serialized, {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-      });
-      fs.renameSync(tempPath, filePath);
-    } catch (err) {
-      try {
-        fs.unlinkSync(tempPath);
-      } catch {
-        /* ignore missing temp */
-      }
-      throw err;
-    }
-    try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      /* ignore chmod on Windows */
-    }
-    return out;
-  } finally {
-    fs.closeSync(lockFd);
-    try {
-      const currentOwner = (JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { owner?: string })
-        .owner;
-      if (currentOwner === owner) {
-        fs.unlinkSync(lockPath);
-      }
-    } catch {
-      /* 保留异常现场 */
-    }
   }
 }
 

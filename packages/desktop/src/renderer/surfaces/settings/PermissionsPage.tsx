@@ -103,6 +103,7 @@ export function PermissionsPage({
   const [trustError, setTrustError] = useState('');
   const [fullAccessDialogOpen, setFullAccessDialogOpen] = useState(false);
   const [fullAccessBusy, setFullAccessBusy] = useState(false);
+  const [fullAccessError, setFullAccessError] = useState('');
   const [notice, setNotice] = useState('');
 
   const activeDefaultMode = catalog?.permissionMode ?? 'Approval';
@@ -131,6 +132,7 @@ export function PermissionsPage({
 
   async function confirmEnableFullAccess(): Promise<void> {
     setFullAccessBusy(true);
+    setFullAccessError('');
     setNotice('');
     try {
       if (onEnableFullAccess) {
@@ -148,7 +150,9 @@ export function PermissionsPage({
       setFullAccessDialogOpen(false);
       setNotice('已为当前会话启用完全访问（FullAccess）。');
     } catch (error) {
-      report?.(error instanceof Error ? error.message : '启用完全访问失败。');
+      const msg = error instanceof Error ? error.message : '启用完全访问失败。';
+      setFullAccessError(msg);
+      report?.(msg);
     } finally {
       setFullAccessBusy(false);
     }
@@ -336,8 +340,12 @@ export function PermissionsPage({
 
       <FullAccessConfirmDialog
         open={fullAccessDialogOpen}
-        onOpenChange={setFullAccessDialogOpen}
+        onOpenChange={(next) => {
+          setFullAccessDialogOpen(next);
+          if (!next) setFullAccessError('');
+        }}
         busy={fullAccessBusy}
+        error={fullAccessError || undefined}
         onConfirm={() => void confirmEnableFullAccess()}
       />
 

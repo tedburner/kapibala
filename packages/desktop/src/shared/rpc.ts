@@ -10,6 +10,7 @@ import {
   RESULTS,
   ReplySchema,
   RequestSchema,
+  encodedBytes,
 } from './contracts.js';
 import { BoundedPeer, type ControlIdentity, type Lane } from './transport.js';
 
@@ -192,16 +193,17 @@ export class RpcEndpoint {
       } catch (error) {
         reply = { kind: 'reply', requestId: request.requestId, ok: false, error: safeError(error) };
       }
+      let serializedReply = JSON.stringify(reply);
       const maxReplyBytes = (lane === 'data' ? LIMITS.frame : LIMITS.controlWindow) - 512;
-      if (new TextEncoder().encode(JSON.stringify(reply)).byteLength > maxReplyBytes) {
-        reply = {
+      if (encodedBytes(serializedReply) > maxReplyBytes) {
+        serializedReply = JSON.stringify({
           kind: 'reply',
           requestId: request.requestId,
           ok: false,
           error: safeError(new Error('SNAPSHOT_TOO_LARGE')),
-        };
+        });
       }
-      await this.peer.send(reply, lane);
+      await this.peer.sendRawBody(serializedReply, lane);
     })()
       .catch(() => this.peer.close('OUTPUT_CONGESTED'))
       .finally(() => {

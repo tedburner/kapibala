@@ -17,7 +17,7 @@
     --kpbl-ink-strong: #141413;
     --kpbl-ink-default: #262523;
     --kpbl-ink-subtle: #66645e;
-    --kpbl-ink-faint: #73706a;
+    --kpbl-ink-faint: #6a6761;
 
     /* 碳素主控与反转前景色（零蓝色控件噪音） */
     --kpbl-control-solid: #181816;
@@ -124,6 +124,13 @@
     --kpbl-duration-fast: 120ms;
     --kpbl-duration-panel: 180ms;
 
+    /* 统一层级阶梯（避免业务样式分散硬编码 z-index） */
+    --kpbl-z-sticky: 10;
+    --kpbl-z-drawer: 40;
+    --kpbl-z-popover: 60;
+    --kpbl-z-toast: 80;
+    --kpbl-z-tooltip: 90;
+
     /* 上下文解剖 8 类语义图表调色板（墨工坊低饱和矿物墨彩：岩青/暖褐/苔绿/雾紫，禁止业务视图内联色值） */
     --kpbl-chart-1: #2f4550;
     --kpbl-chart-2: #8c6239;
@@ -150,7 +157,7 @@
     --kpbl-ink-strong: #f4f3ee;
     --kpbl-ink-default: #e2e0da;
     --kpbl-ink-subtle: #9d9b94;
-    --kpbl-ink-faint: #8c8a82;
+    --kpbl-ink-faint: #94928a;
 
     /* 碳素主控与反转前景色 */
     --kpbl-control-solid: #eceae4;

@@ -1,4 +1,5 @@
 import { resolveCommandOutput } from '../command-output.js';
+import { handleMcpOAuthSubcommand } from './mcp-oauth.js';
 /**
  * @fileoverview /mcp 管理命令：查看服务状态、工具列表、重连与会话级开关
  *
@@ -56,18 +57,13 @@ import type { CommandContext, CommandHandler } from './dispatcher.js';
 export const mcpCommand: CommandHandler = async (args: string[], ctx: CommandContext) => {
   const subCommand = (args[0] ?? '').toLowerCase();
   // 配置级命令与运行期状态无关：即使当前没有 MCP 插件也必须可执行。
-  if (subCommand === 'add' || subCommand === 'remove' || subCommand === 'edit') {
-    mutateMcpConfigCommand(subCommand, args.slice(1), ctx);
-    return;
-  }
-  if (subCommand === 'approve' || subCommand === 'revoke') {
-    approvalCommand(subCommand, args.slice(1), ctx);
-    return;
-  }
-  if (subCommand === 'import') {
-    importMcpCommand(args.slice(1), ctx);
-    return;
-  }
+  if (subCommand === 'add' || subCommand === 'remove' || subCommand === 'edit')
+    return void mutateMcpConfigCommand(subCommand, args.slice(1), ctx);
+  if (subCommand === 'approve' || subCommand === 'revoke')
+    return void approvalCommand(subCommand, args.slice(1), ctx);
+  if (subCommand === 'import') return void importMcpCommand(args.slice(1), ctx);
+  if (subCommand === 'auth' || subCommand === 'logout')
+    return await handleMcpOAuthSubcommand(subCommand, args.slice(1), ctx);
   const plugin = getSessionMcpPlugin(ctx.session);
 
   // 1. 无 MCP 插件或被宿主彻底关闭的情况

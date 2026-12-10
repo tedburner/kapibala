@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { KapibalaError } from '../errors/index.js';
 
@@ -42,18 +43,28 @@ export function readHistoryBytes(file: string, options: HistoryReadOptions = {})
   }
 }
 
+/** 文件内容版本戳；用于基于同一打开描述符绑定缓存版本，杜绝 TOCTOU 脏缓存。 */
+export interface FileVersionStamp {
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ino: number;
+}
+
 /** 按 UTF-8 行扫描，缓存只保留一个记录和 64 KiB 分块，offset 表示行首字节位置。 */
 export function* readJsonlLines(
   file: string,
   options: HistoryReadOptions = {},
+  onStamp?: (stamp: FileVersionStamp | undefined) => void,
 ): Generator<{ text: string; offset: number; terminated: boolean }> {
   const fd = fs.openSync(file, 'r');
   const buffer = Buffer.allocUnsafe(64 * 1024);
   let pending = Buffer.alloc(0);
   let offset = 0;
   let total = 0;
+  let completed = false;
   try {
-    assertHistoryReadBudget(fs.fstatSync(fd).size, options);
+    const before = fs.fstatSync(fd);
+    assertHistoryReadBudget(before.size, options);
     while (true) {
       const length = fs.readSync(fd, buffer, 0, buffer.length, null);
       if (!length) break;
@@ -72,7 +83,20 @@ export function* readJsonlLines(
       pending = Buffer.from(pending.subarray(start));
     }
     if (pending.length) yield { text: pending.toString('utf8'), offset, terminated: false };
+    completed = true;
+    if (onStamp) {
+      const after = fs.fstatSync(fd);
+      const consistent =
+        before.ino === after.ino &&
+        before.size === after.size &&
+        before.mtimeMs === after.mtimeMs &&
+        total === after.size;
+      onStamp(
+        consistent ? { size: after.size, mtimeMs: after.mtimeMs, ino: after.ino } : undefined,
+      );
+    }
   } finally {
+    if (!completed && onStamp) onStamp(undefined);
     fs.closeSync(fd);
   }
 }
@@ -85,5 +109,25 @@ export function syncSessionDirectory(directory: string): void {
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+/**
+ * 原子写入 JSON 缓存文件：以独占临时文件完整写入后再 `renameSync` 覆盖目标路径，
+ * 避免并发读或进程崩溃时产生半截 JSON；异常时自动清理残留临时文件。
+ */
+export function writeAtomicJsonFile(targetPath: string, data: unknown): void {
+  const temp = `${targetPath}.tmp-${randomUUID()}`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(data), { flag: 'wx', encoding: 'utf8' });
+    fs.renameSync(temp, targetPath);
+  } finally {
+    if (fs.existsSync(temp)) {
+      try {
+        fs.unlinkSync(temp);
+      } catch {
+        /* 清理临时文件失败不覆盖主异常 */
+      }
+    }
   }
 }

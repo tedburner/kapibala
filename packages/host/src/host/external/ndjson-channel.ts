@@ -96,6 +96,7 @@ export class NdjsonChannel {
   private queuedBytes = 0;
   private streamPaused = false;
   private pumping = false;
+  private pumpPromise: Promise<void> | null = null;
 
   constructor(
     private readonly readable: Readable,
@@ -142,9 +143,7 @@ export class NdjsonChannel {
     const frame: Record<string, unknown> = options?.omitJsonRpcVersion
       ? { method }
       : { jsonrpc: '2.0', method };
-    if (params !== undefined) {
-      frame.params = params;
-    }
+    if (params !== undefined) frame.params = params;
     this.send(frame);
   }
 
@@ -219,13 +218,7 @@ export class NdjsonChannel {
    */
   async drainAndClose(reason?: ExternalHarnessError): Promise<void> {
     if (!this.closed && !this.fatalError) {
-      if (this.frameHead < this.frameQueue.length && !this.pumping) {
-        await this.pumpFrames();
-      } else {
-        while (this.pumping && !this.closed && !this.fatalError) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-      }
+      await this.ensurePumping();
     }
     this.close(reason);
   }
@@ -282,22 +275,28 @@ export class NdjsonChannel {
         this.appendBuffer(piece);
       }
       if (index < chunk.length) {
-        let endOffset = this.bufferedBytes;
-        if (endOffset > 0 && this.buffer[endOffset - 1] === 13) {
-          endOffset -= 1;
-        }
-        const rawFrame = Buffer.from(this.buffer.subarray(0, endOffset));
-        this.bufferedBytes = 0;
-        this.enqueueFrame(rawFrame);
+        this.flushBufferedFrame();
         if (this.closed) return;
       }
       start = index + 1;
     }
 
     if (this.frameHead < this.frameQueue.length && !this.pumping) {
-      void this.pumpFrames();
+      void this.ensurePumping();
     }
   };
+
+  private flushBufferedFrame(): void {
+    let endOffset = this.bufferedBytes;
+    if (endOffset > 0 && this.buffer[endOffset - 1] === 13) endOffset -= 1;
+    const rawFrame = Buffer.from(this.buffer.subarray(0, endOffset));
+    this.bufferedBytes = 0;
+    // 超过 64KiB 的超大行发出后缩容回初始容量，防止单次大帧令空闲连接长期滞留数 MiB 堆内存。
+    if (this.buffer.length > LARGE_FRAME_YIELD_BYTES) {
+      this.buffer = Buffer.allocUnsafe(INITIAL_BUFFER_CAPACITY);
+    }
+    this.enqueueFrame(rawFrame);
+  }
 
   private enqueueFrame(rawFrame: Buffer): void {
     if (this.queuedBytes + rawFrame.length > MAX_QUEUED_FRAME_BYTES) {
@@ -325,12 +324,7 @@ export class NdjsonChannel {
     if (this.closed) return;
     if (this.bufferedBytes > 0) {
       // 管道 EOF 时若残余半截行，仍放入队列按常规 JSON / 横幅规则走完最后一次消费再关闭。
-      let endOffset = this.bufferedBytes;
-      if (endOffset > 0 && this.buffer[endOffset - 1] === 13) {
-        endOffset -= 1;
-      }
-      this.enqueueFrame(Buffer.from(this.buffer.subarray(0, endOffset)));
-      this.bufferedBytes = 0;
+      this.flushBufferedFrame();
     }
     void this.drainAndCloseOnEof();
   };
@@ -345,14 +339,16 @@ export class NdjsonChannel {
     );
   };
 
+  private ensurePumping(): Promise<void> | null {
+    if (this.pumpPromise) return this.pumpPromise;
+    if (this.closed || this.frameHead >= this.frameQueue.length) return null;
+    const promise = this.pumpFrames();
+    if (this.pumping) this.pumpPromise = promise;
+    return promise;
+  }
+
   private async drainAndCloseOnEof(): Promise<void> {
-    if (this.frameHead < this.frameQueue.length && !this.pumping) {
-      await this.pumpFrames();
-    } else {
-      while (this.pumping) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-    }
+    await this.ensurePumping();
     this.close(
       new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '外部代理标准输出已结束（EOF）'),
     );
@@ -410,6 +406,7 @@ export class NdjsonChannel {
       }
     } finally {
       this.pumping = false;
+      this.pumpPromise = null;
     }
   }
 
@@ -499,37 +496,42 @@ export class NdjsonChannel {
       this.pending.delete(obj.id as JsonRpcRequestId);
       pending.cleanup();
       if (obj.error && typeof obj.error === 'object') {
-        const rpcErr = obj.error as { code?: unknown; message?: unknown; data?: unknown };
-        const codeNum = typeof rpcErr.code === 'number' ? rpcErr.code : -32603;
+        const { code, message, data } = obj.error as {
+          code?: unknown;
+          message?: unknown;
+          data?: unknown;
+        };
+        const codeNum = typeof code === 'number' ? code : -32603;
         const baseMsg =
-          typeof rpcErr.message === 'string'
-            ? redactCommonSecrets(sanitizeUntrustedOutput(rpcErr.message))
+          typeof message === 'string'
+            ? redactCommonSecrets(sanitizeUntrustedOutput(message))
             : 'Unknown RPC error';
         const dataObj =
-          rpcErr.data && typeof rpcErr.data === 'object' && !Array.isArray(rpcErr.data)
-            ? (rpcErr.data as Record<string, unknown>)
+          data && typeof data === 'object' && !Array.isArray(data)
+            ? (data as Record<string, unknown>)
             : undefined;
-        const rawDataDetail =
-          typeof rpcErr.data === 'string'
-            ? rpcErr.data
+        const rawDetail =
+          typeof data === 'string'
+            ? data
             : typeof dataObj?.details === 'string'
               ? dataObj.details
               : typeof dataObj?.message === 'string'
                 ? dataObj.message
                 : '';
-        const cleanDetail = rawDataDetail
-          ? sanitizeDisplayText(redactCommonSecrets(sanitizeUntrustedOutput(rawDataDetail)), 320)
+        const cleanDetail = rawDetail
+          ? sanitizeDisplayText(redactCommonSecrets(sanitizeUntrustedOutput(rawDetail)), 320)
           : undefined;
         const msg =
           cleanDetail && !baseMsg.includes(cleanDetail) ? `${baseMsg}: ${cleanDetail}` : baseMsg;
-        const wrapped = Object.assign(
-          new ExternalHarnessError(
-            'EXTERNAL_PROTOCOL_ERROR',
-            `${pending.method} 失败 (${codeNum}): ${msg}`,
+        pending.reject(
+          Object.assign(
+            new ExternalHarnessError(
+              'EXTERNAL_PROTOCOL_ERROR',
+              `${pending.method} 失败 (${codeNum}): ${msg}`,
+            ),
+            { rpcCode: codeNum, rpcData: data },
           ),
-          { rpcCode: codeNum, rpcData: rpcErr.data },
         );
-        pending.reject(wrapped);
       } else {
         pending.resolve(obj.result);
       }
@@ -562,9 +564,7 @@ export class NdjsonChannel {
     };
 
     if (!this.options.onRequest) {
-      replyEnvelope({
-        error: { code: -32601, message: `Method not found: ${method}` },
-      });
+      replyEnvelope({ error: { code: -32601, message: `Method not found: ${method}` } });
       return;
     }
 
@@ -574,15 +574,13 @@ export class NdjsonChannel {
     } catch (err) {
       const customCode =
         err && typeof err === 'object' && typeof (err as { rpcCode?: unknown }).rpcCode === 'number'
-          ? ((err as { rpcCode: number }).rpcCode ?? -32603)
+          ? (err as { rpcCode: number }).rpcCode
           : -32603;
       const msg =
         err instanceof Error
           ? redactCommonSecrets(sanitizeUntrustedOutput(err.message))
           : 'Internal client handler error';
-      replyEnvelope({
-        error: { code: customCode, message: msg },
-      });
+      replyEnvelope({ error: { code: customCode, message: msg } });
     }
   }
 

@@ -6,7 +6,7 @@ export type JsonValue =
   | string
   | JsonValue[]
   | { [key: string]: JsonValue };
-
+export * from './types-v019.js';
 /**
  * 初始化报价；凭证只用于本地认证，不得进入日志或历史。
  * `protocolVersion` 为整数代际，服务端严格相等校验；新增能力通过 `capabilities` 协商。
@@ -451,8 +451,8 @@ export type PendingApproval = {
 /** 监视列表项：只暴露展示所需字段，不携带轮询句柄或文件内容。 */
 export interface WatchWireItem {
   watchId: string;
-  /** 触发源类型；含工作区文件变化、回环端口就绪与本会话后台进程退出。 */
-  kind: 'file_change' | 'port_ready' | 'process_exit';
+  /** 触发源类型；含工作区文件变化、回环端口就绪、本会话后台进程退出与 GitHub CI 状态。 */
+  kind: 'file_change' | 'port_ready' | 'process_exit' | 'ci_status';
   target: string;
   state: 'armed' | 'fired' | 'timeout' | 'cancelled' | 'orphaned';
   armedAt: number;
@@ -785,7 +785,7 @@ export interface WireQuestionResolution {
 }
 
 /** 请求参数目录；连接角色、会话权限和实际执行参数仍须由服务端复核。 */
-export interface RequestParams {
+export type RequestParams = {
   initialize: ProtocolOffer;
   ping: Record<string, never>;
   'session/list': { workspaceRoot: string; cursor?: string; limit?: number };
@@ -996,7 +996,7 @@ export interface RequestParams {
   'lsp/approve': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'lsp/revoke': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'host/shutdown': Record<string, never>;
-}
+} & import('./types-v019.js').V019RequestParams;
 
 /** 本地协议传输的日志严重度。 */
 export type WireLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';

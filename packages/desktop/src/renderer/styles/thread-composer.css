@@ -32,6 +32,7 @@
     display: flex;
     min-width: 0;
     flex: 1 1 auto;
+    overflow: hidden;
     align-items: center;
     gap: var(--kpbl-space-2);
   }
@@ -260,8 +261,7 @@
     gap: var(--kpbl-space-2);
   }
 
-  .kpbl-turn-footer,
-  .kpbl-user-actions {
+  .kpbl-turn-footer {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -951,6 +951,7 @@
     grid-template-columns: 168px minmax(0, 1fr);
     min-height: 220px;
     max-height: 300px;
+    overflow: hidden;
   }
 
   .kpbl-picker-grid[data-three-col="true"] {
@@ -967,9 +968,10 @@
   .kpbl-picker-col {
     display: flex;
     min-width: 0;
+    min-height: 0;
     flex-direction: column;
     gap: 2px;
-    padding: var(--kpbl-space-2);
+    padding: var(--kpbl-space-2) var(--kpbl-space-2) 12px;
     overflow-y: auto;
   }
 
@@ -984,12 +986,14 @@
 
   .kpbl-picker-foot {
     display: flex;
+    flex-shrink: 0;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--kpbl-space-2);
     padding: 6px var(--kpbl-space-2);
     border-top: 1px solid var(--kpbl-line-subtle);
+    background-color: var(--kpbl-bg-elevated);
   }
 
   /* ---------- 多模态图片附件托盘、非视觉警告横幅与会话缩略图 ---------- */

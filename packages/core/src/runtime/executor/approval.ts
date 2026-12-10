@@ -28,6 +28,7 @@ import {
   findProtectedShellTargets,
 } from '../../capabilities/shell/command-class.js';
 import { classifyShellCommandSafety } from '../../capabilities/shell/command-safety.js';
+import { getCachedOsSandboxProbe } from '../../capabilities/shell/sandbox.js';
 import { computeScriptTargetDigest } from '../../capabilities/shell/script-trust.js';
 import type { Tool, ToolExecutionIdentity } from '../../capabilities/tools/index.js';
 import { commandAuditSummary } from '../../extensibility/logging/index.js';
@@ -124,6 +125,7 @@ export function prepareToolApproval(input: {
   };
 
   const request: ApprovalRequest = {
+    callId: call.id,
     toolName: call.name,
     capabilities,
     input: finalInput,
@@ -141,6 +143,7 @@ export function prepareToolApproval(input: {
     // 同一精确执行上下文复用人工批准是安全的；其他模式下 shell 仍仅单次批准。
     sessionAllowed:
       !singleApproval &&
+      !(shell?.sandboxEscalation && shell.sandboxEscalation !== 'none') &&
       (!shell ||
         shell.scriptDigest !== undefined ||
         (mode === 'Auto' &&
@@ -155,6 +158,7 @@ export function prepareToolApproval(input: {
     ...approvalCache.listScopedRules(),
     ...scopedPermissionRules,
   ];
+  const sandboxProbe = shell ? getCachedOsSandboxProbe() : undefined;
   const decision = policy.decide({
     hardDenied: hardDenied !== undefined,
     mode,
@@ -175,6 +179,8 @@ export function prepareToolApproval(input: {
           shellSafety: classifyShellCommandSafety(shell, rootDir),
           commandClass,
           protectedTarget: findProtectedShellTargets(shell, rootDir)[0],
+          sandboxActive: Boolean(sandboxProbe?.available),
+          sandboxSupportsNetworkIsolation: Boolean(sandboxProbe?.supportsNetworkIsolation),
         }
       : {}),
   });

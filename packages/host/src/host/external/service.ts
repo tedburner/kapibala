@@ -24,7 +24,6 @@ import type {
   ViewNotice,
   ViewOperation,
   ViewTurnMeta,
-  ViewWorktreeSummary,
 } from '../../view-model/index.js';
 import type { ViewQuotaResult } from '../../view-model/quota.js';
 import type {
@@ -34,7 +33,6 @@ import type {
 } from '../checkpoint/index.js';
 import { inspectExternalSessionContext } from '../context/index.js';
 import { loadCredentialSecrets } from '../managed-session.js';
-import { redactViewMessage } from '../public-projection.js';
 import { redactText, sanitizeDisplayText } from '../redaction.js';
 import { normalizeProjectRoot } from '../resource/mcp-approval.js';
 import { isProjectTrusted, loadSettings } from '../settings.js';
@@ -68,6 +66,12 @@ import { ClaudeCliDriver } from './drivers/claude-cli.js';
 import { CodexAppServerDriver } from './drivers/codex-app-server.js';
 import { PiRpcDriver } from './drivers/pi-rpc.js';
 import { resolveForwardedEnvSecrets } from './env.js';
+import {
+  HarnessResolutionCache,
+  buildArchivedExternalSnapshot,
+  buildViewExternalSession,
+  pickCachedHarnessConfigOptions,
+} from './harness-cache.js';
 import { ACP_REGISTRY_TEMPLATES } from './presets.js';
 import { findExternalQuotaAdapter } from './quota.js';
 import { type ExternalSessionRecord, ExternalSessionRegistry } from './registry.js';
@@ -196,11 +200,13 @@ export class ExternalSessionService {
   private readonly checkpoints?: CheckpointService;
   private readonly coordinator?: ExecutionRootCoordinator;
   private readonly worktreesRoot: string;
+  private readonly harnessCache: HarnessResolutionCache;
   private disposed = false;
 
   constructor(private readonly options: ExternalSessionServiceOptions = {}) {
     this.homeDir = options.homeDir ?? os.homedir();
     this.registry = new ExternalSessionRegistry({ homeDir: this.homeDir });
+    this.harnessCache = new HarnessResolutionCache(this.homeDir, options.hostEnv);
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_REAP_MS;
     this.maxActiveProcesses = options.maxActiveProcesses ?? MAX_ACTIVE_EXTERNAL_PROCESSES;
@@ -285,21 +291,15 @@ export class ExternalSessionService {
     readonly harnesses: (ViewExternalHarness & { readonly quotaSupported?: boolean })[];
     readonly templates: readonly ViewExternalTemplate[];
   } {
-    const resolved = listResolvedExternalHarnesses({
-      homeDir: this.homeDir,
-      hostEnv: this.options.hostEnv,
-    });
+    const resolved = this.harnessCache.get().entries;
     const configCache = readHarnessConfigCache(this.homeDir);
     const harnesses = resolved.map(({ definition, hasOverride }) => {
       const probe = this.probeCache.get(definition.id);
-      const digest = computeHarnessConfigDigest(definition);
-      const cachedEntry = Object.hasOwn(configCache, definition.id)
-        ? configCache[definition.id]
-        : undefined;
-      const cachedConfigOptions =
-        cachedEntry && cachedEntry.configDigest === digest && cachedEntry.configOptions.length > 0
-          ? cachedEntry.configOptions
-          : undefined;
+      const cached = pickCachedHarnessConfigOptions(
+        configCache,
+        definition.id,
+        computeHarnessConfigDigest(definition),
+      );
       return {
         id: definition.id,
         name: definition.name,
@@ -314,8 +314,8 @@ export class ExternalSessionService {
         allowProgrammaticDispatch: definition.allowProgrammaticDispatch !== false,
         ...(findExternalQuotaAdapter(definition) ? { quotaSupported: true } : {}),
         ...(probe ? { probe } : {}),
-        ...(cachedConfigOptions
-          ? { cachedConfigOptions, cachedConfigUpdatedAt: cachedEntry!.updatedAt }
+        ...(cached
+          ? { cachedConfigOptions: cached.options, cachedConfigUpdatedAt: cached.updatedAt }
           : {}),
       };
     });
@@ -381,6 +381,7 @@ export class ExternalSessionService {
   /** 保存内置代理的增量覆写并使旧探测缓存失效；配置指纹变更后自动回收不匹配的存量会话并降级为只读归档。 */
   saveBuiltinOverride(id: string, override: BuiltinHarnessOverride): ViewExternalHarness[] {
     saveBuiltinHarnessOverride(id, override, { homeDir: this.homeDir });
+    this.invalidateHarnessMapCache();
     this.probeCache.delete(id);
     deleteHarnessConfigCache(this.homeDir, id);
     this.reconcileLiveSlotsForHarness(id);
@@ -391,6 +392,7 @@ export class ExternalSessionService {
   /** 移除指定内置代理的全部磁盘增量覆写，恢复内置命令参数并回到按本机安装态决定默认启停。 */
   resetBuiltinOverride(id: string): ViewExternalHarness[] {
     resetBuiltinHarnessOverride(id, { homeDir: this.homeDir });
+    this.invalidateHarnessMapCache();
     this.probeCache.delete(id);
     deleteHarnessConfigCache(this.homeDir, id);
     this.reconcileLiveSlotsForHarness(id);
@@ -401,6 +403,7 @@ export class ExternalSessionService {
   /** 显式持久化内置或自定义外部代理的启用状态；停用后同步关闭存活会话并拒绝新建或继续发送。 */
   toggleHarness(id: string, enabled: boolean): ViewExternalHarness[] {
     toggleExternalHarness(id, enabled, { homeDir: this.homeDir });
+    this.invalidateHarnessMapCache();
     this.reconcileLiveSlotsForHarness(id);
     this.notifyListChanged();
     return this.listHarnesses().harnesses;
@@ -410,6 +413,7 @@ export class ExternalSessionService {
   saveCustomHarness(entry: CustomExternalHarnessInput): ViewExternalHarness[] {
     const trimmedId = entry.id.trim();
     upsertCustomExternalHarness(entry, { homeDir: this.homeDir });
+    this.invalidateHarnessMapCache();
     this.probeCache.delete(trimmedId);
     deleteHarnessConfigCache(this.homeDir, trimmedId);
     this.reconcileLiveSlotsForHarness(trimmedId);
@@ -420,6 +424,7 @@ export class ExternalSessionService {
   /** 从磁盘配置移除指定自定义外部代理并回收其存活进程（历史归档仍保留只读可查）。 */
   deleteCustomHarness(id: string): ViewExternalHarness[] {
     removeCustomExternalHarness(id, { homeDir: this.homeDir });
+    this.invalidateHarnessMapCache();
     this.probeCache.delete(id);
     deleteHarnessConfigCache(this.homeDir, id);
     this.reconcileLiveSlotsForHarness(id);
@@ -518,31 +523,44 @@ export class ExternalSessionService {
   /** 列出指定已信任工作区（或全部已信任工作区）下的外部会话摘要；受管工作树会话归入所属 `projectRoot`。 */
   listSessions(workspaceRoot?: string): ViewExternalSession[] {
     const harnessMap = this.buildResolvedHarnessMap();
+    const trustedCache = new Map<string, string | null>();
+    const checkTrusted = (root: string): string | null => {
+      if (trustedCache.has(root)) return trustedCache.get(root)!;
+      try {
+        const native = this.requireTrustedWorkspace(root);
+        trustedCache.set(root, native);
+        return native;
+      } catch {
+        trustedCache.set(root, null);
+        return null;
+      }
+    };
+    const isRecordAllowed = (rec: ExternalSessionRecord): boolean => {
+      const projectRoot = this.recordProjectRootOf(rec);
+      const trustedProject = checkTrusted(projectRoot);
+      if (!trustedProject) return false;
+      if (!rec.worktree) {
+        return checkTrusted(rec.workspaceRoot) !== null;
+      }
+      try {
+        this.requireTrustedRecord(rec, {
+          allowRemovedWorktreeForReadOnly: true,
+          trustedProjectRoot: trustedProject,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
     if (workspaceRoot) {
       const nativeRoot = this.requireTrustedWorkspace(workspaceRoot);
+      trustedCache.set(workspaceRoot, nativeRoot);
+      trustedCache.set(nativeRoot, nativeRoot);
       const records = this.registry.listRecords(nativeRoot);
-      return records
-        .filter((rec) => {
-          try {
-            this.requireTrustedRecord(rec, { allowRemovedWorktreeForReadOnly: true });
-            return true;
-          } catch {
-            return false;
-          }
-        })
-        .map((rec) => this.toViewSession(rec, harnessMap));
+      return records.filter(isRecordAllowed).map((rec) => this.toViewSession(rec, harnessMap));
     }
     const records = this.registry.listRecords();
-    return records
-      .filter((rec) => {
-        try {
-          this.requireTrustedRecord(rec, { allowRemovedWorktreeForReadOnly: true });
-          return true;
-        } catch {
-          return false;
-        }
-      })
-      .map((rec) => this.toViewSession(rec, harnessMap));
+    return records.filter(isRecordAllowed).map((rec) => this.toViewSession(rec, harnessMap));
   }
 
   /** 支持精确会话 ID 或唯一前缀解析（方便 CLI `/external show <前缀>` 交互）。 */
@@ -587,50 +605,22 @@ export class ExternalSessionService {
     });
     this.verifyExpectedWorkspace(nativeRoot, expectedWorkspaceRoot);
     const archive = this.registry.readArchive(resolvedId);
-    const currentDef = listResolvedExternalHarnesses({
-      homeDir: this.homeDir,
-      hostEnv: this.options.hostEnv,
-    }).find((item) => item.definition.id === record.harnessId)?.definition;
+    const harnessMap = this.buildResolvedHarnessMap();
+    const currentDef = harnessMap.get(record.harnessId);
     const secrets = this.collectSecrets(nativeRoot, currentDef);
-    const redactFn = (text: string): string => redactText(text, secrets);
-    const viewSession = this.toViewSession(record);
+    const viewSession = this.toViewSession(record, harnessMap);
     const configCache = viewSession.canContinue ? readHarnessConfigCache(this.homeDir) : undefined;
-    const cachedEntry =
-      configCache && Object.hasOwn(configCache, record.harnessId)
-        ? configCache[record.harnessId]
-        : undefined;
-    const cachedOptions =
-      cachedEntry &&
-      cachedEntry.configDigest === record.configDigest &&
-      cachedEntry.configOptions.length > 0
-        ? cachedEntry.configOptions
-        : undefined;
-    return {
-      session: viewSession,
-      sequence: 0,
-      ...(archive?.truncated ? { truncatedArchive: true } : {}),
-      messages: archive?.messages
-        ? archive.messages.map((m) => redactViewMessage(m, redactFn))
-        : [],
-      approvals: [],
-      ...(archive?.plan
-        ? {
-            plan: {
-              ...archive.plan,
-              items: archive.plan.items.map((item) => ({
-                ...item,
-                title: redactFn(item.title),
-              })),
-            },
-          }
-        : {}),
-      notices: archive?.notices
-        ? archive.notices.map((n) => ({ ...n, text: redactFn(n.text) }))
-        : [],
-      ...(cachedOptions ? { configOptions: cachedOptions } : {}),
-      ...(viewSession.worktree ? { worktree: viewSession.worktree } : {}),
-      ...(viewSession.diffSummary ? { diffSummary: viewSession.diffSummary } : {}),
-    };
+    const cached = pickCachedHarnessConfigOptions(
+      configCache,
+      record.harnessId,
+      record.configDigest,
+    );
+    return buildArchivedExternalSnapshot({
+      viewSession,
+      archive,
+      redact: (text: string) => redactText(text, secrets),
+      cachedOptions: cached?.options,
+    });
   }
 
   /** 在已信任工作区（或其受管 Git Worktree）创建并握手打开一个新的外部代理会话（处于 `'idle'` 态）。 */
@@ -1980,7 +1970,19 @@ export class ExternalSessionService {
         this.scheduleCoalescedFlush(slot);
         return;
       }
-      case 'tool_upsert':
+      case 'tool_upsert': {
+        slot.projector.applyEvent(event);
+        if (slot.projector.wasTruncated()) {
+          slot.truncatedArchive = true;
+        }
+        // 运行中工具的增量输出合并走 50ms 节流窗口，避免高频 outputDelta 淹没 IPC；开始与终态仍即时推送。
+        if (event.tool.status === 'running' && event.tool.result !== undefined) {
+          this.scheduleCoalescedFlush(slot);
+        } else {
+          this.emitSnapshotImmediate(slot);
+        }
+        return;
+      }
       case 'plan_updated': {
         slot.projector.applyEvent(event);
         if (slot.projector.wasTruncated()) {
@@ -2238,7 +2240,7 @@ export class ExternalSessionService {
   private persistSlotArchive(slot: LiveSessionSlot): void {
     try {
       const alreadyTruncated = slot.truncatedArchive || slot.projector.wasTruncated();
-      this.registry.saveArchive(
+      const { truncated } = this.registry.saveArchive(
         slot.record.id,
         {
           messages: slot.projector.getMessages(),
@@ -2248,8 +2250,7 @@ export class ExternalSessionService {
         },
         slot.secrets,
       );
-      const persisted = this.registry.readArchive(slot.record.id);
-      if (persisted?.truncated) {
+      if (truncated) {
         slot.truncatedArchive = true;
       }
     } catch {
@@ -2425,7 +2426,7 @@ export class ExternalSessionService {
 
   private buildLiveSnapshot(slot: LiveSessionSlot): ViewExternalSnapshot {
     const truncated = slot.truncatedArchive || slot.projector.wasTruncated();
-    const viewSession = this.toViewSession(slot.record);
+    const viewSession = this.toViewSession(slot.record, this.buildResolvedHarnessMap());
     return {
       session: viewSession,
       sequence: slot.sequence,
@@ -2443,15 +2444,12 @@ export class ExternalSessionService {
     };
   }
 
-  private buildResolvedHarnessMap(): Map<string, ExternalHarnessDefinition> {
-    const map = new Map<string, ExternalHarnessDefinition>();
-    for (const item of listResolvedExternalHarnesses({
-      homeDir: this.homeDir,
-      hostEnv: this.options.hostEnv,
-    })) {
-      map.set(item.definition.id, item.definition);
-    }
-    return map;
+  private invalidateHarnessMapCache(): void {
+    this.harnessCache.invalidate();
+  }
+
+  private buildResolvedHarnessMap(): ReadonlyMap<string, ExternalHarnessDefinition> {
+    return this.harnessCache.getMap();
   }
 
   private reconcileLiveSlotsForHarness(harnessId: string): void {
@@ -2510,40 +2508,14 @@ export class ExternalSessionService {
   ): ViewExternalSession {
     const live = this.liveSlots.get(record.id);
     const effective = live ? live.record : record;
-    const worktreeSummary: ViewWorktreeSummary | undefined = effective.worktree
-      ? {
-          id: effective.worktree.id,
-          projectRoot: effective.worktree.projectRoot,
-          worktreePath: effective.worktree.worktreePath,
-          branch: effective.worktree.branch,
-          baseRef: effective.worktree.baseRef,
-          baseCommit: effective.worktree.baseCommit,
-          createdAt: effective.worktree.createdAt,
-        }
-      : undefined;
-    return {
-      id: effective.id,
-      harnessId: effective.harnessId,
-      harnessName: effective.harnessName,
-      transport: effective.transport,
-      workspaceRoot: effective.workspaceRoot,
-      title: effective.title,
-      status: effective.status,
-      resumable: effective.resumable,
+    return buildViewExternalSession({
+      record: effective,
       canContinue: this.canContinueRecord(effective, harnessMap),
       hasArchive: Boolean(
         (live && live.projector.getMessages().length > 0) || this.registry.hasArchive(effective.id),
       ),
       pendingApprovalCount: live ? live.approvals.size : 0,
-      ...(effective.modelLabel ? { modelLabel: effective.modelLabel } : {}),
-      ...(effective.modeLabel ? { modeLabel: effective.modeLabel } : {}),
-      ...(effective.thoughtLevelLabel ? { thoughtLevelLabel: effective.thoughtLevelLabel } : {}),
-      createdAt: effective.createdAt,
-      updatedAt: effective.updatedAt,
-      ...(effective.lastError ? { lastError: effective.lastError } : {}),
-      ...(worktreeSummary ? { worktree: worktreeSummary } : {}),
-      ...(effective.diffSummary ? { diffSummary: effective.diffSummary } : {}),
-    };
+    });
   }
 
   private recordProjectRootOf(
@@ -2668,9 +2640,13 @@ export class ExternalSessionService {
 
   private requireTrustedRecord(
     record: Pick<ExternalSessionRecord, 'projectRoot' | 'workspaceRoot' | 'worktree'>,
-    options?: { readonly allowRemovedWorktreeForReadOnly?: boolean },
+    options?: {
+      readonly allowRemovedWorktreeForReadOnly?: boolean;
+      readonly trustedProjectRoot?: string;
+    },
   ): { readonly projectRoot: string; readonly executionRoot: string } {
-    const trustedProject = this.requireTrustedWorkspace(this.recordProjectRootOf(record));
+    const trustedProject =
+      options?.trustedProjectRoot ?? this.requireTrustedWorkspace(this.recordProjectRootOf(record));
     if (!record.worktree) {
       const trustedExec = this.requireTrustedWorkspace(record.workspaceRoot);
       return { projectRoot: trustedProject, executionRoot: trustedExec };

@@ -42,6 +42,8 @@ export interface SubagentApprovalOrigin {
 
 /** 宿主展示实际执行目标并取得人工选择；无通道视为非交互拒绝。 */
 export interface ApprovalRequest {
+  /** 触发本次审批的工具调用 ID；结构化为流式事件时用于关联 `tool_call` 与 `approval_blocked`。 */
+  readonly callId?: string;
   toolName: string;
   capabilities: readonly Capability[];
   input: Record<string, unknown>;

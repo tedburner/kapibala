@@ -382,7 +382,19 @@ export async function runDaemon(runtimeDir: string): Promise<void> {
     pid: process.pid,
     serverInstanceId: host.registry.serverInstanceId,
   };
-  fs.writeFileSync(files.metadata, JSON.stringify(metadata), { mode: 0o600 });
+  // 写入临时 0600 文件后原子 rename 覆盖，避免客户端在写入半途读到截断或空 JSON。
+  const tmpMetadata = `${files.metadata}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpMetadata, JSON.stringify(metadata), { mode: 0o600, flag: 'wx' });
+  try {
+    fs.renameSync(tmpMetadata, files.metadata);
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmpMetadata);
+    } catch {
+      /* 临时文件清理失败不掩盖原始重命名错误。 */
+    }
+    throw error;
+  }
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   let failure: unknown;

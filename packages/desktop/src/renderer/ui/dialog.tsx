@@ -52,6 +52,7 @@ export function ModalDialog({
   className,
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const pointerDownOutsideRef = useRef(false);
   const baseId = useId();
   const titleId = `${baseId}-title`;
@@ -63,6 +64,13 @@ export function ModalDialog({
     if (!dialog) return;
 
     if (open) {
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement &&
+        !dialog.contains(document.activeElement)
+      ) {
+        previouslyFocusedRef.current = document.activeElement;
+      }
       if (!dialog.open && typeof dialog.showModal === 'function') {
         dialog.showModal();
       }
@@ -76,6 +84,11 @@ export function ModalDialog({
     return () => {
       if (dialog.open && typeof dialog.close === 'function') {
         dialog.close();
+      }
+      const prev = previouslyFocusedRef.current;
+      if (prev?.isConnected) {
+        previouslyFocusedRef.current = null;
+        prev.focus();
       }
     };
   }, [open, initialFocusRef]);
@@ -134,6 +147,7 @@ export function ModalDialog({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       if (event.defaultPrevented || dismissNestedOpenPopover()) {
         event.preventDefault();

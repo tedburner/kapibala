@@ -12,6 +12,7 @@ import {
   WatchInbox,
   WorkspaceLeaseCoordinator,
   isSamePath,
+  probeOsSandbox,
   resolveSessionProject,
 } from '@kiturone/kapibala';
 import { attachMcpToSession, resolveCliMcpOptions } from '@kiturone/kapibala-host/internal';
@@ -56,6 +57,8 @@ import minimist from 'minimist';
 import { ActiveSessionController } from './active-session.js';
 import { createDefaultCommandDispatcher } from './commands/assemble.js';
 import type { CommandContext } from './commands/dispatcher.js';
+import { runDoctorCommand } from './doctor.js';
+import { buildCliHelpText, parseCliArgv } from './help.js';
 import { CliInputCoordinator } from './input-coordinator.js';
 import { parseLocalCommand, runLocalCommand } from './local-host/entry.js';
 import { runOneShot } from './oneshot.js';
@@ -68,6 +71,11 @@ import {
 } from './session-startup.js';
 import { CliApprovalChannel, CliQuestionChannel } from './ui/approval.js';
 import { parseOutputDetail } from './ui/events.js';
+import {
+  HEADLESS_EXIT_CODES,
+  assertBudgetPricingReady,
+  initHeadlessFromArgs,
+} from './ui/stream-json.js';
 import { theme } from './ui/theme.js';
 import { CLI_VERSION } from './version.js';
 import { runWatchResume, setActiveWatchService } from './watch-context.js';
@@ -84,76 +92,36 @@ function isValidShellPreference(value: string): boolean {
 
 /** 解析启动参数并管理独立会话、共享输入和退出清理；显式恢复失败不回退新建。 */
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
+  if (argv[0] === 'doctor') {
+    await runDoctorCommand();
+    return;
+  }
   const localCommand = parseLocalCommand(argv);
   if (localCommand) {
     await runLocalCommand(localCommand);
     return;
   }
   const { normalizedArgv, worktree: startupWorktree } = extractWorktreeCliOption(argv);
-  const args = minimist(normalizedArgv, {
-    string: [
-      'model',
-      'role',
-      'agent',
-      'base-url',
-      'api-key',
-      'prompt',
-      'permission',
-      'shell',
-      'resume',
-      'output-detail',
-    ],
-    boolean: ['help', 'version', 'debug', 'disable-shell', 'continue', 'mcp'],
-    default: { mcp: true },
-    alias: { m: 'model', h: 'help', v: 'version', p: 'prompt' },
-  });
-
+  const args = parseCliArgv(normalizedArgv);
   if (args.help) {
-    console.log(`
-卡皮巴拉 (kpbl) v${CLI_VERSION} - AI Agent Harness
-
-使用方式:
-  kpbl [选项] [问题/指令]
-  kpbl serve --stdio
-  kpbl daemon start|status|stop
-  kpbl connect [--workspace <path>] [--resume <id>] [-p <text>]
-  kpbl acp [--cwd <dir>] [--model <id>] [--mode <approval|plan|auto>]
-
-示例:
-  kpbl                             # 启动交互式会话终端 (REPL)
-  kpbl "请帮我查看当前目录结构"    # 免交互单次会话模式 (直接问答)
-  kpbl -m deepseek-v4-pro          # 指定 DeepSeek V4 Pro 启动终端
-  kpbl -w feat/refactor            # 在独立受管 Git Worktree 中启动终端
-
-选项:
-  -m, --model <id>       指定要使用的模型 profile id (如 deepseek-flash, claude-opus-5)
-  --role <role>          主任务角色: default|planning|execution|fast；必须已有可用绑定
-  --agent <name>         指定后续委派默认使用的自定义代理名称（非 primary）
-  -p, --prompt <text>    直接执行问答并输出结果 (单次模式)
-  --base-url <url>       临时覆盖当前角色 API 端点
-  --api-key <key>        临时指定当前角色 API 密钥
-  --debug                输出调试日志与事件追踪
-  --output-detail <mode>  过程显示: summary|detailed（默认 summary，TTY 可用 Ctrl+O 切换）
-  --permission <mode>    本次会话权限: approval|plan|auto|full-access
-  --shell <kind>         解释器: auto|bash|wsl|pwsh|powershell 或解释器全路径
-  --disable-shell        关闭默认命令工具
-  --no-mcp               停用 MCP 生态服务与提示词
-  --continue             续答当前项目最近有内容的会话
-  --resume <id>          按完整 ID 或唯一前缀恢复会话
-  -w, --worktree [branch] 在受管独立 Git Worktree 分支中启动会话
-  -v, --version          查看当前版本
-  -h, --help             查看帮助信息
-
-提示:
-  输入 /model 可浏览全部内置模型（DeepSeek / OpenAI / Claude / Gemini / Qwen / Kimi / GLM / Ollama）。
-`);
+    console.log(buildCliHelpText());
     process.exit(0);
   }
-
   if (args.version) {
     console.log(`kpbl v${CLI_VERSION}`);
     process.exit(0);
   }
+  let headlessInit: ReturnType<typeof initHeadlessFromArgs>;
+  try {
+    headlessInit = initHeadlessFromArgs(args);
+  } catch (err: unknown) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = HEADLESS_EXIT_CODES.invalidConfig;
+    return;
+  }
+  const { options: headless, stdoutGuard } = headlessInit;
+  // 启动即预热 OS 沙箱探针缓存，使首条工具调用与无头 init 事件零阻塞命中；失败静默，后续按需重探。
+  void probeOsSandbox().catch(() => {});
   const requestedRole = parsePrimaryModelRole(args.role);
   const outputDetail = parseOutputDetail(args['output-detail']);
 
@@ -749,6 +717,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         );
       }
       if (oneShotPrompt && typeof oneShotPrompt === 'string' && oneShotPrompt.trim()) {
+        try {
+          assertBudgetPricingReady(
+            active.session.getActiveProfile().pricing,
+            headless.maxBudgetUsd,
+          );
+        } catch (err: unknown) {
+          console.error(err instanceof Error ? err.message : String(err));
+          process.exitCode = HEADLESS_EXIT_CODES.invalidConfig;
+          return;
+        }
         const exitCode = await runOneShot({
           session: active.session,
           controller: active,
@@ -761,6 +739,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           checkpoints: checkpointService,
           executionCoordinator,
           runtime: agentRuntime,
+          outputFormat: headless.outputFormat,
+          includeThinking: headless.includeThinking,
+          maxTurns: headless.maxTurns,
+          maxBudgetUsd: headless.maxBudgetUsd,
+          dontAsk: headless.dontAsk,
+          onApprovalBlocked: headless.onApprovalBlocked,
+          stdoutGuard,
         });
         if (exitCode) process.exitCode = exitCode;
         return;
@@ -786,6 +771,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       else await manager.close();
     }
   } finally {
+    stdoutGuard?.uninstall();
     inputCoordinator.close();
     if (!controller) await manager.close();
   }

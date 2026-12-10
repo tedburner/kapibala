@@ -3,9 +3,6 @@ import path from 'node:path';
 import {
   type InstructionSnapshot,
   type InstructionSource,
-  PROJECT_INSTRUCTION_FILENAMES,
-  discoverNestedInstructions,
-  formatNestedInstructionsBlock,
   loadInstructions,
   normalizeInstructionPathKey,
 } from '../../capabilities/instructions/index.js';
@@ -20,7 +17,6 @@ import {
   type ApprovalRequest,
   SessionApprovalCache,
 } from '../../capabilities/security/approval.js';
-import { extractFileWriteTargetPaths } from '../../capabilities/security/escape-paths.js';
 import { WorkspaceLeaseCoordinator } from '../../capabilities/security/lease.js';
 import {
   type PermissionRule,
@@ -121,6 +117,7 @@ import {
 import type { MessageStore } from '../store/index.js';
 import { SummaryService, formatContextSummaryAsText, truncateToolOutput } from '../summary.js';
 import { isPathInside, resolveWorkspaceContext } from '../workspace.js';
+import { NestedInstructionTracker } from './nested-instructions.js';
 import {
   buildInterruptedToolMessage,
   findClosedToolMessages,
@@ -296,7 +293,9 @@ export class AgentSession {
   /** 项目持久记忆注入块；由宿主在创建会话前读取并完成双上限截断。 */
   private readonly projectMemory?: string;
   private instructionSnapshot?: InstructionSnapshot;
-  private readonly dynamicInstructionPaths = new Map<string, string>();
+  private readonly nestedInstructions = new NestedInstructionTracker();
+  /** 最近已知的持久存储物理日志修订号，用于跳过无变化的 `pullExternalAppends()` 重载。 */
+  private lastKnownStoreLogRevision?: string;
   private readonly auditRecoveryDirectory?: string;
   private readonly rootTaskId?: string;
   private readonly depth: number;
@@ -350,6 +349,7 @@ export class AgentSession {
   private lastMetrics?: TurnMetrics;
   private lastRunMetrics?: RunMetrics;
   private initialized = false;
+  private initPromise?: Promise<void>;
   private pendingResume = false;
   private destroyed = false;
   private cleanupStarted = false;
@@ -468,9 +468,21 @@ export class AgentSession {
     this.context = this.createContextManager();
   }
 
-  /** 幂等初始化：恢复审计残留、指令快照与持久历史，校验会话身份并回放 usage。 */
+  /** 幂等初始化：并发调用共享同一 Promise 并在失败时清除以允许重试；恢复审计残留、指令快照与持久历史。 */
   async init(): Promise<void> {
     if (this.initialized) return;
+    if (this.initPromise) return this.initPromise;
+    const promise = this.doInit();
+    this.initPromise = promise;
+    try {
+      await promise;
+    } catch (error) {
+      this.initPromise = undefined;
+      throw error;
+    }
+  }
+
+  private async doInit(): Promise<void> {
     // 审计恢复与历史读取互不依赖：并行执行可省掉一次全量审计扫描的墙钟等待。
     // 先挂 catch 防止 await 之前出现 unhandledRejection，真正的异常仍在下方 await 处上抛。
     const recovery = this.auditRecoveryDirectory
@@ -488,6 +500,7 @@ export class AgentSession {
         )
           throw new Error('Session conversation identity mismatch');
         this.persistentId = state.header.conversationId;
+        this.lastKnownStoreLogRevision = state.logRevision;
         this.totalTurns = state.records.filter((r) => r.type === 'run_started').length;
         // 主任务消耗与逐消息消耗共用同一恢复口径：旧记录缺 assistantUsages 时只是没有展示值。
         this.restoreUsageFromRecords(state.records);
@@ -760,8 +773,14 @@ export class AgentSession {
     for (const source of this.instructionSnapshot?.sources ?? []) {
       pushUnique(source.path);
     }
-    this.syncDynamicInstructionsFromProjectedHistory();
-    for (const filePath of this.dynamicInstructionPaths.values()) {
+    this.nestedInstructions.syncFromProjectedHistory({
+      history: this.history,
+      projectionGeneration: this.context.getProjectionGeneration(),
+      projectHistory: () => this.context.project(this.history),
+      instructionProjectRoot: this.instructionProjectRoot,
+      cwd: this.cwd,
+    });
+    for (const filePath of this.nestedInstructions.getDynamicPaths()) {
       pushUnique(filePath);
     }
     return ordered;
@@ -780,74 +799,7 @@ export class AgentSession {
     });
   }
 
-  /** 从当前有效投影历史重建已注入的子目录指令集合，兼顾重开会话去重与压缩淘汰后按需重注。 */
-  private syncDynamicInstructionsFromProjectedHistory(): {
-    coveredDirs: Set<string>;
-    activeBytes: number;
-  } {
-    const coveredDirs = new Set<string>();
-    let activeBytes = 0;
-    try {
-      const root = fs.realpathSync.native(this.instructionProjectRoot);
-      const cwd = fs.realpathSync.native(this.cwd);
-      coveredDirs.add(normalizeInstructionPathKey(root));
-      const relCwd = path.relative(root, cwd);
-      if (relCwd && !relCwd.startsWith('..') && !path.isAbsolute(relCwd)) {
-        let dir = root;
-        for (const seg of relCwd.split(path.sep).filter(Boolean)) {
-          dir = path.join(dir, seg);
-          try {
-            coveredDirs.add(normalizeInstructionPathKey(fs.realpathSync.native(dir)));
-          } catch {
-            coveredDirs.add(normalizeInstructionPathKey(dir));
-          }
-        }
-      }
-
-      const validFilenames = new Set<string>(PROJECT_INSTRUCTION_FILENAMES);
-      const activeNestedMap = new Map<string, string>();
-      const countedPaths = new Set<string>();
-      for (const msg of this.context.project(this.history)) {
-        if (msg.role !== 'tool') continue;
-        for (const block of msg.content) {
-          if (block.type !== 'tool_result' || block.isError) continue;
-          // 仅信任宿主写入的结构化 nestedInstructions 元数据，不解析普通工具文本输出，防止文档内容伪造标记跳过真实指令。
-          if (!block.nestedInstructions || block.nestedInstructions.length === 0) continue;
-          for (const item of block.nestedInstructions) {
-            const relPath = item.relativePath?.trim();
-            if (!relPath || path.isAbsolute(relPath)) continue;
-            const candidate = path.resolve(root, relPath);
-            if (!isPathInside(root, candidate)) continue;
-            let canonical = candidate;
-            try {
-              canonical = fs.realpathSync.native(candidate);
-            } catch {
-              /* 文件事后被删仍按工作区相对路径保留目录去重语义 */
-            }
-            if (!isPathInside(root, canonical)) continue;
-            if (!validFilenames.has(path.basename(canonical))) continue;
-            const dirKey = normalizeInstructionPathKey(path.dirname(canonical));
-            const fileKey = normalizeInstructionPathKey(canonical);
-            coveredDirs.add(dirKey);
-            activeNestedMap.set(dirKey, canonical);
-            if (!countedPaths.has(fileKey)) {
-              countedPaths.add(fileKey);
-              activeBytes += Math.max(0, item.bytes);
-            }
-          }
-        }
-      }
-      this.dynamicInstructionPaths.clear();
-      for (const [k, v] of activeNestedMap) {
-        this.dynamicInstructionPaths.set(k, v);
-      }
-    } catch {
-      /* 路径异常时降级为空集合，不阻断主流程 */
-    }
-    return { coveredDirs, activeBytes };
-  }
-
-  private async appendNestedInstructionsForToolResult(
+  private appendNestedInstructionsForToolResult(
     tool: Tool,
     input: Record<string, unknown>,
     result: ToolResultBlock,
@@ -855,94 +807,24 @@ export class AgentSession {
     inFlightDirs: Set<string>,
     inFlightBytes: { value: number },
   ): Promise<void> {
-    if (result.isError) return;
-    if (this.omitProjectInstructions) return;
-    if (
-      tool.name !== 'read_file' &&
-      tool.name !== 'write_file' &&
-      tool.name !== 'edit_file' &&
-      tool.name !== 'multi_edit' &&
-      tool.name !== 'apply_patch'
-    ) {
-      return;
-    }
-    try {
-      const targetPaths =
-        tool.name === 'read_file'
-          ? typeof input.path === 'string' && input.path.trim()
-            ? [input.path]
-            : []
-          : extractFileWriteTargetPaths(tool.name, input);
-      if (targetPaths.length === 0) return;
-
-      const { coveredDirs, activeBytes } = this.syncDynamicInstructionsFromProjectedHistory();
-      for (const d of inFlightDirs) {
-        coveredDirs.add(d);
-      }
-      const beforeDirs = new Set(coveredDirs);
-
-      const baseBytes =
-        (this.instructionSnapshot?.totalBytes ?? 0) + activeBytes + inFlightBytes.value;
-      const isFullRead =
-        tool.name === 'read_file' && input.startLine === undefined && input.endLine === undefined;
-      const discovery = discoverNestedInstructions({
-        projectRoot: this.instructionProjectRoot,
-        workspaceRoot: this.workspaceRoot,
-        targetPaths,
-        ...(isFullRead ? { selfReadPaths: targetPaths } : {}),
-        coveredDirectories: coveredDirs,
-        currentTotalBytes: baseBytes,
-      });
-      // 仅记录本批尚未落盘的新发现目录，绝不把历史 coveredDirs 灌回 inFlightDirs，
-      // 避免轮内触发 L1 剪枝或 L2 压缩后永久抑制已淘汰子目录指令的重新补注。
-      for (const d of coveredDirs) {
-        if (!beforeDirs.has(d)) inFlightDirs.add(d);
-      }
-      inFlightBytes.value += Math.max(0, discovery.nextTotalBytes - baseBytes);
-
-      if (discovery.loaded.length > 0) {
-        const blockText = formatNestedInstructionsBlock(discovery.loaded);
-        result.content = result.content ? `${result.content}\n\n${blockText}` : blockText;
-        result.nestedInstructions = discovery.loaded.map((item) => ({
-          relativePath: item.relativePath,
-          bytes: Buffer.byteLength(item.content, 'utf8'),
-        }));
-        for (const item of discovery.loaded) {
-          this.dynamicInstructionPaths.set(
-            normalizeInstructionPathKey(path.dirname(item.path)),
-            item.path,
-          );
-          await this.eventLogger.record({
-            level: 'info',
-            domain: 'core.context',
-            event: 'instructions.nested_loaded',
-            sessionId: this.sessionId,
-            runId,
-            fields: {
-              byteLength: Buffer.byteLength(item.content, 'utf8'),
-              pathDigest: digestLogPath(item.path),
-              count: discovery.loaded.length,
-            },
-          });
-        }
-      }
-
-      for (const skipped of discovery.skipped) {
-        await this.eventLogger.record({
-          level: 'warn',
-          domain: 'core.context',
-          event: 'instructions.nested_skipped',
-          sessionId: this.sessionId,
-          runId,
-          fields: {
-            reason: skipped.reason,
-            pathDigest: digestLogPath(skipped.path),
-          },
-        });
-      }
-    } catch {
-      /* 子目录指令按需补充为最佳努力增强，任何异常绝不污染已成功的工具调用结果 */
-    }
+    return this.nestedInstructions.appendForToolResult({
+      tool,
+      input,
+      result,
+      runId,
+      sessionId: this.sessionId,
+      omitProjectInstructions: this.omitProjectInstructions,
+      startupTotalBytes: this.instructionSnapshot?.totalBytes ?? 0,
+      instructionProjectRoot: this.instructionProjectRoot,
+      workspaceRoot: this.workspaceRoot,
+      cwd: this.cwd,
+      history: this.history,
+      projectionGeneration: this.context.getProjectionGeneration(),
+      projectHistory: () => this.context.project(this.history),
+      eventLogger: this.eventLogger,
+      inFlightDirs,
+      inFlightBytes,
+    });
   }
 
   /** 稳定会话身份，独立于当前进程日志实例和每次用户交互。 */
@@ -1265,16 +1147,7 @@ export class AgentSession {
       await branching.createBranch(branchId, targetRun.parentId);
       await branching.selectBranch(branchId);
 
-      const next = await branching.loadState();
-      this.history = identifyHistory(await branching.load(), 'legacy-sdk');
-      this.totalTurns = next.records.filter((record) => record.type === 'run_started').length;
-      this.restoreUsageFromRecords(next.records);
-      this.lastMetrics = undefined;
-      this.lastRunMetrics = undefined;
-      this.pendingResume = false;
-      this.activeRunUsages.clear();
-      this.context = this.createContextManager();
-      await this.context.restore(this.history);
+      await this.reloadFromStore(branching);
       return {
         branchId,
         previousBranchId,
@@ -1298,19 +1171,26 @@ export class AgentSession {
       const branching = stateful && hasBranchingStore(stateful) ? stateful : undefined;
       if (!branching || branching.isReadOnly?.()) return;
       await branching.selectBranch(branchId);
-      const next = await branching.loadState();
-      this.history = identifyHistory(await branching.load(), 'legacy-sdk');
-      this.totalTurns = next.records.filter((record) => record.type === 'run_started').length;
-      this.restoreUsageFromRecords(next.records);
-      this.lastMetrics = undefined;
-      this.lastRunMetrics = undefined;
-      this.pendingResume = false;
-      this.activeRunUsages.clear();
-      this.context = this.createContextManager();
-      await this.context.restore(this.history);
+      await this.reloadFromStore(branching);
     } finally {
       this.activeRun = false;
     }
+  }
+
+  /** 从状态化存储重载当前活动分支的历史、轮次、用量统计与上下文投影。 */
+  private async reloadFromStore(store: StatefulMessageStore): Promise<void> {
+    const next = await store.loadState();
+    this.lastKnownStoreLogRevision = next.logRevision;
+    this.history = identifyHistory(await store.load(), 'legacy-sdk');
+    this.totalTurns = next.records.filter((record) => record.type === 'run_started').length;
+    this.restoreUsageFromRecords(next.records);
+    this.lastMetrics = undefined;
+    this.lastRunMetrics = undefined;
+    this.pendingResume = false;
+    this.activeRunUsages.clear();
+    this.nestedInstructions.invalidateCache();
+    this.context = this.createContextManager();
+    await this.context.restore(this.history);
   }
 
   /**
@@ -1448,16 +1328,7 @@ export class AgentSession {
         );
       }
 
-      const next = await branching.loadState();
-      this.history = identifyHistory(await branching.load(), 'legacy-sdk');
-      this.totalTurns = next.records.filter((record) => record.type === 'run_started').length;
-      this.restoreUsageFromRecords(next.records);
-      this.lastMetrics = undefined;
-      this.lastRunMetrics = undefined;
-      this.pendingResume = false;
-      this.activeRunUsages.clear();
-      this.context = this.createContextManager();
-      await this.context.restore(this.history);
+      await this.reloadFromStore(branching);
       return { branchId, summary };
     } finally {
       this.activeRun = false;
@@ -1487,6 +1358,8 @@ export class AgentSession {
     this.summaryAttempts.clear();
     this.summaryUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     this.summaryUsageKnown = true;
+    this.nestedInstructions.reset();
+    this.lastKnownStoreLogRevision = undefined;
     this.context.reset();
     this.logger?.('Session context cleared');
   }
@@ -1537,7 +1410,8 @@ export class AgentSession {
   }
 
   /**
-   * 用户技能入口的前置阶段：先按技能声明解析 `model` 场景角色，再进入统一运行锁。
+   * 用户技能入口的前置阶段：先在首次 `await` 前锁定 `activeRun`，防止审批与加载期间并发操作穿插，
+   * 再按技能声明解析 `model` 场景角色并委托 `runOperation`。
    * `context: fork` 技能在此直接派发隔离子会话，不把正文内联进父会话。
    */
   private async *runSkillOperation(
@@ -1546,22 +1420,33 @@ export class AgentSession {
     options: { signal?: AbortSignal; role?: PrimaryModelRole; retry?: Partial<ModelRetryOptions> },
   ): AsyncGenerator<SessionEvent> {
     this.assertIdle('prepare skill run');
-    if (!this.initialized) await this.init();
-    const definition = await this.skillRegistry?.load(name, 'user', options.signal);
-    if (!definition) {
-      yield* this.runOperation(task, options, name);
-      return;
+    this.activeRun = true;
+    try {
+      if (!this.initialized) await this.init();
+      const definition = await this.skillRegistry?.load(name, 'user', options.signal);
+      if (!definition) {
+        yield* this.runOperation(task, options, name, undefined, true);
+        return;
+      }
+      if (definition.context === 'fork') {
+        await this.authorizeSkill(name, createLogId(), options.signal);
+        this.reportSkillModifierFallbacks(name, definition);
+        const notice = await this.launchUserForkSkill(definition, task, createLogId());
+        yield* this.runOperation(notice, options, undefined, undefined, true);
+        return;
+      }
+      const role = this.resolveSkillModelRole(definition, options.role);
+      this.reportSkillModifierFallbacks(name, definition, role ?? options.role ?? this.primaryRole);
+      yield* this.runOperation(
+        task,
+        { ...options, ...(role ? { role } : {}) },
+        name,
+        undefined,
+        true,
+      );
+    } finally {
+      this.activeRun = false;
     }
-    if (definition.context === 'fork') {
-      await this.authorizeSkill(name, createLogId(), options.signal);
-      this.reportSkillModifierFallbacks(name, definition);
-      const notice = await this.launchUserForkSkill(definition, task, createLogId());
-      yield* this.runOperation(notice, options, undefined);
-      return;
-    }
-    const role = this.resolveSkillModelRole(definition, options.role);
-    this.reportSkillModifierFallbacks(name, definition, role ?? options.role ?? this.primaryRole);
-    yield* this.runOperation(task, { ...options, ...(role ? { role } : {}) }, name);
   }
 
   /**
@@ -1716,14 +1601,19 @@ export class AgentSession {
     },
     skillName?: string,
     prepare?: (context: PreparedTaskContext) => Promise<PreparedTaskResult>,
+    lockHeld = false,
   ): AsyncGenerator<SessionEvent> {
-    this.assertIdle('start another run');
+    if (!lockHeld) {
+      this.assertIdle('start another run');
+    }
     const role = options?.role ?? this.primaryRole;
     const { profile, provider } = this.resolvePrimaryBinding(role);
     this.lastPrimaryProfile = profile;
     this.lastPrimaryProvider = provider;
     this.lastPrimaryRole = role;
-    this.activeRun = true;
+    if (!lockHeld) {
+      this.activeRun = true;
+    }
     const runId = createLogId();
     const runStartTime = Date.now();
     const aggregate = {
@@ -2505,8 +2395,8 @@ export class AgentSession {
                 : metricStatus === 'failed'
                   ? 'failed'
                   : 'completed';
-            if (this.store && supportsSessionState(this.store))
-              await this.store.appendRecord('run_finished', {
+            if (this.store && supportsSessionState(this.store)) {
+              const finishedRecord = await this.store.appendRecord('run_finished', {
                 interactionId: runId,
                 runId,
                 status: terminalStatus,
@@ -2521,12 +2411,16 @@ export class AgentSession {
                     }
                   : {}),
               });
+              this.lastKnownStoreLogRevision = finishedRecord.recordId;
+            }
             this.context.finishInteraction({ interactionId: runId, status: terminalStatus });
           }
         } finally {
           this.skillRuntime?.clear();
           this.skillRuntime?.syncTools();
-          this.activeRun = false;
+          if (!lockHeld) {
+            this.activeRun = false;
+          }
         }
       }
     }
@@ -2788,18 +2682,58 @@ export class AgentSession {
 
   /**
    * 检查持久存储是否由外部收件箱（`WatchInbox` / `SessionInbox`）追加了新背景消息；
-   * 仅当磁盘历史以前缀方式严格扩展当前内存历史时增量合入，不破坏无状态模拟 Store。
+   * 状态化存储先比对物理 `logRevision`，未变化时跳过昂贵的 `store.load()` 投影重建。
    */
   private async pullExternalAppends(): Promise<boolean> {
     if (!this.store) return false;
+    let nextLogRevision: string | undefined;
+    if (supportsSessionState(this.store)) {
+      const state = await this.store.loadState();
+      if (
+        this.lastKnownStoreLogRevision !== undefined &&
+        state.logRevision === this.lastKnownStoreLogRevision
+      ) {
+        return false;
+      }
+      nextLogRevision = state.logRevision;
+    }
     const stored = identifyHistory(await this.store.load(), 'legacy-sdk');
+    if (nextLogRevision !== undefined) {
+      this.lastKnownStoreLogRevision = nextLogRevision;
+    }
     if (stored.length <= this.history.length) return false;
     for (let i = 0; i < this.history.length; i++) {
       if (stored[i]?.id !== this.history[i]?.id) return false;
     }
     this.history = stored;
+    this.nestedInstructions.invalidateCache();
     await this.context.restore(this.history);
     return true;
+  }
+
+  /** 构建活动分支主请求 `usage` 归属判定函数，供记录收敛与用量恢复共用。 */
+  private buildActiveBranchUsagePredicate(
+    records: readonly SessionRecord[],
+  ): (attemptId: string) => boolean {
+    const activeRunIds = new Set<string>();
+    let sawBranchCreated = false;
+    let sawLegacyImport = false;
+    for (const record of records) {
+      if (record.type === 'run_started') {
+        const id = String(record.payload.runId ?? record.payload.interactionId ?? '');
+        if (id) activeRunIds.add(id);
+      } else if (record.type === 'branch_created') {
+        sawBranchCreated = true;
+      } else if (record.type === 'legacy_import') {
+        sawLegacyImport = true;
+      }
+    }
+    const hasRunLineage = activeRunIds.size > 0 || sawBranchCreated || !sawLegacyImport;
+    return (attemptId: string): boolean => {
+      if (!hasRunLineage || !attemptId.includes(':')) return true;
+      const runPrefix = attemptId.split(':')[0] ?? '';
+      return activeRunIds.has(runPrefix);
+    };
   }
 
   /**
@@ -2818,7 +2752,7 @@ export class AgentSession {
       if (recordMap.has(activeLeafId)) {
         const chainIds = new Set<string>();
         let currId: string | null = activeLeafId;
-        while (currId) {
+        while (currId && !chainIds.has(currId)) {
           chainIds.add(currId);
           const rec = recordMap.get(currId);
           if (!rec) break;
@@ -2831,23 +2765,10 @@ export class AgentSession {
       }
     }
 
-    const activeRunIds = new Set(
-      branchScoped
-        .filter((record) => record.type === 'run_started')
-        .map((record) => String(record.payload.runId ?? record.payload.interactionId ?? ''))
-        .filter(Boolean),
-    );
-    const hasRunLineage =
-      activeRunIds.size > 0 ||
-      branchScoped.some((r) => r.type === 'branch_created') ||
-      !branchScoped.some((r) => r.type === 'legacy_import');
-
+    const isUsageOnActiveBranch = this.buildActiveBranchUsagePredicate(branchScoped);
     return branchScoped.filter((record) => {
       if (record.type !== 'usage' || record.payload.role !== 'primary') return true;
-      const attemptId = String(record.payload.attemptId ?? '');
-      if (!hasRunLineage || !attemptId.includes(':')) return true;
-      const runPrefix = attemptId.split(':')[0] ?? '';
-      return activeRunIds.has(runPrefix);
+      return isUsageOnActiveBranch(String(record.payload.attemptId ?? ''));
     });
   }
 
@@ -2862,23 +2783,7 @@ export class AgentSession {
    * - 摘要消耗属于跨轮上下文成本，不随轮次回退，由调用方单独处理。
    */
   private restoreUsageFromRecords(records: readonly SessionRecord[]): void {
-    const runIdOf = (record: SessionRecord): string =>
-      String(record.payload.runId ?? record.payload.interactionId ?? '');
-    const activeRunIds = new Set(
-      records
-        .filter((record) => record.type === 'run_started')
-        .map(runIdOf)
-        .filter(Boolean),
-    );
-    const hasRunLineage =
-      activeRunIds.size > 0 ||
-      records.some((r) => r.type === 'branch_created') ||
-      !records.some((r) => r.type === 'legacy_import');
-    const isUsageOnActiveBranch = (attemptId: string): boolean => {
-      if (!hasRunLineage || !attemptId.includes(':')) return true;
-      const runPrefix = attemptId.split(':')[0] ?? '';
-      return activeRunIds.has(runPrefix);
-    };
+    const isUsageOnActiveBranch = this.buildActiveBranchUsagePredicate(records);
 
     this.usageStats = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     this.costMicrosByCurrency = {};

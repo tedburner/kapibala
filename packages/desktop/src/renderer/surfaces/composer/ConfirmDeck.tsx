@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useI18n } from '../../i18n.js';
 import { type PendingConfirmItem, resolveConfirm, useConfirmStore } from '../../stores/index.js';
 import { Button, Icon, MiddleTruncate } from '../../ui/index.js';
@@ -30,18 +30,25 @@ export function ConfirmDeck({
   const { t } = useI18n();
   const storePending = useConfirmStore((state) => state.pending);
   const rawPending = controlledPending ?? storePending;
-  const pending =
-    sessionKey === undefined
-      ? rawPending
-      : rawPending.filter(
-          (item) => item.sessionKey === undefined || item.sessionKey === sessionKey,
-        );
+  const pending = useMemo(
+    () =>
+      sessionKey === undefined
+        ? rawPending
+        : rawPending.filter(
+            (item) => item.sessionKey === undefined || item.sessionKey === sessionKey,
+          ),
+    [rawPending, sessionKey],
+  );
+  const topConfirmId = pending.at(-1)?.id;
   const resolve = onResolve ?? resolveConfirm;
   const cancelRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    if (topConfirmId) cancelRef.current?.focus();
+  }, [topConfirmId]);
+
+  useEffect(() => {
     if (pending.length === 0) return undefined;
-    cancelRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       /* 原生模态框或顶层浮层打开时，将 Escape 留给更上层面板，避免一次按键同时关闭两层。 */

@@ -78,6 +78,19 @@ interface ManagedServerEntry {
   managedTransport?: ManagedStdioTransport;
   managedHttpTransport?: ManagedHttpTransport;
   errorMessage?: string;
+  /** 最近一次失败连接捕获的 stderr 尾部，避免关闭传输后丢失排障线索。 */
+  lastStderrTail?: string;
+}
+
+/**
+ * 统一封装 Stdio 与 HTTP 传输层的内部句柄，消除 manager 内双分支重复逻辑。
+ */
+interface UnifiedManagedTransport {
+  readonly kind: 'stdio' | 'http';
+  readonly transport: ManagedStdioTransport['transport'] | ManagedHttpTransport['transport'];
+  readonly stdio?: ManagedStdioTransport;
+  readonly http?: ManagedHttpTransport;
+  close(cleanupTimeoutMs: number): Promise<void>;
 }
 
 /**
@@ -110,6 +123,8 @@ export class McpServerManager {
   readonly promptRegistry = new McpPromptRegistry();
   readonly coordinator: ServerStartupCoordinator;
   private readonly servers = new Map<string, ManagedServerEntry>();
+  /** 追踪连接握手在途的临时传输句柄，确保 rollback/teardown 能即时中断并回收子进程。 */
+  private readonly inFlightTransports = new Set<UnifiedManagedTransport>();
   private readonly options: McpManagerOptions;
   private readonly _startupAbortController = new AbortController();
   private _isTornDown = false;
@@ -430,17 +445,93 @@ export class McpServerManager {
   }
 
   /**
-   * 启动单个服务（仅供内部并发调度调用）。
+   * 为已通过启动审批的条目装配传输；仅 HTTP 使用宿主提供的 OAuth 凭据桶。
    */
-  private async startSingleServer(
-    name: string,
-    config: ServerConfig,
-    options: McpManagerOptions,
-    pauseDeadline?: () => void,
-    resumeDeadline?: () => void,
+  private createManagedTransport(
+    { config, source, name }: ManagedServerEntry,
+    oauthStore?: McpManagerOptions['oauthStore'],
+  ): UnifiedManagedTransport | null {
+    if (isStdioConfig(config)) {
+      const managed = createManagedStdioTransport(config, { source });
+      return {
+        kind: 'stdio',
+        transport: managed.transport,
+        stdio: managed,
+        close: async (cleanupTimeoutMs: number) => {
+          await managed.close(cleanupTimeoutMs);
+        },
+      };
+    }
+    if (isHttpConfig(config)) {
+      const managed = createManagedHttpTransport(config, {
+        requestTimeoutMs: config.requestTimeoutMs ?? 60000,
+        source,
+        ...(oauthStore ? { oauth: { serverKey: name, store: oauthStore } } : {}),
+      });
+      return {
+        kind: 'http',
+        transport: managed.transport,
+        http: managed,
+        close: () => managed.close(),
+      };
+    }
+    return null;
+  }
+
+  /**
+   * 安全关闭本地尚未挂接或已过期的会话与传输资源，防止泄漏僵尸子进程或套接字。
+   */
+  private async closeLocalResources(
+    session: McpClientSession | undefined,
+    transport: UnifiedManagedTransport | undefined,
+    cleanupTimeoutMs: number,
   ): Promise<void> {
-    const entry = this.servers.get(name);
-    if (!entry) return;
+    if (session) {
+      try {
+        await session.close();
+      } catch {
+        /* 忽略清理异常 */
+      }
+    }
+    if (transport) {
+      try {
+        await transport.close(cleanupTimeoutMs);
+      } catch {
+        /* 忽略清理异常 */
+      }
+    }
+  }
+
+  /**
+   * 为指定服务项建立并验证新代次连接（供启动与手动重连复用）。
+   *
+   * 前置约束与并发边界：
+   * - 每次 `await` 之后均复核 `!this._isTornDown && entry.generation === expectedGen`；
+   * - 若已过期或连接握手失败，主动关闭本次创建的本地 `session` 与 `managedTransport`，
+   *   绝不覆盖新代次的 `entry.session` / `entry.managedTransport`；
+   * - Tools 与 Prompts 目录发现并行执行，并携带代次有效性断言防止陈旧目录覆写。
+   */
+  private async connectEntry(
+    entry: ManagedServerEntry,
+    expectedGen: number,
+    options: McpManagerOptions,
+    hooks: {
+      pauseDeadline?: () => void;
+      resumeDeadline?: () => void;
+      throwOnRequiredFailure?: boolean;
+    } = {},
+  ): Promise<void> {
+    const { name, config } = entry;
+    const cleanupTimeoutMs = options.cleanupTimeoutMs ?? this.options.cleanupTimeoutMs ?? 5000;
+    const isStale = () => this._isTornDown || entry.generation !== expectedGen;
+
+    if (isStale() || options.signal?.aborted) {
+      if (!isStale()) entry.connectionState = 'disconnected';
+      return;
+    }
+
+    let localTransport: UnifiedManagedTransport | undefined;
+    let localSession: McpClientSession | undefined;
 
     try {
       // 提取配置中引用的环境变量并进行前置存在性与敏感凭据告警校验
@@ -451,14 +542,13 @@ export class McpServerManager {
         referencedVars = extractReferencedEnvVars(config.headers);
       }
 
-      // 缺失变量校验：引用的环境变量若在宿主环境中缺失或为空，必须报错阻断
       const missingVars = referencedVars.filter(
         (v) => process.env[v] === undefined || process.env[v] === '',
       );
       if (missingVars.length > 0) {
         entry.connectionState = 'failed';
         entry.errorMessage = `Missing required environment variables referenced in configuration: ${missingVars.join(', ')}`;
-        if (config.required) {
+        if (hooks.throwOnRequiredFailure && config.required) {
           throw new Error(`Required MCP Server '${name}' failed: ${entry.errorMessage}`);
         }
         return;
@@ -479,12 +569,18 @@ export class McpServerManager {
         required: config.required,
       };
 
-      pauseDeadline?.();
+      hooks.pauseDeadline?.();
       let auth: ServerStartAuthorizationResult;
       try {
         auth = await this.coordinator.authorize(descriptor, { signal: options.signal });
       } finally {
-        resumeDeadline?.();
+        hooks.resumeDeadline?.();
+      }
+
+      // 授权返回后复核代次、销毁与取消状态，防止迟到审批启动孤儿资源
+      if (isStale() || options.signal?.aborted) {
+        if (!isStale()) entry.connectionState = 'disconnected';
+        return;
       }
 
       if (!auth.permitted) {
@@ -495,217 +591,154 @@ export class McpServerManager {
           transport: descriptor.type,
           status: 'blocked',
         });
-        if (config.required) {
+        if (hooks.throwOnRequiredFailure && config.required) {
           throw new Error(`Required MCP Server '${name}' was blocked: ${entry.errorMessage}`);
         }
         return;
       }
 
-      // 授权返回后复核是否已被取消或销毁，防止迟到审批启动孤儿资源
-      if (this._isTornDown || options.signal?.aborted) {
-        entry.connectionState = 'disconnected';
-        return;
-      }
-
-      if (isStdioConfig(config)) {
-        if (this._isTornDown || options.signal?.aborted) {
-          entry.connectionState = 'disconnected';
-          return;
-        }
-
-        // 创建受管 Stdio 传输
-        const managedTransport = createManagedStdioTransport(config, {
-          source: entry.source,
-        });
-        entry.managedTransport = managedTransport;
-
-        if (this._isTornDown || options.signal?.aborted) {
-          await managedTransport.close(options.cleanupTimeoutMs ?? 5000);
-          entry.connectionState = 'disconnected';
-          return;
-        }
-
-        // 创建客户端会话
-        const session = new McpClientSession(
-          name,
-          config,
-          managedTransport.transport,
-          entry.generation,
-          {
-            startupTimeoutMs: options.startupTimeoutMs ?? config.startupTimeoutMs,
-            catalogTimeoutMs: options.catalogTimeoutMs ?? config.catalogTimeoutMs,
-            signal: options.signal,
-            onCatalogChanged: this.createSessionCatalogChangeHandler(name, config),
-          },
-        );
-        entry.session = session;
-
-        // 执行握手连接
-        const success = await session.connect();
-
-        if (this._isTornDown || options.signal?.aborted) {
-          await session.close();
-          await managedTransport.close(options.cleanupTimeoutMs ?? 5000);
-          entry.connectionState = 'disconnected';
-          return;
-        }
-
-        const status = session.getStatus();
-        entry.connectionState = status.connectionState;
-        entry.toolsState = status.toolsState;
-        entry.promptsState = status.promptsState;
-        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
-          mcpServer: name,
-          transport: 'stdio',
-          status: status.connectionState,
-        });
-        // 若连接成功且 tools 能力就绪，发布 Tools 目录
-        if (success && entry.toolsState === 'ready' && this.toolRegistry) {
-          try {
-            await discoverAndPublishTools(
-              session,
-              config,
-              this.toolRegistry,
-              options.catalogTimeoutMs ?? config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* Tools 发布失败由 discoverAndPublishTools 处理 */
-          }
-        }
-
-        // 若连接成功且 prompts 能力就绪，发布 Prompts 目录
-        if (success && entry.promptsState === 'ready') {
-          try {
-            await discoverAndPublishPrompts(
-              session,
-              this.promptRegistry,
-              options.catalogTimeoutMs ?? config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* Prompts 加载失败不破坏已就绪的 Tools */
-          }
-        }
-
-        // 若可选服务失败，及时释放其底层子进程资源
-        if (!success && !config.required) {
-          await managedTransport.close(options.cleanupTimeoutMs ?? 5000);
-        }
-      } else if (isHttpConfig(config)) {
-        if (this._isTornDown || options.signal?.aborted) {
-          entry.connectionState = 'disconnected';
-          return;
-        }
-
-        // 创建受管 Streamable HTTP 传输
-        const managedHttpTransport = createManagedHttpTransport(config, {
-          requestTimeoutMs: config.requestTimeoutMs ?? 60000,
-          source: entry.source,
-        });
-        entry.managedHttpTransport = managedHttpTransport;
-
-        if (this._isTornDown || options.signal?.aborted) {
-          await managedHttpTransport.close();
-          entry.connectionState = 'disconnected';
-          return;
-        }
-
-        // 创建客户端会话
-        const session = new McpClientSession(
-          name,
-          config,
-          managedHttpTransport.transport,
-          entry.generation,
-          {
-            startupTimeoutMs: options.startupTimeoutMs ?? config.startupTimeoutMs,
-            catalogTimeoutMs: options.catalogTimeoutMs ?? config.catalogTimeoutMs,
-            signal: options.signal,
-            onCatalogChanged: this.createSessionCatalogChangeHandler(name, config),
-          },
-        );
-        entry.session = session;
-
-        // 执行握手连接
-        const success = await session.connect();
-
-        if (this._isTornDown || options.signal?.aborted) {
-          await session.close();
-          await managedHttpTransport.close();
-          entry.connectionState = 'disconnected';
-          return;
-        }
-
-        const status = session.getStatus();
-        entry.connectionState = status.connectionState;
-        entry.toolsState = status.toolsState;
-        entry.promptsState = status.promptsState;
-        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
-          mcpServer: name,
-          transport: 'http',
-          status: status.connectionState,
-        });
-        // 若连接成功且 tools 能力就绪，发布 Tools 目录
-        if (success && entry.toolsState === 'ready' && this.toolRegistry) {
-          try {
-            await discoverAndPublishTools(
-              session,
-              config,
-              this.toolRegistry,
-              options.catalogTimeoutMs ?? config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* Tools 发布失败由 discoverAndPublishTools 处理 */
-          }
-        }
-
-        // 若连接成功且 prompts 能力就绪，发布 Prompts 目录
-        if (success && entry.promptsState === 'ready') {
-          try {
-            await discoverAndPublishPrompts(
-              session,
-              this.promptRegistry,
-              options.catalogTimeoutMs ?? config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* Prompts 加载失败不破坏已就绪的 Tools */
-          }
-        }
-
-        // 若可选服务失败，及时释放其传输资源
-        if (!success && !config.required) {
-          await managedHttpTransport.close();
-        }
-      } else {
+      const createdTransport = this.createManagedTransport(entry, options.oauthStore);
+      if (!createdTransport) {
         entry.connectionState = 'failed';
         entry.toolsState = 'unavailable';
         entry.promptsState = 'unavailable';
         entry.errorMessage = `Unknown or unsupported transport configuration for server '${name}'`;
+        return;
       }
-    } catch (err: unknown) {
-      entry.connectionState = 'failed';
-      entry.toolsState = 'unavailable';
-      entry.promptsState = 'unavailable';
-      entry.errorMessage = (err as Error).message;
-      this.logMcp('error', 'mcp.transport_failed', {
-        mcpServer: name,
-        status: 'failed',
+      localTransport = createdTransport;
+      this.inFlightTransports.add(localTransport);
+
+      if (isStale() || options.signal?.aborted) {
+        await this.closeLocalResources(undefined, localTransport, cleanupTimeoutMs);
+        if (!isStale()) entry.connectionState = 'disconnected';
+        return;
+      }
+
+      localSession = new McpClientSession(name, config, localTransport.transport, expectedGen, {
+        startupTimeoutMs: options.startupTimeoutMs ?? config.startupTimeoutMs,
+        catalogTimeoutMs: options.catalogTimeoutMs ?? config.catalogTimeoutMs,
+        signal: options.signal,
+        onCatalogChanged: this.createSessionCatalogChangeHandler(name, config),
       });
 
-      // 释放已创建的资源
-      if (entry.managedTransport) {
-        try {
-          await entry.managedTransport.close(options.cleanupTimeoutMs ?? 5000);
-        } catch {
-          /* 忽略清理错误 */
-        }
+      const connected = await localSession.connect();
+
+      // 握手返回后再次复核代次与销毁状态：若已过期绝不污染 entry，立即回收本次本地资源
+      if (isStale() || options.signal?.aborted) {
+        await this.closeLocalResources(localSession, localTransport, cleanupTimeoutMs);
+        if (!isStale()) entry.connectionState = 'disconnected';
+        return;
       }
-      if (entry.managedHttpTransport) {
-        try {
-          await entry.managedHttpTransport.close();
-        } catch {
-          /* 忽略清理错误 */
-        }
+
+      const status = localSession.getStatus();
+      entry.connectionState = status.connectionState;
+      entry.toolsState = status.toolsState;
+      entry.promptsState = status.promptsState;
+      entry.errorMessage = status.errorMessage;
+      entry.lastStderrTail = localTransport.stdio?.stderrBuffer.getText() || undefined;
+
+      this.logMcp(connected ? 'info' : 'warn', connected ? 'mcp.connected' : 'mcp.connect_failed', {
+        mcpServer: name,
+        transport: localTransport.kind,
+        status: status.connectionState,
+      });
+
+      if (!connected) {
+        await this.closeLocalResources(localSession, localTransport, cleanupTimeoutMs);
+        return;
+      }
+
+      // 连接成功且代次仍然匹配，正式移交所有权给 entry
+      entry.session = localSession;
+      entry.managedTransport = localTransport.stdio;
+      entry.managedHttpTransport = localTransport.http;
+      const committedSession = localSession;
+      const catalogTimeoutMs = options.catalogTimeoutMs ?? config.catalogTimeoutMs ?? 10000;
+      const verifyStillCurrent = () =>
+        !this._isTornDown &&
+        entry.generation === expectedGen &&
+        entry.session === committedSession &&
+        committedSession.isReady();
+
+      const discoveryTasks: Promise<unknown>[] = [];
+      if (entry.toolsState === 'ready' && this.toolRegistry) {
+        discoveryTasks.push(
+          discoverAndPublishTools(
+            committedSession,
+            config,
+            this.toolRegistry,
+            catalogTimeoutMs,
+            verifyStillCurrent,
+          ).catch(() => {
+            /* Tools 发布失败由 discoverAndPublishTools 处理 */
+          }),
+        );
+      }
+      if (entry.promptsState === 'ready') {
+        discoveryTasks.push(
+          discoverAndPublishPrompts(
+            committedSession,
+            this.promptRegistry,
+            catalogTimeoutMs,
+            verifyStillCurrent,
+          ).catch(() => {
+            /* Prompts 加载失败不破坏已就绪的 Tools */
+          }),
+        );
+      }
+      if (discoveryTasks.length > 0) {
+        await Promise.all(discoveryTasks);
+      }
+    } catch (err: unknown) {
+      if (!isStale()) {
+        entry.connectionState = 'failed';
+        entry.toolsState = 'unavailable';
+        entry.promptsState = 'unavailable';
+        entry.errorMessage = (err as Error).message;
+        entry.lastStderrTail =
+          localTransport?.stdio?.stderrBuffer.getText() || entry.lastStderrTail;
+        this.logMcp('error', 'mcp.transport_failed', {
+          mcpServer: name,
+          status: 'failed',
+        });
+      }
+
+      // 释放本次未提交的本地资源；若已提交且代次未变更，同步回收并清空引用
+      const committed = entry.session === localSession && localSession !== undefined;
+      if (committed) {
+        entry.session = undefined;
+        entry.managedTransport = undefined;
+        entry.managedHttpTransport = undefined;
+      }
+      await this.closeLocalResources(localSession, localTransport, cleanupTimeoutMs);
+
+      if (hooks.throwOnRequiredFailure && config.required) {
+        throw err;
+      }
+    } finally {
+      if (localTransport) {
+        this.inFlightTransports.delete(localTransport);
       }
     }
+  }
+
+  /**
+   * 启动单个服务（仅供内部并发调度调用）。
+   */
+  private async startSingleServer(
+    name: string,
+    _config: ServerConfig,
+    options: McpManagerOptions,
+    pauseDeadline?: () => void,
+    resumeDeadline?: () => void,
+  ): Promise<void> {
+    const entry = this.servers.get(name);
+    if (!entry) return;
+    await this.connectEntry(entry, entry.generation, options, {
+      pauseDeadline,
+      resumeDeadline,
+      throwOnRequiredFailure: true,
+    });
   }
 
   /**
@@ -714,7 +747,7 @@ export class McpServerManager {
    * 约束：
    * 1. 绝不重新读取磁盘配置（"重连不重载配置"），严格沿用当前内存中的已授权配置；
    * 2. generation 单调递增，旧代次的迟到回调与退出事件自动失效；
-   * 3. 优雅清理旧连接后再建立新连接。
+   * 3. 优雅清理旧连接后再建立新连接，且每次异步边界均校验代次与销毁状态。
    *
    * @param serverName - 目标服务名称。
    * @param options - 单次重连启动配置。
@@ -737,6 +770,8 @@ export class McpServerManager {
     // 1. 递增代次
     entry.generation += 1;
     const currentGeneration = entry.generation;
+    entry.connectionState = 'connecting';
+    entry.errorMessage = undefined;
 
     // 2. 清理旧连接资源
     const oldSession = entry.session;
@@ -746,6 +781,7 @@ export class McpServerManager {
     entry.managedTransport = undefined;
     entry.managedHttpTransport = undefined;
 
+    const cleanupTimeoutMs = options.cleanupTimeoutMs ?? this.options.cleanupTimeoutMs ?? 5000;
     if (oldSession) {
       try {
         await oldSession.close();
@@ -755,7 +791,7 @@ export class McpServerManager {
     }
     if (oldTransport) {
       try {
-        await oldTransport.close(options.cleanupTimeoutMs ?? 5000);
+        await oldTransport.close(cleanupTimeoutMs);
       } catch {
         /* 忽略旧传输关闭异常 */
       }
@@ -767,179 +803,20 @@ export class McpServerManager {
         /* 忽略旧 HTTP 传输关闭异常 */
       }
     }
+
+    // 清理旧连接后复核代次与销毁状态，防止并发重连/销毁后继续建立过期连接
+    if (this._isTornDown || entry.generation !== currentGeneration) {
+      return;
+    }
+
     this.promptRegistry.removeServerPrompts(serverName);
     this.toolRegistry?.unregisterSource(`mcp:${serverName}`);
 
     // 3. 建立新连接
-    let referencedVars: string[] = [];
-    if (isStdioConfig(entry.config) && entry.config.env) {
-      referencedVars = extractReferencedEnvVars(entry.config.env);
-    } else if (isHttpConfig(entry.config) && entry.config.headers) {
-      referencedVars = extractReferencedEnvVars(entry.config.headers);
-    }
-
-    const missingVars = referencedVars.filter(
-      (v) => process.env[v] === undefined || process.env[v] === '',
-    );
-    if (missingVars.length > 0) {
-      entry.connectionState = 'failed';
-      entry.errorMessage = `Missing required environment variables referenced in configuration: ${missingVars.join(', ')}`;
-      if (entry.config.required) {
-        throw new Error(`Required MCP Server '${serverName}' failed: ${entry.errorMessage}`);
-      }
-      return;
-    }
-
-    const alertResult = detectCredentialAlerts(referencedVars, entry.source ?? 'global');
-    const credentialAlertVars = alertResult.hasAlert ? alertResult.sensitiveVars : undefined;
-
-    const descriptor: ServerStartupDescriptor = {
-      serverName,
-      source: entry.source ?? 'global',
-      type: isStdioConfig(entry.config) ? 'stdio' : 'http',
-      target: isStdioConfig(entry.config)
-        ? entry.config.command
-        : (entry.config as HttpServerConfig).url,
-      args: isStdioConfig(entry.config) ? entry.config.args : undefined,
-      cwd: isStdioConfig(entry.config) ? entry.config.cwd : undefined,
-      envVarNames: referencedVars.length > 0 ? referencedVars : undefined,
-      credentialAlertVars,
-      required: entry.config.required,
-    };
-    const auth = await this.coordinator.authorize(descriptor, { signal: options.signal });
-    if (!auth.permitted) {
-      entry.connectionState = 'blocked';
-      entry.errorMessage = auth.reason ?? 'Startup unauthorized';
-      this.logMcp('warn', 'mcp.connect_blocked', {
-        mcpServer: serverName,
-        transport: descriptor.type,
-        status: 'blocked',
-      });
-      return;
-    }
-
-    if (isStdioConfig(entry.config)) {
-      const managedTransport = createManagedStdioTransport(entry.config, {
-        source: entry.source,
-      });
-      entry.managedTransport = managedTransport;
-
-      const session = new McpClientSession(
-        serverName,
-        entry.config,
-        managedTransport.transport,
-        currentGeneration,
-        {
-          startupTimeoutMs: options.startupTimeoutMs ?? entry.config.startupTimeoutMs,
-          catalogTimeoutMs: options.catalogTimeoutMs ?? entry.config.catalogTimeoutMs,
-          signal: options.signal,
-          onCatalogChanged: this.createSessionCatalogChangeHandler(serverName, entry.config),
-        },
-      );
-      entry.session = session;
-
-      const success = await session.connect();
-      const status = session.getStatus();
-
-      // 复核 generation
-      if (entry.generation === currentGeneration) {
-        entry.connectionState = status.connectionState;
-        entry.toolsState = status.toolsState;
-        entry.promptsState = status.promptsState;
-        entry.errorMessage = status.errorMessage;
-        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
-          mcpServer: serverName,
-          transport: 'stdio',
-          status: status.connectionState,
-        });
-
-        if (status.toolsState === 'ready' && this.toolRegistry) {
-          try {
-            await discoverAndPublishTools(
-              session,
-              entry.config,
-              this.toolRegistry,
-              options.catalogTimeoutMs ?? entry.config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* 忽略 tools 失败 */
-          }
-        }
-
-        if (status.promptsState === 'ready') {
-          try {
-            await discoverAndPublishPrompts(
-              session,
-              this.promptRegistry,
-              options.catalogTimeoutMs ?? entry.config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* 忽略 prompts 失败 */
-          }
-        }
-      }
-    } else if (isHttpConfig(entry.config)) {
-      const managedHttpTransport = createManagedHttpTransport(entry.config, {
-        requestTimeoutMs: entry.config.requestTimeoutMs ?? 60000,
-        source: entry.source,
-      });
-      entry.managedHttpTransport = managedHttpTransport;
-
-      const session = new McpClientSession(
-        serverName,
-        entry.config,
-        managedHttpTransport.transport,
-        currentGeneration,
-        {
-          startupTimeoutMs: options.startupTimeoutMs ?? entry.config.startupTimeoutMs,
-          catalogTimeoutMs: options.catalogTimeoutMs ?? entry.config.catalogTimeoutMs,
-          signal: options.signal,
-          onCatalogChanged: this.createSessionCatalogChangeHandler(serverName, entry.config),
-        },
-      );
-      entry.session = session;
-
-      const success = await session.connect();
-      const status = session.getStatus();
-
-      // 复核 generation
-      if (entry.generation === currentGeneration) {
-        entry.connectionState = status.connectionState;
-        entry.toolsState = status.toolsState;
-        entry.promptsState = status.promptsState;
-        entry.errorMessage = status.errorMessage;
-        this.logMcp(success ? 'info' : 'warn', success ? 'mcp.connected' : 'mcp.connect_failed', {
-          mcpServer: serverName,
-          transport: 'http',
-          status: status.connectionState,
-        });
-
-        if (status.toolsState === 'ready' && this.toolRegistry) {
-          try {
-            await discoverAndPublishTools(
-              session,
-              entry.config,
-              this.toolRegistry,
-              options.catalogTimeoutMs ?? entry.config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* 忽略 tools 失败 */
-          }
-        }
-
-        if (status.promptsState === 'ready') {
-          try {
-            await discoverAndPublishPrompts(
-              session,
-              this.promptRegistry,
-              options.catalogTimeoutMs ?? entry.config.catalogTimeoutMs ?? 10000,
-            );
-          } catch {
-            /* 忽略 prompts 失败 */
-          }
-        }
-      }
-    }
+    await this.connectEntry(entry, currentGeneration, {
+      ...this.options,
+      ...options,
+    });
   }
 
   /**
@@ -1069,6 +946,11 @@ export class McpServerManager {
       }
     }
 
+    for (const transport of this.inFlightTransports) {
+      promises.push(transport.close(cleanupTimeoutMs));
+    }
+    this.inFlightTransports.clear();
+
     await Promise.allSettled(promises);
   }
 
@@ -1112,6 +994,11 @@ export class McpServerManager {
         }
       }
 
+      for (const transport of this.inFlightTransports) {
+        cleanupPromises.push(transport.close(cleanupTimeoutMs));
+      }
+      this.inFlightTransports.clear();
+
       await Promise.allSettled(cleanupPromises);
     })();
 
@@ -1129,7 +1016,8 @@ export class McpServerManager {
 
     const baseStatus = entry.session?.getStatus();
     const pid = entry.managedTransport?.getPid() ?? null;
-    const stderrTail = entry.managedTransport?.stderrBuffer.getText() || undefined;
+    const stderrTail =
+      entry.managedTransport?.stderrBuffer.getText() || entry.lastStderrTail || undefined;
 
     return {
       name: entry.name,

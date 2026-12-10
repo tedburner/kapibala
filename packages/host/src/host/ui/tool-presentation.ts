@@ -283,6 +283,21 @@ export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => stringInput(input, 'target') || undefined,
     mono: true,
   },
+  cron_create: {
+    label: '创建定时任务',
+    verb: '创建定时任务',
+    chip: (input) => stringInput(input, 'name') || undefined,
+  },
+  cron_list: {
+    label: '查看定时任务',
+    verb: '查看定时任务',
+  },
+  cron_delete: {
+    label: '删除定时任务',
+    verb: '删除定时任务',
+    chip: (input) => stringInput(input, 'id') || undefined,
+    mono: true,
+  },
   watch_cancel: {
     label: '取消监视',
     verb: '取消',

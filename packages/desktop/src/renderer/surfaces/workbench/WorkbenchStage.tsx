@@ -306,6 +306,7 @@ export function WorkbenchStage({
             <ActionMenu
               label={t('workbench.newTabAria')}
               iconOnly
+              placement="bottom-end"
               items={WORKBENCH_CATALOG.map((entry) => ({
                 id: entry.kind,
                 label: t(entry.labelKey),

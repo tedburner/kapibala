@@ -1,11 +1,11 @@
 import { z } from 'zod';
+import { type V019DesktopApiExtension, V019_PARAMS, V019_RESULTS } from './contracts-v019.js';
 import {
   type DesktopPreferences,
   DesktopPreferencesSchema,
   InspectionSchema,
   RuntimeSnapshotSchema,
 } from './observations.js';
-
 export { DesktopPreferencesSchema, type DesktopPreferences };
 
 /** 桌面固定编码预算；不接受页面或环境变量扩大上限。 */
@@ -1621,6 +1621,7 @@ const archivedSessionPreview = z
 
 /** 每个业务入口独立校验；不能通过通用 channel 调用未登记方法。 */
 export const PARAMS = {
+  ...V019_PARAMS,
   'app.getInfo': empty,
   'app.checkUpdate': empty,
   'app.downloadUpdate': empty,
@@ -2618,6 +2619,7 @@ export const ContextInspectionSchema = z
 
 /** 每个回复同样校验白名单；不把原始历史或设置对象反传给页面。 */
 export const RESULTS = {
+  ...V019_RESULTS,
   'app.checkUpdate': updateCheckResult,
   'app.downloadUpdate': updateDownloadResult,
   'app.cancelUpdateDownload': empty,
@@ -3012,7 +3014,7 @@ export const NOTIFICATION = z.discriminatedUnion('type', [
       type: z.literal('watch.triggered'),
       sessionId: id,
       watchId: id,
-      kind: z.enum(['file_change', 'port_ready', 'process_exit']),
+      kind: z.enum(['file_change', 'port_ready', 'process_exit', 'ci_status']),
       state: z.enum(['fired', 'timeout', 'cancelled', 'orphaned']),
     })
     .strict(),
@@ -3125,7 +3127,7 @@ export const ReplySchema = z.discriminatedUnion('ok', [
     .strict(),
 ]);
 /** 页面注入的 API 由每个命名方法组成；底层请求、通道和端口不暴露。 */
-export type DesktopAPI = {
+export type DesktopAPI = V019DesktopApiExtension & {
   /** 首帧仅返回 Main 验证来源后的主题枚举，不访问文件或提供同步业务调用。 */
   initialTheme(): 'light' | 'dark';
   ready(): Promise<void>;
@@ -3425,22 +3427,15 @@ export type DesktopAPI = {
   };
   onEvent(listener: (event: Notification) => void | Promise<void>): () => void;
 };
-/** UTF-8 编码预算用于中文和 emoji，不按 JavaScript 字符长度计数。 */
-export function encodedBytes(value: unknown): number {
-  return new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value))
-    .byteLength;
-}
-
+export { encodedBytes } from './encoding.js';
 /** 每跳遵守同一业务分类；后台摘要和观察正文不能占用独立停止容量。 */
 export function notificationLane(type: Notification['type']): 'data' | 'control' {
-  return [
-    'presentation.chunk',
-    'presentation.event',
-    'session.runtimeChanged',
-    'session.inspectionChanged',
-    'external.snapshotChanged',
-    'terminal.data',
-  ].includes(type)
+  return type === 'presentation.chunk' ||
+    type === 'presentation.event' ||
+    type === 'session.runtimeChanged' ||
+    type === 'session.inspectionChanged' ||
+    type === 'external.snapshotChanged' ||
+    type === 'terminal.data'
     ? 'data'
     : 'control';
 }

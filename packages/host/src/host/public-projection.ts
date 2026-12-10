@@ -124,3 +124,5 @@ export function redactPresentationState(
       : { retryStatus: redactRetryStatus(state.retryStatus, redact) }),
   };
 }
+
+export { createRedactedSnapshotReader } from './snapshot-cache.js';

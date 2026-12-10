@@ -308,6 +308,13 @@ export function FilesWorkspace({
               placeholder={t('preview.urlPlaceholder')}
               value={urlInput}
               onValueChange={setUrlInput}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setUrlBarOpen(false);
+                }
+              }}
             />
             <Button type="submit" variant="outline" size="sm" leadingIcon="arrow-right">
               {t('preview.goBtn')}

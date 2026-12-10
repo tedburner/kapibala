@@ -303,37 +303,41 @@ export function GeneralUpdatesSection({
         ) : null}
       </SettingRow>
 
-      <SettingRow
-        align="start"
-        title={locale === 'en' ? 'macOS Gatekeeper Note' : '手动安装与 macOS 未签名放行说明'}
-        description={
-          locale === 'en'
-            ? 'Quit Kapibala before replacing the app; on macOS remove quarantine xattr if prompted:'
-            : '覆盖安装前请先退出正在运行的 Kapibala；macOS 若首次启动提示「已损坏或无法验证开发者」，可在终端移除隔离扩展属性：'
-        }
-        control={
-          <Button
-            variant="ghost"
-            size="xs"
-            leadingIcon="copy"
-            onClick={() => {
-              void copyTextSafe(MACOS_XATTR_COMMAND).then((ok) => {
-                if (ok) setCopiedXattr(true);
-              });
-            }}
-          >
-            {copiedXattr
-              ? locale === 'en'
-                ? 'Copied'
-                : '已复制'
-              : locale === 'en'
-                ? 'Copy Command'
-                : '复制命令'}
-          </Button>
-        }
-      >
-        <code className="kpbl-dialog-mono-box">{MACOS_XATTR_COMMAND}</code>
-      </SettingRow>
+      {!info?.platform || info.platform === 'darwin' ? (
+        <SettingRow
+          align="start"
+          title={locale === 'en' ? 'macOS Gatekeeper Note' : '手动安装与 macOS 未签名放行说明'}
+          description={
+            locale === 'en'
+              ? 'Quit Kapibala before replacing the app; on macOS remove quarantine xattr if prompted:'
+              : '覆盖安装前请先退出正在运行的 Kapibala；macOS 若首次启动提示「已损坏或无法验证开发者」，可在终端移除隔离扩展属性：'
+          }
+          control={
+            <Button
+              variant="ghost"
+              size="xs"
+              leadingIcon="copy"
+              onClick={() => {
+                void copyTextSafe(MACOS_XATTR_COMMAND).then((ok) => {
+                  if (!ok) return;
+                  setCopiedXattr(true);
+                  window.setTimeout(() => setCopiedXattr(false), 1_800);
+                });
+              }}
+            >
+              {copiedXattr
+                ? locale === 'en'
+                  ? 'Copied'
+                  : '已复制'
+                : locale === 'en'
+                  ? 'Copy Command'
+                  : '复制命令'}
+            </Button>
+          }
+        >
+          <code className="kpbl-dialog-mono-box">{MACOS_XATTR_COMMAND}</code>
+        </SettingRow>
+      ) : null}
     </SettingSection>
   );
 }

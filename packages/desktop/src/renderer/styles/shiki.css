@@ -68,7 +68,11 @@
     font-style: normal;
   }
 
-  /* 当系统浅色但应用处于 data-mode="dark" 时，强制消费 Shiki 深色变量或高对比度默认前景色。 */
+  /* 浅色主题显式消费 Shiki 浅色变量；深色主题强制消费 Shiki 深色变量。 */
+  :root:not([data-mode="dark"]) [data-streamdown="code-block-body"] span[style*="--shiki-light"],
+  :root:not([data-mode="dark"]) .shiki span[style*="--shiki-light"] {
+    color: var(--shiki-light, var(--kpbl-code-fg));
+  }
   :root[data-mode="dark"] [data-streamdown="code-block-body"] span[style*="--shiki-dark"],
   :root[data-mode="dark"] .shiki span[style*="--shiki-dark"] {
     color: var(--shiki-dark, var(--kpbl-code-fg));
@@ -79,29 +83,5 @@
   .kpbl-code-line-number {
     color: var(--kpbl-ink-faint);
     font-variant-numeric: tabular-nums;
-  }
-
-  /* 工作台 Files / Diff 轻量分词与变更行语义类。 */
-  .kpbl-tok-fg {
-    color: var(--kpbl-code-fg);
-  }
-  .kpbl-tok-keyword {
-    color: var(--kpbl-code-keyword);
-  }
-  .kpbl-tok-function {
-    color: var(--kpbl-code-function);
-  }
-  .kpbl-tok-string {
-    color: var(--kpbl-code-string);
-  }
-  .kpbl-tok-type {
-    color: var(--kpbl-code-type);
-  }
-  .kpbl-tok-number {
-    color: var(--kpbl-code-number);
-  }
-  .kpbl-tok-comment {
-    color: var(--kpbl-code-comment);
-    font-style: normal;
   }
 }

@@ -20,16 +20,31 @@ export interface KapibalaHomeMascotProps {
  */
 export function KapibalaHomeMascot({ typing }: KapibalaHomeMascotProps) {
   const [hopping, setHopping] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setReducedMotion(mq.matches);
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+
   const triggerHop = useCallback(() => {
+    if (reducedMotion) return;
     if (timerRef.current !== null) clearTimeout(timerRef.current);
     setHopping(true);
     timerRef.current = setTimeout(() => {
       setHopping(false);
       timerRef.current = null;
     }, 560);
-  }, []);
+  }, [reducedMotion]);
 
   useEffect(() => {
     return () => {
@@ -63,49 +78,59 @@ export function KapibalaHomeMascot({ typing }: KapibalaHomeMascotProps) {
             className="kapibala-mascot-steam kapibala-mascot-steam-1"
             d="M 274 8 Q 262 -12 274 -30"
           >
-            <animate
-              attributeName="opacity"
-              values="0.2;0.82;0.2"
-              dur="3.6s"
-              repeatCount="indefinite"
-            />
-            <animateTransform
-              attributeName="transform"
-              type="translate"
-              values="0 3;0 -7;0 3"
-              dur="3.6s"
-              repeatCount="indefinite"
-            />
+            {reducedMotion ? null : (
+              <>
+                <animate
+                  attributeName="opacity"
+                  values="0.2;0.82;0.2"
+                  dur="3.6s"
+                  repeatCount="indefinite"
+                />
+                <animateTransform
+                  attributeName="transform"
+                  type="translate"
+                  values="0 3;0 -7;0 3"
+                  dur="3.6s"
+                  repeatCount="indefinite"
+                />
+              </>
+            )}
           </path>
           <path
             className="kapibala-mascot-steam kapibala-mascot-steam-2"
             d="M 386 12 Q 398 -8 386 -26"
           >
-            <animate
-              attributeName="opacity"
-              values="0.78;0.18;0.78"
-              dur="3.6s"
-              repeatCount="indefinite"
-            />
-            <animateTransform
-              attributeName="transform"
-              type="translate"
-              values="0 -5;0 4;0 -5"
-              dur="3.6s"
-              repeatCount="indefinite"
-            />
+            {reducedMotion ? null : (
+              <>
+                <animate
+                  attributeName="opacity"
+                  values="0.78;0.18;0.78"
+                  dur="3.6s"
+                  repeatCount="indefinite"
+                />
+                <animateTransform
+                  attributeName="transform"
+                  type="translate"
+                  values="0 -5;0 4;0 -5"
+                  dur="3.6s"
+                  repeatCount="indefinite"
+                />
+              </>
+            )}
           </path>
         </g>
 
         {/* 水豚琥珀小橘：随呼吸轻缓起伏 */}
         <g className="kapibala-mascot-yuzu">
-          <animateTransform
-            attributeName="transform"
-            type="translate"
-            values="0 0;0 -6;0 0"
-            dur="3.6s"
-            repeatCount="indefinite"
-          />
+          {reducedMotion ? null : (
+            <animateTransform
+              attributeName="transform"
+              type="translate"
+              values="0 0;0 -6;0 0"
+              dur="3.6s"
+              repeatCount="indefinite"
+            />
+          )}
           <circle
             cx="330"
             cy="59"

@@ -243,7 +243,7 @@ export function QuestionDeck({ request, answeringIds, onSubmit }: QuestionDeckPr
                     ) : null}
                   </div>
                 </div>
-                <Kbd aria-hidden="true">{String(index + 1)}</Kbd>
+                {index < 5 ? <Kbd aria-hidden="true">{String(index + 1)}</Kbd> : null}
               </button>
             );
           })}

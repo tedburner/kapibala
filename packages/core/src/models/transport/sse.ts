@@ -27,43 +27,56 @@ export async function* parseSSEFrames(
   const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const signal = options?.signal;
   let buffer = '';
+  let cursor = 0;
   let data: string[] = [];
   let event = 'message';
   let frameLength = 0;
+
+  // 每条流仅挂载一次 abort 监听器，避免每个 TCP 分块重复注册/移除监听器。
+  let streamAbortHandler: (() => void) | undefined;
+  let streamAbortPromise: Promise<never> | undefined;
+  if (signal) {
+    streamAbortPromise = new Promise<never>((_resolve, reject) => {
+      if (signal.aborted) {
+        reject(new AbortError());
+        return;
+      }
+      streamAbortHandler = () => reject(new AbortError());
+      signal.addEventListener('abort', streamAbortHandler, { once: true });
+    });
+    // 防止流在未等待时因提前 abort 触发 unhandledRejection
+    streamAbortPromise.catch(() => undefined);
+  }
 
   const readNextChunk = async () => {
     if (signal?.aborted) throw new AbortError();
     const readPromise = reader.read();
     readPromise.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;
-    let onAbort: (() => void) | undefined;
-    const guard = new Promise<never>((_resolve, reject) => {
-      if (Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
-        timer = setTimeout(() => {
-          reject(
-            new ModelError('Model stream idle timeout', {
-              code: 'MODEL_STREAM_IDLE_TIMEOUT',
-              stage: 'stream',
-              transportCode: 'ETIMEDOUT',
-              retryable: true,
-            }),
-          );
-        }, idleTimeoutMs);
-      }
-      if (signal) {
-        onAbort = () => reject(new AbortError());
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-    });
+    const racers: Array<ReturnType<typeof reader.read>> = [readPromise];
+    if (Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
+      racers.push(
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new ModelError('Model stream idle timeout', {
+                code: 'MODEL_STREAM_IDLE_TIMEOUT',
+                stage: 'stream',
+                transportCode: 'ETIMEDOUT',
+                retryable: true,
+              }),
+            );
+          }, idleTimeoutMs);
+        }),
+      );
+    }
+    if (streamAbortPromise) {
+      racers.push(streamAbortPromise);
+    }
     try {
-      return await Promise.race([readPromise, guard]);
+      return await Promise.race(racers);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     }
   };
 
@@ -97,7 +110,13 @@ export async function* parseSSEFrames(
       const next = await readNextChunk();
       ended = next.done;
       try {
-        buffer += next.done ? decoder.decode() : decoder.decode(next.value, { stream: true });
+        const chunkText = next.done
+          ? decoder.decode()
+          : decoder.decode(next.value, { stream: true });
+        if (chunkText) {
+          buffer = cursor === 0 ? buffer + chunkText : buffer.slice(cursor) + chunkText;
+          cursor = 0;
+        }
       } catch {
         if (next.done) {
           throw new ModelError('Model stream ended with an incomplete UTF-8 sequence', {
@@ -112,14 +131,27 @@ export async function* parseSSEFrames(
           retryable: false,
         });
       }
-      while (true) {
-        const index = buffer.search(/[\r\n]/);
-        if (index < 0 || (!ended && buffer[index] === '\r' && index === buffer.length - 1)) break;
-        const line = buffer.slice(0, index);
-        const width = buffer[index] === '\r' && buffer[index + 1] === '\n' ? 2 : 1;
-        buffer = buffer.slice(index + width);
+      // 整数游标扫描行尾（\r / \n / \r\n），避免每行都做 regex search + 全量 buffer.slice
+      const len = buffer.length;
+      let scan = cursor;
+      while (scan < len) {
+        const code = buffer.charCodeAt(scan);
+        if (code !== 0x0a && code !== 0x0d) {
+          scan++;
+          continue;
+        }
+        if (!ended && code === 0x0d && scan === len - 1) break;
+        const line = buffer.slice(cursor, scan);
+        const width =
+          code === 0x0d && scan + 1 < len && buffer.charCodeAt(scan + 1) === 0x0a ? 2 : 1;
+        cursor = scan + width;
+        scan = cursor;
         const frame = feed(line);
         if (frame) yield frame;
+      }
+      if (cursor > 0) {
+        buffer = cursor === len ? '' : buffer.slice(cursor);
+        cursor = 0;
       }
       if (buffer.length > 16 * 1024 * 1024)
         throw new ModelError('Model SSE line exceeds the supported size', {
@@ -128,8 +160,9 @@ export async function* parseSSEFrames(
           retryable: false,
         });
     }
-    const hadUnterminatedLine = buffer.length > 0;
-    if (buffer) feed(buffer);
+    const remaining = cursor === 0 ? buffer : buffer.slice(cursor);
+    const hadUnterminatedLine = remaining.length > 0;
+    if (remaining) feed(remaining);
     const tail = feed('');
     if (tail) {
       // 未遇空行终止符即到达 EOF 时，若载荷形似 JSON（或截断的 `[DONE]`）且无法解析，
@@ -154,6 +187,9 @@ export async function* parseSSEFrames(
       yield tail;
     }
   } finally {
+    if (signal && streamAbortHandler) {
+      signal.removeEventListener('abort', streamAbortHandler);
+    }
     try {
       await reader.cancel();
     } catch {

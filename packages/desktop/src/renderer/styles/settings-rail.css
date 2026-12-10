@@ -10,10 +10,11 @@
     border: 1px solid var(--kpbl-line-subtle);
     border-radius: var(--kpbl-r-sm);
     background-color: var(--kpbl-bg-surface);
-    color: var(--kpbl-ink-muted);
+    color: var(--kpbl-ink-subtle);
   }
   .kpbl-settings-search:focus-within {
-    border-color: var(--kpbl-line-focus);
+    border-color: var(--kpbl-accent);
+    box-shadow: 0 0 0 2px var(--kpbl-focus-ring);
     color: var(--kpbl-ink-strong);
   }
   .kpbl-settings-search-input {
@@ -26,14 +27,14 @@
     outline: none;
   }
   .kpbl-settings-search-input::placeholder {
-    color: var(--kpbl-ink-muted);
+    color: var(--kpbl-ink-faint);
   }
   .kpbl-settings-search-kbd {
     flex: 0 0 auto;
     padding: 1px 5px;
     border: 1px solid var(--kpbl-line-subtle);
     border-radius: var(--kpbl-r-xs);
-    color: var(--kpbl-ink-muted);
+    color: var(--kpbl-ink-faint);
     font-family: var(--kpbl-font-mono);
     font-size: var(--kpbl-text-xs);
     line-height: 1.3;
@@ -46,14 +47,14 @@
   }
   .kpbl-settings-nav-group-label {
     padding: 4px 10px 2px;
-    color: var(--kpbl-ink-muted);
+    color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-xs);
     font-weight: 600;
     letter-spacing: 0.02em;
   }
   .kpbl-settings-search-empty {
     padding: var(--kpbl-space-3) 10px;
-    color: var(--kpbl-ink-muted);
+    color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-sm);
   }
 }

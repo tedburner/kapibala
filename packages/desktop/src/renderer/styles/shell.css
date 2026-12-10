@@ -286,8 +286,14 @@
   }
 
   .kpbl-space-toggle {
-    display: contents;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 0;
     border: 0;
+    border-radius: var(--kpbl-r-xs);
     background: transparent;
     color: var(--kpbl-ink-strong);
     font-size: var(--kpbl-text-md);

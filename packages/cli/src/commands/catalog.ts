@@ -2,6 +2,7 @@ import { PRIMARY_MODEL_ROLES, ROUTABLE_MODEL_ROLES } from '@kiturone/kapibala-ho
 import { isInteractiveTerminal } from '../input-coordinator.js';
 import { validateBranchCommandArgs } from './branch.js';
 import { validateCheckpointsCommandArgs } from './checkpoints.js';
+import { CRON_COMMAND_DEFINITION } from './cron.js';
 import { parseDelegateInput } from './delegate.js';
 import { validateExternalCommandArgs } from './external.js';
 import { isHooksCommandMutating, validateHooksCommandArgs } from './hooks.js';
@@ -12,21 +13,14 @@ import { isPluginsCommandMutating, validatePluginsCommandArgs } from './plugins.
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
 import { isWorktreesCommandMutating, validateWorktreesCommandArgs } from './worktrees.js';
 
-/**
- * 单个命令的静态定义：/help、注册冲突检查与运行期门禁共用的唯一事实。
- * `validate` 只做参数合法性检查，返回人类可读的错误消息或 undefined；
- * `mutates` 判定该次调用是否改变状态，dispatcher 据此在忙碌期拒绝变更类调用。
- */
+/** 单个命令的静态定义：`/help`、注册冲突检查与运行期门禁共用的唯一事实。 */
 export interface CommandDefinition {
   name: string;
   aliases?: string[];
   usage: string;
   description: string;
   group: 'session' | 'context' | 'model' | 'permissions' | 'diagnostic';
-  /**
-   * 会话内交互分级：宿主据此决定是否解锁该命令（桌面首版只解锁 'none'，
-   * 'select'/'question'/'secret' 待对话框映射分批接入）。缺省视为需要交互，保守降级。
-   */
+  /** 会话内交互分级（缺省视为需要交互，保守降级）。 */
   interactionLevel?: 'none' | 'select' | 'question' | 'secret';
   /** 尾部不按空白切分，整段作为单个参数传递（供 /rename 这类自由文本）。 */
   rawTail?: boolean;
@@ -633,6 +627,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     },
     validate: validateExternalCommandArgs,
   },
+  CRON_COMMAND_DEFINITION,
   {
     name: 'exit',
     interactionLevel: 'none',

@@ -10,7 +10,6 @@
  * - 配额硬上限：单会话最多 `MAX_SESSION_TERMINALS = 3` 个终端，全宿主最多 `MAX_LIVE_TERMINALS = 8` 个存活 PTY 进程。
  */
 
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -34,6 +33,7 @@ import {
   readTerminalReplayText,
   sliceReplayTailByJsonBytes,
 } from './terminal-replay.js';
+import { killTerminalProcessTree, waitForExitWithTimeout } from './terminal-teardown.js';
 
 /** 全宿主允许同时存活的伪终端子进程硬上限。 */
 export const MAX_LIVE_TERMINALS = 8;
@@ -348,33 +348,6 @@ function shouldRetryWithoutConptyDll(error: unknown): boolean {
   return /conpty|126|AttachConsole|openconsole/i.test(text);
 }
 
-/**
- * Windows 下异步调用 `taskkill /T /F /PID <pid>` 清理伪终端整棵进程树（3s 超时封顶，绝不阻塞 `agent-host` 事件循环）。
- */
-function killWindowsProcessTree(pid: number, env: Record<string, string>): Promise<void> {
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(finish, 3_000);
-    try {
-      const child = execFile(
-        'taskkill',
-        ['/T', '/F', '/PID', String(pid)],
-        { windowsHide: true, env },
-        () => finish(),
-      );
-      child.on('error', finish);
-    } catch {
-      finish();
-    }
-  });
-}
-
 function createTerminalLimitError(message: string): KapibalaError {
   return new KapibalaError(message, {
     code: 'TERMINAL_LIMIT_REACHED',
@@ -605,9 +578,12 @@ export class TerminalService {
       }
     } catch (loadErr) {
       this.cachedPtyPromise = undefined;
+      const errCode = (loadErr as NodeJS.ErrnoException | undefined)?.code;
       this.logTerminal('warn', 'terminal.pty_fallback', input.sessionKey, {
         ptyBackend: 'unavailable',
         status: 'module_load_failed',
+        errorName: loadErr instanceof Error ? loadErr.name : 'UnknownError',
+        ...(typeof errCode === 'string' ? { errorCode: errCode.slice(0, 32) } : {}),
       });
       if (this.disposed) throw new Error('HOST_UNAVAILABLE');
       if ((this.sessionInvalidationEpoch.get(input.sessionKey) ?? 0) !== startEpoch) {
@@ -619,7 +595,7 @@ export class TerminalService {
             (t) => t.id === input.replaceTerminalId && t.workspaceId === input.workspaceId,
           )
         : -1;
-      const reason = `当前平台未就绪伪终端原生扩展（TERMINAL_UNAVAILABLE）：${loadErr instanceof Error ? loadErr.message : String(loadErr)}`;
+      const reason = '当前平台未就绪伪终端原生扩展（TERMINAL_UNAVAILABLE）。';
       const unavailableEntry = this.createUnavailableEntry({
         id: terminalId,
         workspaceId: input.workspaceId,
@@ -675,13 +651,16 @@ export class TerminalService {
         env,
       });
     } catch (spawnErr) {
+      const errCode = (spawnErr as NodeJS.ErrnoException | undefined)?.code;
       this.logTerminal('warn', 'terminal.pty_fallback', input.sessionKey, {
         ptyBackend: 'node-pty',
         shell: chosenShell.id,
         status: 'spawn_failed',
         cwdDigest: digestLogPath(input.cwd),
+        errorName: spawnErr instanceof Error ? spawnErr.name : 'UnknownError',
+        ...(typeof errCode === 'string' ? { errorCode: errCode.slice(0, 32) } : {}),
       });
-      const reason = `拉起终端进程失败（TERMINAL_UNAVAILABLE）：${spawnErr instanceof Error ? spawnErr.message : String(spawnErr)}`;
+      const reason = '拉起终端进程失败（TERMINAL_UNAVAILABLE），请检查所选 Shell 是否可用。';
       const unavailableEntry = this.createUnavailableEntry({
         id: terminalId,
         workspaceId: input.workspaceId,
@@ -1048,14 +1027,7 @@ export class TerminalService {
         // 进程已退出时忽略回收异常。
       }
       if (entry.exitPromise) {
-        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-        exited = await Promise.race([
-          entry.exitPromise.then(() => true),
-          new Promise<boolean>((resolve) => {
-            timeoutHandle = setTimeout(() => resolve(false), 800);
-          }),
-        ]);
-        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+        exited = await waitForExitWithTimeout(entry.exitPromise, 800);
       }
     }
     const pid = entry.pid;
@@ -1063,29 +1035,13 @@ export class TerminalService {
       entry.treeKilled = true;
       if (this.processTreeKiller) {
         await this.processTreeKiller(pid);
-      } else if (process.platform === 'win32') {
-        await killWindowsProcessTree(pid, buildSanitizedTerminalEnv(this.hostEnv));
-      } else if (!exited) {
-        // POSIX 兜底：若子进程忽略默认 SIGHUP/SIGTERM 超过 800ms，强制向其会话进程组（及进程自身）发送 SIGKILL，防僵尸常驻。
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            /* 进程已退出（ESRCH）时忽略。 */
-          }
-        }
-        if (entry.exitPromise) {
-          let killWaitHandle: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([
-            entry.exitPromise.then(() => true),
-            new Promise<boolean>((resolve) => {
-              killWaitHandle = setTimeout(() => resolve(false), 200);
-            }),
-          ]);
-          if (killWaitHandle !== undefined) clearTimeout(killWaitHandle);
-        }
+      } else {
+        await killTerminalProcessTree({
+          pid,
+          exited,
+          exitPromise: entry.exitPromise,
+          env: buildSanitizedTerminalEnv(this.hostEnv),
+        });
       }
     }
     entry.exitSub?.dispose();

@@ -5,6 +5,7 @@ import type { ControlIdentity } from '../shared/transport.js';
 import { withShutdownDeadline } from './deadline.js';
 import type { HostGuard } from './guard.js';
 import { appendMainFallbackLog, digestMainValue } from './main-logger.js';
+import { loadOrCreateMcpOAuthMasterKey } from './oauth-key.js';
 
 type Waiter = {
   resolve(data: Record<string, unknown>): void;
@@ -49,9 +50,12 @@ export class HostSupervisor {
   async start(): Promise<void> {
     this.guard.begin(this.hostInstanceId);
     const ready = this.wait('host.ready', HOST_HANDSHAKE_TIMEOUT_MS);
+    // 主密钥仅本次 fork 经环境变量交给 Host；Host 读取后立即从环境移除。
+    const oauthMasterKey = loadOrCreateMcpOAuthMasterKey(this.homeDirectory);
     this.child = utilityProcess.fork(this.entry, [], {
       stdio: 'ignore',
       serviceName: 'Kapibala Agent Host',
+      ...(oauthMasterKey ? { env: { ...process.env, KPBL_MCP_OAUTH_KEY: oauthMasterKey } } : {}),
     });
     appendMainFallbackLog(this.homeDirectory, {
       level: 'info',
@@ -164,8 +168,16 @@ export class HostSupervisor {
     this.child.postMessage({ kind: 'attach', ...this.control, homeDirectory: this.homeDirectory }, [
       port2,
     ]);
-    await connected;
-    return rpc;
+    try {
+      await connected;
+      return rpc;
+    } catch (error) {
+      if (this.control?.controlEpoch === controlEpoch) this.control = undefined;
+      if (this.rpc === rpc) this.rpc = undefined;
+      rpc.peer.close('HOST_UNAVAILABLE', false);
+      port1.close();
+      throw error;
+    }
   }
   /** 失联清理不以端口关闭冒充完成；失败后不再创建第二个控制连接。 */
   async detach(): Promise<void> {
@@ -173,10 +185,13 @@ export class HostSupervisor {
     const epoch = this.control.controlEpoch;
     this.control = undefined;
     const detached = this.wait(`host.detached:${epoch}`, 30_000);
-    this.child.postMessage({ kind: 'detach', controlEpoch: epoch });
-    await detached;
-    this.rpc?.peer.close();
-    this.rpc = undefined;
+    try {
+      this.child.postMessage({ kind: 'detach', controlEpoch: epoch });
+      await detached;
+    } finally {
+      this.rpc?.peer.close();
+      this.rpc = undefined;
+    }
   }
   /** 退出和重连共享在途清理，只有 Host 确认清理且正常退出才兑现成功。 */
   shutdown(): Promise<void> {

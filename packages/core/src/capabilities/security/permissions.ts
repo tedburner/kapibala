@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { ShellCommandClass } from '../shell/command-class.js';
 import type { ShellCommandSafety } from '../shell/command-safety.js';
+import type { SandboxEscalationLevel } from '../shell/sandbox-policy.js';
 import type { Capability, Tool } from '../tools/index.js';
 import { isExternalDelegation } from './external-delegation.js';
 import {
@@ -31,6 +32,8 @@ export interface ShellScope {
    * `workspace-write`；其余情况归 `unknown`，Auto 不自动放行。缺省（未计算）同样按不可信处理。
    */
   scriptTrust?: 'clean' | 'dirty' | 'unknown';
+  /** 沙箱提权级别（纳入审批身份与指纹）；非 `none` 时禁止命中会话缓存与 Auto 免批。 */
+  sandboxEscalation?: SandboxEscalationLevel;
   /** 执行前复核用指纹；审批后重新推导不一致时按目标漂移拒绝执行。 */
   executionFingerprint?: string;
 }
@@ -89,6 +92,10 @@ export interface PermissionRequest {
   cachedApproval?: boolean;
   /** 会话缓存拒绝标志；在 deny 规则之后、ask 规则之前生效。 */
   cachedDenial?: boolean;
+  /** 本次调用是否运行在已探针通过的 OS 内核沙箱内。 */
+  sandboxActive?: boolean;
+  /** 当前激活的 OS 沙箱后端是否具备真实内核断网隔离能力。 */
+  sandboxSupportsNetworkIsolation?: boolean;
 }
 
 /** 裁决结果及其来源；source 供审计区分硬限制、硬禁区、Plan、规则（含项目/全局）、缓存与模式默认。 */
@@ -239,9 +246,21 @@ export class PermissionPolicy {
       if (action === 'deny' && request.cachedDenial)
         return { decision: 'deny', source: 'session_cache' };
     }
-    // 外部代理派发会把本次提示词交给独立代理；已有允许规则、缓存与 FullAccess 都不能代替本次确认。
-    // 判定必须同时具备 `agent:spawn`，避免把普通 MCP 工具（仅 external:call）一并收紧。
-    if (isExternalDelegation(request.capabilities)) {
+    // 外部代理派发与持久化定时任务写工具（cron_create/cron_delete）均属于权限升级，
+    // 禁止被会话缓存、Auto 或 FullAccess 静默放行；上方 deny 规则（如定时轮次防自繁殖）仍优先生效。
+    if (
+      isExternalDelegation(request.capabilities) ||
+      request.toolName === 'cron_create' ||
+      request.toolName === 'cron_delete'
+    ) {
+      return { decision: 'ask', source: 'mode_default' };
+    }
+    // 非 FullAccess 模式下，任何脱离默认内核沙箱边界的提权执行（network-only / unsandboxed）强制单次人工确认，禁止命中缓存或 Auto。
+    if (
+      request.mode !== 'FullAccess' &&
+      request.shell?.sandboxEscalation &&
+      request.shell.sandboxEscalation !== 'none'
+    ) {
       return { decision: 'ask', source: 'mode_default' };
     }
     if (request.cachedApproval) return { decision: 'allow', source: 'session_cache' };
@@ -278,6 +297,16 @@ export class PermissionPolicy {
           source: 'mode_default',
         };
       }
+      // 仅当平台具备真实内核断网隔离时，Auto 下允许 network 类命令先在断网沙箱内试跑，撞墙后走分级提权。
+      if (
+        commandClass === 'network' &&
+        request.mode === 'Auto' &&
+        request.sandboxActive &&
+        request.sandboxSupportsNetworkIsolation
+      ) {
+        return { decision: 'allow', source: 'mode_default' };
+      }
+      // destructive / escape / unknown 始终维持 ask（不因开启内核沙箱自动放行 unknown）。
       return { decision: 'ask', source: 'mode_default' };
     }
     // 兼容路径：调用方未提供 `commandClass` 时，仍按三值 `shellSafety` 判断 Auto 放行；

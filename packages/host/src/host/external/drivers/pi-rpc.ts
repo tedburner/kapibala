@@ -40,12 +40,20 @@ import {
   type ExternalTurnResult,
   isValidNativeSessionId,
 } from '../types.js';
+import {
+  ApprovalGate,
+  DEFAULT_CANCEL_SETTLE_GRACE_MS,
+  TurnWatchdog,
+  asRecord,
+  parseUsage,
+  pruneCompletedTools,
+  setBoundedTool,
+} from './shared.js';
 
 const DEFAULT_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
-const CANCEL_SETTLE_GRACE_MS = 5_000;
-const SLEEP_JUMP_TOLERANCE_MS = 10_000;
+const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
 
 const PI_INSTALL_HINT = 'npm install -g @earendil-works/pi-coding-agent';
 const PI_LOGIN_HINT = '在终端运行 pi 后输入 /login（或 pi auth login <provider>）';
@@ -118,12 +126,6 @@ export interface PiRpcDriverOptions {
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function isPiAuthErrorText(text: string): boolean {
@@ -360,25 +362,7 @@ function buildPiViewTool(
 }
 
 function parsePiUsage(raw: unknown): ViewUsage | undefined {
-  const u = asRecord(raw);
-  if (!u) return undefined;
-  const toSafe = (v: unknown): number =>
-    typeof v === 'number' && Number.isFinite(v)
-      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(v)))
-      : 0;
-  const input = toSafe(u.input ?? u.inputTokens ?? u.promptTokens);
-  const cacheRead = toSafe(u.cacheRead ?? u.cache_read_input_tokens);
-  const cacheWrite = toSafe(u.cacheWrite ?? u.cache_creation_input_tokens);
-  const output = toSafe(u.output ?? u.outputTokens ?? u.completionTokens);
-  const promptTokens = Math.min(Number.MAX_SAFE_INTEGER, input + cacheRead + cacheWrite);
-  const completionTokens = output;
-  const explicitTotal = toSafe(u.totalTokens);
-  const totalTokens = Math.max(
-    Math.min(Number.MAX_SAFE_INTEGER, promptTokens + completionTokens),
-    explicitTotal,
-  );
-  if (totalTokens <= 0) return undefined;
-  return { promptTokens, completionTokens, totalTokens };
+  return parseUsage(raw);
 }
 
 interface PiModelCatalogItem {
@@ -542,10 +526,9 @@ function buildPiConfigOptions(params: {
 interface ActivePiTurn {
   emittedAnyText: boolean;
   cancelled: boolean;
-  pendingApprovals: number;
   latestUsage?: ViewUsage;
   lastErrorText?: string;
-  graceTimer?: ReturnType<typeof setTimeout>;
+  readonly watchdog: TurnWatchdog;
   bumpActivity: () => void;
   resolve: (res: ExternalTurnResult) => void;
   reject: (err: unknown) => void;
@@ -897,16 +880,10 @@ export class PiRpcDriver implements ExternalHarnessDriver {
 
     const pendingCommands = new Map<string, PendingPiRpcCommand>();
     const toolsByCallId = new Map<string, { view: ViewTool; args: Record<string, unknown> }>();
-    const pendingApprovalResolvers = new Map<
-      string,
-      (decision: ExternalApprovalDecision) => void
-    >();
+    const approvalGate = new ApprovalGate();
 
     const settleAllApprovalsCancelled = (): void => {
-      for (const [reqId, respond] of pendingApprovalResolvers) {
-        pendingApprovalResolvers.delete(reqId);
-        respond({ outcome: 'cancelled' });
-      }
+      approvalGate.settleAllCancelled();
     };
 
     const rejectAllPendingCommands = (err: Error): void => {
@@ -925,7 +902,12 @@ export class PiRpcDriver implements ExternalHarnessDriver {
     });
 
     const emitTool = (tool: ViewTool, args: Record<string, unknown>): void => {
-      toolsByCallId.set(tool.callId, { view: tool, args });
+      setBoundedTool(
+        toolsByCallId,
+        tool.callId,
+        { view: tool, args },
+        (entry) => entry.view.status,
+      );
       input.onEvent({ type: 'tool_upsert', tool });
     };
 
@@ -1259,18 +1241,10 @@ export class PiRpcDriver implements ExternalHarnessDriver {
             };
           }
 
-          activeTurn.pendingApprovals += 1;
           activeTurn.bumpActivity();
 
-          let settled = false;
-          const finish = (decision: ExternalApprovalDecision): void => {
-            if (settled) return;
-            settled = true;
-            pendingApprovalResolvers.delete(reqId);
-            if (activeTurn) {
-              activeTurn.pendingApprovals = Math.max(0, activeTurn.pendingApprovals - 1);
-              activeTurn.bumpActivity();
-            }
+          const finish = approvalGate.register(reqId, undefined, (decision) => {
+            activeTurn?.bumpActivity();
             const isDenied =
               decision.outcome === 'cancelled' ||
               decision.optionId === 'reject_once' ||
@@ -1292,9 +1266,8 @@ export class PiRpcDriver implements ExternalHarnessDriver {
             } catch {
               /* ignore closed pipe */
             }
-          };
+          });
 
-          pendingApprovalResolvers.set(reqId, finish);
           input.onEvent({
             type: 'approval_requested',
             requestId: reqId,
@@ -1334,6 +1307,11 @@ export class PiRpcDriver implements ExternalHarnessDriver {
           activeTurn = undefined;
           turn.cleanup();
           settleAllApprovalsCancelled();
+          pruneCompletedTools(
+            toolsByCallId,
+            (entry) => entry.view.status,
+            approvalGate.hasPending(),
+          );
 
           const aborted = payload.aborted === true || turn.cancelled;
           if (aborted) {
@@ -1571,22 +1549,10 @@ export class PiRpcDriver implements ExternalHarnessDriver {
         }
 
         return await new Promise<ExternalTurnResult>((resolve, reject) => {
-          let lastActivityAt = Date.now();
-          let lastTickAt = Date.now();
-          const checkIntervalMs = Math.max(25, Math.min(2_000, Math.floor(turnWatchdogMs / 4)));
-
-          const watchdogTimer = setInterval(() => {
-            const now = Date.now();
-            const wallJump = now - lastTickAt - checkIntervalMs;
-            lastTickAt = now;
-            if (wallJump > SLEEP_JUMP_TOLERANCE_MS) {
-              lastActivityAt += wallJump;
-            }
-            if (activeTurn && activeTurn.pendingApprovals > 0) {
-              lastActivityAt = now;
-              return;
-            }
-            if (now - lastActivityAt > turnWatchdogMs) {
+          const watchdog = new TurnWatchdog({
+            timeoutMs: turnWatchdogMs,
+            isPaused: () => approvalGate.hasPending(),
+            onTimeout: () => {
               const turn = activeTurn;
               activeTurn = undefined;
               turn?.cleanup();
@@ -1597,12 +1563,12 @@ export class PiRpcDriver implements ExternalHarnessDriver {
                 `Pi 超过 ${Math.round(turnWatchdogMs / 1000)} 秒无响应进展，已中止当前轮次`,
                 { processTerminated: true },
               );
+              channel.close(timeoutErr);
               void proc.close().finally(() => {
                 reject(timeoutErr);
               });
-            }
-          }, checkIntervalMs);
-          watchdogTimer.unref?.();
+            },
+          });
 
           const onAbort = (): void => {
             void handle.cancel();
@@ -1610,21 +1576,15 @@ export class PiRpcDriver implements ExternalHarnessDriver {
           signal?.addEventListener('abort', onAbort, { once: true });
 
           const cleanup = (): void => {
-            clearInterval(watchdogTimer);
-            if (currentTurn.graceTimer !== undefined) {
-              clearTimeout(currentTurn.graceTimer);
-              currentTurn.graceTimer = undefined;
-            }
+            watchdog.dispose();
             signal?.removeEventListener('abort', onAbort);
           };
 
           const currentTurn: ActivePiTurn = {
             emittedAnyText: false,
             cancelled: false,
-            pendingApprovals: 0,
-            bumpActivity: () => {
-              lastActivityAt = Date.now();
-            },
+            watchdog,
+            bumpActivity: () => watchdog.bump(),
             resolve,
             reject,
             cleanup,
@@ -1745,19 +1705,18 @@ export class PiRpcDriver implements ExternalHarnessDriver {
         void sendCommand({ type: 'abort' }, 3_000).catch(() => {});
 
         const snapshotTurn = activeTurn;
-        const graceTimer = setTimeout(() => {
+        snapshotTurn.watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
           if (activeTurn === snapshotTurn) {
             activeTurn = undefined;
             snapshotTurn.cleanup();
             settleAllApprovalsCancelled();
             closingByClient = true;
+            channel.close();
             void proc.close().finally(() => {
               snapshotTurn.resolve({ stopReason: 'cancelled', processTerminated: true });
             });
           }
-        }, CANCEL_SETTLE_GRACE_MS);
-        graceTimer.unref?.();
-        snapshotTurn.graceTimer = graceTimer;
+        });
       },
       async close(): Promise<void> {
         closingByClient = true;

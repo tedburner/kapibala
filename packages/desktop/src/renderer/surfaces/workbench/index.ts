@@ -79,8 +79,11 @@ export {
 } from './WorkbenchStartPage.js';
 export { XtermViewport } from './XtermViewport.js';
 export {
+  clearTerminalReplayTail,
   emitTerminalStreamData,
   focusTerminalSafely,
+  getTerminalReplayTail,
   resolveXtermThemeFromTokens,
+  setTerminalReplayTail,
   subscribeTerminalStreamData,
 } from './xterm-theme.js';

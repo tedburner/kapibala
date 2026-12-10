@@ -112,6 +112,7 @@ export function VirtualTurnList({
   const userScrolledRef = useRef(false);
   const upwardIntentRef = useRef(false);
   const rafRef = useRef<number | undefined>(undefined);
+  const streamScrollRafRef = useRef<number | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(!defaultShowScrollToBottom);
   const [trackedSessionKey, setTrackedSessionKey] = useState(sessionKey);
 
@@ -160,15 +161,32 @@ export function VirtualTurnList({
 
   useIsomorphicLayoutEffect(() => {
     if (!followingRef.current || turns.length === 0) return;
-    virtualizer.scrollToIndex(turns.length - 1, { align: 'end' });
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [turns.length, isStreamingPhase, lastTurnRevision, virtualizer]);
+    const scrollNow = () => {
+      if (!followingRef.current || turns.length === 0) return;
+      virtualizer.scrollToIndex(turns.length - 1, { align: 'end' });
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    if (isStreamingPhase && typeof window !== 'undefined') {
+      // 流式输出阶段按动画帧合并贴底滚动，避免每个 token 触发同步强制回流。
+      if (streamScrollRafRef.current === undefined) {
+        streamScrollRafRef.current = window.requestAnimationFrame(() => {
+          streamScrollRafRef.current = undefined;
+          scrollNow();
+        });
+      }
+      return;
+    }
+    scrollNow();
+  }, [sessionKey, turns.length, isStreamingPhase, lastTurnRevision, virtualizer]);
 
   useEffect(() => {
     return () => {
-      if (rafRef.current !== undefined && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(rafRef.current);
+      if (typeof window !== 'undefined') {
+        if (rafRef.current !== undefined) window.cancelAnimationFrame(rafRef.current);
+        if (streamScrollRafRef.current !== undefined) {
+          window.cancelAnimationFrame(streamScrollRafRef.current);
+        }
       }
     };
   }, []);
@@ -208,15 +226,16 @@ export function VirtualTurnList({
             upwardIntentRef.current = false;
           }
         }}
-        onPointerDown={() => {
-          userScrolledRef.current = true;
-          upwardIntentRef.current = false;
-        }}
         onKeyDown={(event) => {
-          if (['PageUp', 'Home', 'ArrowUp', 'PageDown', 'End', 'ArrowDown'].includes(event.key)) {
+          if (['PageUp', 'Home', 'ArrowUp'].includes(event.key)) {
             userScrolledRef.current = true;
-            if (['PageDown', 'End', 'ArrowDown'].includes(event.key))
-              upwardIntentRef.current = false;
+            upwardIntentRef.current = true;
+            virtualizer.cancelScroll();
+            followingRef.current = false;
+            setAtBottom(false);
+          } else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) {
+            userScrolledRef.current = true;
+            upwardIntentRef.current = false;
           }
         }}
         onScroll={(event) => {

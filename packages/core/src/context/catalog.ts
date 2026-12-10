@@ -22,7 +22,8 @@ import { Worker } from 'node:worker_threads';
 import type { SessionMode } from '../capabilities/security/permissions.js';
 import { KapibalaError } from '../errors/index.js';
 import type { CanonicalMessage, ContentBlock } from '../types/index.js';
-import { readJsonlLines } from './jsonl-lines.js';
+import { CatalogIndex } from './catalog-index.js';
+import { readJsonlLines, writeAtomicJsonFile } from './jsonl-lines.js';
 import type { SessionMetadata } from './session-manager.js';
 import { normalizedProjectRoot, sanitizeSessionTitle } from './session-manager.js';
 import {
@@ -290,6 +291,7 @@ interface ParsedQuery {
 export class CrossProjectSessionCatalog {
   readonly sessionsDir: string;
   private readonly diagnostic?: (message: string) => void;
+  private readonly index = new CatalogIndex<SessionMetadata>();
 
   constructor(options: CatalogOptions = {}) {
     this.sessionsDir = options.sessionsDir
@@ -316,49 +318,37 @@ export class CrossProjectSessionCatalog {
     }
 
     const entries: SessionCatalogEntry[] = [];
-    const projectDirs = fs
-      .readdirSync(this.sessionsDir, { withFileTypes: true })
+    const projectDirs = (await fs.promises.readdir(this.sessionsDir, { withFileTypes: true }))
       .filter((d) => d.isDirectory())
       .map((d) => d.name);
 
+    const fileTasks: Array<{ pKey: string; fullPath: string }> = [];
     for (const pKey of projectDirs) {
-      if (options?.projectKey && pKey !== options.projectKey) {
-        continue;
-      }
-
+      if (options?.projectKey && pKey !== options.projectKey) continue;
       const pPath = path.join(this.sessionsDir, pKey);
-      let sessionFiles: string[] = [];
       try {
-        sessionFiles = fs
-          .readdirSync(pPath)
-          .filter((f) => f.endsWith('.jsonl') && /^\d+_[a-zA-Z0-9-]+\.jsonl$/.test(f));
-      } catch {
-        continue;
-      }
-
-      for (const fileName of sessionFiles) {
-        const fullPath = path.join(pPath, fileName);
-        try {
-          const meta = this.resolveMetadata(fullPath);
-          if (!meta) continue;
-
-          if (options?.projectRoot && !isSamePath(meta.projectRoot, options.projectRoot)) {
-            continue;
+        const names = await fs.promises.readdir(pPath);
+        for (const f of names) {
+          if (f.endsWith('.jsonl') && /^\d+_[a-zA-Z0-9-]+\.jsonl$/.test(f)) {
+            fileTasks.push({ pKey, fullPath: path.join(pPath, f) });
           }
-
-          if (!options?.includeArchived && meta.archived) {
-            continue;
-          }
-
-          entries.push({
-            ...meta,
-            projectKey: pKey,
-            filePath: fullPath,
-          });
-        } catch {
-          this.report(`Failed to parse session metadata for: ${fullPath}`);
         }
+      } catch {
+        /* 不可读项目桶目录直接跳过。 */
       }
+    }
+
+    const resolved = await this.index.resolveBatch(
+      fileTasks.map((t) => t.fullPath),
+      (fullPath) => this.resolveMetadata(fullPath),
+      (fullPath) => this.report(`Failed to parse session metadata for: ${fullPath}`),
+    );
+    for (const { pKey, fullPath } of fileTasks) {
+      const meta = resolved.get(fullPath);
+      if (!meta) continue;
+      if (options?.projectRoot && !isSamePath(meta.projectRoot, options.projectRoot)) continue;
+      if (!options?.includeArchived && meta.archived) continue;
+      entries.push({ ...meta, projectKey: pKey, filePath: fullPath });
     }
 
     // 按最后活动时间降序排序
@@ -863,9 +853,9 @@ export class CrossProjectSessionCatalog {
         logRevision: lastRecordId,
       };
 
-      // 增量回写 sidecar 缓存
+      // 增量原子回写 sidecar 缓存（先写临时文件再 rename，防止半截 JSON）
       try {
-        fs.writeFileSync(sidecarFile, JSON.stringify(metadata), 'utf8');
+        writeAtomicJsonFile(sidecarFile, metadata);
       } catch {
         /* 缓存写入失败不阻断 */
       }

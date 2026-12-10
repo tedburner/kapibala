@@ -30,7 +30,11 @@ import {
   isSessionMode,
   sanitizeSessionTitle,
 } from '@kiturone/kapibala';
-import { type McpPluginInstance, createMcpPlugin } from '@kiturone/kapibala-mcp';
+import {
+  McpOAuthCredentialStore,
+  type McpPluginInstance,
+  createMcpPlugin,
+} from '@kiturone/kapibala-mcp';
 import { toWireErrorCode } from '../protocol/index.js';
 import type { JsonValue } from '../protocol/index.js';
 import {
@@ -42,10 +46,7 @@ import {
 import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
-import { createDelegateExternalTool } from './external/delegate-tool.js';
 import { createForkSkillLauncher } from './fork-skill-launcher.js';
-import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
-import { LspService, attachPostEditDiagnostics } from './lsp/index.js';
 import { resolveCliMcpOptions } from './mcp.js';
 import { BlobStore } from './media/index.js';
 import { ProjectMemoryStore } from './memory/store.js';
@@ -55,6 +56,10 @@ import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
 import { PermissionsConfigService } from './resource/permissions-config.js';
 import {
+  applyManagedSessionSettings,
+  attachManagedSessionCapabilities,
+} from './session-capabilities.js';
+import {
   BUILTIN_PROFILES,
   type UserSettings,
   isProjectTrusted,
@@ -63,7 +68,6 @@ import {
 } from './settings.js';
 import { getCliSkillOptions, hasProjectSkills } from './skills.js';
 import { createCliSubagentResumer, createCliSubagentRunner } from './subagent-runner.js';
-import { registerBuiltinTools } from './tool-registration.js';
 import { formatToolDetail } from './ui/tool-presentation.js';
 
 import type {
@@ -83,7 +87,7 @@ import { buildTodoState, projectHistory } from './history-projection.js';
 import { type ManagedInspection, projectInspection } from './inspection.js';
 import { PresentationStore } from './presentation-store.js';
 import { createArtifactPolicy } from './preview-policy.js';
-import { redactPresentationChange, redactPresentationState } from './public-projection.js';
+import { createRedactedSnapshotReader, redactPresentationChange } from './public-projection.js';
 import { type ReferenceSelection, readReferenceBlocks } from './reference-blocks.js';
 import { SessionPresentation, presentationScope } from './session-presentation.js';
 import { projectStatusFacts } from './status-facts.js';
@@ -206,6 +210,8 @@ export interface ManagedSessionOptions {
   observability?: HostObservabilityHub;
   /** 可选共享内容寻址图片库；缺省按 `homeDirectory` 自动构造并接入 `core.media` 日志。 */
   blobStore?: BlobStore;
+  /** 桌面注入登录使用的编解码器；留空时只有同一 homeDirectory 下的 CLI 凭据可读。 */
+  mcpOAuthCodec?: import('@kiturone/kapibala-mcp').SafeStorageCodec;
   /** 未显式注入 `observability` 时创建默认中枢所用的宿主进程角色（默认 `'cli'`）。 */
   process?: LogProcess;
   homeDirectory: string;
@@ -230,6 +236,8 @@ export interface ManagedSessionOptions {
    * 审批路由与取消管线；缺省直接走受管会话内部的 `run(input, signal)`。
    */
   onAutoResume?(input: string, signal: AbortSignal): Promise<void>;
+  /** 宿主强制拒绝的工具名列表（如自动化禁止自繁殖），自动注入会话及子代理权限规则。 */
+  forcedDenyTools?: readonly string[];
 }
 
 /** 本次会话选择；仅空闲时应用，不持久化全局默认或自动提升权限。 */
@@ -448,9 +456,11 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   const projectRoot = fs.realpathSync.native(options.projectRoot ?? workspaceRoot);
   if (!fs.statSync(projectRoot).isDirectory()) throw new ManagedHostError('WORKSPACE_UNAVAILABLE');
   const loaded = loadSettings({ cwd: projectRoot, homeDir: homeDirectory });
-  const settings = options.initialProfileId
-    ? { ...loaded.settings, defaultModel: options.initialProfileId }
-    : loaded.settings;
+  const settings = applyManagedSessionSettings(
+    loaded.settings,
+    options.initialProfileId,
+    options.forcedDenyTools,
+  );
   const trusted = isProjectTrusted(settings, projectRoot);
   if (
     loaded.pendingProject ||
@@ -592,44 +602,27 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       ).map((rule) => ({ scope: 'session', rule }));
       return [...sessionRules, ...permissionsConfig.getEffectiveScopedRules()];
     };
+    const subagentDeps = () => ({
+      homeDirectory,
+      manager,
+      models,
+      settings,
+      preference,
+      isTrusted: trusted,
+      approvalChannel: approval,
+      approvalHub,
+      runtime,
+      leaseCoordinator: leases,
+      eventLogger: observability.logger,
+      resolvePermissionRuleEntries: resolveSubagentScopedRules,
+      resolveImageBlob,
+      stageImageBlob,
+      ...(coordinator ? { executionCoordinator: coordinator } : {}),
+    });
     runtime = new AgentRuntime({
-      runner: (...args) =>
-        createCliSubagentRunner({
-          homeDirectory,
-          manager,
-          models,
-          settings,
-          preference,
-          isTrusted: trusted,
-          approvalChannel: approval,
-          approvalHub,
-          runtime,
-          leaseCoordinator: leases,
-          eventLogger: observability.logger,
-          resolvePermissionRuleEntries: resolveSubagentScopedRules,
-          resolveImageBlob,
-          stageImageBlob,
-          ...(coordinator ? { executionCoordinator: coordinator } : {}),
-        })(...args),
+      runner: (...args) => createCliSubagentRunner(subagentDeps())(...args),
       // 续聊与首次派发共享同一租约、审批中枢、权限规则源、图片库与模型装配，避免独立入口绕过父宿主安全边界。
-      resumer: (...args) =>
-        createCliSubagentResumer({
-          homeDirectory,
-          manager,
-          models,
-          settings,
-          preference,
-          isTrusted: trusted,
-          approvalChannel: approval,
-          approvalHub,
-          runtime,
-          leaseCoordinator: leases,
-          eventLogger: observability.logger,
-          resolvePermissionRuleEntries: resolveSubagentScopedRules,
-          resolveImageBlob,
-          stageImageBlob,
-          ...(coordinator ? { executionCoordinator: coordinator } : {}),
-        })(...args),
+      resumer: (...args) => createCliSubagentResumer(subagentDeps())(...args),
       ...(worktrees ? { worktreeProvider: worktrees.asSubagentWorktreeProvider() } : {}),
       // 进程重启后从委派头重建幂等索引，同一 requestId 不重复派发。
       restoredRequests: readDelegationRequestEntries(manager),
@@ -698,44 +691,22 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       }),
     });
     if (!worktreeMissing) {
-      registerBuiltinTools(session.tools, {
-        cwd: root,
-        shell: preference,
+      attachManagedSessionCapabilities({
+        session,
+        root,
+        projectRoot,
+        homeDirectory,
+        conversationId: handle.conversationId,
+        preference,
         disableShell: settings.shell?.enabled === false,
+        trusted,
         runtime,
-        memory: memoryStore,
+        memoryStore,
+        observability,
+        worktrees: options.worktrees,
+        getExternal: options.getExternal,
+        rootApproval,
       });
-      if (options.getExternal && options.worktrees) {
-        session.tools.register(
-          createDelegateExternalTool({
-            getExternal: options.getExternal,
-            worktrees: options.worktrees,
-            approvalChannel: rootApproval,
-          }),
-        );
-      }
-      const hookLogger = observability.forDomain('host.hook', handle.conversationId);
-      const hooksConfig = new HooksConfigService({
-        homeDir: homeDirectory,
-        projectRoot,
-        eventLogger: hookLogger,
-        sessionId: handle.conversationId,
-      });
-      attachHooksToSession(session, hooksConfig, {
-        projectRoot,
-        executionRoot: root,
-        shellPreference: preference,
-        eventLogger: hookLogger,
-      });
-      // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码。
-      if (trusted) {
-        const lsp = LspService.forProject({
-          homeDirectory,
-          projectRoot,
-          eventLogger: observability.forDomain('host.lsp'),
-        });
-        attachPostEditDiagnostics(session, lsp, root);
-      }
     }
     models.attach(session);
     const mcp = resolveCliMcpOptions({
@@ -772,6 +743,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       });
       mountMcp = async (runSignal) => {
         mcpPlugin = createMcpPlugin(mcp.servers, {
+          oauthStore: new McpOAuthCredentialStore({
+            homeDirectory,
+            safeStorageCodec: options.mcpOAuthCodec,
+          }),
           eventLogger: observability.forDomain('host.mcp', mcpSession.conversationId),
           sessionId: mcpSession.conversationId,
           authorizer: createApprovedStartAuthorizer({
@@ -961,6 +936,9 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       disposal = (async () => {
         activeController?.abort();
         approvalHub.dispose();
+        // 无条件优先释放监视器与后台任务句柄，避免后续 runtime/session 清理抛错导致定时器与 watcher 泄漏。
+        tasks.close();
+        watches?.dispose();
         const failures: unknown[] = [];
         try {
           await cancelChildren();
@@ -994,8 +972,6 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         }
         if (handleReleased) {
           disposed = true;
-          tasks.close();
-          watches?.dispose();
           stopInspectionEvents();
           inspectionListeners.clear();
           presentation.close();
@@ -1641,7 +1617,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         role: selectedRole,
         mode: current.getMode(),
       }),
-      snapshot: () => redactPresentationState(presentation.snapshot(), redact),
+      snapshot: createRedactedSnapshotReader(() => presentation.snapshot(), redact),
       subscribeEvents: (listener) =>
         presentation.subscribeEvents((event) =>
           listener({ ...event, change: redactPresentationChange(event.change, redact) }),

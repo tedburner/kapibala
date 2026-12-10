@@ -12,9 +12,42 @@ import type { ITheme } from '@xterm/xterm';
 type TerminalStreamListener = (chunk: string) => void;
 
 const streamListeners = new Map<string, Set<TerminalStreamListener>>();
+const replayTailByTerminal = new Map<string, string>();
+const MAX_TERMINAL_REPLAY_TAIL_CHARS = 200_000;
 
 function streamKeyOf(sessionKey: string, terminalId: string): string {
   return `${sessionKey}::${terminalId}`;
+}
+
+/** 读取指定会话子终端的模块级外部回放缓冲（独立于 React state，避免 60Hz PTY 输出触发整树重渲染）。 */
+export function getTerminalReplayTail(sessionKey: string, terminalId: string): string | undefined {
+  return replayTailByTerminal.get(streamKeyOf(sessionKey, terminalId));
+}
+
+/** 覆盖或初始化指定会话子终端的外部回放缓冲（裁剪至 200 KB 尾部）。 */
+export function setTerminalReplayTail(
+  sessionKey: string,
+  terminalId: string,
+  replay: string,
+): void {
+  replayTailByTerminal.set(
+    streamKeyOf(sessionKey, terminalId),
+    replay.length > MAX_TERMINAL_REPLAY_TAIL_CHARS
+      ? replay.slice(-MAX_TERMINAL_REPLAY_TAIL_CHARS)
+      : replay,
+  );
+}
+
+/** 清理单个终端或整个会话的外部回放缓冲，防止关闭会话后内存驻留。 */
+export function clearTerminalReplayTail(sessionKey: string, terminalId?: string): void {
+  if (terminalId !== undefined) {
+    replayTailByTerminal.delete(streamKeyOf(sessionKey, terminalId));
+    return;
+  }
+  const prefix = `${sessionKey}::`;
+  for (const key of replayTailByTerminal.keys()) {
+    if (key.startsWith(prefix)) replayTailByTerminal.delete(key);
+  }
 }
 
 /** 订阅指定会话子终端的实时 PTY 输出块（由宿主 `terminal.data` 通知驱动）。 */
@@ -35,14 +68,23 @@ export function subscribeTerminalStreamData(
   };
 }
 
-/** 向当前已挂载的 `@xterm/xterm` 视口实例广播增量终端输出块。 */
+/** 向当前已挂载的 `@xterm/xterm` 视口实例广播增量终端输出块，并同步写入外部回放缓冲。 */
 export function emitTerminalStreamData(
   sessionKey: string,
   terminalId: string,
   chunk: string,
 ): void {
   if (!chunk) return;
-  const bucket = streamListeners.get(streamKeyOf(sessionKey, terminalId));
+  const key = streamKeyOf(sessionKey, terminalId);
+  const prev = replayTailByTerminal.get(key) ?? '';
+  const combined = `${prev}${chunk}`;
+  replayTailByTerminal.set(
+    key,
+    combined.length > MAX_TERMINAL_REPLAY_TAIL_CHARS
+      ? combined.slice(-MAX_TERMINAL_REPLAY_TAIL_CHARS)
+      : combined,
+  );
+  const bucket = streamListeners.get(key);
   if (!bucket) return;
   for (const listener of [...bucket]) {
     listener(chunk);

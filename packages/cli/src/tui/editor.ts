@@ -15,8 +15,48 @@ export interface EditorLayout {
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 const normalize = (text: string) => text.replace(/\r\n?/g, '\n');
 
+/** 判断单个 UTF-16 码元是否为可打印 ASCII（0x20..0x7e）或 LF（0x0a）；此类字符在 UAX #29 下永不向前合并字簇。 */
+function isSimpleAsciiCode(code: number): boolean {
+  return code === 0x0a || (code >= 0x20 && code <= 0x7e);
+}
+
+/** 判断整段文本是否仅含可打印 ASCII 与 LF，用于跳过全缓冲 `Intl.Segmenter` 扫描。 */
+function isSimpleAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (!isSimpleAsciiCode(text.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
 function boundaries(text: string): number[] {
   return [...segmenter.segment(text)].map((part) => part.index).concat(text.length);
+}
+
+/** 将单个字簇转换为终端安全可见表示，阻断 C0/C1 与 BiDi 控制序列写屏。 */
+function formatVisibleSegment(segment: string): string {
+  if (segment.length === 1) {
+    const code = segment.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) return segment;
+  }
+  let out = '';
+  for (const char of segment) {
+    const code = char.codePointAt(0) ?? 0;
+    if (char === '\t') out += '  ';
+    else if (code < 32) out += String.fromCodePoint(0x2400 + code);
+    else if (code === 127) out += '␡';
+    else if (
+      (code >= 128 && code <= 159) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0x200e ||
+      code === 0x200f
+    ) {
+      out += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else {
+      out += char;
+    }
+  }
+  return out;
 }
 
 /** 普通输入的多行编辑与有界历史；只保存明确提交的聊天，不自动执行粘贴或命令。 */
@@ -35,6 +75,10 @@ export class TerminalEditor {
   replace(value: EditorSnapshot): void {
     const text = normalize(value.text);
     const requested = normalize(value.text.slice(0, Math.max(0, value.cursor))).length;
+    if (isSimpleAscii(text)) {
+      this.value = { text, cursor: Math.min(requested, text.length) };
+      return;
+    }
     const cursor =
       boundaries(text)
         .filter((offset) => offset <= requested)
@@ -47,8 +91,16 @@ export class TerminalEditor {
     const normalized = normalize(text);
     const { text: previous, cursor } = this.value;
     const next = previous.slice(0, cursor) + normalized + previous.slice(cursor);
-    // 新输入可能把相邻码点组合为同一个字簇，光标不能停在其内部。
     const target = cursor + normalized.length;
+    // 可打印 ASCII 与 LF 不会向前粘连，且后继为缓冲尾或同属简单 ASCII 时绝不与后继合并为单字簇。
+    if (
+      isSimpleAscii(normalized) &&
+      (cursor === previous.length || isSimpleAsciiCode(previous.charCodeAt(cursor)))
+    ) {
+      this.value = { text: next, cursor: target };
+      return;
+    }
+    // 新输入可能把相邻码点组合为同一个字簇，光标不能停在其内部。
     this.value = {
       text: next,
       cursor: boundaries(next).find((offset) => offset >= target) ?? next.length,
@@ -57,8 +109,25 @@ export class TerminalEditor {
 
   /** 按完整字簇左右移动，家庭 emoji、组合重音和代理对均不拆开。 */
   move(direction: -1 | 1): void {
-    const offsets = boundaries(this.value.text);
-    const index = offsets.indexOf(this.value.cursor);
+    const { text, cursor } = this.value;
+    if (direction === -1) {
+      if (cursor === 0) return;
+      if (isSimpleAsciiCode(text.charCodeAt(cursor - 1))) {
+        this.value.cursor = cursor - 1;
+        return;
+      }
+    } else {
+      if (cursor >= text.length) return;
+      if (
+        isSimpleAsciiCode(text.charCodeAt(cursor)) &&
+        (cursor + 1 === text.length || isSimpleAsciiCode(text.charCodeAt(cursor + 1)))
+      ) {
+        this.value.cursor = cursor + 1;
+        return;
+      }
+    }
+    const offsets = boundaries(text);
+    const index = offsets.indexOf(cursor);
     this.value.cursor = offsets[Math.max(0, Math.min(offsets.length - 1, index + direction))];
   }
 
@@ -67,10 +136,16 @@ export class TerminalEditor {
     const end = this.value.cursor;
     if (end === 0) return;
     this.move(-1);
-    this.value.text = this.value.text.slice(0, this.value.cursor) + this.value.text.slice(end);
+    const nextText = this.value.text.slice(0, this.value.cursor) + this.value.text.slice(end);
+    this.value.text = nextText;
+    if (
+      this.value.cursor === nextText.length ||
+      isSimpleAsciiCode(nextText.charCodeAt(this.value.cursor))
+    ) {
+      return;
+    }
     this.value.cursor =
-      boundaries(this.value.text).find((offset) => offset >= this.value.cursor) ??
-      this.value.text.length;
+      boundaries(nextText).find((offset) => offset >= this.value.cursor) ?? nextText.length;
   }
 
   /** 删除光标后完整字簇，不改变前面的文字和光标位置。 */
@@ -78,12 +153,12 @@ export class TerminalEditor {
     const start = this.value.cursor;
     this.move(1);
     const end = this.value.cursor;
-    this.value = {
-      text: this.value.text.slice(0, start) + this.value.text.slice(end),
-      cursor: start,
-    };
-    this.value.cursor =
-      boundaries(this.value.text).find((offset) => offset >= start) ?? this.value.text.length;
+    const nextText = this.value.text.slice(0, start) + this.value.text.slice(end);
+    this.value = { text: nextText, cursor: start };
+    if (start === nextText.length || isSimpleAsciiCode(nextText.charCodeAt(start))) {
+      return;
+    }
+    this.value.cursor = boundaries(nextText).find((offset) => offset >= start) ?? nextText.length;
   }
 
   /** Home 移到当前逻辑行开头；不把屏幕折行误当作源文本换行。 */
@@ -148,34 +223,17 @@ export function layoutEditor(
   const rows = [''];
   let column = 0;
   let caret = { row: 0, column: 0 };
-  for (const part of segmenter.segment(snapshot.text)) {
-    if (part.segment === '\n') {
-      if (part.index === snapshot.cursor) {
+  const pushSegment = (index: number, rawSegment: string, isAscii: boolean): void => {
+    if (rawSegment === '\n') {
+      if (index === snapshot.cursor) {
         caret =
           column === width ? { row: rows.length, column: 0 } : { row: rows.length - 1, column };
       }
       rows.push('');
       column = 0;
-      continue;
+      return;
     }
-    let visible = [...part.segment]
-      .map((char) => {
-        const code = char.codePointAt(0) ?? 0;
-        if (char === '\t') return '  ';
-        if (code < 32) return String.fromCodePoint(0x2400 + code);
-        if (code === 127) return '␡';
-        if (
-          (code >= 128 && code <= 159) ||
-          (code >= 0x202a && code <= 0x202e) ||
-          (code >= 0x2066 && code <= 0x2069) ||
-          code === 0x200e ||
-          code === 0x200f
-        ) {
-          return `\\u${code.toString(16).padStart(4, '0')}`;
-        }
-        return char;
-      })
-      .join('');
+    let visible = isAscii ? rawSegment : formatVisibleSegment(rawSegment);
     let cells = Math.max(0, measure(visible));
     if (cells > width) {
       visible = '�';
@@ -185,9 +243,18 @@ export function layoutEditor(
       rows.push('');
       column = 0;
     }
-    if (part.index === snapshot.cursor) caret = { row: rows.length - 1, column };
+    if (index === snapshot.cursor) caret = { row: rows.length - 1, column };
     rows[rows.length - 1] += visible;
     column += cells;
+  };
+  if (isSimpleAscii(snapshot.text)) {
+    for (let i = 0; i < snapshot.text.length; i++) {
+      pushSegment(i, snapshot.text[i]!, true);
+    }
+  } else {
+    for (const part of segmenter.segment(snapshot.text)) {
+      pushSegment(part.index, part.segment, false);
+    }
   }
   if (snapshot.cursor >= snapshot.text.length) {
     caret = column === width ? { row: rows.length, column: 0 } : { row: rows.length - 1, column };

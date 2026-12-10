@@ -11,6 +11,7 @@ import type {
   ViewExternalSnapshot,
 } from '@kiturone/kapibala-host/view-model';
 import { type CommandOutput, resolveCommandOutput } from '../command-output.js';
+import { type QuotedTokenSpan, scanQuotedTokenSpans, tokenizeQuotedArgs } from './args.js';
 import type { CommandContext, CommandHandler } from './dispatcher.js';
 
 const STATUS_LABELS: Record<ViewExternalSession['status'], string> = {
@@ -36,67 +37,9 @@ const EXTERNAL_START_USAGE =
 const EXTERNAL_USAGE =
   '/external [list | harnesses | harness test [id] | harness add <id> <cmd> [args...] | harness enable|disable|remove|reset <id> | start <harnessId> [--worktree [--branch <name>]] [--model <id>] [--thought <level>] [--mode <mode>] <任务> | config <sessionId> [model|mode|thought <值>] | show <sessionId> | prompt <sessionId> <文本> | approve <sessionId> [approvalId] <选项序号|ID|cancel> | cancel|close|delete <sessionId>]';
 
-interface QuotedTokenSpan {
-  readonly value: string;
-  readonly start: number;
-  readonly end: number;
-  readonly quoted: boolean;
-}
-
-function scanQuotedTokenSpans(raw: string): { spans: QuotedTokenSpan[]; unclosedQuote: boolean } {
-  const spans: QuotedTokenSpan[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  let sawQuoteInToken = false;
-  let tokenStart = -1;
-
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      if (tokenStart < 0) tokenStart = i;
-      quote = ch;
-      sawQuoteInToken = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (current.length > 0 || sawQuoteInToken) {
-        spans.push({
-          value: current,
-          start: tokenStart,
-          end: i,
-          quoted: sawQuoteInToken,
-        });
-        current = '';
-        sawQuoteInToken = false;
-        tokenStart = -1;
-      }
-      continue;
-    }
-    if (tokenStart < 0) tokenStart = i;
-    current += ch;
-  }
-  if (current.length > 0 || sawQuoteInToken) {
-    spans.push({
-      value: current,
-      start: tokenStart < 0 ? 0 : tokenStart,
-      end: raw.length,
-      quoted: sawQuoteInToken,
-    });
-  }
-  return { spans, unclosedQuote: quote !== null };
-}
-
 function scanQuotedTokens(raw: string): { tokens: string[]; unclosedQuote: boolean } {
-  const { spans, unclosedQuote } = scanQuotedTokenSpans(raw);
-  return { tokens: spans.map((item) => item.value), unclosedQuote };
+  const { tokens, unclosedQuote } = tokenizeQuotedArgs(raw);
+  return { tokens, unclosedQuote };
 }
 
 interface ParsedExternalStartArgs {

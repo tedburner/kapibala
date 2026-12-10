@@ -93,6 +93,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['mcp.approval_decided'],
     description: 'MCP 服务连接池上下线、目录协商与会话启动审批适配',
   },
+  'mcp-oauth': {
+    kind: 'subsystem',
+    domain: 'host.mcp-oauth',
+    auditEvents: ['mcp.oauth.authorized', 'mcp.oauth.revoked'],
+    description: '远程 MCP 授权与撤销审计；连接按已审批服务名和资源端点读取凭据',
+  },
   terminal: {
     kind: 'subsystem',
     domain: 'host.terminal',
@@ -148,6 +154,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['acp.permission_decided', 'acp.mcp_approval_decided'],
     description: '零依赖 ACP v1 Server、64 会话上限、mcpServers 校验/信任门禁与权限审批闭合',
   },
+  cron: {
+    kind: 'subsystem',
+    domain: 'host.automation',
+    auditEvents: ['automation.triggered', 'automation.completed', 'automation.failed'],
+    description: '本地跨进程原子锁 Cron 调度器、活跃运行认领恢复、Worktree 安全清理与防自繁殖护栏',
+  },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
   read_file: {
@@ -198,6 +210,24 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['memory.written'],
     description: '写入或删除项目持久记忆文件，明显凭证模式拒绝且写入强制审计',
   },
+  cron_create: {
+    kind: 'tool',
+    domain: 'host.automation',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '创建本地定时自动化任务（强制人工确认，定时轮次内禁用防自繁殖）',
+  },
+  cron_list: {
+    kind: 'tool',
+    domain: 'host.automation',
+    auditEvents: ['tool.requested', 'tool.finished'],
+    description: '只读查询当前配置的本地定时自动化任务清单',
+  },
+  cron_delete: {
+    kind: 'tool',
+    domain: 'host.automation',
+    auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
+    description: '删除指定本地定时自动化任务（强制人工确认，定时轮次内禁用）',
+  },
   delegate_external: {
     kind: 'tool',
     domain: 'host.external',
@@ -226,7 +256,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     kind: 'tool',
     domain: 'core.process',
     auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
-    description: '受命令分类与执行指纹绑定的 Shell 子进程执行（含后台句柄模式）',
+    description: '受命令分类与执行指纹绑定的 Shell 子进程执行；所需沙箱不可用时在启动前失败',
   },
   process_output: {
     kind: 'tool',

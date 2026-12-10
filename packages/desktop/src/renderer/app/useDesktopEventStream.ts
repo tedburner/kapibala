@@ -128,22 +128,8 @@ export function useDesktopEventStream(params: {
         return;
       }
       if (event.type === 'terminal.data') {
+        // 增量输出直接写入模块级回放缓冲并推送给已挂载 XtermViewport，严禁触发 React state 重渲染。
         emitTerminalStreamData(event.sessionKey, event.terminalId, event.data);
-        setTerminalBySession((prev) => {
-          const snap = prev[event.sessionKey];
-          if (!snap) return prev;
-          return {
-            ...prev,
-            [event.sessionKey]: {
-              ...snap,
-              terminals: snap.terminals.map((t) =>
-                t.id === event.terminalId
-                  ? { ...t, replayBuffer: `${t.replayBuffer}${event.data}`.slice(-200_000) }
-                  : t,
-              ),
-            },
-          };
-        });
         return;
       }
       if (event.type === 'terminal.exit') {

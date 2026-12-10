@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { formatActivityTimestamp } from '../../../shared/i18n/index.js';
 import type {
   UnifiedPreviewableCodeBlock,
@@ -152,7 +152,7 @@ export interface TurnItemProps {
 /**
  * 单轮对话与执行流视图单元（`TurnItem`）。
  */
-export function TurnItem({
+export const TurnItem = memo(function TurnItem({
   turn,
   harnessKind = 'native',
   harnessLabel,
@@ -445,4 +445,4 @@ export function TurnItem({
       ) : null}
     </div>
   );
-}
+});

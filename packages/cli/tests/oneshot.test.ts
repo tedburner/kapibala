@@ -14,6 +14,61 @@ function makeSession(events: SessionEvent[]): AgentSession {
 }
 
 describe('runOneShot', () => {
+  it.each(['text', 'json', 'stream-json'] as const)(
+    '%s applies the same budget before the next model request',
+    async (outputFormat) => {
+      const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const lines: Record<string, unknown>[] = [];
+      try {
+        for (const needsAnotherTurn of [false, true]) {
+          let requests = 0;
+          const session = {
+            getActiveProfile: () => ({
+              pricing: { currency: 'USD', inputPerMillion: 2, outputPerMillion: 4 },
+            }),
+            async *run() {
+              yield { type: 'turn_start', turn: 1 };
+              requests++;
+              yield {
+                type: 'turn_finish',
+                turn: 1,
+                usage: { promptTokens: 1, completionTokens: 1 },
+                metrics: { costMicros: 20_000, currency: 'USD' },
+              };
+              if (needsAnotherTurn) {
+                yield { type: 'turn_start', turn: 2 };
+                requests++;
+              }
+            },
+            destroy: vi.fn(async () => undefined),
+          } as unknown as AgentSession;
+
+          expect(
+            await runOneShot({
+              session,
+              prompt: 'test',
+              outputFormat,
+              sandboxKind: 'none',
+              maxBudgetUsd: 0.01,
+              stdoutGuard: { writeJsonLine: (event) => lines.push(event), uninstall: () => {} },
+            }),
+          ).toBe(needsAnotherTurn ? 3 : 0);
+          expect(requests).toBe(1);
+          if (outputFormat !== 'text') {
+            expect(lines.at(-1)).toMatchObject({
+              type: 'result',
+              budgetUsd: 0.01,
+              costUsd: 0.02,
+              outcome: needsAnotherTurn ? 'budget_exceeded' : 'completed',
+            });
+          }
+        }
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
   it.each([false, true])(
     'aborts on terminal Ctrl+C and waits for cleanup (prior question: %s)',
     async (priorQuestion) => {

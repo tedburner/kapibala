@@ -342,5 +342,42 @@ describe('MCP Lifecycle, State Machine & Ownership', () => {
 
       await manager.teardown();
     });
+
+    it('closes stale local transport without leaking subprocesses on concurrent reconnect and teardown', async () => {
+      const serverScript = writeToolsServerScript('race-reconnect-srv.mjs', 'race_tool');
+      const spawnedPids: number[] = [];
+
+      const manager = new McpServerManager({ authorizer: allowAuthorizer });
+      await manager.startupAll({
+        raceServer: {
+          command: process.execPath,
+          args: [serverScript],
+          cwd: tmpDir,
+        },
+      });
+
+      const initialPid = manager.getStatus('raceServer')?.pid;
+      expect(initialPid).toBeTruthy();
+      if (initialPid) spawnedPids.push(initialPid);
+
+      // 并发触发两次重连：旧代次必须在异步边界检测过期并回收自身子进程，不覆盖新代次。
+      const [r1, r2] = await Promise.allSettled([
+        manager.reconnectServer('raceServer'),
+        manager.reconnectServer('raceServer'),
+      ]);
+      expect(r1.status).toBe('fulfilled');
+      expect(r2.status).toBe('fulfilled');
+
+      const finalStatus = manager.getStatus('raceServer');
+      expect(finalStatus?.generation).toBe(3);
+      expect(finalStatus?.connectionState).toBe('ready');
+      if (finalStatus?.pid) spawnedPids.push(finalStatus.pid);
+
+      // teardown 期间若仍有重连竞态，不应残留存活子进程
+      await manager.teardown();
+      for (const pid of spawnedPids) {
+        expect(isProcessAlive(pid)).toBe(false);
+      }
+    });
   });
 });

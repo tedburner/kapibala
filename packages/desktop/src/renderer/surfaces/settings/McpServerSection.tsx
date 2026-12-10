@@ -9,6 +9,7 @@ import {
   SettingSection,
   Switch,
 } from '../../ui/index.js';
+import { McpOAuthActionButtons } from './McpOAuthActionButtons.js';
 import type { McpFormDraft } from './McpServerModal.js';
 import type { McpCatalog, McpServerView, SkillsCatalog } from './settings-helpers.js';
 
@@ -171,6 +172,13 @@ export function McpServerSection({
                           批准
                         </Button>
                       )
+                    ) : null}
+                    {server.type === 'http' ? (
+                      <McpOAuthActionButtons
+                        serverName={server.name}
+                        url={server.edit?.url}
+                        disabled={busy || hostDown}
+                      />
                     ) : null}
                     {canEditConfig ? (
                       <>

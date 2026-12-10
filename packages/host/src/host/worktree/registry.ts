@@ -10,7 +10,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionLock, isSamePath, toNativePhysicalPath } from '@kiturone/kapibala';
+import { isSamePath, toNativePhysicalPath } from '@kiturone/kapibala';
+import { withFileLock, writeTextFileAtomic } from '../resource/file-lock.js';
 import { WORKTREE_REGISTRY_FILE_NAME, WorktreeError, type WorktreeRecord } from './types.js';
 
 interface RegistryFileFormat {
@@ -19,29 +20,7 @@ interface RegistryFileFormat {
 }
 
 const RESERVED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
-const LOCK_WAIT_MS = 20;
 const LOCK_TIMEOUT_MS = 10_000;
-
-function renameWithRetry(tempPath: string, targetPath: string): void {
-  const waitCell = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 1; ; attempt++) {
-    try {
-      fs.renameSync(tempPath, targetPath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (
-        process.platform === 'win32' &&
-        (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') &&
-        attempt < 4
-      ) {
-        Atomics.wait(waitCell, 0, 0, 20);
-        continue;
-      }
-      throw err;
-    }
-  }
-}
 
 /**
  * 管理 `~/.kapibala/worktrees/registry.json` 读写与原子事务的登记簿存储。
@@ -130,15 +109,28 @@ export class WorktreeRegistry {
    */
   async mutate<T>(mutator: (records: Record<string, WorktreeRecord>) => T): Promise<T> {
     fs.mkdirSync(this.worktreesRoot, { recursive: true, mode: 0o700 });
-    const lockPath = `${this.registryFilePath}.lock`;
-    const lock = await acquireRegistryLock(lockPath);
     try {
-      const map = this.readRecordsMap(true);
-      const result = mutator(map);
-      this.writeRecordsMap(map);
-      return result;
-    } finally {
-      await lock.release();
+      return await withFileLock(
+        this.registryFilePath,
+        () => {
+          const map = this.readRecordsMap(true);
+          const result = mutator(map);
+          this.writeRecordsMap(map);
+          return result;
+        },
+        { busyCode: 'WORKTREE_BUSY', maxWaitMs: LOCK_TIMEOUT_MS },
+      );
+    } catch (err) {
+      if (
+        !(err instanceof WorktreeError) &&
+        (err as { code?: string } | undefined)?.code === 'WORKTREE_BUSY'
+      ) {
+        throw new WorktreeError(
+          'WORKTREE_BUSY',
+          `Timed out acquiring worktree registry lock: ${(err as Error).message}`,
+        );
+      }
+      throw err;
     }
   }
 
@@ -181,14 +173,8 @@ export class WorktreeRegistry {
   }
 
   private writeRecordsMap(records: Record<string, WorktreeRecord>): void {
-    fs.mkdirSync(this.worktreesRoot, { recursive: true, mode: 0o700 });
-    const tempPath = `${this.registryFilePath}.tmp-${process.pid}-${Date.now()}`;
     const payload: RegistryFileFormat = { version: 1, records };
-    fs.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    renameWithRetry(tempPath, this.registryFilePath);
+    writeTextFileAtomic(this.registryFilePath, `${JSON.stringify(payload, null, 2)}\n`);
   }
 }
 
@@ -206,26 +192,4 @@ function isValidWorktreeRecord(value: unknown): value is WorktreeRecord {
     typeof rec.createdAt === 'number' &&
     typeof rec.updatedAt === 'number'
   );
-}
-
-async function acquireRegistryLock(lockPath: string): Promise<SessionLock> {
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      return await SessionLock.acquire(lockPath);
-    } catch (err) {
-      const code = (err as { code?: string }).code;
-      const retryable =
-        code === 'SESSION_LOCKED' ||
-        code === 'SESSION_RECOVERY_IN_PROGRESS' ||
-        code === 'SESSION_LOCK_OWNER_CHANGED';
-      if (!retryable || Date.now() >= deadline) {
-        throw new WorktreeError(
-          'WORKTREE_BUSY',
-          `Timed out acquiring worktree registry lock: ${(err as Error).message}`,
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
-    }
-  }
 }

@@ -32,7 +32,7 @@ export {
 } from './workbench-model.js';
 
 /** 主舞台顶层视图面：工作台会话舞台、壳内整页设置中心与洞察大盘同级互斥（017 §0 铁律 3 & §5.1）。 */
-export type ActiveSurface = 'workspace' | 'settings' | 'insights';
+export type ActiveSurface = 'workspace' | 'settings' | 'insights' | 'automations';
 
 /** 壳内设置与代理中心的四大分组十四项二级导航标识（020 §3.1.3）。 */
 export type SettingsTabId =
@@ -62,6 +62,8 @@ export interface ShellStoreState {
   openSettings: (tab?: SettingsTabId) => void;
   /** 切换到一级洞察大盘；与设置中心互斥，左侧导航轨保持可见。 */
   openInsights: () => void;
+  /** 切换到一级自动化与定时任务主视图；与设置中心及洞察大盘互斥。 */
+  openAutomations: () => void;
   returnToWorkspace: () => void;
   toggleSettings: (tab?: SettingsTabId) => void;
   setSettingsTab: (tab: SettingsTabId) => void;
@@ -123,6 +125,13 @@ export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOp
     openInsights: () =>
       set({
         activeSurface: 'insights',
+        narrowRailDrawerOpen: false,
+        commandPaletteOpen: false,
+      }),
+
+    openAutomations: () =>
+      set({
+        activeSurface: 'automations',
         narrowRailDrawerOpen: false,
         commandPaletteOpen: false,
       }),
@@ -399,7 +408,11 @@ export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOp
         state.setWorkbenchOpen(sessionKey, false);
         return true;
       }
-      if (state.activeSurface === 'settings' || state.activeSurface === 'insights') {
+      if (
+        state.activeSurface === 'settings' ||
+        state.activeSurface === 'insights' ||
+        state.activeSurface === 'automations'
+      ) {
         set({ activeSurface: 'workspace' });
         return true;
       }

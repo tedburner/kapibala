@@ -2,6 +2,23 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  baseName,
+  expandPowerShellColonArgs,
+  isSafeEnvAssignment,
+  parsePackageManagerInvocation,
+  resolveShellPath,
+  splitSegments,
+  splitWords,
+  stripRedirections,
+} from './parser.js';
+import {
+  INTERPRETER_PRELOAD_FLAGS,
+  INTERPRETER_SAFE_BOOLEAN_FLAGS,
+  SCRIPT_EXTENSION,
+  WORKSPACE_CONFIG_FLAGS,
+  WORKSPACE_UNSAFE_FLAGS,
+} from './tables.js';
 
 /**
  * 脚本来源可信度的三值结果；`unknown` 是 fail-closed 的默认值，不是「大概率安全」。
@@ -40,35 +57,6 @@ const PACKAGE_SCRIPT_SUBCOMMANDS = new Set([
   'test',
   'typecheck',
 ]);
-
-/** 取值型包管理器选项：跳过它和它的值，避免把选项值误认成子命令。 */
-const PACKAGE_VALUE_FLAGS = new Set([
-  '--dir',
-  '--filter',
-  '--loglevel',
-  '--prefix',
-  '--reporter',
-  '--workspace',
-  '-C',
-  '-F',
-  '-w',
-]);
-
-/** 会改变包管理器工作目录的选项：目标 `package.json` 必须从切换后的目录解析。 */
-const PACKAGE_DIR_FLAGS = new Set(['-C', '--dir', '--prefix']);
-
-/** 会让包管理器在工作区多个子包执行脚本的选项：需一并校验工作区子包的 `package.json`。 */
-const PACKAGE_MULTI_MANIFEST_FLAGS = new Set([
-  '--filter',
-  '-F',
-  '--workspace',
-  '-w',
-  '-r',
-  '--recursive',
-]);
-
-/** 看起来像可执行脚本的扩展名；只用于识别 `./x.sh` 形式。 */
-const SCRIPT_EXTENSION = /\.(?:bash|cjs|cts|js|jsx|ksh|mjs|mts|php|pl|ps1|py|rb|sh|ts|tsx|zsh)$/i;
 
 /**
  * 会执行仓库内构建配置或规则脚本的工作区工具：主配置文件本身构成代码执行面，
@@ -128,55 +116,6 @@ const WORKSPACE_CONFIG_CANDIDATES: Readonly<Record<string, readonly string[]>> =
   tsc: ['tsconfig.json'],
 };
 
-/** 工具自定义配置文件的选项名：显式指定配置时必须将该文件一并纳入 git 清洁度检查。 */
-const WORKSPACE_CONFIG_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  make: new Set(['-f', '--file', '--makefile']),
-  eslint: new Set(['-c', '--config']),
-  vitest: new Set(['-c', '--config']),
-  tsup: new Set(['--config']),
-  prettier: new Set(['--config']),
-  biome: new Set(['--config-path']),
-  tsc: new Set(['-p', '--project']),
-};
-
-/** 解释器预加载/钩子选项：取值脚本先于主脚本执行，必须同样纳入信任校验。 */
-const INTERPRETER_PRELOAD_FLAGS = new Set([
-  '-r',
-  '--require',
-  '--import',
-  '--loader',
-  '--experimental-loader',
-  '--env-file',
-  '--import-map',
-]);
-
-/** 前导环境变量中可直接劫持执行入口或加载器的高危键名。 */
-const DANGEROUS_ENV_KEYS = new Set([
-  'PATH',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'DYLD_FRAMEWORK_PATH',
-  'NODE_OPTIONS',
-  'NODE_PATH',
-  'PYTHONPATH',
-  'PYTHONSTARTUP',
-  'PYTHONHOME',
-  'RUBYOPT',
-  'RUBYLIB',
-  'PERL5OPT',
-  'PERL5LIB',
-  'BASH_ENV',
-  'ENV',
-  'ZDOTDIR',
-  'IFS',
-  'CDPATH',
-  'PROMPT_COMMAND',
-  'SHELLOPTS',
-  'BASHOPTS',
-]);
-
 /**
  * git 状态查询上限；超时或失败一律 `unknown`，不阻塞审批。
  *
@@ -220,37 +159,6 @@ function statSignature(targets: readonly string[]): string {
   }
   return parts.join('|');
 }
-
-/** 解释器在主脚本前允许放行的纯布尔无参开关；其余未知选项一律保守归 `unknown`。 */
-const INTERPRETER_SAFE_BOOLEAN_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  node: new Set(['--no-warnings', '--enable-source-maps', '--expose-gc', '--preserve-symlinks']),
-  tsx: new Set(['--no-warnings', '--enable-source-maps']),
-  python: new Set(['-u', '-B', '-E', '-s', '-S', '-O', '-OO', '-I', '-q']),
-  python3: new Set(['-u', '-B', '-E', '-s', '-S', '-O', '-OO', '-I', '-q']),
-  bash: new Set(['-u', '-x']),
-  sh: new Set(['-u', '-x']),
-  dash: new Set(['-u', '-x']),
-  zsh: new Set(['-u', '-x']),
-  deno: new Set(['-q', '--quiet', '--no-check', '--no-lock', '--no-npm', '--no-remote']),
-};
-
-/** 工作区工具可执行任意外部命令或加载未受检模块的危险开关。 */
-const WORKSPACE_UNSAFE_FLAGS = new Set([
-  '--plugin',
-  '--rulesdir',
-  '--require',
-  '-r',
-  '--import',
-  '--onSuccess',
-  '--onFailure',
-  '--inject',
-  '--esbuildOptions',
-  '--globalSetup',
-  '--setupFiles',
-  '--setupFilesAfterEnv',
-  '--browser',
-  '--environment',
-]);
 
 /** vitest 子命令与取值型选项：用于区分位置测试文件参数与普通开关参数。 */
 const VITEST_SUBCOMMANDS = new Set([
@@ -353,7 +261,8 @@ function collectCommandScriptTargets(
   let cwdUnknown = false;
   const targets = new Set<string>();
   for (const segment of segments) {
-    const stripped = stripRedirections(segment, powershell);
+    if (segment.hadSubshell) return 'unknown';
+    const stripped = stripRedirections(segment.text, powershell);
     if (stripped === undefined) return 'unknown';
     const rawWords = splitWords(stripped, powershell);
     if (rawWords === undefined) return 'unknown';
@@ -371,38 +280,6 @@ function collectCommandScriptTargets(
     for (const target of extracted) targets.add(target);
   }
   return [...targets];
-}
-
-/** 校验前导 `KEY=VALUE` 赋值：禁止加载器注入键与含路径/命令分隔符的取值静默放行。 */
-function isSafeEnvAssignment(assignment: string): boolean {
-  const eq = assignment.indexOf('=');
-  if (eq <= 0) return false;
-  const key = assignment.slice(0, eq);
-  const upper = key.toUpperCase();
-  const value = assignment.slice(eq + 1);
-  if (
-    DANGEROUS_ENV_KEYS.has(upper) ||
-    upper.startsWith('GIT_') ||
-    upper.startsWith('NPM_CONFIG_') ||
-    upper.startsWith('YARN_') ||
-    upper.startsWith('PNPM_')
-  ) {
-    return false;
-  }
-  if (/[\\/~$`{};:<>|&()\s]/.test(value)) return false;
-  return true;
-}
-
-function resolveShellPath(cwd: string, target: string, powershell = false): string {
-  if (powershell || process.platform === 'win32') {
-    const normalizedCwd = cwd.replace(/\\/g, '/');
-    const normalizedTarget = target.replace(/\\/g, '/');
-    if (process.platform !== 'win32' && /^[A-Za-z]:\//.test(normalizedTarget)) {
-      return `/__kpbl_win32_drive__/${normalizedTarget}`;
-    }
-    return path.resolve(normalizedCwd, normalizedTarget);
-  }
-  return path.resolve(cwd, target);
 }
 
 /** 追踪段间 `cd` / `pushd` / `Set-Location` 的工作目录漂移；非切目录命令返回 undefined。 */
@@ -536,7 +413,7 @@ function segmentTargets(
   }
 
   if (program === 'npm' || program === 'pnpm' || program === 'yarn') {
-    const parsed = parsePackageManagerArgs(rest);
+    const parsed = parsePackageManagerInvocation(rest);
     if (parsed === 'unknown') return 'unknown';
     let targetCwd = cwd;
     for (const dirTarget of parsed.directories) {
@@ -859,108 +736,6 @@ function gitTrust(targets: readonly string[], root: string): ScriptTrust {
   return value;
 }
 
-/** 剥离段内引号外的重定向操作符与目标；遇到 heredoc 或进程替换返回 undefined。 */
-function stripRedirections(text: string, powershell = false): string | undefined {
-  let command = '';
-  let quote: '"' | "'" | undefined;
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index]!;
-    if (quote === "'") {
-      if (powershell && character === "'" && text[index + 1] === "'") {
-        command += "''";
-        index++;
-        continue;
-      }
-      if (character === "'") quote = undefined;
-      command += character;
-      continue;
-    }
-    if (quote === '"') {
-      if ((!powershell && character === '\\') || (powershell && character === '`')) {
-        const next = text[index + 1];
-        if (next === undefined) return undefined;
-        command += character + next;
-        index++;
-        continue;
-      }
-      if (powershell && character === '"' && text[index + 1] === '"') {
-        command += '""';
-        index++;
-        continue;
-      }
-      if (character === '"') quote = undefined;
-      command += character;
-      continue;
-    }
-    if ((!powershell && character === '\\') || (powershell && character === '`')) {
-      const next = text[index + 1];
-      if (next === undefined) return undefined;
-      command += character + next;
-      index++;
-      continue;
-    }
-    if (character === '"' || character === "'") {
-      quote = character;
-      command += character;
-      continue;
-    }
-    if (character !== '>' && character !== '<') {
-      command += character;
-      continue;
-    }
-    if (text[index + 1] === '(' || (character === '<' && text[index + 1] === '<')) return undefined;
-    while (index + 1 < text.length && /[>&|]/.test(text[index + 1]!)) index++;
-    if (/\d$/.test(command) && (command.length === 1 || /\s/.test(command[command.length - 2]!))) {
-      command = command.slice(0, -1);
-    }
-    while (index + 1 < text.length && (text[index + 1] === ' ' || text[index + 1] === '\t'))
-      index++;
-    let targetQuote: '"' | "'" | undefined;
-    if (text[index + 1] === '(') return undefined;
-    while (index + 1 < text.length) {
-      const next = text[index + 1]!;
-      if (targetQuote === "'") {
-        if (powershell && next === "'" && text[index + 2] === "'") {
-          index += 2;
-          continue;
-        }
-        if (next === "'") targetQuote = undefined;
-        index++;
-        continue;
-      }
-      if (targetQuote === '"') {
-        if ((!powershell && next === '\\') || (powershell && next === '`')) {
-          if (text[index + 2] === undefined) return undefined;
-          index += 2;
-          continue;
-        }
-        if (powershell && next === '"' && text[index + 2] === '"') {
-          index += 2;
-          continue;
-        }
-        if (next === '"') targetQuote = undefined;
-        index++;
-        continue;
-      }
-      if ((!powershell && next === '\\') || (powershell && next === '`')) {
-        if (text[index + 2] === undefined) return undefined;
-        index += 2;
-        continue;
-      }
-      if (next === '"' || next === "'") {
-        targetQuote = next;
-        index++;
-        continue;
-      }
-      if (/[\s|&;<>]/.test(next)) break;
-      index++;
-    }
-    if (targetQuote !== undefined) return undefined;
-    command += ' ';
-  }
-  return command;
-}
-
 /** git 只需要定位可执行文件与用户配置；不继承任意业务变量或凭据。 */
 function gitEnvironment(): NodeJS.ProcessEnv {
   const allowed = [
@@ -981,234 +756,4 @@ function gitEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(
     allowed.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]),
   );
-}
-
-/** 引号与转义感知分段：只按引号外的 `&&` `||` `;` `|` `&` 与换行拆分；不闭合引号或命令替换返回 undefined。 */
-function splitSegments(command: string, powershell = false): string[] | undefined {
-  const segments: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | undefined;
-  for (let index = 0; index < command.length; index++) {
-    const character = command[index]!;
-    if (quote === "'") {
-      if (powershell && character === "'" && command[index + 1] === "'") {
-        current += "''";
-        index++;
-        continue;
-      }
-      if (character === "'") quote = undefined;
-      current += character;
-      continue;
-    }
-    if (quote === '"') {
-      if (!powershell && character === '\\') {
-        const next = command[index + 1];
-        if (next === undefined) return undefined;
-        current += character + next;
-        index++;
-        continue;
-      }
-      if (powershell && character === '`') {
-        const next = command[index + 1];
-        if (next === undefined) return undefined;
-        current += character + next;
-        index++;
-        continue;
-      }
-      if (powershell && character === '"' && command[index + 1] === '"') {
-        current += '""';
-        index++;
-        continue;
-      }
-      if (character === '"') {
-        quote = undefined;
-        current += character;
-        continue;
-      }
-      if (!powershell && character === '`') return undefined;
-      if (
-        character === '$' &&
-        (command[index + 1] === '(' || (!powershell && command[index + 1] === '{'))
-      ) {
-        return undefined;
-      }
-      current += character;
-      continue;
-    }
-    if ((!powershell && character === '\\') || (powershell && character === '`')) {
-      const next = command[index + 1];
-      if (next === undefined) return undefined;
-      current += character + next;
-      index++;
-      continue;
-    }
-    if (character === '"' || character === "'") {
-      quote = character;
-      current += character;
-      continue;
-    }
-    if (!powershell && character === '`') return undefined;
-    if (character === '$' && (command[index + 1] === '(' || command[index + 1] === '{')) {
-      return undefined;
-    }
-    if (
-      (character === '&' && command[index + 1] === '&') ||
-      (character === '|' && command[index + 1] === '|')
-    ) {
-      segments.push(current);
-      current = '';
-      index++;
-      continue;
-    }
-    if (character === ';' || character === '|' || character === '&' || character === '\n') {
-      segments.push(current);
-      current = '';
-      continue;
-    }
-    current += character;
-  }
-  if (quote !== undefined) return undefined;
-  segments.push(current);
-  return segments.filter((segment) => segment.trim() !== '');
-}
-
-/** 引号与转义感知分词；引号不闭合返回 undefined，相邻引号段拼接为同一单词。 */
-function splitWords(text: string, powershell = false): string[] | undefined {
-  const words: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | undefined;
-  let started = false;
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index]!;
-    if (quote === "'") {
-      if (powershell && character === "'" && text[index + 1] === "'") {
-        current += "'";
-        started = true;
-        index++;
-        continue;
-      }
-      if (character === "'") {
-        quote = undefined;
-      } else {
-        current += character;
-        started = true;
-      }
-      continue;
-    }
-    if (quote === '"') {
-      if (!powershell && character === '\\') {
-        const next = text[index + 1];
-        if (next === undefined) return undefined;
-        current += '"\\$`'.includes(next) ? next : `\\${next}`;
-        started = true;
-        index++;
-        continue;
-      }
-      if (powershell && character === '`') {
-        const next = text[index + 1];
-        if (next === undefined) return undefined;
-        current += next;
-        started = true;
-        index++;
-        continue;
-      }
-      if (powershell && character === '"' && text[index + 1] === '"') {
-        current += '"';
-        started = true;
-        index++;
-        continue;
-      }
-      if (character === '"') {
-        quote = undefined;
-      } else {
-        current += character;
-        started = true;
-      }
-      continue;
-    }
-    if (!powershell && character === '\\') {
-      const next = text[index + 1];
-      if (next === undefined) return undefined;
-      current += next;
-      started = true;
-      index++;
-      continue;
-    }
-    if (powershell && character === '`') {
-      const next = text[index + 1];
-      if (next === undefined) return undefined;
-      current += next;
-      started = true;
-      index++;
-      continue;
-    }
-    if (character === '"' || character === "'") {
-      quote = character;
-      started = true;
-      continue;
-    }
-    if (character === ' ' || character === '\t') {
-      if (started) words.push(current);
-      current = '';
-      started = false;
-      continue;
-    }
-    current += character;
-    started = true;
-  }
-  if (quote !== undefined) return undefined;
-  if (started) words.push(current);
-  return words;
-}
-
-/** 展开 PowerShell `-Param:Value` 冒号参数，使目录/路径型选项与空格分隔写法统一受检。 */
-function expandPowerShellColonArgs(words: readonly string[]): string[] {
-  const expanded: string[] = [];
-  for (const word of words) {
-    const colonMatch = /^(-[A-Za-z][A-Za-z0-9-]*):([\s\S]+)$/.exec(word);
-    if (colonMatch) expanded.push(colonMatch[1]!, colonMatch[2]!);
-    else expanded.push(word);
-  }
-  return expanded;
-}
-
-/** 解析包管理器选项、目录切换参数与首个子命令。 */
-function parsePackageManagerArgs(
-  words: readonly string[],
-): { subcommand?: string; directories: string[]; multiWorkspace: boolean } | 'unknown' {
-  const directories: string[] = [];
-  let multiWorkspace = false;
-  for (let index = 0; index < words.length; index++) {
-    const word = words[index]!;
-    if (word.startsWith('-')) {
-      const eq = word.indexOf('=');
-      const flag = eq > 0 ? word.slice(0, eq) : word;
-      if (PACKAGE_MULTI_MANIFEST_FLAGS.has(flag)) multiWorkspace = true;
-      if (PACKAGE_DIR_FLAGS.has(flag)) {
-        const val = eq > 0 ? word.slice(eq + 1) : words[++index];
-        if (!val) return 'unknown';
-        directories.push(val);
-        continue;
-      }
-      if (word.startsWith('-C') && word.length > 2) {
-        directories.push(word.slice(2));
-        continue;
-      }
-      if (eq === -1 && PACKAGE_VALUE_FLAGS.has(flag)) {
-        if (words[index + 1] === undefined) return 'unknown';
-        index++;
-      }
-      continue;
-    }
-    return { subcommand: word.toLowerCase(), directories, multiWorkspace };
-  }
-  return { directories, multiWorkspace };
-}
-
-/** 去掉路径前缀取程序名；空词或以 `-` 开头返回 undefined。 */
-function baseName(word: string | undefined): string | undefined {
-  if (word === undefined || word === '' || word.startsWith('-')) return undefined;
-  const normalised = word.replace(/\\/g, '/');
-  const name = normalised.slice(normalised.lastIndexOf('/') + 1).toLowerCase();
-  return name === '' ? undefined : name;
 }

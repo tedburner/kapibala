@@ -767,4 +767,53 @@ describe('WorktreeService & ExecutionRootCoordinator', () => {
     const forced = await service.remove({ id: wt.binding.id, force: true });
     expect(forced).toMatchObject({ removed: true, id: wt.binding.id });
   });
+
+  it('computes single-spawn multi-file diff (modified, renamed, deleted, untracked) and consistent merge snapshot', async () => {
+    const repo = initMainGitRepo();
+    const fakeHome = makeTempDir('kpbl-wt-home-diff-');
+
+    fs.writeFileSync(path.join(repo, 'keep.txt'), 'line1\nline2\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'old-name.txt'), 'rename me\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'drop.txt'), 'remove me\n', 'utf8');
+    gitIn(repo, ['add', 'keep.txt', 'old-name.txt', 'drop.txt']);
+    gitIn(repo, ['commit', '-m', 'seed multi files']);
+
+    const service = new WorktreeService({ homeDir: fakeHome });
+    const wt = await service.create({ projectRoot: repo, name: 'single-diff' });
+
+    fs.writeFileSync(path.join(wt.binding.worktreePath, 'keep.txt'), 'line1\nline2-mod\n', 'utf8');
+    fs.renameSync(
+      path.join(wt.binding.worktreePath, 'old-name.txt'),
+      path.join(wt.binding.worktreePath, 'new-name.txt'),
+    );
+    fs.unlinkSync(path.join(wt.binding.worktreePath, 'drop.txt'));
+    fs.writeFileSync(
+      path.join(wt.binding.worktreePath, 'brand-new.txt'),
+      'hello untracked\n',
+      'utf8',
+    );
+    gitIn(wt.binding.worktreePath, ['add', 'old-name.txt', 'new-name.txt', 'drop.txt']);
+
+    const diffRes = await service.diff(wt.binding.id);
+    const byPath = new Map(diffRes.files.map((f) => [f.path, f]));
+    expect(byPath.get('keep.txt')?.patch).toContain('+line2-mod');
+    expect(byPath.get('new-name.txt')?.status).toBe('renamed');
+    expect(byPath.get('new-name.txt')?.patch).toContain('rename to new-name.txt');
+    expect(byPath.get('drop.txt')?.status).toBe('deleted');
+    expect(byPath.get('drop.txt')?.patch).toContain('-remove me');
+    expect(byPath.get('brand-new.txt')?.status).toBe('added');
+    expect(byPath.get('brand-new.txt')?.patch).toContain('+hello untracked');
+
+    const preview = await service.previewMerge(wt.binding.id);
+    expect(preview.canApply).toBe(true);
+    expect(preview.worktreeDirty).toBe(true);
+    const merged = await service.applyMerge({
+      id: wt.binding.id,
+      previewToken: preview.previewToken,
+    });
+    expect(merged.status).toBe('merged');
+    expect(fs.readFileSync(path.join(repo, 'brand-new.txt'), 'utf8')).toBe('hello untracked\n');
+    expect(fs.existsSync(path.join(repo, 'drop.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(repo, 'new-name.txt'))).toBe(true);
+  });
 });

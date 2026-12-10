@@ -43,6 +43,12 @@ const SENSITIVE_HEADER_NAME_PATTERN =
   /(?:auth|token|secret|key|cookie|session|credential|password)/i;
 
 import { resolveHttpHeaders } from '../env.js';
+import {
+  type McpOAuthAuthState,
+  McpOAuthCredentialStore,
+  createOAuthMcpFetch,
+  refreshOAuthToken,
+} from '../oauth/index.js';
 
 /**
  * 受管 Streamable HTTP 传输句柄接口。
@@ -74,6 +80,12 @@ export interface CreateHttpTransportOptions {
   requestTimeoutMs?: number;
   /** 配置来源（'global' | 'project'）。 */
   source?: 'global' | 'project';
+  /** 可选远程 OAuth 2.1 动态鉴权配置（与静态 Authorization 头互斥，遇 401 绝不隐式弹浏览器）。 */
+  oauth?: {
+    readonly serverKey: string;
+    readonly store?: McpOAuthCredentialStore;
+    readonly onAuthStateChange?: (state: McpOAuthAuthState, detail?: string) => void;
+  };
 }
 
 /**
@@ -411,8 +423,31 @@ export function createManagedHttpTransport(
   }
   const url = validation.url;
 
-  // 2. 构造安全带网关隔离的 fetch 函数
+  // 2. 构造安全网关隔离的 fetch 函数（配置 OAuth 时叠加动态令牌注入与 tools/call 防重放守卫）
   const secureFetch = createSecureMcpFetch(options);
+  const transportFetch = options.oauth
+    ? createOAuthMcpFetch({
+        baseFetch: secureFetch,
+        serverKey: options.oauth.serverKey,
+        resourceUrl: url.toString(),
+        store: options.oauth.store ?? new McpOAuthCredentialStore(),
+        refreshToken: async (curr) => {
+          if (!curr.tokenEndpoint || !curr.refreshToken) {
+            throw new Error('OAUTH_REFRESH_UNAVAILABLE: missing tokenEndpoint or refreshToken');
+          }
+          return refreshOAuthToken({
+            tokenEndpoint: curr.tokenEndpoint,
+            refreshToken: curr.refreshToken,
+            resource: url.toString(),
+            ...(curr.clientId ? { clientId: curr.clientId } : {}),
+            ...(curr.clientSecret ? { clientSecret: curr.clientSecret } : {}),
+            ...(curr.scope ? { scope: curr.scope } : {}),
+            fetchImpl: secureFetch,
+          });
+        },
+        onAuthStateChange: options.oauth.onAuthStateChange,
+      })
+    : secureFetch;
 
   // 3. 构建默认请求头（解析展开环境变量凭据并校验缺失变量）
   const resolved = resolveHttpHeaders(config.headers, options.source ?? 'global');
@@ -423,7 +458,7 @@ export function createManagedHttpTransport(
 
   // 4. 实例化官方 StreamableHTTPClientTransport
   const transport = new StreamableHTTPClientTransport(url, {
-    fetch: secureFetch,
+    fetch: transportFetch,
     requestInit: {
       headers: requestInitHeaders,
     },

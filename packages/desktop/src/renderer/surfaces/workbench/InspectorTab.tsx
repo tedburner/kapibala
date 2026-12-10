@@ -70,13 +70,16 @@ function CopyableCodeSection({
           aria-label={copyLabel}
           onClick={() => {
             if (typeof navigator !== 'undefined' && navigator.clipboard) {
-              void navigator.clipboard.writeText(code).then(() => {
-                setCopied(true);
-                if (typeof window !== 'undefined') {
-                  window.clearTimeout(timerRef.current);
-                  timerRef.current = window.setTimeout(() => setCopied(false), 1_500);
-                }
-              });
+              void navigator.clipboard
+                .writeText(code)
+                .then(() => {
+                  setCopied(true);
+                  if (typeof window !== 'undefined') {
+                    window.clearTimeout(timerRef.current);
+                    timerRef.current = window.setTimeout(() => setCopied(false), 1_500);
+                  }
+                })
+                .catch(() => {});
             }
           }}
         >

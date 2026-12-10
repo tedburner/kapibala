@@ -48,10 +48,66 @@ const readPlainUserText = (msg: ViewMessage): string =>
 const isSystemText = (text: string): boolean =>
   text.startsWith('<watch-event ') || text.startsWith('<subagent-notification ');
 
+interface CachedUnifiedTurnEntry {
+  readonly signature: string;
+  readonly hasTools: boolean;
+  readonly evidence: ViewEvidence | undefined;
+  readonly turn: UnifiedTurn;
+}
+
+const MAX_TURN_CACHE_ENTRIES = 512;
+const completedTurnCache = new Map<string, CachedUnifiedTurnEntry>();
+
+/**
+ * 为已完成的单轮对话构造轻量结构签名，使流式生成期间的历史轮次在 `projectNativeThread` /
+ * `projectExternalThread` 重复投影时保持 `UnifiedTurn` 引用稳定，从而让 `React.memo(TurnItem)` 真正命中。
+ */
+function buildTurnCacheSignature(params: {
+  readonly turnOrdinal: number;
+  readonly checkpointOrdinal: number | undefined;
+  readonly workspaceRoot: string | undefined;
+  readonly canRegenerate: boolean;
+  readonly canRestoreCheckpoint: boolean;
+  readonly userMsg: ViewMessage | undefined;
+  readonly assistantMsgs: readonly ViewMessage[];
+  readonly expandedMap: Readonly<Record<string, boolean>>;
+}): string {
+  const parts: string[] = [
+    `${params.turnOrdinal}|${params.checkpointOrdinal ?? ''}|${params.workspaceRoot ?? ''}|${Number(params.canRegenerate)}${Number(params.canRestoreCheckpoint)}`,
+  ];
+  if (params.userMsg) {
+    const u = params.userMsg;
+    parts.push(`U:${u.id}:${u.state}:${Number(u.persisted)}:${u.blocks.length}`);
+    for (const b of u.blocks) {
+      parts.push(
+        `${b.id}:${b.kind}:${b.state}:${b.revision}:${b.text.length}:${b.skillName ?? ''}:${b.image?.blobSha256 ?? ''}`,
+      );
+    }
+  }
+  for (const m of params.assistantMsgs) {
+    parts.push(
+      `A:${m.id}:${m.state}:${m.blocks.length}:${m.usage?.totalTokens ?? ''}:${m.turnMeta?.agentName ?? ''}:${m.turnMeta?.modelLabel ?? ''}:${m.turnMeta?.effortLabel ?? ''}:${m.turnMeta?.modeLabel ?? ''}`,
+    );
+    for (const b of m.blocks) {
+      const extra =
+        b.kind === 'thinking'
+          ? params.expandedMap[b.id]
+            ? ':E1'
+            : ':E0'
+          : b.kind === 'tool' && b.tool
+            ? `:${b.tool.status}:${b.tool.durationMs ?? ''}:${b.tool.outputBytes ?? ''}:${b.tool.result?.length ?? ''}:${b.tool.artifacts?.length ?? ''}:${b.tool.attachments?.length ?? ''}`
+            : '';
+      parts.push(`${b.id}:${b.kind}:${b.state}:${b.revision}:${b.text.length}${extra}`);
+    }
+  }
+  return parts.join('\u001f');
+}
+
 function buildUnifiedTurns(
   messages: readonly ViewMessage[],
   expandedMap: Readonly<Record<string, boolean>>,
   opts: {
+    readonly sessionKey: string;
     readonly workspaceRoot?: string;
     readonly evidence?: ViewEvidence;
     readonly isIdleOrFailed: boolean;
@@ -87,7 +143,49 @@ function buildUnifiedTurns(
   });
 
   return buckets.map((bucket, idx) => {
+    const state: UnifiedTurn['state'] = bucket.assistantMsgs.some((m) => m.state === 'streaming')
+      ? 'streaming'
+      : bucket.assistantMsgs.some((m) => m.state === 'interrupted')
+        ? 'interrupted'
+        : 'completed';
+    const checkpointOrdinal =
+      bucket.userTurnIndex !== undefined && opts.checkpointOrdinals?.has(bucket.userTurnIndex)
+        ? bucket.userTurnIndex
+        : undefined;
     const userText = bucket.userMsg ? readPlainUserText(bucket.userMsg) : '';
+    const userIsSystemEvent = bucket.userMsg ? isSystemText(userText) : false;
+    const canRegenerate =
+      opts.canRegenerateSession && opts.isIdleOrFailed && idx === lastRealUserIdx;
+    const canRestoreCheckpoint =
+      opts.canForkOrCheckpoint &&
+      opts.isIdleOrFailed &&
+      checkpointOrdinal !== undefined &&
+      Boolean(bucket.userMsg && !userIsSystemEvent && bucket.userMsg.persisted);
+
+    const isCacheable = state !== 'streaming' && bucket.userMsg?.state !== 'streaming';
+    const cacheKey = `${opts.sessionKey}::${bucket.id}`;
+    let cacheSig: string | undefined;
+    if (isCacheable) {
+      cacheSig = buildTurnCacheSignature({
+        turnOrdinal: idx + 1,
+        checkpointOrdinal,
+        workspaceRoot: opts.workspaceRoot,
+        canRegenerate,
+        canRestoreCheckpoint,
+        userMsg: bucket.userMsg,
+        assistantMsgs: bucket.assistantMsgs,
+        expandedMap,
+      });
+      const cached = completedTurnCache.get(cacheKey);
+      if (
+        cached &&
+        cached.signature === cacheSig &&
+        (!cached.hasTools || cached.evidence === opts.evidence)
+      ) {
+        return cached.turn;
+      }
+    }
+
     const userImages = bucket.userMsg
       ? bucket.userMsg.blocks.flatMap((b) => (b.kind === 'image' && b.image ? [b.image] : []))
       : [];
@@ -101,7 +199,7 @@ function buildUnifiedTurns(
           ...(userImages.length > 0 ? { images: userImages } : {}),
           state: bucket.userMsg.state,
           persisted: bucket.userMsg.persisted,
-          isSystemEvent: isSystemText(userText),
+          isSystemEvent: userIsSystemEvent,
         }
       : undefined;
 
@@ -109,8 +207,10 @@ function buildUnifiedTurns(
     const proseBlocks: UnifiedTurn['proseBlocks'][number][] = [];
     const streamItems: UnifiedTurn['streamItems'][number][] = [];
     let pendingTools: ViewBlock[] = [];
+    let hasTools = false;
     const flushTools = () => {
       if (pendingTools.length === 0) return;
+      hasTools = true;
       const step = projectToolGroup(
         `group:${pendingTools[0]?.id ?? 'tools'}`,
         pendingTools,
@@ -151,20 +251,11 @@ function buildUnifiedTurns(
     }
     flushTools();
 
-    const state: UnifiedTurn['state'] = bucket.assistantMsgs.some((m) => m.state === 'streaming')
-      ? 'streaming'
-      : bucket.assistantMsgs.some((m) => m.state === 'interrupted')
-        ? 'interrupted'
-        : 'completed';
     const turnMeta: ViewTurnMeta | undefined = [...bucket.assistantMsgs]
       .reverse()
       .find((m) => Boolean(m.turnMeta))?.turnMeta;
 
-    const checkpointOrdinal =
-      bucket.userTurnIndex !== undefined && opts.checkpointOrdinals?.has(bucket.userTurnIndex)
-        ? bucket.userTurnIndex
-        : undefined;
-    return {
+    const turn: UnifiedTurn = {
       id: bucket.id,
       turnOrdinal: idx + 1,
       checkpointOrdinal,
@@ -176,13 +267,24 @@ function buildUnifiedTurns(
       turnMeta,
       turnMetaBadge: formatTurnMetaBadge(bucket.assistantMsgs),
       usage: aggregateTurnUsage(bucket.assistantMsgs),
-      canRegenerate: opts.canRegenerateSession && opts.isIdleOrFailed && idx === lastRealUserIdx,
-      canRestoreCheckpoint:
-        opts.canForkOrCheckpoint &&
-        opts.isIdleOrFailed &&
-        checkpointOrdinal !== undefined &&
-        Boolean(userMessage && !userMessage.isSystemEvent && userMessage.persisted),
+      canRegenerate,
+      canRestoreCheckpoint,
     };
+
+    if (isCacheable && cacheSig !== undefined) {
+      if (completedTurnCache.size >= MAX_TURN_CACHE_ENTRIES) {
+        const oldestKey = completedTurnCache.keys().next().value;
+        if (oldestKey !== undefined) completedTurnCache.delete(oldestKey);
+      }
+      completedTurnCache.set(cacheKey, {
+        signature: cacheSig,
+        hasTools,
+        evidence: hasTools ? opts.evidence : undefined,
+        turn,
+      });
+    }
+
+    return turn;
   });
 }
 
@@ -221,7 +323,9 @@ export function projectNativeThread(input: ProjectNativeThreadInput): UnifiedThr
   const worktreeMissing = Boolean(input.worktree?.missing);
   const canFork = !worktreeMissing && (input.canForkOrCheckpoint ?? true);
   const checkpointOrdinals = new Set((input.checkpoints ?? []).map((cp) => cp.ordinal));
+  const sessionKey = buildNativeSessionKey(input.workspaceId, input.conversationId);
   const turns = buildUnifiedTurns(selectMessages(input.presentation), input.presentation.expanded, {
+    sessionKey,
     workspaceRoot: input.workspaceRoot,
     evidence: input.evidence,
     isIdleOrFailed: phase === 'idle' || phase === 'failed',
@@ -230,7 +334,7 @@ export function projectNativeThread(input: ProjectNativeThreadInput): UnifiedThr
     checkpointOrdinals,
   });
   return {
-    sessionKey: buildNativeSessionKey(input.workspaceId, input.conversationId),
+    sessionKey,
     workspaceId: input.workspaceId,
     workspaceName: input.workspaceName,
     title: input.title?.trim() || '未命名对话',
@@ -274,10 +378,12 @@ export function projectExternalThread(input: ProjectExternalThreadInput): Unifie
   const categories = Array.from(
     new Set((input.snapshot.configOptions ?? []).map((opt) => opt.category)),
   );
+  const sessionKey = buildExternalSessionKey(session.id);
   const turns = buildUnifiedTurns(
     input.snapshot.messages,
     {},
     {
+      sessionKey,
       workspaceRoot: effectiveRoot,
       evidence: input.evidence,
       isIdleOrFailed: phase === 'idle' || phase === 'failed' || phase === 'ended',
@@ -286,7 +392,7 @@ export function projectExternalThread(input: ProjectExternalThreadInput): Unifie
     },
   );
   return {
-    sessionKey: buildExternalSessionKey(session.id),
+    sessionKey,
     workspaceId: input.workspaceId,
     workspaceName: input.workspaceName,
     title: session.title.trim() || `${session.harnessName} 会话`,

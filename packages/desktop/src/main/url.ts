@@ -35,3 +35,108 @@ export function normalizeMainFrameUrl(url: string): string {
   const hashIndex = url.indexOf('#');
   return normalizeUrl(hashIndex >= 0 ? url.slice(0, hashIndex) : url);
 }
+
+/**
+ * 判断 IPv4 地址（4 个十进制八位组）是否属于本机回环、未指定、链路本地/云元数据或 RFC1918 内网段。
+ */
+function isPrivateOrLocalIpv4(a: number, b: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+/**
+ * 解析标准点分十进制 IPv4；无效返回 `undefined`。
+ * WHATWG `new URL()` 会把十六进制/整数/短写 IPv4 归一化为标准点分十进制。
+ */
+function parseIpv4Octets(hostname: string): [number, number, number, number] | undefined {
+  const parts = hostname.split('.');
+  if (parts.length !== 4) return undefined;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return undefined;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return undefined;
+    nums.push(n);
+  }
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+}
+
+/**
+ * 判断规范化后的 IPv6 主机名（不含方括号）是否指向回环、未指定、链路本地、唯一本地或映射私网 IPv4。
+ */
+function isPrivateOrLocalIpv6(rawIpv6: string): boolean {
+  const ipv6 = rawIpv6.toLowerCase();
+  if (ipv6 === '::' || ipv6 === '::1') return true;
+
+  // 处理 IPv4 映射地址：点分形式 `::ffff:127.0.0.1` 或 WHATWG 归一化后的十六进制形式 `::ffff:7f00:1`
+  const mappedPrefix = '::ffff:';
+  if (ipv6.startsWith(mappedPrefix)) {
+    const tail = ipv6.slice(mappedPrefix.length);
+    const dotted = parseIpv4Octets(tail);
+    if (dotted) return isPrivateOrLocalIpv4(dotted[0], dotted[1]);
+    const hexParts = tail.split(':');
+    if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
+      const hi = Number.parseInt(hexParts[0]!, 16);
+      const a = (hi >> 8) & 0xff;
+      const b = hi & 0xff;
+      return isPrivateOrLocalIpv4(a, b);
+    }
+  }
+
+  // 解析首段 16-bit hextet（若以 `::` 开头则首段为 0）
+  const firstSegment = ipv6.startsWith('::') ? '0' : (ipv6.split(':')[0] ?? '');
+  if (/^[0-9a-f]{1,4}$/.test(firstSegment)) {
+    const first = Number.parseInt(firstSegment, 16);
+    // fe80::/10 链路本地地址
+    if ((first & 0xffc0) === 0xfe80) return true;
+    // fc00::/7 唯一本地地址（涵盖 fc00::/8 与 fd00::/8）
+    if ((first & 0xfe00) === 0xfc00) return true;
+  }
+
+  return false;
+}
+
+/**
+ * 校验 Markdown 远程图片 URL 是否允许由渲染进程加载。
+ *
+ * 前置约束：仅放行 `http:` / `https:` 公网主机，拒绝本机回环（`localhost`、`127.0.0.0/8`、`::1`、`0.0.0.0`）、
+ * 链路本地/云元数据（`169.254.0.0/16`、`fe80::/10`）、RFC1918 内网（`10/8`、`172.16/12`、`192.168/16`）
+ * 与唯一本地 IPv6（`fc00::/7`），防范通过消息正文图片触发本机或局域网 SSRF 探测。
+ * 失败边界：无法解析的 URL 一律返回 `false`。
+ */
+export function isAllowedRemoteImageUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  if (!rawHost) return false;
+
+  if (rawHost.startsWith('[') && rawHost.endsWith(']')) {
+    return !isPrivateOrLocalIpv6(rawHost.slice(1, -1));
+  }
+
+  const host = rawHost.endsWith('.') ? rawHost.slice(0, -1) : rawHost;
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) {
+    return false;
+  }
+
+  if (host.includes(':')) {
+    return !isPrivateOrLocalIpv6(host);
+  }
+
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4) {
+    return !isPrivateOrLocalIpv4(ipv4[0], ipv4[1]);
+  }
+
+  return true;
+}

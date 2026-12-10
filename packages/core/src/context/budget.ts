@@ -158,57 +158,90 @@ export function requestFingerprint(request: ModelRequest, modelFingerprint = '')
     .digest('hex');
 }
 
+/** 零分配统计文本的保守估算 token 数：ASCII 每 4 字符计 1，非 ASCII 按完整 Unicode code point 计 1。 */
+function countUnicodeTokens(text: string): number {
+  let ascii = 0;
+  let unicode = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 128) {
+      ascii++;
+    } else {
+      unicode++;
+      // 跳过 UTF-16 高低代理对的低代理项，保持与按 code point 遍历完全一致。
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) i++;
+      }
+    }
+  }
+  return Math.ceil(ascii / 4) + unicode;
+}
+
 /**
  * 无依赖 Unicode 分类估算器；非 ASCII 按 code point 保守计数，ASCII 按四字符估算。
  * 观测 usage 仅校准相同最终请求与模型，改变指令或工具会自然失效；未知值不伪造为实测。
  */
 export class UnicodeTokenEstimator implements TokenEstimator {
   private readonly calibration = new Map<string, number>();
+  /** 按消息内容块数组引用记忆估算值；仅在引用及长度未变时命中，随对象 GC 自动回收。 */
+  private readonly contentTokenCache = new WeakMap<
+    readonly ContentBlock[],
+    { readonly length: number; readonly tokens: number }
+  >();
 
   /** 计算系统、工具、历史和协议开销，返回估算/校准来源，保持请求不变。 */
   estimate(request: ModelRequest, modelFingerprint = ''): TokenEstimate {
-    const count = (text: string): number => {
-      let ascii = 0;
-      let unicode = 0;
-      for (const char of text) {
-        if (char.codePointAt(0)! < 128) ascii++;
-        else unicode++;
-      }
-      return Math.ceil(ascii / 4) + unicode;
-    };
     const estimateContent = (blocks: readonly ContentBlock[]): number => {
-      const hasMedia = blocks.some(
-        (b) => b.type === 'image' || (b.type === 'tool_result' && b.attachments?.length),
-      );
-      if (!hasMedia) return count(stableSerialize(blocks));
-      let tokens = 0;
-      const nonImageBlocks: ContentBlock[] = [];
-      for (const block of blocks) {
-        if (block.type === 'image') {
-          tokens += estimateImageTokens(block);
-        } else if (block.type === 'tool_result' && block.attachments?.length) {
-          for (const att of block.attachments) tokens += estimateImageTokens(att);
-          const { attachments: _omitted, ...rest } = block;
-          nonImageBlocks.push(rest);
-        } else {
-          nonImageBlocks.push(block);
+      const cached = this.contentTokenCache.get(blocks);
+      if (cached && cached.length === blocks.length) {
+        return cached.tokens;
+      }
+      let hasMedia = false;
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i]!;
+        if (b.type === 'image' || (b.type === 'tool_result' && b.attachments?.length)) {
+          hasMedia = true;
+          break;
         }
       }
-      if (nonImageBlocks.length > 0) {
-        tokens += count(stableSerialize(nonImageBlocks));
+      let tokens: number;
+      if (!hasMedia) {
+        tokens = countUnicodeTokens(stableSerialize(blocks));
+      } else {
+        tokens = 0;
+        const nonImageBlocks: ContentBlock[] = [];
+        for (const block of blocks) {
+          if (block.type === 'image') {
+            tokens += estimateImageTokens(block);
+          } else if (block.type === 'tool_result' && block.attachments?.length) {
+            for (const att of block.attachments) tokens += estimateImageTokens(att);
+            const { attachments: _omitted, ...rest } = block;
+            nonImageBlocks.push(rest);
+          } else {
+            nonImageBlocks.push(block);
+          }
+        }
+        if (nonImageBlocks.length > 0) {
+          tokens += countUnicodeTokens(stableSerialize(nonImageBlocks));
+        }
       }
+      this.contentTokenCache.set(blocks, { length: blocks.length, tokens });
       return tokens;
     };
-    const system = count(request.systemPrompt ?? '');
+    const system = countUnicodeTokens(request.systemPrompt ?? '');
     const tools = request.tools?.length
-      ? count(stableSerialize(request.tools)) + request.tools.length * 8
+      ? countUnicodeTokens(stableSerialize(request.tools)) + request.tools.length * 8
       : 0;
-    const history = request.messages.reduce(
-      (total, message) => total + estimateContent(message.content) + 6,
-      0,
-    );
+    let history = 0;
+    for (let i = 0; i < request.messages.length; i++) {
+      history += estimateContent(request.messages[i]!.content) + 6;
+    }
     const overhead = 12;
-    const factor = this.calibration.get(requestFingerprint(request, modelFingerprint)) ?? 1;
+    const factor =
+      this.calibration.size > 0
+        ? (this.calibration.get(requestFingerprint(request, modelFingerprint)) ?? 1)
+        : 1;
     return {
       total: Math.ceil((system + tools + history + overhead) * factor),
       system: Math.ceil(system * factor),

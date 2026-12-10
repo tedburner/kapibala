@@ -11,10 +11,12 @@ import {
   useWorkspaceStore,
 } from '../stores/index.js';
 import type { PreferredShellId } from '../surfaces/settings/index.js';
+import { clearTerminalReplayTail } from '../surfaces/workbench/index.js';
 import { ViewClient } from '../view-client.js';
 import { buildActiveThreadModel, buildLiveStatusMap, failureMessage } from './desktop-helpers.js';
 import { useDesktopCatalogs } from './useDesktopCatalogs.js';
 import { type ExternalToastNotice, useDesktopEventStream } from './useDesktopEventStream.js';
+import { usePromptHistorySeeding } from './usePromptHistorySeeding.js';
 
 export type OpenedSession = Output<'session.open'>;
 export type SettingsCatalog = Output<'settings.read'>;
@@ -83,6 +85,7 @@ export function useDesktopRuntime(api: DesktopAPI) {
   const [externalToasts, setExternalToasts] = useState<readonly ExternalToastNotice[]>([]);
   const [terminalBySession, setTerminalBySession] = useState<SessionTerminalSnapshotMap>({});
   const clearSessionTerminals = useCallback((sessionKey: string) => {
+    clearTerminalReplayTail(sessionKey);
     setTerminalBySession((prev) => {
       if (!(sessionKey in prev)) return prev;
       const next = { ...prev };
@@ -286,11 +289,23 @@ export function useDesktopRuntime(api: DesktopAPI) {
     detachActiveExternal,
   });
 
+  const prevRuntimePhaseRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
+    const items = facts.runtime?.items ?? [];
+    const prevPhases = prevRuntimePhaseRef.current;
+    const transitionedWorkspaces = new Set<string>();
+    const nextPhases = new Map<string, string>();
+    for (const item of items) {
+      nextPhases.set(item.sessionId, item.phase);
+      const prevPhase = prevPhases.get(item.sessionId);
+      if (item.phase === 'idle' && prevPhase !== undefined && prevPhase !== 'idle') {
+        transitionedWorkspaces.add(item.workspaceId);
+      }
+    }
+    prevRuntimePhaseRef.current = nextPhases;
+    if (transitionedWorkspaces.size === 0) return;
     for (const space of spaces) {
-      if (
-        facts.runtime?.items.some((item) => item.workspaceId === space.id && item.phase === 'idle')
-      ) {
+      if (transitionedWorkspaces.has(space.id)) {
         void refreshHistory(space).catch((reason) => setError(failureMessage(reason)));
       }
     }
@@ -347,13 +362,6 @@ export function useDesktopRuntime(api: DesktopAPI) {
   );
 
   useEffect(() => {
-    const wsStore = useWorkspaceStore.getState();
-    wsStore.setSpaces(spaces);
-    wsStore.setActiveWorkspaceId(workspace?.id ?? null);
-    for (const [wsId, page] of Object.entries(histories)) wsStore.setWorkspaceHistory(wsId, page);
-    for (const [wsId, list] of Object.entries(externalLists)) {
-      wsStore.setExternalSessions(wsId, list);
-    }
     const nextLive = buildLiveStatusMap({
       spaces,
       histories,
@@ -361,8 +369,13 @@ export function useDesktopRuntime(api: DesktopAPI) {
       runtime: facts.runtime,
       approvals: facts.approvals,
     });
-    wsStore.clearLiveStatuses();
-    for (const entry of Object.values(nextLive)) wsStore.upsertLiveStatus(entry);
+    useWorkspaceStore.getState().syncSnapshot({
+      spaces,
+      activeWorkspaceId: workspace?.id ?? null,
+      historiesByWorkspace: histories,
+      externalByWorkspace: externalLists,
+      liveStatuses: nextLive,
+    });
   }, [externalLists, facts.approvals, facts.runtime, histories, spaces, workspace?.id]);
 
   useEffect(() => {
@@ -371,26 +384,7 @@ export function useDesktopRuntime(api: DesktopAPI) {
     else sessStore.openLaunchpad();
   }, [activeThread]);
 
-  const loadedConvId = facts.state?.identity.conversationId;
-  useEffect(() => {
-    if (opened && loadedConvId === opened.conversationId && messages.length > 0) {
-      const key = buildDraftScopeKey(
-        buildNativeSessionKey(opened.workspaceId, opened.conversationId),
-        opened.workspaceId,
-      );
-      useSessionStore.getState().seedSessionPromptHistory(key, messages);
-    }
-  }, [loadedConvId, messages, opened]);
-
-  useEffect(() => {
-    if (activeExternal && activeExternal.snapshot.messages.length > 0) {
-      const key = buildDraftScopeKey(
-        buildExternalSessionKey(activeExternal.sessionId),
-        activeExternal.workspaceId,
-      );
-      useSessionStore.getState().seedSessionPromptHistory(key, activeExternal.snapshot.messages);
-    }
-  }, [activeExternal]);
+  usePromptHistorySeeding(opened, facts.state?.identity.conversationId, messages, activeExternal);
 
   return {
     client,
