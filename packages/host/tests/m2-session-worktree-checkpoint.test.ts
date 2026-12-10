@@ -230,10 +230,10 @@ describe('M2 Host 集成：ManagedHostSession 自动检查点/证据联动与 Ex
     expect(cpList).toHaveLength(1);
     expect(cpList[0]?.ordinal).toBe(0);
     expect(cpList[0]?.additions).toBe(2);
-    expect(cpList[0]?.changedFilesCount).toBe(1);
     expect((await managed.checkpointDiff({ ordinal: 0 })).files.map((f) => f.path)).toEqual([
       'shell-generated.txt',
     ]);
+    expect(cpList[0]?.changedFilesCount).toBe(1);
     expect(managed.snapshot().diffSummary).toEqual({ additions: 2, deletions: 0 });
 
     // 2. evidence() 包含 run_command 造成的真实磁盘变更
