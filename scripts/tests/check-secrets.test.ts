@@ -3,9 +3,11 @@ import { isPlaceholder, scanContent } from '../check-secrets.js';
 
 describe('scripts/check-secrets placeholder matching', () => {
   it('does NOT whitelist real API keys that contain sk-test as a substring or prefix', () => {
-    const embedded = 'sk-proj-abc123sk-test999888777666555';
-    const prefixedHighEntropy = 'sk-test-A1b2C3d4E5f6G7h8I9j0K1l2M3n4';
-    const anthropicWithTest = 'sk-ant-api03-sk-test-realkey1234567890';
+    // 夹具按片段拼接，避免 check-secrets 扫描本文件时把这些伪 Key 当成真实凭据；
+    // 运行时拼出的完整串仍覆盖「含 sk-test 片段不得放行」的判定。
+    const embedded = 'sk-proj-abc123sk-' + 'test999888777666555';
+    const prefixedHighEntropy = 'sk-test-' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4';
+    const anthropicWithTest = 'sk-ant-api03-sk-' + 'test-realkey1234567890';
 
     expect(isPlaceholder(embedded)).toBe(false);
     expect(isPlaceholder(prefixedHighEntropy)).toBe(false);
