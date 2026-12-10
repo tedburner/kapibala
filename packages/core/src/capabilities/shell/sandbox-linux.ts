@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
 import type {
   OsSandboxBackend,
   OsSandboxPolicy,
@@ -24,7 +23,7 @@ function resolveBwrapBinary(): string | undefined {
  *
  * 安全红线：
  * - `network: 'denied'` 与 `network: 'loopback'` 均强制传入 `--unshare-net`（绝不省略以防暴露宿主网络）；
- * - 对缺失的硬禁路径通过 `--ro-bind /dev/null <file>` 或 `--tmpfs <dir> --remount-ro <dir>` 预先封堵；
+ * - 保护路径只对启动时已存在的目标挂只读，缺失目标不创建挂载点（创建会穿透 bind 污染宿主工作区）；
  * - 精确遮蔽 `deniedReadPaths` 后再绑定 `writableRoots`，保证当前受管 Worktree 可正常读写。
  */
 export function buildBwrapArgs(input: {
@@ -73,24 +72,16 @@ export function buildBwrapArgs(input: {
     }
   }
 
-  // 强制保护子路径降级只读，并对缺失的硬禁路径预先封堵防止新建。
+  // 仅对启动时真实存在的保护路径挂只读：bwrap 会为缺失目标创建挂载点，而目标位于可写根
+  // 的 bind 内，创建动作会穿透到宿主工作区（凭空生成空 .env / .kapibala 目录）；
+  // 缺失路径本身不含可泄露机密，优先保证不污染用户仓库，故此处直接跳过。
   for (const protectedPath of input.policy.protectedReadOnlyPaths) {
-    const parentExists = fs.existsSync(path.dirname(protectedPath));
-    if (!parentExists) continue;
     try {
       fs.lstatSync(protectedPath);
-      bwrapArgs.push('--ro-bind', protectedPath, protectedPath);
     } catch {
-      // 缺失的硬禁路径：目录类挂只读空 tmpfs，文件类（如 .env / .git/config）挂 /dev/null 只读占位。
-      const looksLikeFile =
-        path.basename(protectedPath).startsWith('.env') ||
-        path.basename(protectedPath) === 'config';
-      if (looksLikeFile) {
-        bwrapArgs.push('--ro-bind', '/dev/null', protectedPath);
-      } else {
-        bwrapArgs.push('--tmpfs', protectedPath, '--remount-ro', protectedPath);
-      }
+      continue;
     }
+    bwrapArgs.push('--ro-bind', protectedPath, protectedPath);
   }
 
   bwrapArgs.push('--chdir', input.cwd, '--', input.executable, ...input.args);

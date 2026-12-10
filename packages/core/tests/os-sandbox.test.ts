@@ -110,10 +110,11 @@ describe('M1a POSIX OS sandbox & permission escalation', () => {
     expect(denied).not.toContain(path.dirname(fs.realpathSync.native(activeWt)));
   });
 
-  it('Linux bwrap keeps --unshare-net for loopback and blocks missing protected paths', () => {
+  it('Linux bwrap keeps --unshare-net for loopback and only mounts existing protected paths', () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-bwrap-'));
     tempDirs.push(ws);
-    fs.mkdirSync(path.join(ws, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(ws, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.env'), 'A=1\n', 'utf8');
     const policy = buildDefaultSandboxPolicy(ws, { network: 'loopback' });
     const args = buildBwrapArgs({
       executable: '/bin/sh',
@@ -123,10 +124,12 @@ describe('M1a POSIX OS sandbox & permission escalation', () => {
     });
     expect(args).toContain('--unshare-net');
     const realWs = fs.realpathSync.native(ws);
-    // 缺失的 .env 与 .git/hooks 必须被预先封堵
+    // 已存在的 .env 与 .git/hooks 以只读 bind 遮蔽
     expect(args).toContain(path.join(realWs, '.env'));
     expect(args).toContain(path.join(realWs, '.git', 'hooks'));
-    expect(args).toContain('--remount-ro');
+    // 缺失的 .git/config 与 .kapibala 绝不生成挂载点，否则会凭空写入宿主工作区
+    expect(args).not.toContain(path.join(realWs, '.git', 'config'));
+    expect(args).not.toContain(path.join(realWs, '.kapibala'));
   });
 
   it('PermissionPolicy enforces unknown=ask, cron write=ask, and escalation bypasses cache', () => {

@@ -75,7 +75,10 @@ function tryRealpathNative(target: string): string {
 }
 
 /**
- * 收集工作区内的默认强制保护子路径（含尚未创建的硬禁路径，供内核层预先封堵）。
+ * 收集工作区内的默认强制保护子路径。
+ *
+ * 注意：部分内核后端（bwrap）只能对启动时已存在的路径挂只读，缺失路径会被跳过——
+ * 为缺失目标创建挂载点会穿透可写 bind 污染宿主工作区，而缺失路径本身不含可泄露机密。
  */
 export function buildDefaultProtectedReadOnlyPaths(workspaceRoot: string): string[] {
   const root = tryRealpathNative(workspaceRoot);
