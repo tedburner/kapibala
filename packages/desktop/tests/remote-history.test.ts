@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CanonicalMessage } from '@kiturone/kapibala';
+import { REMOTE_LIMITS, RemoteMessage } from '@kiturone/kapibala-protocol/remote';
 import { describe, expect, it } from 'vitest';
 import { clampText } from '../src/agent-host/remote/display-text.js';
 import { RemoteHistory, projectCanonical } from '../src/agent-host/remote/history.js';
+import { toRemoteMessage } from '../src/agent-host/remote/projection.js';
 import { Workspaces } from '../src/agent-host/workspaces.js';
 
 /** 分页只读取传入的已加载历史，不触碰工作区管理器。 */
@@ -122,6 +124,38 @@ describe('RemoteHistory', () => {
     expect(page.messages.length).toBeLessThan(6);
     expect(page.messages.length).toBeGreaterThan(0);
     expect(JSON.parse(page.messages.at(-1)!.id)[2]).toBe('big5');
+    expect(page.nextCursor).toBeTruthy();
+  });
+
+  it.each(['汉字😀', '\n"\\', 'abc'])('跨块累计序列化预算，首条超大消息可附着 %s', (value) => {
+    const projected = toRemoteMessage({
+      id: 'long',
+      state: 'completed',
+      persisted: true,
+      role: 'assistant',
+      blocks: Array.from({ length: 20 }, (_, i) => ({
+        id: String(i),
+        kind: 'text',
+        state: 'completed',
+        revision: 1,
+        text: value.repeat(16000),
+      })),
+    });
+    expect(RemoteMessage.safeParse(projected).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThanOrEqual(
+      REMOTE_LIMITS.messageBodyBytes,
+    );
+    expect(projected.blocks.at(-1)?.text).toContain('已截断');
+    expect(projected.blocks.at(-1)?.text).not.toContain('\uFFFD');
+    const page = new RemoteHistory(workspaces).head(
+      'w',
+      history(10),
+      String,
+      'd',
+      Array.from({ length: 10 }, (_, i) => ({ ...projected, id: String(i) })),
+    );
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(REMOTE_LIMITS.pageBytes);
+    expect(page.messages.at(-1)?.id).toBe('9');
     expect(page.nextCursor).toBeTruthy();
   });
 

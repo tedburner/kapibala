@@ -1,5 +1,4 @@
-import { isPrivateIpv4 } from './addresses.js';
-
+import { pairingAddress } from '@kiturone/kapibala-protocol/remote';
 /** 邀请码与主机公钥的固定长度；与协议层的常量保持一致，多一个字节都拒绝。 */
 const SECRET_BYTES = 32;
 /** 允许粘贴的最大链接长度；超出视为误粘贴而不是超长邀请。 */
@@ -16,8 +15,7 @@ export interface PairingInvitation {
 
 /**
  * 解析 `kapibala://pair` 邀请链接。
- * 前置约束：主机地址必须是 RFC1918 IPv4 字面量，端口必须显式给出——
- *   首版直连只覆盖局域网，接受主机名或公网地址等于把「私网可达」这条边界交给对端决定。
+ * 前置约束：局域网只接受私网 IPv4 字面量，跨网邀请只接受限定的 Tailscale WSS 地址。
  * 失败边界：缺字段、长度不符、地址或端口非法一律抛固定错误码，由设置页显示为「链接无效」，
  *   不尝试从半截链接里推断可用信息。
  * 设计取舍：主机公钥随邀请一起分发（`key`），指纹（`fp`）只用于人眼核对；
@@ -34,16 +32,13 @@ export function parsePairingLink(raw: string): PairingInvitation {
   }
   if (url.protocol !== 'kapibala:' || url.hostname !== 'pair')
     throw new Error('PAIRING_LINK_INVALID');
-  const host = url.searchParams.get('host') ?? '';
-  const port = Number(url.searchParams.get('port'));
+  const address = pairingAddress(url.searchParams);
   const key = decodeSecret(url.searchParams.get('key'), 'PAIRING_LINK_INVALID');
   const code = decodeSecret(url.searchParams.get('code'), 'PAIRING_LINK_INVALID');
-  if (!isPrivateIpv4(host)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('PAIRING_LINK_INVALID');
   const name = sanitizeName(url.searchParams.get('name'));
   return {
     name,
-    url: `ws://${host}:${port}/kapibala`,
+    url: address,
     hostStaticKey: key,
     code,
     fingerprint: (url.searchParams.get('fp') ?? '').slice(0, 64),
@@ -52,6 +47,7 @@ export function parsePairingLink(raw: string): PairingInvitation {
 
 /** 生成邀请链接；共享主机与测试都走这一个格式，避免两端各写一份拼接。 */
 export function buildPairingLink(input: {
+  tailnetUrl?: string;
   host: string;
   port: number;
   code: Uint8Array;
@@ -60,8 +56,9 @@ export function buildPairingLink(input: {
   name: string;
 }): string {
   const params = new URLSearchParams({
-    host: input.host,
-    port: String(input.port),
+    ...(input.tailnetUrl
+      ? { wss: input.tailnetUrl }
+      : { host: input.host, port: String(input.port) }),
     code: Buffer.from(input.code).toString('base64url'),
     key: Buffer.from(input.hostStaticKey).toString('base64url'),
     fp: input.fingerprint,

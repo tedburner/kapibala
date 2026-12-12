@@ -1,4 +1,5 @@
 import { networkInterfaces } from 'node:os';
+import { isPrivateIpv4 } from '@kiturone/kapibala-protocol/remote';
 
 /**
  * 列出可用于局域网直连的本机私网 IPv4 地址。
@@ -26,13 +27,4 @@ export function preferredListenHost(): string {
     addresses.find((address) => /^172\.(1[6-9]|2\d|3[01])\./.test(address)) ??
     addresses[0];
   return preferred ?? '127.0.0.1';
-}
-
-/**
- * RFC1918 判定；不依赖第三方库，避免为一处地址分类引入依赖。
- * 前置约束：只接受点分十进制 IPv4 字面量，主机名、IPv6 与回环一律返回 false。
- */
-export function isPrivateIpv4(address: string): boolean {
-  if (address.startsWith('10.') || address.startsWith('192.168.')) return true;
-  return /^172\.(1[6-9]|2\d|3[01])\./.test(address);
 }

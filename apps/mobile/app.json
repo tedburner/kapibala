@@ -24,11 +24,12 @@
       "permissions": ["android.permission.CAMERA", "android.permission.INTERNET"]
     },
     "plugins": [
+      "./plugins/with-lan-policy",
       [
         "expo-build-properties",
         {
           "android": {
-            "usesCleartextTraffic": true
+            "usesCleartextTraffic": false
           }
         }
       ],

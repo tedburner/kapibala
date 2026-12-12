@@ -101,11 +101,11 @@
 | A · 渲染层 | 设置中心「远程访问」（共享开关、邀请、待确认、设备与撤销）与「连接其他电脑」（配对、阶段、重连、打开窗口、移除）；独立远程窗口（工作区/会话/消息/输入/模型/审批）与专用 preload + `MessageChannelMain` RPC。 |
 | B · 移动端 | `apps/mobile` 完整 Expo / Hermes 源码：扫码或粘贴配对、系统凭据存储、会话列表、文字发送、模型选择、前台审批。排除在根 pnpm 工作区外，需单独安装构建。 |
 | C · Relay | `apps/relay`：Worker（`/healthz`、`/v1/host|connect`、来源限流、路由摘要）、Tunnel Durable Object（注册、三类槽位、信用流控、休眠恢复、超时清理）、Wrangler 配置、部署与回滚说明、64 条测试。 |
-| D · 门禁 | `pnpm verify`（typecheck → test → lint，含不变量与可观测门禁）、`pnpm build:desktop` / `typecheck:desktop` / `check-desktop --artifacts` 通过；新增 `remote-*.test.ts` 覆盖配对、授权、链接解析、握手与撤销；桌面 Electron E2E 44 条通过，含新增 `e2e/remote-settings.spec.ts`（默认不监听、无效链接与公网地址被拒、不写配对记录）。 |
+| D · 门禁 | `pnpm verify`（typecheck → test → lint，含不变量与可观测门禁）、`pnpm build:desktop` / `typecheck:desktop` / `check-desktop --artifacts` 通过；新增 `remote-*.test.ts` 覆盖配对、授权、链接解析、握手与撤销；桌面 Electron E2E 45 条通过，含新增 `e2e/remote-settings.spec.ts`（默认不监听、无效链接与公网地址被拒、不写配对记录）。 |
 
-### 未完成 / 明确延期
+### 审核修复与验收边界
 
-- **桌面与移动端接入 Relay 传输**：协议帧与 Worker 已就绪，两端只走 `ws://` 局域网直连。按计划「Relay 延期」口径发布，发布说明已标注。
-- **Tailscale WSS 入口**：`RemoteHostClient` 支持 `wss://`，但共享侧仍只监听明文 WS，需要外部 TLS 终止，尚未提供配置界面。
-- **真实双机与真机验收**：未在本工作区执行两台桌面经 LAN 的端到端演练、iOS/Android 真机构建与 Wrangler 打包预检；对应表格中的人工验收项保持未勾选状态。桌面 Electron E2E 已跑通（44 条，含远程设置入口的回归用例），但只覆盖单机 UI 与持久化边界，不代表双机链路已验收。
-
+- 授权持久化失败即停止共享，Windows 密钥使用前复核 DACL。邀请按原始截止时间确认，桌面在本地生成二维码。两个访问端共用地址校验，Tailscale 模式仅监听回环地址，依赖已有 HTTPS 入口。
+- 回收空闲会话时主动通知访问端重新附着。消息按序列化后的总字节数截断，手机支持会话摘要自动刷新和历史翻页。
+- Android 局域网连接由专用原生模块处理。Android ARM64 调试和 Release 构建、iOS 和 Android Hermes 导出、Wrangler 打包预检均已通过。临时 Android 模拟器使用调试密钥签名的 Release 包，经模拟器网关连到桌面测试主机，以样例数据验证了配对、摘要刷新和历史翻页。
+- 双机 LAN、实际 tailnet、Windows DACL 和 iOS/Android 真机验收仍待执行。按计划延期桌面和移动端 Relay 传输，只交付自部署 Worker。

@@ -47,6 +47,7 @@ export function App() {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const listeners = useRef(new Set<(event: RemoteEvent) => void>());
+  const attempt = useRef(0);
   const linkRef = useRef<HostLink | undefined>(undefined);
 
   useEffect(() => {
@@ -62,6 +63,7 @@ export function App() {
 
   /** 关闭当前连接；离开会话或切到后台都走这一条路径。 */
   const closeLink = useCallback(() => {
+    attempt.current++;
     linkRef.current?.close();
     linkRef.current = undefined;
     setLink(undefined);
@@ -70,14 +72,13 @@ export function App() {
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
-      if (next === 'active') return;
-      if (!linkRef.current) return;
+      if (next === 'active' || (!linkRef.current && !busy)) return;
       closeLink();
       setScreen({ kind: 'hosts' });
       setError('APP_BACKGROUND');
     });
     return () => subscription.remove();
-  }, [closeLink]);
+  }, [closeLink, busy]);
 
   /**
    * 连接一台主机。
@@ -89,7 +90,9 @@ export function App() {
       setBusy(true);
       setError(undefined);
       try {
+        const ticket = attempt.current;
         const deviceSecretKey = await loadDeviceSecret();
+        if (ticket !== attempt.current) return;
         const next = new HostLink({
           url: host.url,
           hostStaticKey: base64Bytes(host.hostStaticKey),
@@ -112,6 +115,7 @@ export function App() {
         linkRef.current = next;
         setLink(next);
         await next.connect();
+        if (linkRef.current !== next) return;
         if (next.state.phase === 'connected') {
           await touchHost(host.hostId);
           if (linkRef.current !== next) return;
@@ -176,6 +180,7 @@ export function App() {
         error={error}
         phase={phase}
         onCancel={() => {
+          closeLink();
           setScreen({ kind: 'hosts' });
           setError(undefined);
         }}

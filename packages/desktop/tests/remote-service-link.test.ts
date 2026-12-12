@@ -356,6 +356,23 @@ it('本机持锁时两端可附着，运行、审批与回执按设备隔离，�
       expect(eventFor('run.changed').at(-1)).toMatchObject({ receipt: { phase: 'idle' } }),
     );
     expect(eventFor('approval.closed')).toHaveLength(1);
+    // 回收先于下一次发送通知两端。访问端重取落盘快照后，首次续发即可创建新的槽位。
+    const opened = local as { sessionId: string };
+    await host.dispatch('session.close', { workspaceId, sessionId: opened.sessionId });
+    await vi.waitFor(() => expect(eventFor('session.invalidated')).toHaveLength(1));
+    expect(listeners.size).toBe(0);
+    const fresh = await attach(a);
+    await expect(
+      request(a, 'operation.get', { operationId, subscriptionId: fresh.subscriptionId }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+    const next = (await request(a, 'message.send', {
+      subscriptionId: fresh.subscriptionId,
+      operationId: randomUUID(),
+      text: 'next',
+    })) as { sessionId: string };
+    expect(next.sessionId).not.toEqual(opened.sessionId);
+    const reopened = await host.dispatch('session.open', { workspaceId, conversationId });
+    expect(reopened).toMatchObject({ sessionId: next.sessionId });
     grant.updateSharing({ workspaces: [] });
     await link.call(grant.snapshot());
     expect(endpoint.connectionCount).toBe(0);
@@ -364,7 +381,7 @@ it('本机持锁时两端可附着，运行、审批与回执按设备隔离，�
       'REMOTE_UNAUTHENTICATED',
     );
     await expect(host.dispatch('session.open', { workspaceId, conversationId })).resolves.toEqual(
-      local,
+      reopened,
     );
   } finally {
     link.invalidate('TEST_DONE');

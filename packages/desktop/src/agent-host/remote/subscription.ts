@@ -19,8 +19,6 @@ export interface Subscription {
   slotId?: string;
   stopWatch: () => void;
   unsubscribeEvents?: () => void;
-  /** 是否还能继续追加增量；槽位释放后转为只读历史视图。 */
-  live: boolean;
 }
 
 /** 订阅和槽位都可能因断线而更换，回执仅在同设备、同宿主与同历史代际内可重查。 */

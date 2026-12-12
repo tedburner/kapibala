@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isTailnetUrl } from '@kiturone/kapibala-protocol/remote';
 import type {
   RemoteDeviceGrant,
   RemoteGrantsSync,
@@ -77,6 +78,7 @@ export class RemoteGrantStore {
 
   /** 更新共享开关与能力上限；显式关闭会同时让所有连接失效。 */
   updateSharing(patch: Partial<SharingSettings>): SharingSettings {
+    if (patch.tailnetUrl && !isTailnetUrl(patch.tailnetUrl)) throw new Error('INVALID_REQUEST');
     const next: SharingSettings = {
       ...this.state.sharing,
       ...patch,
@@ -98,8 +100,7 @@ export class RemoteGrantStore {
         generation: device.generation + (reduced ? 1 : 0),
       };
     });
-    this.state = { ...this.state, sharing: next, devices };
-    this.write();
+    this.write({ ...this.state, sharing: next, devices });
     return this.sharing;
   }
 
@@ -118,7 +119,6 @@ export class RemoteGrantStore {
         generation: existing.generation + 1,
       };
       this.replace(next);
-      this.write();
       return next;
     }
     // 未单独收窄的设备跟随全局开关，配对本身不授予任何新能力。
@@ -131,8 +131,7 @@ export class RemoteGrantStore {
       pairedAt: Date.now(),
       generation: 1,
     };
-    this.state = { ...this.state, devices: [...this.state.devices, device] };
-    this.write();
+    this.write({ ...this.state, devices: [...this.state.devices, device] });
     return device;
   }
 
@@ -140,11 +139,10 @@ export class RemoteGrantStore {
   revoke(deviceKey: string): boolean {
     const device = this.device(deviceKey);
     if (!device) return false;
-    this.state = {
+    this.write({
       ...this.state,
       devices: this.state.devices.filter((item) => item.deviceKey !== deviceKey),
-    };
-    this.write();
+    });
     return true;
   }
 
@@ -164,7 +162,6 @@ export class RemoteGrantStore {
       generation: device.generation + 1,
     };
     this.replace(next);
-    this.write();
     return next;
   }
 
@@ -173,7 +170,6 @@ export class RemoteGrantStore {
     const device = this.device(deviceKey);
     if (!device) return;
     this.replace({ ...device, lastSeenAt: Date.now() });
-    this.write();
   }
 
   /** 派生 agent-host 需要的授权快照；工作区与能力都按全局上限收窄。 */
@@ -196,12 +192,12 @@ export class RemoteGrantStore {
   }
 
   private replace(device: PairedDevice): void {
-    this.state = {
+    this.write({
       ...this.state,
       devices: this.state.devices.map((item) =>
         item.deviceKey === device.deviceKey ? device : item,
       ),
-    };
+    });
   }
 
   private read(): StoredGrants {
@@ -228,12 +224,16 @@ export class RemoteGrantStore {
       if (
         (parsed.version !== 1 && parsed.version !== 2) ||
         !parsed.sharing ||
+        (parsed.sharing.tailnetUrl !== undefined &&
+          (typeof parsed.sharing.tailnetUrl !== 'string' ||
+            (parsed.sharing.tailnetUrl !== '' && !isTailnetUrl(parsed.sharing.tailnetUrl)))) ||
         !Array.isArray(parsed.devices)
       )
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return {
         version: 2,
         sharing: {
+          ...(parsed.sharing.tailnetUrl ? { tailnetUrl: parsed.sharing.tailnetUrl } : {}),
           enabled: parsed.sharing.enabled === true,
           workspaces: Array.isArray(parsed.sharing.workspaces) ? parsed.sharing.workspaces : [],
           // 旧格式无法区分默认开启与用户显式同意，升级后要求分别授权。
@@ -263,11 +263,18 @@ export class RemoteGrantStore {
     }
   }
 
-  private write(): void {
-    this.revisionCounter += 1;
+  /** 先提交磁盘再发布新授权。写失败保留可重试的设备列表，立即发布更高版本的关闭快照。 */
+  private write(next: StoredGrants): void {
+    this.revisionCounter++;
     const temporary = `${this.file}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.state), { mode: 0o600 });
-    renameSync(temporary, this.file);
+    try {
+      writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 });
+      renameSync(temporary, this.file);
+      this.state = next;
+    } catch {
+      this.state = { ...this.state, sharing: { ...this.state.sharing, enabled: false } };
+      throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    }
   }
 
   private get file(): string {

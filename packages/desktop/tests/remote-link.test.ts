@@ -135,6 +135,54 @@ async function waitFor<T>(probe: () => T | undefined, timeoutMs = 3_000): Promis
 }
 
 describe('远程连接往返', () => {
+  it.each(['revoke', 'disable', 'reduce'])(
+    '落盘失败后断连、清空宿主授权并允许重试 %s',
+    async (operation) => {
+      const { service, link, hostHome } = await setup();
+      const { deviceKey, ...rest } = loadRemoteIdentity(home('guest'));
+      const { client } = hostClient(
+        service.status().port,
+        service.issueInvitation().invitation!.uri,
+        { identity: { deviceKey, ...rest } },
+      );
+      const temporary = join(hostHome, '.kapibala', 'remote', 'grants.json.tmp');
+      try {
+        const started = client.connect();
+        service.approvePairing(
+          (await waitFor(() => service.status().pairing ?? undefined)).pairingId,
+        );
+        await started;
+        await client.request('workspace.list', {});
+        mkdirSync(temporary);
+        const change = () =>
+          operation === 'revoke'
+            ? service.revoke(deviceKey)
+            : operation === 'disable'
+              ? service.disable()
+              : service.updateSharing({ workspaces: [] });
+        await expect(change()).rejects.toThrow('REMOTE_STORAGE_UNAVAILABLE');
+        expect(service.status()).toMatchObject({
+          enabled: false,
+          connections: 0,
+          addresses: [],
+          devices: [{ deviceKey }],
+        });
+        expect(link.calls.filter((c) => c.kind === 'grants').at(-1)).toMatchObject({
+          sharingEnabled: false,
+          devices: [],
+        });
+        await waitFor(() => (client.state.phase === 'failed' ? true : undefined));
+        expect(new RemoteGrantStore(hostHome).devices).toHaveLength(1);
+        rmSync(temporary, { recursive: true });
+        await service.revoke(deviceKey);
+        expect(new RemoteGrantStore(hostHome).devices).toHaveLength(0);
+      } finally {
+        client.close();
+        await service.stop();
+      }
+    },
+  );
+
   it('监听冲突保持关闭，重启保留选择但须明确开启', async () => {
     const { service, hostHome } = await setup();
     const other = buildService(home('other'), service.status().port).service;

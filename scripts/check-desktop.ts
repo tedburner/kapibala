@@ -212,6 +212,7 @@ export function checkDesktop(artifacts = false): void {
     'electron-builder',
     'electron-vite',
     'katex',
+    'qrcode.react',
     'streamdown',
     'tailwindcss',
     'typescript',

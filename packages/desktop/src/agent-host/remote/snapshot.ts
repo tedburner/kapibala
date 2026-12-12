@@ -1,4 +1,5 @@
 import type { RemoteApproval, RemoteSnapshot } from '@kiturone/kapibala-protocol/remote';
+import { LIMITS } from '../../shared/contracts.js';
 import type { Notification } from '../../shared/contracts.js';
 import type { ControlIdentity } from '../../shared/transport.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
@@ -40,7 +41,7 @@ export interface ApprovalProjection {
 /**
  * 组装一次会话快照。
  * 前置约束：槽位存在时以槽位的展示状态为准（含未落盘的流式消息），否则回退到落盘历史首屏。
- * 失败边界：不抛错——历史首屏只读取已加载的那一份，投影失败由调用方在更外层收敛。
+ * 失败边界：活动尾部无法放入内部帧时拒绝本次订阅，避免端口发送失败后保留不可用订阅。
  * 设计取舍：快照与增量共用同一水位（`seq`），客户端因此可以在快照安装前先缓存增量再按序合并。
  */
 export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
@@ -73,7 +74,7 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
         }
       : undefined;
   const generation = input.generation;
-  return {
+  const snapshot: RemoteSnapshot = {
     hostInstanceId: generation.hostInstanceId,
     controlEpoch: generation.controlEpoch,
     subscriptionId: subscription.id,
@@ -93,6 +94,10 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
     truncated: page.truncated,
     generatedAt: Date.now(),
   };
+  // 内部端口先于 Noise 分片，必须同时满足单帧限制并给回复信封留出空间。
+  if (Buffer.byteLength(JSON.stringify(snapshot)) > LIMITS.frame - 1024)
+    throw new Error('PAYLOAD_TOO_LARGE');
+  return snapshot;
 }
 
 /**

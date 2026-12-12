@@ -49,7 +49,7 @@ Worker 日志与错误响应里不会出现原文。非法路径与其他方法�
    # => {"status":"ok","version":1}
    ```
 
-5. 在共享主机里填入 Relay 地址（`wss://<worker>.<account>.workers.dev`）与注册密钥。
+5. 保存 Worker 地址和注册密钥供后续接入。v0.1.11 的桌面和手机尚未接入 Relay，Tailscale 入口不能填 Worker 地址。
    同一台主机同一时刻只保留一条注册连接，注册冲突时后来的连接被拒绝。
 
 ## 注册密钥的分发边界

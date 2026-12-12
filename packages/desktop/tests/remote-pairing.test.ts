@@ -106,6 +106,22 @@ describe('PairingCoordinator', () => {
     ).toEqual({ kind: 'rejected', reasonCode: 'PAIRING_BUSY' });
   });
 
+  it('临近过期进入待确认不延长原邀请期限', () => {
+    const time = clock();
+    const pairing = new PairingCoordinator(time.now, () => 'late');
+    const invitation = pairing.issue();
+    time.advance(REMOTE_LIMITS.invitationTtlMs - 1);
+    pairing.decide({
+      deviceKey: 'a'.repeat(64),
+      deviceName: 'phone',
+      invitationCode: invitation.code,
+      known: false,
+    });
+    expect(pairing.waiting()?.expiresAt).toBe(invitation.expiresAt);
+    time.advance(1);
+    expect(pairing.settle('late')).toBeUndefined();
+  });
+
   it('邀请与待确认都按各自时限过期，settle 释放槽位', () => {
     const time = clock();
     const pairing = new PairingCoordinator(time.now, () => 'pair-1');

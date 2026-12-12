@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import type { HostLink } from './link';
+import { prependHistory, restoreHistory, summaryRefresh } from './session-refresh';
 import type {
   ApprovalView,
   MessageView,
@@ -65,6 +66,8 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   const [pages, setPages] = useState(1);
   const generation = useRef(0);
   const sending = useRef(false);
+  const paging = useRef<string | undefined>(undefined);
+  const listTicket = useRef(0);
   const workspaceRef = useRef<string | undefined>(undefined);
   const snapshotRef = useRef<SnapshotView | undefined>(undefined);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -100,7 +103,8 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   );
 
   const openSession = useCallback(
-    async (conversationId: string, refresh = false) => {
+    async (conversationId: string, refresh = false, resetHistory = false) => {
+      const previous = refresh && !resetHistory ? snapshotRef.current : undefined;
       const workspace = workspaceRef.current;
       if (!workspace) return;
       const released = detach(refresh);
@@ -114,6 +118,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           workspaceId: workspace,
           conversationId,
         })) as {
+          sessionEpoch: number;
           subscriptionId: string;
           conversationId: string;
           title?: string;
@@ -139,15 +144,18 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             setModelId('');
           } else setError('上次发送结果未知，请核对会话后再发送。');
         }
-        applySnapshot({
-          subscriptionId: raw.subscriptionId,
-          conversationId: raw.conversationId,
-          ...(raw.title ? { title: raw.title } : {}),
-          messages: [...toMessages(raw.messages), ...toMessages(raw.pendingMessages)],
-          approvals: raw.approvals ?? [],
-          ...(raw.historyCursor ? { historyCursor: raw.historyCursor } : {}),
-          truncated: raw.truncated ?? false,
-        });
+        applySnapshot(
+          restoreHistory(previous, {
+            sessionEpoch: raw.sessionEpoch,
+            subscriptionId: raw.subscriptionId,
+            conversationId: raw.conversationId,
+            ...(raw.title ? { title: raw.title } : {}),
+            messages: [...toMessages(raw.messages), ...toMessages(raw.pendingMessages)],
+            approvals: raw.approvals ?? [],
+            ...(raw.historyCursor ? { historyCursor: raw.historyCursor } : {}),
+            truncated: raw.truncated ?? false,
+          }),
+        );
         setRunning(Boolean(raw.operation && raw.operation.phase !== 'idle'));
       } catch (err) {
         if (ticket === generation.current) {
@@ -164,6 +172,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   const loadWorkspace = useCallback(
     async (id: string, requestedPage = 1) => {
+      const listing = ++listTicket.current;
       const released = detach();
       const ticket = generation.current;
       setSessions([]);
@@ -190,11 +199,13 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           }>,
         ]);
         if (ticket !== generation.current) return;
-        setPage(list.page);
-        setPages(list.pages);
+        if (listing === listTicket.current) {
+          setPage(list.page);
+          setPages(list.pages);
+          setSessions(list.items);
+        }
         setModels(catalog.models);
         setModelRevision(catalog.revision);
-        setSessions(list.items);
       } catch (err) {
         if (ticket === generation.current) setError(messageOf(err));
       } finally {
@@ -226,9 +237,45 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     };
   }, [link, loadWorkspace]);
 
+  /** 摘要是连接级事件。首页未附着时也要更新审批数，后台刷新不触碰草稿和活动订阅。 */
+  useEffect(() => {
+    if (!workspaceId) return;
+    let active = true;
+    const refresh = summaryRefresh(async () => {
+      if (workspaceId !== workspaceRef.current) return;
+      const ticket = ++listTicket.current;
+      try {
+        const result = (await link.request('session.list', { workspaceId, page })) as {
+          items: SessionSummaryView[];
+          page: number;
+          pages: number;
+        };
+        if (!active || ticket !== listTicket.current) return;
+        setSessions(result.items);
+        setPage(result.page);
+        setPages(result.pages);
+      } catch {
+        // 后台刷新失败保留当前页，后续摘要会重试。
+      }
+    });
+    const off = subscribe((event) => {
+      if (
+        event.method === 'workspace.summaryChanged' &&
+        (event.params as { workspaceId?: string } | null)?.workspaceId === workspaceId
+      )
+        refresh.schedule();
+    });
+    return () => {
+      active = false;
+      refresh.dispose();
+      off();
+    };
+  }, [link, workspaceId, page, subscribe]);
+
   /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
   useEffect(() => {
     return subscribe((event) => {
+      if (event.method === 'workspace.summaryChanged') return;
       const current = snapshotRef.current;
       if (!current) return;
       if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;
@@ -238,7 +285,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       }
       if (event.method === 'service.invalidated' || event.method === 'session.invalidated') {
         if (event.method === 'session.invalidated') {
-          void openSession(current.conversationId, true);
+          void openSession(current.conversationId, true, true);
           return;
         }
         void detach();
@@ -248,7 +295,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastRefresh.current));
       if (refreshTimer.current) return;
       const refresh = () => {
-        if (sending.current) {
+        if (sending.current || paging.current === current.subscriptionId) {
           refreshTimer.current = setTimeout(refresh, 250);
           return;
         }
@@ -268,6 +315,42 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, [snapshot?.approvals.length]);
+
+  /** 游标只在当前订阅内翻页，失效时从主机重取首屏，不把旧分支历史拼进新分支。 */
+  async function loadEarlier(): Promise<void> {
+    const current = snapshotRef.current;
+    if (!current?.historyCursor || busy || paging.current === current.subscriptionId) return;
+    const id = current.subscriptionId;
+    paging.current = id;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = (await link.request('session.history', {
+        subscriptionId: id,
+        cursor: current.historyCursor,
+      })) as {
+        messages: unknown;
+        nextCursor?: string;
+      };
+      if (snapshotRef.current !== current) return;
+      const updated = {
+        ...current,
+        expanded: true,
+        messages: prependHistory(toMessages(result.messages), current.messages),
+        historyCursor: result.nextCursor,
+        truncated: Boolean(result.nextCursor),
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+    } catch (err) {
+      if (snapshotRef.current !== current) return;
+      if (messageOf(err) === 'HISTORY_STALE') await openSession(current.conversationId, true, true);
+      else setError(messageOf(err));
+    } finally {
+      if (paging.current === id) paging.current = undefined;
+      if (snapshotRef.current?.subscriptionId === id) setBusy(false);
+    }
+  }
 
   const canSend = Boolean(snapshot) && !busy && draft.trim().length > 0;
 
@@ -375,6 +458,18 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           </View>
           <FlatList
             data={[...snapshot.messages]}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            ListHeaderComponent={
+              snapshot.historyCursor ? (
+                <Pressable
+                  disabled={busy}
+                  onPress={() => void loadEarlier()}
+                  style={styles.threadHeader}
+                >
+                  <Text style={styles.headerAction}>加载更早的消息</Text>
+                </Pressable>
+              ) : null
+            }
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.threadList}
             renderItem={({ item }) => <MessageBubble message={item} />}

@@ -6,7 +6,10 @@ import {
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
 import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
+import { isRemoteUrl } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
+import { Platform } from 'react-native';
+import { AndroidLanSocket } from './android-lan';
 
 /** 移动端连接阶段；`pairing` 表示主机正在等其本机用户确认。 */
 export type LinkPhase = 'connecting' | 'pairing' | 'connected' | 'failed';
@@ -111,7 +114,13 @@ export class HostLink {
       this.fail(codeOf(error, 'HOST_UNAVAILABLE'));
       return;
     }
+    if (this.finished) {
+      socket.close(1000, 'CLIENT_CLOSED');
+      return;
+    }
     this.socket = socket;
+    socket.onclose = () => this.fail('TRANSPORT_CLOSED');
+    socket.onerror = () => this.fail('TRANSPORT_CLOSED');
     const stream: ByteStream = {
       send: (frame) => socket.send(frame),
       receive: () => this.inbound.receive(),
@@ -178,8 +187,6 @@ export class HostLink {
       },
       { requestTimeoutMs: REQUEST_TIMEOUT_MS, randomId: () => Crypto.randomUUID() },
     );
-    socket.onclose = () => this.fail('TRANSPORT_CLOSED');
-    socket.onerror = () => this.fail('TRANSPORT_CLOSED');
     this.setPhase('connected');
   }
 
@@ -257,10 +264,13 @@ class InboundQueue {
 
 /** 打开一条 WebSocket 并把二进制消息交给 `push`；超时按主机不可用处理。 */
 async function openSocket(url: string, push: (frame: Uint8Array) => void): Promise<SocketLike> {
-  if (!url.startsWith('ws://') && !url.startsWith('wss://')) throw new Error('HOST_UNAVAILABLE');
-  const Constructor = (globalThis as { WebSocket?: SocketConstructor }).WebSocket;
+  if (!isRemoteUrl(url)) throw new Error('HOST_UNAVAILABLE');
+  const Constructor: SocketConstructor | undefined =
+    Platform.OS === 'android' && url.startsWith('ws://')
+      ? AndroidLanSocket
+      : (globalThis as { WebSocket?: SocketConstructor }).WebSocket;
   if (!Constructor) throw new Error('TRANSPORT_UNAVAILABLE');
-  const socket = new Constructor(url);
+  const socket: SocketLike = new Constructor(url);
   socket.binaryType = 'arraybuffer';
   socket.onmessage = (event) => {
     const data = event.data;
@@ -286,7 +296,7 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
       clearTimeout(timer);
       resolve();
     };
-    socket.onerror = () => {
+    socket.onclose = socket.onerror = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);

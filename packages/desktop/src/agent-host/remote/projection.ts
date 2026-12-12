@@ -8,6 +8,7 @@ import type {
 import type { z } from 'zod';
 import type { RunReceipt } from '../../shared/contracts.js';
 import { clampText, remoteText } from './display-text.js';
+import { fitMessage } from './message-budget.js';
 
 /** 快照里的运行事实；直接沿用协议 schema 的推断类型，避免两处字段漂移。 */
 export type RemoteOperationView = z.infer<typeof RemoteOperation>;
@@ -84,7 +85,7 @@ export function toRemoteMessage(
   message: ViewMessageLike,
   redact: (s: string) => string = (s) => s,
 ): RemoteMessage {
-  return {
+  return fitMessage({
     id: message.id,
     role: message.role,
     state: message.state,
@@ -102,7 +103,7 @@ export function toRemoteMessage(
           },
         }
       : {}),
-  };
+  });
 }
 
 /** 展示块 → 远程块；工具产物、附件字节与路径全部丢弃，只保留用户判断所需的文本。 */

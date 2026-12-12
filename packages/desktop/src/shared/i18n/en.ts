@@ -583,7 +583,7 @@ export const EN_MESSAGES = {
 
   'remote.shareSection': 'Sharing',
   'remote.shareDesc':
-    'While enabled this machine listens on the local network; only invited or paired devices can connect. Turn sharing back on after restarting the app.',
+    'Only invited or paired devices can connect. Turn sharing back on after restarting the app.',
   'remote.shareToggle': 'Allow remote access',
   'remote.statusEnabled': 'On',
   'remote.statusDisabled': 'Off',
@@ -596,6 +596,11 @@ export const EN_MESSAGES = {
   'remote.unknownError': 'Unknown error, please try again.',
   'remote.bridgeMissing':
     'This client build exposes no remote access bridge, so sharing settings cannot be read or changed.',
+  'remote.tailnet': 'Tailscale WSS address',
+  'remote.tailnetDesc':
+    'Turn off sharing to edit and save. Leave blank for LAN. With Tailscale, forward HTTPS to 127.0.0.1 on port 47831. Only loopback will listen. Issue a new invitation after saving.',
+  'remote.saveEndpoint': 'Save address',
+  'remote.scan': 'Scan this invitation with your phone',
   'remote.localSection': 'This Machine',
   'remote.localDesc':
     'Peers connect through the addresses below; compare the fingerprint on both ends to confirm this host.',
@@ -677,7 +682,7 @@ export const EN_MESSAGES = {
   'remote.hostsNeverConnected': 'Never connected successfully',
   'remote.hostsReason': 'Reason: {reason}',
   'remote.hostsLinkInvalid': 'Invalid invitation link. Copy the full link again.',
-  'remote.hostsLinkUnsupported': 'Direct connections only support private LAN IPv4 addresses.',
+  'remote.hostsLinkUnsupported': 'Use a private LAN IPv4 address or a Tailscale WSS address.',
   'remote.hostsLimit': 'Pairing limit reached (16 hosts). Remove an unused host first.',
 
   'remote.window.title': 'Remote host',

@@ -164,15 +164,14 @@ export class RemoteHistory {
   ): HistoryPage {
     const end = Math.min(endExclusive, projected.length);
     const messages: RemoteMessage[] = [];
-    let bytes = 0;
+    // 给游标、JSON 外壳和分隔符预留空间，首条同样不得突破预算。
+    let bytes = 1024;
     let start = end;
     for (let index = end - 1; index >= 0; index--) {
       const message = projected[index]!;
-      const size = Buffer.byteLength(JSON.stringify(message), 'utf8');
-      if (
-        messages.length >= REMOTE_LIMITS.pageMessages ||
-        (messages.length > 0 && bytes + size > REMOTE_LIMITS.pageBytes)
-      )
+      const size = Buffer.byteLength(JSON.stringify(message), 'utf8') + 1;
+      if (size + 1024 > REMOTE_LIMITS.pageBytes) throw new Error('PAYLOAD_TOO_LARGE');
+      if (messages.length >= REMOTE_LIMITS.pageMessages || bytes + size > REMOTE_LIMITS.pageBytes)
         break;
       messages.push(message);
       bytes += size;

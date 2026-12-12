@@ -22,6 +22,8 @@ export interface ApprovalView {
 }
 
 export interface SnapshotView {
+  readonly sessionEpoch: number;
+  readonly expanded?: boolean;
   readonly subscriptionId: string;
   readonly conversationId: string;
   readonly title?: string;

@@ -90,7 +90,7 @@ export class PairingCoordinator {
       deviceKey: input.deviceKey,
       deviceName: input.deviceName,
       createdAt,
-      expiresAt: createdAt + REMOTE_LIMITS.pairingConfirmMs,
+      expiresAt: Math.min(invitation.expiresAt, createdAt + REMOTE_LIMITS.pairingConfirmMs),
     };
     // 邀请在进入待确认时即作废：同一张邀请不能换来两次不同的配对尝试。
     this.invitation = undefined;

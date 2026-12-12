@@ -1,4 +1,5 @@
-/** 移动端解析出的主机连接参数；与桌面邀请链接同构，但不接受任何非私网地址。 */
+import { pairingAddress } from '@kiturone/kapibala-protocol/remote';
+/** 移动端解析出的主机连接参数；与桌面邀请链接同构，但密钥与地址分别校验。 */
 export interface PairingTarget {
   readonly name: string;
   readonly url: string;
@@ -12,8 +13,7 @@ const SECRET_BYTES = 32;
 
 /**
  * 解析 `kapibala://pair` 邀请链接。
- * 前置约束：只接受 RFC1918 IPv4 与显式端口——移动端首版只承诺局域网直连，
- *   接受主机名或公网地址会让「同一网段」这条安全边界失效。
+ * 前置约束：局域网只接受私网 IPv4 字面量，跨网邀请只接受限定的 Tailscale WSS 地址。
  * 失败边界：字段缺失、长度不符、地址非私网都抛固定错误码，界面显示为「链接无效」。
  */
 export function parsePairingLink(raw: string): PairingTarget {
@@ -27,22 +27,14 @@ export function parsePairingLink(raw: string): PairingTarget {
   }
   if (url.protocol !== 'kapibala:' || url.hostname !== 'pair')
     throw new Error('PAIRING_LINK_INVALID');
-  const host = url.searchParams.get('host') ?? '';
-  const port = Number(url.searchParams.get('port'));
-  if (!isPrivateIpv4(host)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('PAIRING_LINK_INVALID');
+  const address = pairingAddress(url.searchParams);
   return {
     name: sanitizeName(url.searchParams.get('name')),
-    url: `ws://${host}:${port}/kapibala`,
+    url: address,
     hostStaticKey: decodeSecret(url.searchParams.get('key')),
     invitationCode: decodeSecret(url.searchParams.get('code')),
     fingerprint: (url.searchParams.get('fp') ?? '').slice(0, 64),
   };
-}
-
-function isPrivateIpv4(address: string): boolean {
-  if (address.startsWith('10.') || address.startsWith('192.168.')) return true;
-  return /^172\.(1[6-9]|2\d|3[01])\./.test(address);
 }
 
 function decodeSecret(value: string | null): Uint8Array {

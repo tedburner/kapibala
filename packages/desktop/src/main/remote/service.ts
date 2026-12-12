@@ -78,8 +78,9 @@ export class RemoteAccessService {
   /** 订阅宿主链路状态；在服务装配阶段调用一次。 */
   start(): void {
     // 监听仅在本次应用会话有效，重启保留设备及工作区选择，须在本机重新开启。
-    if (this.deps.grants.enabled) this.deps.grants.updateSharing({ enabled: false });
     this.unsubscribe = this.deps.link.subscribe((notice) => this.onLinkNotice(notice));
+    if (this.deps.grants.enabled)
+      this.persist(() => this.deps.grants.updateSharing({ enabled: false }));
   }
 
   /** 停止服务并关闭全部连接；退出流程调用，幂等。 */
@@ -100,7 +101,9 @@ export class RemoteAccessService {
     return {
       enabled: !!this.server && this.deps.grants.enabled,
       port: this.server?.port ?? this.deps.listenPort ?? DEFAULT_PORT,
-      addresses: this.server ? [`${this.deps.listenHost}:${this.server.port}`] : [],
+      addresses: this.server
+        ? [this.deps.grants.sharing.tailnetUrl || `${this.listenHost}:${this.server.port}`]
+        : [],
       fingerprint: this.identity ? deviceFingerprint(this.identity.staticPublicKey) : '',
       sharing: this.deps.grants.sharing,
       devices: this.deps.grants.devices.map((device) => ({
@@ -145,11 +148,12 @@ export class RemoteAccessService {
 
   /** 监听完成前若用户已关闭共享，立即释放迟到的监听器，禁止旧回调重新开启共享。 */
   private async startListener(epoch: number): Promise<RemoteStatus> {
+    if (!this.server) this.identity = loadRemoteIdentity(this.deps.homeDirectory);
     const identity = this.ensureIdentity();
     if (!this.deps.link.generation) throw new Error('HOST_UNAVAILABLE');
     if (!this.server) {
       const server = await startWebSocketServer({
-        host: this.deps.listenHost,
+        host: this.listenHost,
         port: this.deps.listenPort,
         path: '/kapibala',
         onConnection: (socket) => void this.handleInbound(socket),
@@ -161,12 +165,13 @@ export class RemoteAccessService {
       this.server = server;
     }
     try {
-      if (!this.deps.grants.enabled) this.deps.grants.updateSharing({ enabled: true });
+      if (!this.deps.grants.enabled)
+        this.persist(() => this.deps.grants.updateSharing({ enabled: true }));
       if (!(await this.pushGrants())) throw new Error('HOST_UNAVAILABLE');
       if (this.listenerEpoch !== epoch) throw new Error('REMOTE_DISABLED');
     } catch (error) {
       if (this.listenerEpoch !== epoch) throw error;
-      this.deps.grants.updateSharing({ enabled: false });
+      this.persist(() => this.deps.grants.updateSharing({ enabled: false }));
       await this.stopServer();
       throw error;
     }
@@ -176,7 +181,7 @@ export class RemoteAccessService {
 
   /** 关闭共享：断开会话内全部远程连接并停止监听。 */
   async disable(): Promise<RemoteStatus> {
-    this.deps.grants.updateSharing({ enabled: false });
+    this.persist(() => this.deps.grants.updateSharing({ enabled: false }));
     this.pairing.cancel();
     for (const connection of [...this.connections.values()])
       connection.peer.close('REMOTE_DISABLED');
@@ -204,11 +209,13 @@ export class RemoteAccessService {
   approvePairing(pairingId: string): RemoteStatus {
     const waiting = this.pairing.settle(pairingId);
     if (!waiting) throw new Error('PAIRING_NOT_FOUND');
-    this.deps.grants.pairDevice({
-      deviceKey: waiting.deviceKey,
-      deviceName: waiting.deviceName,
-      workspaces: this.deps.grants.sharing.workspaces,
-    });
+    this.persist(() =>
+      this.deps.grants.pairDevice({
+        deviceKey: waiting.deviceKey,
+        deviceName: waiting.deviceName,
+        workspaces: this.deps.grants.sharing.workspaces,
+      }),
+    );
     this.resolveWaiter(pairingId, { status: 'authorized' });
     this.audit('remote.device_paired', {
       status: 'paired',
@@ -229,7 +236,8 @@ export class RemoteAccessService {
 
   /** 撤销一台设备；已建立连接立即关闭。 */
   async revoke(deviceKey: string): Promise<RemoteStatus> {
-    if (!this.deps.grants.revoke(deviceKey)) throw new Error('DEVICE_NOT_FOUND');
+    if (!this.persist(() => this.deps.grants.revoke(deviceKey)))
+      throw new Error('DEVICE_NOT_FOUND');
     for (const connection of [...this.connections.values()]) {
       if (connection.deviceKey !== deviceKey) continue;
       connection.peer.close('DEVICE_REVOKED');
@@ -242,8 +250,10 @@ export class RemoteAccessService {
 
   /** 更新共享设置（工作区集合与能力开关）；收窄时同步让旧连接失效。 */
   async updateSharing(patch: Partial<SharingSettings>): Promise<RemoteStatus> {
+    if (patch.tailnetUrl !== undefined && (this.server || this.starting))
+      throw new Error('REMOTE_DISABLE_FIRST');
     const { enabled, ...settings } = patch;
-    this.deps.grants.updateSharing(settings);
+    this.persist(() => this.deps.grants.updateSharing(settings));
     this.audit('remote.sharing_updated', {
       status: 'updated',
       count: this.deps.grants.sharing.workspaces.length,
@@ -266,6 +276,21 @@ export class RemoteAccessService {
     } catch {
       this.disconnect();
       return false;
+    }
+  }
+
+  /** 授权写失败时同步撤下监听和所有会话，再把关闭快照交给宿主。原错误留给本机用户重试。 */
+  private persist<T>(save: () => T): T {
+    try {
+      return save();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'REMOTE_STORAGE_UNAVAILABLE') {
+        void this.stopServer().catch(() => {});
+        void this.pushGrants();
+        this.notifyStatus();
+        this.audit('remote.hosting_disabled', { status: 'storage_unavailable' });
+      }
+      throw error;
     }
   }
 
@@ -353,7 +378,7 @@ export class RemoteAccessService {
             if (decision.kind === 'known_device') {
               const grant = this.deps.grants.device(deviceKey);
               if (!grant) return { status: 'rejected', reasonCode: 'REMOTE_UNAUTHORIZED' };
-              this.deps.grants.touch(deviceKey);
+              this.persist(() => this.deps.grants.touch(deviceKey));
               return { status: 'authorized' };
             }
             if (decision.kind === 'rejected')
@@ -405,7 +430,7 @@ export class RemoteAccessService {
       connectionId,
       deviceKey: device.deviceKey,
       deviceName: deviceName || device.deviceName,
-      transport: 'lan',
+      transport: this.deps.grants.sharing.tailnetUrl ? 'direct' : 'lan',
     };
     const bound = await this.deps.link.call(bind).catch(() => undefined);
     if (!bound || (bound as { status?: string }).status !== 'authorized') {
@@ -480,18 +505,22 @@ export class RemoteAccessService {
     this.audit('remote.connection_established', {
       status: 'connected',
       deviceDigest: device.deviceKey,
-      transport: 'lan',
+      transport: bind.transport,
     });
   }
 
   /** 等待本机用户对待确认设备的裁决；超时按拒绝结算并释放槽位。 */
   private awaitPairing(pairingId: string): Promise<AuthorizationResult> {
     return new Promise<AuthorizationResult>((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters.delete(pairingId);
-        this.pairing.settle(pairingId);
-        resolve({ status: 'rejected', reasonCode: 'PAIRING_TIMEOUT' });
-      }, REMOTE_LIMITS.pairingConfirmMs);
+      const timer = setTimeout(
+        () => {
+          this.waiters.delete(pairingId);
+          this.pairing.settle(pairingId);
+          this.notifyStatus();
+          resolve({ status: 'rejected', reasonCode: 'PAIRING_TIMEOUT' });
+        },
+        Math.max(0, (this.pairing.waiting()?.expiresAt ?? 0) - Date.now()),
+      );
       timer.unref?.();
       this.waiters.set(pairingId, { resolve, timer });
     });
@@ -514,13 +543,18 @@ export class RemoteAccessService {
     const port = this.server?.port ?? this.deps.listenPort ?? DEFAULT_PORT;
     const identity = this.ensureIdentity();
     return buildPairingLink({
-      host: this.deps.listenHost,
+      host: this.listenHost,
+      tailnetUrl: this.deps.grants.sharing.tailnetUrl,
       port,
       code: invitation.code,
       hostStaticKey: identity.staticPublicKey,
       fingerprint: deviceFingerprint(identity.staticPublicKey),
       name: this.deps.hostName,
     });
+  }
+
+  private get listenHost(): string {
+    return this.deps.grants.sharing.tailnetUrl ? '127.0.0.1' : this.deps.listenHost;
   }
 
   private notifyStatus(): void {

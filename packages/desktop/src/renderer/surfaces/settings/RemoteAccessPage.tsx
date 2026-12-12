@@ -1,9 +1,18 @@
+import { QRCodeSVG } from 'qrcode.react';
 import { useCallback, useEffect, useState } from 'react';
 import type { DesktopAPI, Workspace } from '../../../shared/contracts.js';
 import type { RemoteSharingPatch, RemoteStatus } from '../../../shared/remote-contracts.js';
 import { useI18n } from '../../i18n.js';
 import { useWorkspaceStore } from '../../stores/index.js';
-import { Badge, Button, SettingRow, SettingSection, StatusDot, Switch } from '../../ui/index.js';
+import {
+  Badge,
+  Button,
+  SettingRow,
+  SettingSection,
+  StatusDot,
+  Switch,
+  TextField,
+} from '../../ui/index.js';
 import { RemoteDevicesSection } from './RemoteDevicesSection.js';
 import { RemoteHostsSection } from './RemoteHostsSection.js';
 import { RemotePairingBanner } from './RemotePairingBanner.js';
@@ -61,6 +70,7 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<string>();
   const [copied, setCopied] = useState<string>();
+  const [endpoint, setEndpoint] = useState<string>();
   const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -121,6 +131,8 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
   const pairing = status?.pairing;
   const busy = Boolean(pending);
   const sharingDisabled = !status || busy;
+  const savedEndpoint = sharing?.tailnetUrl ?? '';
+  const tailnetUrl = endpoint ?? savedEndpoint;
 
   const inviteRemaining = remainingSeconds(invitation?.expiresAt, now);
   const pairingRemaining = remainingSeconds(pairing?.expiresAt, now);
@@ -226,7 +238,7 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
           control={
             <Switch
               checked={enabled}
-              disabled={!status || busy}
+              disabled={!status || busy || (!enabled && tailnetUrl.trim() !== savedEndpoint)}
               aria-label={t('remote.shareToggle')}
               onCheckedChange={toggleSharing}
             />
@@ -235,6 +247,24 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
       </SettingSection>
 
       <SettingSection title={t('remote.localSection')} description={t('remote.localDesc')}>
+        <SettingRow align="start" title={t('remote.tailnet')} description={t('remote.tailnetDesc')}>
+          <div className="kpbl-row-title-line">
+            <TextField
+              aria-label={t('remote.tailnet')}
+              placeholder="wss://host.tailnet.ts.net/kapibala"
+              value={tailnetUrl}
+              disabled={sharingDisabled || enabled}
+              onValueChange={setEndpoint}
+            />
+            <Button
+              size="xs"
+              disabled={sharingDisabled || enabled || tailnetUrl.trim() === savedEndpoint}
+              onClick={() => applySharing({ tailnetUrl: tailnetUrl.trim() })}
+            >
+              {t('remote.saveEndpoint')}
+            </Button>
+          </div>
+        </SettingRow>
         <SettingRow
           title={t('remote.port')}
           description={t('remote.portDesc')}
@@ -305,6 +335,21 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
       >
         {invitation ? (
           <>
+            {inviteRemaining > 0 ? (
+              <SettingRow
+                title={t('remote.scan')}
+                control={
+                  <QRCodeSVG
+                    value={invitation.uri}
+                    marginSize={4}
+                    size={224}
+                    level="M"
+                    aria-label={t('remote.scan')}
+                    role="img"
+                  />
+                }
+              />
+            ) : null}
             <SettingRow
               title={t('remote.inviteCode')}
               description={

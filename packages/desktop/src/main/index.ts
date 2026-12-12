@@ -894,6 +894,10 @@ function parseSharingPatch(input: unknown): Partial<SharingSettings> {
     if (typeof raw[key] !== 'boolean') throw new Error('INVALID_REQUEST');
     patch[key] = raw[key] as boolean;
   }
+  if (raw.tailnetUrl !== undefined) {
+    if (typeof raw.tailnetUrl !== 'string') throw new Error('INVALID_REQUEST');
+    patch.tailnetUrl = raw.tailnetUrl.trim();
+  }
   if (raw.workspaces !== undefined) {
     if (!Array.isArray(raw.workspaces) || raw.workspaces.length > 32)
       throw new Error('INVALID_REQUEST');

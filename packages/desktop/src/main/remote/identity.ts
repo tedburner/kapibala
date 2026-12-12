@@ -1,6 +1,15 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { ed25519PublicKey, sha256Hex, x25519PublicKey } from '@kiturone/kapibala-protocol/noise';
+import { protectWindowsIdentity } from './windows-acl.js';
 
 /** 本机远程身份：Noise 静态密钥（主机身份）与设备密钥（访问端身份）。 */
 export interface RemoteIdentity {
@@ -28,9 +37,19 @@ const IDENTITY_FILE = 'identity.json';
  *   调用方据此关闭远程功能，而不是在宽松权限的路径上继续使用同一把密钥。
  * 失败边界：文件损坏或字段长度不合法时不尝试「修复」，直接拒绝启用远程访问。
  * 设计取舍：身份文件独立于全局设置，避免被配置导入导出、日志或诊断包顺带复制；
- *   POSIX 走 `0700`/`0600` 位检查，Windows 由文件系统默认 ACL 承担，不在此处执行会改变系统状态的命令。
+ *   POSIX 走 `0700`/`0600` 位检查，Windows 在写入前收紧目录 DACL，使用前复核独立文件。
  */
 export function loadRemoteIdentity(homeDirectory: string): RemoteIdentity {
+  try {
+    return openIdentity(homeDirectory);
+  } catch {
+    // 文件系统错误可能携带本机绝对路径，禁止原样传给诊断日志或访问端。
+    throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  }
+}
+
+/** 两把密钥来自同一份文件，须在权限复核和长度检查全部完成后才向调用方返回。 */
+function openIdentity(homeDirectory: string): RemoteIdentity {
   const directory = join(homeDirectory, '.kapibala', 'remote');
   ensurePrivateDirectory(directory);
   const file = join(directory, IDENTITY_FILE);
@@ -76,7 +95,11 @@ function readOrCreate(file: string): StoredIdentity {
 /** 目录权限：POSIX 必须恰好 `0700`；不满足时尝试收紧一次，仍不满足则拒绝。 */
 function ensurePrivateDirectory(directory: string): void {
   if (!existsSync(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (process.platform === 'win32') return;
+  if (!lstatSync(directory).isDirectory()) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  if (process.platform === 'win32') {
+    protectWindowsIdentity(directory);
+    return;
+  }
   if ((statSync(directory).mode & 0o777) === 0o700) return;
   try {
     chmodSync(directory, 0o700);
@@ -88,7 +111,12 @@ function ensurePrivateDirectory(directory: string): void {
 
 /** 文件权限：POSIX 不允许组或其他用户有任何权限。 */
 function verifyPrivateFile(file: string): void {
-  if (process.platform === 'win32') return;
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  if (process.platform === 'win32') {
+    protectWindowsIdentity(file);
+    return;
+  }
   const mode = statSync(file).mode & 0o777;
   if (mode === 0o600 || mode === 0o400) return;
   try {

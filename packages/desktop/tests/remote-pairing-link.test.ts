@@ -22,20 +22,43 @@ describe('配对链接', () => {
     expect(parsed.fingerprint).toBe('ABCD 1234');
   });
 
-  it.each(['8.8.8.8', '127.0.0.1', 'example.local', '::1', '172.32.0.1'])(
-    '拒绝非私网 IPv4 地址：%s',
-    (host) => {
-      const link = buildPairingLink({
-        host: '192.168.1.20',
-        port: 47831,
-        code,
-        hostStaticKey: key,
-        fingerprint: 'fp',
-        name: 'host',
-      }).replace('host=192.168.1.20', `host=${encodeURIComponent(host)}`);
-      expect(() => parsePairingLink(link)).toThrow('PAIRING_LINK_UNSUPPORTED_HOST');
-    },
-  );
+  it.each([
+    '10.0.0.999',
+    '10.000.0.1',
+    '10.1',
+    '192.168.example.invalid',
+    '172.16.1.2/extra',
+    '8.8.8.8',
+    '127.0.0.1',
+    'example.local',
+    '::1',
+    '172.32.0.1',
+  ])('拒绝非私网 IPv4 地址：%s', (host) => {
+    const link = buildPairingLink({
+      host: '192.168.1.20',
+      port: 47831,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'fp',
+      name: 'host',
+    }).replace('host=192.168.1.20', `host=${encodeURIComponent(host)}`);
+    expect(() => parsePairingLink(link)).toThrow('PAIRING_LINK_UNSUPPORTED_HOST');
+  });
+
+  it('Tailscale 邀请仅携带指定 WSS 地址，不混用本机回环', () => {
+    const tailnetUrl = 'wss://host.example.ts.net/kapibala';
+    const link = buildPairingLink({
+      host: '127.0.0.1',
+      port: 47831,
+      tailnetUrl,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'fp',
+      name: 'host',
+    });
+    expect(link).not.toContain('127.0.0.1');
+    expect(parsePairingLink(link).url).toBe(tailnetUrl);
+  });
 
   it('缺少公钥或邀请码、长度不符都按链接无效处理', () => {
     const base = buildPairingLink({

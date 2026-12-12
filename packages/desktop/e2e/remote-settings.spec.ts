@@ -69,10 +69,21 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     const code = Buffer.alloc(32, 2).toString('base64url');
     await linkInput.fill(`kapibala://pair?host=8.8.8.8&port=47831&key=${key}&code=${code}`);
     await page.getByRole('button', { name: '配对', exact: true }).click();
-    await expect(page.getByText(/首版直连只支持局域网私网 IPv4 地址。/)).toBeVisible();
+    await expect(page.getByText(/请使用局域网私网 IPv4 或 Tailscale WSS 地址。/)).toBeVisible();
 
     expect(fs.existsSync(path.join(home, '.kapibala', 'remote', 'hosts.json'))).toBe(false);
 
+    const address = page.getByRole('textbox', { name: 'Tailscale WSS 地址' });
+    await address.fill('wss://host.example.ts.net/kapibala');
+    await page.getByRole('button', { name: '保存地址' }).click();
+    await shareToggle.click();
+    await expect(shareToggle).toBeChecked();
+    await expect(address).toBeDisabled();
+    await page.getByRole('button', { name: '生成邀请码', exact: true }).click();
+    await expect(page.getByRole('img', { name: '用手机扫描邀请二维码' })).toBeVisible();
+    await expect(page.getByText(/kapibala:\/\/pair\?wss=/)).toBeVisible();
+    await shareToggle.click();
+    await expect(shareToggle).not.toBeChecked();
     await stop(app);
   } finally {
     await app.close().catch(() => {});

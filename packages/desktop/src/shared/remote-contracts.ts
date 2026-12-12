@@ -87,6 +87,8 @@ export type RemoteGrantsSync = z.infer<typeof RemoteGrantsSync>;
 
 /** 全局共享开关与能力上限；设备只能在此基础上再收窄，不能扩大。 */
 export interface RemoteSharingSettings {
+  /** 设置后仅监听回环，由本机 Tailscale HTTPS 入口转发。清空恢复局域网。 */
+  tailnetUrl?: string;
   enabled: boolean;
   /** 允许访问的工作区 ID；空数组表示「尚未选择任何工作区」，而不是「全部」。 */
   workspaces: string[];

@@ -6,7 +6,12 @@ import {
   initiateChannel,
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
-import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
+import {
+  REMOTE_LIMITS,
+  RemotePeer,
+  type RemoteWire,
+  isRemoteUrl,
+} from '@kiturone/kapibala-protocol/remote';
 import type { RemoteLinkPhase } from '../../shared/remote-window.js';
 
 /** 浏览器与 Node 共用的最小 WebSocket 形状；只声明本文件真正使用的成员。 */
@@ -110,7 +115,13 @@ export class RemoteHostClient {
       this.fail(codeOf(error, 'HOST_UNAVAILABLE'));
       return;
     }
+    if (this.finished) {
+      socket.close(1000, 'CLIENT_CLOSED');
+      return;
+    }
     this.socket = socket;
+    socket.addEventListener('close', () => this.fail('TRANSPORT_CLOSED'));
+    socket.addEventListener('error', () => this.fail('TRANSPORT_CLOSED'));
     const stream: ByteStream = {
       send: (frame) => socket.send(frame),
       receive: () => this.inbound.receive(),
@@ -177,8 +188,6 @@ export class RemoteHostClient {
       },
       { requestTimeoutMs: REQUEST_TIMEOUT_MS },
     );
-    socket.addEventListener('close', () => this.fail('TRANSPORT_CLOSED'));
-    socket.addEventListener('error', () => this.fail('TRANSPORT_CLOSED'));
     this.setPhase('connected');
   }
 
@@ -257,11 +266,13 @@ class InboundQueue {
 
 /**
  * 打开一条 WebSocket 并把后续二进制消息交给 `push`。
- * 前置约束：只接受 `ws://` 与 `wss://`；明文路径由配对链接限定在私网地址，这里不重复判定。
+ * 前置约束：重连前复查持久化地址，避免旧版本保存的非规范主机名被重新使用。
  * 失败边界：运行时不提供全局 WebSocket 时抛 TRANSPORT_UNAVAILABLE，而不是尝试自行实现 TLS。
  */
 async function openSocket(url: string, push: (frame: Uint8Array) => void): Promise<SocketLike> {
-  if (!url.startsWith('ws://') && !url.startsWith('wss://')) throw new Error('HOST_UNAVAILABLE');
+  // 回环仅供进程内测试与本机直连，邀请解析始终拒绝回环。
+  if (!isRemoteUrl(url) && !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/kapibala$/.test(url))
+    throw new Error('HOST_UNAVAILABLE');
   const Constructor = (globalThis as { WebSocket?: SocketConstructor }).WebSocket;
   if (!Constructor) throw new Error('TRANSPORT_UNAVAILABLE');
   const socket = new Constructor(url);

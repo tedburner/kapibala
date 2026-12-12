@@ -563,7 +563,7 @@ export const ZH_CN_MESSAGES = {
 
   'remote.shareSection': '共享开关',
   'remote.shareDesc':
-    '开启后本机在局域网监听，只有持有效邀请码或已完成配对的设备可以接入。应用重启后需重新开启共享。',
+    '开启后只有持有效邀请码或已完成配对的设备可以接入。应用重启后需重新开启共享。',
   'remote.shareToggle': '允许远程接入',
   'remote.statusEnabled': '已开启',
   'remote.statusDisabled': '已关闭',
@@ -575,6 +575,11 @@ export const ZH_CN_MESSAGES = {
   'remote.timeout': '远程访问操作超时，请重试。',
   'remote.unknownError': '未知错误，请重试。',
   'remote.bridgeMissing': '当前客户端未提供远程访问桥接，无法读取或修改共享设置。',
+  'remote.tailnet': 'Tailscale WSS 地址',
+  'remote.tailnetDesc':
+    '关闭共享后可修改并保存。留空使用局域网，填写后仅监听本机回环地址。请将 Tailscale HTTPS 入口转发至 127.0.0.1 的 47831 端口，变更后重新签发邀请。',
+  'remote.saveEndpoint': '保存地址',
+  'remote.scan': '用手机扫描邀请二维码',
   'remote.localSection': '本机信息',
   'remote.localDesc': '对端可用下方地址接入；设备指纹用于两端核对是否连到同一台主机。',
   'remote.fingerprint': '设备指纹',
@@ -650,7 +655,7 @@ export const ZH_CN_MESSAGES = {
   'remote.hostsNeverConnected': '尚未连接成功过',
   'remote.hostsReason': '原因：{reason}',
   'remote.hostsLinkInvalid': '邀请链接无效，请重新复制完整链接。',
-  'remote.hostsLinkUnsupported': '首版直连只支持局域网私网 IPv4 地址。',
+  'remote.hostsLinkUnsupported': '请使用局域网私网 IPv4 或 Tailscale WSS 地址。',
   'remote.hostsLimit': '配对记录已达上限（16 台），请先移除不再使用的主机。',
 
   'remote.window.title': '远程主机',

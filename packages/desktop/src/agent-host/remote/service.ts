@@ -271,7 +271,6 @@ export class RemoteService {
       sessionEpoch: this.epoch(key),
       seq: 0,
       stopWatch: () => {},
-      live: false,
     };
     this.subscriptions.set(subscription.id, subscription);
     this.byConnection.set(subscription.connectionId, subscription.id);
@@ -282,7 +281,12 @@ export class RemoteService {
     );
     const slot = this.host.kernel.findSlot(params.workspaceId, loaded.conversationId);
     if (slot) this.attachSlot(subscription, slot);
-    return this.snapshot(subscription, redact);
+    try {
+      return this.snapshot(subscription, redact);
+    } catch (error) {
+      this.drop(subscription.id);
+      throw error;
+    }
   }
 
   private detach(
@@ -455,17 +459,9 @@ export class RemoteService {
   /** 槽位出现或释放时切换数据源；水位无法衔接时让订阅失效，要求客户端重新附着。 */
   private onSlotChanged(subscription: Subscription, slot: Slot | undefined): void {
     if (this.subscriptions.get(subscription.id) !== subscription) return;
-    if (!slot) {
-      subscription.unsubscribeEvents?.();
-      subscription.unsubscribeEvents = undefined;
-      subscription.slotId = undefined;
-      subscription.live = false;
-      return;
-    }
-    if (subscription.slotId === slot.scope.sessionId) return;
-    const state = slot.handle.snapshot();
-    if (state.sequence < subscription.seq) {
-      // 槽位重建后水位回退：旧订阅的增量已无法衔接，交给客户端重新附着取新快照。
+    if (slot && subscription.slotId === slot.scope.sessionId) return;
+    // 释放时即切换为新快照。若等下次发送触发重建才失效，会撤销正在使用的发送订阅。
+    if (!slot || slot.handle.snapshot().sequence < subscription.seq) {
       this.emitTo(subscription.connectionId, REMOTE_EVENTS.sessionInvalidated, subscription.id, {
         reason: 'SESSION_RESTARTED',
       });
@@ -479,7 +475,6 @@ export class RemoteService {
   private attachSlot(subscription: Subscription, slot: Slot): void {
     subscription.unsubscribeEvents?.();
     subscription.slotId = slot.scope.sessionId;
-    subscription.live = true;
     subscription.seq = Math.max(subscription.seq, slot.handle.snapshot().sequence);
     const redact = this.host.settings.captureRedactor(subscription.workspaceId);
     subscription.unsubscribeEvents = slot.handle.subscribeEvents((event) => {
