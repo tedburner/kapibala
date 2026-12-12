@@ -6,6 +6,7 @@ import {
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
 import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
+import * as Crypto from 'expo-crypto';
 
 /** 移动端连接阶段；`pairing` 表示主机正在等其本机用户确认。 */
 export type LinkPhase = 'connecting' | 'pairing' | 'connected' | 'failed';
@@ -119,6 +120,7 @@ export class HostLink {
     try {
       const result = await withTimeout(
         initiateChannel(stream, {
+          random: { bytes: (length) => Crypto.getRandomValues(new Uint8Array(length)) },
           hostStaticKey: this.options.hostStaticKey,
           deviceSecretKey: this.options.deviceSecretKey,
           deviceName: this.options.deviceName,
@@ -174,7 +176,7 @@ export class HostLink {
           this.options.onEvent(method, subscriptionId, params),
         onClose: (reason) => this.fail(reason),
       },
-      { requestTimeoutMs: REQUEST_TIMEOUT_MS },
+      { requestTimeoutMs: REQUEST_TIMEOUT_MS, randomId: () => Crypto.randomUUID() },
     );
     socket.onclose = () => this.fail('TRANSPORT_CLOSED');
     socket.onerror = () => this.fail('TRANSPORT_CLOSED');
@@ -191,6 +193,7 @@ export class HostLink {
   private fail(reason: string): void {
     if (this.finished) return;
     this.finished = true;
+    this.peer?.close(reason);
     this.inbound.close(reason);
     this.phase = 'failed';
     this.reason = reason;

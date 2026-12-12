@@ -171,10 +171,48 @@ describe('DesktopSessionKernel 统一准入、所有权与回收', () => {
     await expect(kernel.open(workspace.id, 'conv-late')).rejects.toThrow('SESSION_LIMIT');
   });
 
+  it('远程独占上限包含在途打开，同会话复用预占', async () => {
+    const { kernel, workspace } = harness();
+    const open = (id: string) => kernel.open(workspace.id, id, undefined, undefined, 'remote');
+    const pending = Promise.all([open('a'), open('b'), open('a')]);
+    await expect(open('c')).rejects.toThrow('SESSION_LIMIT');
+    const [a, , same] = await pending;
+    expect(a.sessionId).toBe(same.sessionId);
+  });
+
+  it('远程回执按范围和参数查重，独立淘汰最早终态记录', async () => {
+    const { kernel, workspace } = harness();
+    const opened = await kernel.open(workspace.id, 'a');
+    for (let i = 0; i < 257; i++) {
+      const slot = kernel.findSlot(workspace.id, 'a')!;
+      await kernel.runs.start(
+        {
+          workspaceId: workspace.id,
+          sessionId: opened.sessionId,
+          input: 'test',
+          operationId: randomUUID(),
+        },
+        undefined,
+        { requireLocalView: false, remote: { scope: String(i), digest: 'same' } },
+      );
+      await slot.running;
+    }
+    expect(kernel.runs.size).toBe(256);
+    expect(kernel.runs.findRemote('0')).toBeUndefined();
+    expect(kernel.runs.findRemote('1', 'same')?.phase).toBe('idle');
+    expect(() => kernel.runs.findRemote('1', 'different')).toThrow('OPERATION_CONFLICT');
+  });
+
   it('本地打开撞上限时回收空闲的远程独占槽位；运行中的不回收，远程打开满额直接拒绝', async () => {
     const { kernel, workspace, handles } = harness();
     for (let index = 0; index < LIMITS.sessions; index++)
-      await kernel.open(workspace.id, `conv-${index}`, undefined, undefined, 'remote');
+      await kernel.open(
+        workspace.id,
+        `conv-${index}`,
+        undefined,
+        undefined,
+        index < 2 ? 'remote' : 'local',
+      );
     await expect(
       kernel.open(workspace.id, 'conv-remote', undefined, undefined, 'remote'),
     ).rejects.toThrow('SESSION_LIMIT');
@@ -191,7 +229,13 @@ describe('DesktopSessionKernel 统一准入、所有权与回收', () => {
   it('回收清理失败时名额不归还且本次打开失败；失败槽位保留登记，其它空闲槽位仍可回收', async () => {
     const { kernel, workspace, handles } = harness();
     for (let index = 0; index < LIMITS.sessions; index++)
-      await kernel.open(workspace.id, `conv-${index}`, undefined, undefined, 'remote');
+      await kernel.open(
+        workspace.id,
+        `conv-${index}`,
+        undefined,
+        undefined,
+        index < 2 ? 'remote' : 'local',
+      );
     handles[0]!.dispose.mockRejectedValueOnce(new Error('cleanup-failed'));
     await expect(kernel.open(workspace.id, 'conv-local')).rejects.toThrow('cleanup-failed');
     const failed = kernel.findSlot(workspace.id, 'conv-0')!;

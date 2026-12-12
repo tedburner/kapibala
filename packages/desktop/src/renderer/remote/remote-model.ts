@@ -49,6 +49,8 @@ export interface RemoteClientState {
   truncated: boolean;
   loading: boolean;
   busy: boolean;
+  attached: boolean;
+  confirmed: number;
   error?: string;
 }
 
@@ -66,6 +68,8 @@ export const INITIAL_REMOTE_STATE: RemoteClientState = {
   truncated: false,
   loading: false,
   busy: false,
+  attached: false,
+  confirmed: 0,
 };
 
 /** 生成一次发送的幂等键；渲染进程不一定有 `crypto.randomUUID`，逐段兜底到随机字节。 */
@@ -73,7 +77,16 @@ export function operationId(): string {
   const cryptoLike = globalThis.crypto;
   if (cryptoLike?.randomUUID) return cryptoLike.randomUUID();
   const bytes = cryptoLike.getRandomValues(new Uint8Array(16));
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  bytes[6] = (bytes[6]! & 15) | 64;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
 }
 
 /** 把桥接拒绝原因收敛成固定错误码；未知异常不向用户泄漏内部措辞。 */

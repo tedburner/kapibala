@@ -24,13 +24,15 @@ export interface PairedDevice {
   readonly workspaces: string[];
   readonly canSend: boolean;
   readonly canApprove: boolean;
+  readonly restrictSend?: boolean;
+  readonly restrictApprove?: boolean;
   readonly pairedAt: number;
   generation: number;
   lastSeenAt?: number;
 }
 
 interface StoredGrants {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly sharing: SharingSettings;
   readonly devices: PairedDevice[];
 }
@@ -80,8 +82,23 @@ export class RemoteGrantStore {
       ...patch,
       workspaces: patch.workspaces ? [...new Set(patch.workspaces)] : this.state.sharing.workspaces,
     };
-    this.state = { ...this.state, sharing: next };
-    if (patch.enabled === false) this.bumpAll();
+    const previous = this.state.sharing;
+    const devices = this.state.devices.map((device) => {
+      const reduced =
+        (!next.enabled && previous.enabled) ||
+        (device.canSend && previous.canSend && !next.canSend) ||
+        (device.canApprove && previous.canApprove && !next.canApprove) ||
+        device.workspaces.some(
+          (id) => previous.workspaces.includes(id) && !next.workspaces.includes(id),
+        );
+      return {
+        ...device,
+        canSend: next.canSend && !device.restrictSend,
+        canApprove: next.canApprove && !device.restrictApprove,
+        generation: device.generation + (reduced ? 1 : 0),
+      };
+    });
+    this.state = { ...this.state, sharing: next, devices };
     this.write();
     return this.sharing;
   }
@@ -104,12 +121,13 @@ export class RemoteGrantStore {
       this.write();
       return next;
     }
+    // 未单独收窄的设备跟随全局开关，配对本身不授予任何新能力。
     const device: PairedDevice = {
       deviceKey: input.deviceKey,
       deviceName: input.deviceName,
       workspaces: [...new Set(input.workspaces)],
-      canSend: true,
-      canApprove: true,
+      canSend: this.state.sharing.canSend,
+      canApprove: this.state.sharing.canApprove,
       pairedAt: Date.now(),
       generation: 1,
     };
@@ -140,6 +158,8 @@ export class RemoteGrantStore {
     const next: PairedDevice = {
       ...device,
       ...patch,
+      ...(patch.canSend !== undefined ? { restrictSend: !patch.canSend } : {}),
+      ...(patch.canApprove !== undefined ? { restrictApprove: !patch.canApprove } : {}),
       workspaces: patch.workspaces ? [...new Set(patch.workspaces)] : device.workspaces,
       generation: device.generation + 1,
     };
@@ -164,8 +184,8 @@ export class RemoteGrantStore {
       deviceName: device.deviceName,
       grantGeneration: device.generation,
       workspaces: device.workspaces.filter((id) => sharing.workspaces.includes(id)),
-      canSend: sharing.canSend && device.canSend,
-      canApprove: sharing.canApprove && device.canApprove,
+      canSend: sharing.canSend && device.canSend === true,
+      canApprove: sharing.canApprove && device.canApprove === true,
     }));
     return {
       kind: 'grants',
@@ -184,22 +204,12 @@ export class RemoteGrantStore {
     };
   }
 
-  private bumpAll(): void {
-    this.state = {
-      ...this.state,
-      devices: this.state.devices.map((device) => ({
-        ...device,
-        generation: device.generation + 1,
-      })),
-    };
-  }
-
   private read(): StoredGrants {
     const directory = dirname(this.file);
     if (!existsSync(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
     const empty: StoredGrants = {
-      version: 1,
-      sharing: { enabled: false, workspaces: [], canSend: true, canApprove: true },
+      version: 2,
+      sharing: { enabled: false, workspaces: [], canSend: false, canApprove: false },
       devices: [],
     };
     if (!existsSync(this.file)) return empty;
@@ -215,22 +225,38 @@ export class RemoteGrantStore {
     }
     try {
       const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as StoredGrants;
-      if (parsed.version !== 1 || !parsed.sharing || !Array.isArray(parsed.devices))
+      if (
+        (parsed.version !== 1 && parsed.version !== 2) ||
+        !parsed.sharing ||
+        !Array.isArray(parsed.devices)
+      )
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return {
-        version: 1,
+        version: 2,
         sharing: {
           enabled: parsed.sharing.enabled === true,
           workspaces: Array.isArray(parsed.sharing.workspaces) ? parsed.sharing.workspaces : [],
-          canSend: parsed.sharing.canSend !== false,
-          canApprove: parsed.sharing.canApprove !== false,
+          // 旧格式无法区分默认开启与用户显式同意，升级后要求分别授权。
+          canSend: parsed.version === 2 && parsed.sharing.canSend === true,
+          canApprove: parsed.version === 2 && parsed.sharing.canApprove === true,
         },
-        devices: parsed.devices.filter(
-          (device) =>
-            typeof device?.deviceKey === 'string' &&
-            typeof device?.deviceName === 'string' &&
-            Array.isArray(device?.workspaces),
-        ),
+        devices: parsed.devices
+          .filter(
+            (device) =>
+              typeof device?.deviceKey === 'string' &&
+              typeof device?.deviceName === 'string' &&
+              Array.isArray(device?.workspaces),
+          )
+          .map((device) => ({
+            ...device,
+            canSend: parsed.version === 2 && device.canSend === true,
+            canApprove: parsed.version === 2 && device.canApprove === true,
+            restrictSend:
+              device.restrictSend === true || (parsed.version === 1 && device.canSend !== true),
+            restrictApprove:
+              device.restrictApprove === true ||
+              (parsed.version === 1 && device.canApprove !== true),
+          })),
       };
     } catch {
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');

@@ -583,7 +583,7 @@ export const EN_MESSAGES = {
 
   'remote.shareSection': 'Sharing',
   'remote.shareDesc':
-    'While enabled this machine listens on the local network; only devices holding an invite or an approved pairing can connect.',
+    'While enabled this machine listens on the local network; only invited or paired devices can connect. Turn sharing back on after restarting the app.',
   'remote.shareToggle': 'Allow remote access',
   'remote.statusEnabled': 'On',
   'remote.statusDisabled': 'Off',

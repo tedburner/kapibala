@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -25,6 +26,7 @@ const REFRESH_THROTTLE_MS = 1_500;
 
 export interface SessionScreenProps {
   readonly link: HostLink;
+  readonly hostId: string;
   readonly hostName: string;
   readonly subscribe: (listener: (message: RemoteEvent) => void) => () => void;
   readonly onBack: () => void;
@@ -36,10 +38,8 @@ export interface RemoteEvent {
   readonly params: unknown;
 }
 
-/** 生成一次发送的幂等键；重复提交由主机按 operationId 去重。 */
-function operationId(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
+// 只保留未确认的操作标识，跨连接按主机与会话查询，不持久化正文或自动重发。
+const pending = new Map<string, string>();
 
 /**
  * 会话与消息视图。
@@ -48,7 +48,7 @@ function operationId(): string {
  * 设计取舍：移动端不引入宿主展示归约器，改为按节流重新附着取权威快照——
  *   少一份合并实现，代价是流式更新粒度较粗，但不会出现与主机不一致的中间状态。
  */
-export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScreenProps) {
+export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: SessionScreenProps) {
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string>();
   const [models, setModels] = useState<ModelView[]>([]);
@@ -61,9 +61,13 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(Date.now());
-  const workspaceRef = useRef<string>();
-  const snapshotRef = useRef<SnapshotView>();
-  const refreshTimer = useRef<ReturnType<typeof setTimeout>>();
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const generation = useRef(0);
+  const sending = useRef(false);
+  const workspaceRef = useRef<string | undefined>(undefined);
+  const snapshotRef = useRef<SnapshotView | undefined>(undefined);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRefresh = useRef(0);
 
   const applySnapshot = useCallback((next: SnapshotView) => {
@@ -72,24 +76,40 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
     setRunning(false);
   }, []);
 
-  const detach = useCallback(async () => {
-    const current = snapshotRef.current;
-    snapshotRef.current = undefined;
-    setSnapshot(undefined);
-    if (current)
-      await link
-        .request('session.detach', { subscriptionId: current.subscriptionId })
-        .catch(() => {});
-  }, [link]);
+  const detach = useCallback(
+    async (refresh = false) => {
+      generation.current++;
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+      refreshTimer.current = undefined;
+      if (!refresh) {
+        setDraft('');
+        setModelId('');
+        setRunning(false);
+        setBusy(false);
+      }
+
+      const current = snapshotRef.current;
+      snapshotRef.current = undefined;
+      if (!refresh) setSnapshot(undefined);
+      if (current)
+        await link
+          .request('session.detach', { subscriptionId: current.subscriptionId })
+          .catch(() => {});
+    },
+    [link],
+  );
 
   const openSession = useCallback(
-    async (conversationId: string) => {
+    async (conversationId: string, refresh = false) => {
       const workspace = workspaceRef.current;
       if (!workspace) return;
+      const released = detach(refresh);
+      const ticket = generation.current;
       setBusy(true);
       setError(undefined);
       try {
-        await detach();
+        await released;
+        if (ticket !== generation.current) return;
         const raw = (await link.request('session.attach', {
           workspaceId: workspace,
           conversationId,
@@ -98,54 +118,90 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
           conversationId: string;
           title?: string;
           messages?: unknown;
+          pendingMessages?: unknown;
+          operation?: { phase: string };
           approvals?: ApprovalView[];
           historyCursor?: string;
           truncated?: boolean;
         };
+        if (ticket !== generation.current) return;
+        const key = JSON.stringify([hostId, workspace, conversationId]);
+        const op = pending.get(key);
+        if (op) {
+          const result = (await link.request('operation.get', {
+            subscriptionId: raw.subscriptionId,
+            operationId: op,
+          })) as { status: string };
+          if (ticket !== generation.current) return;
+          if (result.status === 'accepted') {
+            pending.delete(key);
+            setDraft('');
+            setModelId('');
+          } else setError('上次发送结果未知，请核对会话后再发送。');
+        }
         applySnapshot({
           subscriptionId: raw.subscriptionId,
           conversationId: raw.conversationId,
           ...(raw.title ? { title: raw.title } : {}),
-          messages: toMessages(raw.messages),
+          messages: [...toMessages(raw.messages), ...toMessages(raw.pendingMessages)],
           approvals: raw.approvals ?? [],
           ...(raw.historyCursor ? { historyCursor: raw.historyCursor } : {}),
           truncated: raw.truncated ?? false,
         });
+        setRunning(Boolean(raw.operation && raw.operation.phase !== 'idle'));
       } catch (err) {
-        setError(messageOf(err));
+        if (ticket === generation.current) {
+          setSnapshot(undefined);
+          setRunning(false);
+          setError(messageOf(err));
+        }
       } finally {
-        setBusy(false);
+        if (ticket === generation.current) setBusy(false);
       }
     },
-    [applySnapshot, detach, link],
+    [applySnapshot, detach, link, hostId],
   );
 
   const loadWorkspace = useCallback(
-    async (id: string) => {
+    async (id: string, requestedPage = 1) => {
+      const released = detach();
+      const ticket = generation.current;
+      setSessions([]);
+      setModels([]);
+      setModelRevision('');
+      setPage(requestedPage);
+      setPages(1);
       workspaceRef.current = id;
       setWorkspaceId(id);
       setBusy(true);
       setError(undefined);
       try {
+        await released;
+        if (ticket !== generation.current) return;
         const [catalog, list] = await Promise.all([
           link.request('model.list', { workspaceId: id }) as Promise<{
             models: ModelView[];
             revision: string;
           }>,
-          link.request('session.list', { workspaceId: id, page: 1 }) as Promise<{
+          link.request('session.list', { workspaceId: id, page: requestedPage }) as Promise<{
             items: SessionSummaryView[];
+            page: number;
+            pages: number;
           }>,
         ]);
+        if (ticket !== generation.current) return;
+        setPage(list.page);
+        setPages(list.pages);
         setModels(catalog.models);
         setModelRevision(catalog.revision);
         setSessions(list.items);
       } catch (err) {
-        setError(messageOf(err));
+        if (ticket === generation.current) setError(messageOf(err));
       } finally {
-        setBusy(false);
+        if (ticket === generation.current) setBusy(false);
       }
     },
-    [link],
+    [link, detach],
   );
 
   useEffect(() => {
@@ -165,6 +221,7 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
     })();
     return () => {
       active = false;
+      generation.current++;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
   }, [link, loadWorkspace]);
@@ -180,18 +237,29 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
         setRunning(receipt?.phase !== 'idle');
       }
       if (event.method === 'service.invalidated' || event.method === 'session.invalidated') {
+        if (event.method === 'session.invalidated') {
+          void openSession(current.conversationId, true);
+          return;
+        }
+        void detach();
         setError('SERVICE_INVALIDATED');
         return;
       }
       const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastRefresh.current));
       if (refreshTimer.current) return;
-      refreshTimer.current = setTimeout(() => {
+      const refresh = () => {
+        if (sending.current) {
+          refreshTimer.current = setTimeout(refresh, 250);
+          return;
+        }
         refreshTimer.current = undefined;
         lastRefresh.current = Date.now();
-        if (snapshotRef.current) void openSession(snapshotRef.current.conversationId);
-      }, wait);
+        if (snapshotRef.current?.subscriptionId === current.subscriptionId)
+          void openSession(current.conversationId, true);
+      };
+      refreshTimer.current = setTimeout(refresh, wait);
     });
-  }, [openSession, subscribe]);
+  }, [openSession, subscribe, detach]);
 
   // 审批倒计时只在存在待审批时运行。
   useEffect(() => {
@@ -206,28 +274,39 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
   async function send(): Promise<void> {
     const current = snapshotRef.current;
     const workspace = workspaceRef.current;
-    if (!current || !workspace || !canSend) return;
+    if (!current || !workspace || !canSend || sending.current) return;
+    const key = JSON.stringify([hostId, workspace, current.conversationId]);
+    const id = pending.get(key) ?? Crypto.randomUUID();
+    pending.set(key, id);
+    sending.current = true;
     setBusy(true);
     setError(undefined);
     try {
       await link.request('message.send', {
         subscriptionId: current.subscriptionId,
-        operationId: operationId(),
+        operationId: id,
         text: draft.trim(),
         ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
       });
+      pending.delete(key);
+      if (snapshotRef.current !== current) return;
       setDraft('');
+      setModelId('');
       setRunning(true);
     } catch (err) {
-      setError(messageOf(err));
+      const code = messageOf(err);
+      if (!['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code))
+        pending.delete(key);
+      if (snapshotRef.current === current) setError(code);
     } finally {
-      setBusy(false);
+      sending.current = false;
+      if (snapshotRef.current === current) setBusy(false);
     }
   }
 
   async function reply(approval: ApprovalView, choice: 'allow_once' | 'deny_once'): Promise<void> {
     const current = snapshotRef.current;
-    if (!current) return;
+    if (!current || busy) return;
     try {
       await link.request('approval.reply', {
         subscriptionId: current.subscriptionId,
@@ -235,12 +314,15 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
         runId: approval.runId,
         choice,
       });
-      setSnapshot({
+      if (snapshotRef.current !== current) return;
+      const updated = {
         ...current,
         approvals: current.approvals.filter((item) => item.approvalId !== approval.approvalId),
-      });
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
     } catch (err) {
-      setError(messageOf(err));
+      if (snapshotRef.current === current) setError(messageOf(err));
     }
   }
 
@@ -298,12 +380,39 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
             renderItem={({ item }) => <MessageBubble message={item} />}
           />
           {snapshot.approvals.map((approval) => (
-            <ApprovalCard key={approval.approvalId} approval={approval} now={now} onReply={reply} />
+            <ApprovalCard
+              busy={busy}
+              key={approval.approvalId}
+              approval={approval}
+              now={now}
+              onReply={reply}
+            />
           ))}
         </View>
       ) : (
         <FlatList
           data={sessions}
+          ListFooterComponent={
+            workspaceId && pages > 1 ? (
+              <View style={styles.threadHeader}>
+                <Pressable
+                  disabled={busy || page <= 1}
+                  onPress={() => void loadWorkspace(workspaceId, page - 1)}
+                >
+                  <Text style={styles.headerAction}>上一页</Text>
+                </Pressable>
+                <Text style={styles.sessionMeta}>
+                  {page} / {pages}
+                </Text>
+                <Pressable
+                  disabled={busy || page >= pages}
+                  onPress={() => void loadWorkspace(workspaceId, page + 1)}
+                >
+                  <Text style={styles.headerAction}>下一页</Text>
+                </Pressable>
+              </View>
+            ) : null
+          }
           keyExtractor={(item) => item.conversationId}
           contentContainerStyle={styles.threadList}
           ListEmptyComponent={
@@ -334,6 +443,7 @@ export function SessionScreen({ link, hostName, subscribe, onBack }: SessionScre
         {[{ id: '', name: '跟随会话' }, ...models].map((model) => (
           <Pressable
             key={model.id || 'default'}
+            disabled={busy || !snapshot}
             onPress={() => setModelId(model.id)}
             style={[styles.chip, modelId === model.id && styles.chipActive]}
           >
@@ -387,10 +497,12 @@ function MessageBubble({ message }: { readonly message: MessageView }) {
 }
 
 function ApprovalCard({
+  busy,
   approval,
   now,
   onReply,
 }: {
+  readonly busy: boolean;
   readonly approval: ApprovalView;
   readonly now: number;
   readonly onReply: (approval: ApprovalView, choice: 'allow_once' | 'deny_once') => void;
@@ -402,10 +514,18 @@ function ApprovalCard({
       <Text style={styles.approvalBody}>{approval.description}</Text>
       {approval.remoteSettleable && remaining > 0 ? (
         <View style={styles.approvalActions}>
-          <Pressable style={styles.allow} onPress={() => onReply(approval, 'allow_once')}>
+          <Pressable
+            disabled={busy}
+            style={styles.allow}
+            onPress={() => onReply(approval, 'allow_once')}
+          >
             <Text style={styles.sendText}>允许一次</Text>
           </Pressable>
-          <Pressable style={styles.deny} onPress={() => onReply(approval, 'deny_once')}>
+          <Pressable
+            disabled={busy}
+            style={styles.deny}
+            onPress={() => onReply(approval, 'deny_once')}
+          >
             <Text style={styles.headerAction}>拒绝</Text>
           </Pressable>
         </View>

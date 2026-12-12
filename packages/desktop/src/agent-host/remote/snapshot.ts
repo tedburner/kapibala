@@ -3,8 +3,8 @@ import type { Notification } from '../../shared/contracts.js';
 import type { ControlIdentity } from '../../shared/transport.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
 import type { Slot } from '../session-kernel/types.js';
+import { clampText, remoteText } from './display-text.js';
 import type { LoadedHistory, RemoteHistory } from './history.js';
-import { clampText } from './history.js';
 import { type RemoteOperationView, toRemoteMessage } from './projection.js';
 
 /** 快照投影所需的只读输入；不包含任何可变订阅状态。 */
@@ -14,6 +14,7 @@ export interface SnapshotInput {
   readonly generation: ControlIdentity;
   readonly subscription: {
     readonly id: string;
+    readonly deviceKey: string;
     readonly workspaceId: string;
     readonly workspaceName: string;
     readonly conversationId: string;
@@ -48,9 +49,16 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
     ? input.kernel.findSlot(subscription.workspaceId, subscription.conversationId)
     : undefined;
   const state = slot?.handle.snapshot();
-  const page = input.history.head(subscription.workspaceId, subscription.history, input.redact);
-  const messages = state ? state.messages.map(toRemoteMessage) : page.messages;
-  const pendingMessages = state ? state.pendingMessages.map(toRemoteMessage) : [];
+  const page = input.history.head(
+    subscription.workspaceId,
+    subscription.history,
+    input.redact,
+    subscription.deviceKey,
+    state?.messages.map((m) => toRemoteMessage(m, input.redact)),
+  );
+  const messages = page.messages;
+  const pendingMessages = state?.pendingMessages.map((m) => toRemoteMessage(m, input.redact)) ?? [];
+  const ids = new Set([...messages, ...pendingMessages].map((m) => m.id));
   const operation: RemoteOperationView | undefined = state?.operation
     ? {
         id: state.operation.id,
@@ -77,15 +85,9 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
     title: subscription.title,
     messages,
     pendingMessages,
-    order: state ? [...state.order] : messages.map((message) => message.id),
+    order: state ? state.order.filter((id) => ids.has(id)) : messages.map((message) => message.id),
     ...(operation ? { operation } : {}),
-    notices: state ? state.notices.map((notice) => ({ ...notice })) : [],
-    ...(state?.todos
-      ? { todos: { ...state.todos, items: state.todos.items.map((item) => ({ ...item })) } }
-      : {}),
-    ...(state?.retryStatus ? { retryStatus: { ...state.retryStatus } } : {}),
-    ...(state?.worktree ? { worktree: { ...state.worktree } } : {}),
-    ...(state?.diffSummary ? { diffSummary: { ...state.diffSummary } } : {}),
+    notices: [],
     approvals: subscription.slotId ? input.approvals(slot) : [],
     ...(page.nextCursor ? { historyCursor: page.nextCursor } : {}),
     truncated: page.truncated,
@@ -101,6 +103,7 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
 export function projectApproval(
   event: Extract<Notification, { type: 'approval.requested' }>,
 ): ApprovalProjection {
+  const description = approvalDescription(event.description);
   return {
     approvalId: event.approvalId,
     workspaceId: event.workspaceId,
@@ -108,14 +111,36 @@ export function projectApproval(
     value: {
       approvalId: event.approvalId,
       runId: event.runId,
-      toolName: clampText(event.toolName, 256),
+      toolName: remoteText(event.toolName).slice(0, 256),
       capabilities: event.capabilities.slice(0, 32).map((item) => clampText(item, 64)),
-      description: clampText(event.description, 64 * 1024),
+      description: clampText(description, 64 * 1024),
       sessionAllowed: event.sessionAllowed,
       projectRuleAllowed: event.projectRuleAllowed === true,
       ...(event.riskClass ? { riskClass: event.riskClass } : {}),
       expiresAt: event.expiresAt,
-      remoteSettleable: !event.description.includes('[REDACTED]'),
+      remoteSettleable:
+        event.description.length < 10000 &&
+        !description.includes('[REDACTED]') &&
+        !event.batchItems?.length,
     },
   };
+}
+
+/** 本地审批描述来自序列化工具参数；仅转交可辨认的目标，遗漏参数或目标已脱敏时只允许本机处理。 */
+function approvalDescription(raw: string): string {
+  try {
+    const input = JSON.parse(raw) as Record<string, unknown>;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return '[REDACTED]';
+    const fields = Object.entries(input);
+    const targets = fields.filter(
+      ([key, value]) =>
+        ['path', 'filePath', 'command', 'CommandLine', 'query'].includes(key) &&
+        typeof value === 'string',
+    );
+    const summary = targets.map(([key, value]) => [key, remoteText(String(value))].join(' = '));
+    if (targets.length !== fields.length || !targets.length) summary.push('[REDACTED]');
+    return summary.join('\n');
+  } catch {
+    return '[REDACTED]';
+  }
 }

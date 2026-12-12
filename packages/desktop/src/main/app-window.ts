@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -135,6 +136,7 @@ export function createAppWindow(
     backgroundColor: WINDOW_SURFACES[mode],
     ...chrome.browserWindow,
     webPreferences: {
+      ...(variant?.detached ? { partition: `remote-${randomUUID()}` } : {}),
       preload: variant?.preload ?? path.join(assets.directory, '../preload/index.cjs'),
       contextIsolation: true,
       sandbox: true,
@@ -237,10 +239,11 @@ export function createAppWindow(
         exitCode: details.exitCode,
       },
     });
-    host.onRendererGone();
+    if (!variant?.detached) host.onRendererGone();
   });
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     // 页内锚点跳转（inPlace = true）不改变物理文档与安全上下文，只有真实跨页导航才关闭控制通道。
+    if (variant?.detached) return;
     if (mainFrame && !inPlace) host.onMainFrameNavigated();
   });
   win.on('ready-to-show', () => host.reveal(win));

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { utf8 } from '../bytes.js';
+import { MAX_RECORD_PLAINTEXT } from '../noise/records.js';
 import { REMOTE_ERROR_CODES, REMOTE_LIMITS } from './limits.js';
 
 /**
@@ -31,16 +32,25 @@ export type RemoteFrame = z.infer<typeof RemoteFrame>;
 export function splitFrames(
   message: unknown,
   frameId: string,
-  chunkBytes = REMOTE_LIMITS.chunkBytes,
+  chunkBytes: number = REMOTE_LIMITS.chunkBytes,
+  maxRecordBytes = MAX_RECORD_PLAINTEXT,
 ): RemoteFrame[] {
   const bytes = utf8(JSON.stringify(message));
+  // 外层 JSON 会再次转义引号和反斜杠；用最坏两倍长度及最大可能的序号预留信封。
+  const n = bytes.length;
+  const overhead = utf8(
+    JSON.stringify({ frameId, index: n, count: n, totalBytes: n, data: '' }),
+  ).length;
+  const limit = Math.min(chunkBytes, Math.floor((maxRecordBytes - overhead) / 2));
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('PAYLOAD_TOO_LARGE');
   const parts: string[] = [];
   let index = 0;
   // 先转成中间字节再切片：直接按 JS 字符切会把代理对拆成两个孤立码元。
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   while (index < bytes.length) {
-    let end = Math.min(index + chunkBytes, bytes.length);
+    let end = Math.min(index + limit, bytes.length);
     while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+    if (end === index) throw new Error('PAYLOAD_TOO_LARGE');
     parts.push(decoder.decode(bytes.subarray(index, end)));
     index = end;
   }

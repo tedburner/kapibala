@@ -37,7 +37,7 @@ export function RemoteWindowApp() {
   }, [state.approvals.length]);
 
   const connected = state.phase === 'connected';
-  const attached = Boolean(state.conversationId) && connected && !state.loading;
+  const attached = state.attached && connected && !state.loading;
   // `idle` 表示主进程刚建好窗口、尚未发起握手；对用户来说它与「正在连接」无差别。
   const displayed = state.phase === 'idle' ? 'connecting' : state.phase;
   const phaseLabel =
@@ -116,10 +116,26 @@ export function RemoteWindowApp() {
           )}
           {state.sessionPages > 1 ? (
             <p className="kpbl-remote-empty-hint">
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={state.loading || state.sessionPage <= 1}
+                onClick={() => client.changePage(state.sessionPage - 1)}
+              >
+                {t('rail.prevPage')}
+              </Button>
               {t('remote.window.sessionPage', {
                 page: state.sessionPage,
                 pages: state.sessionPages,
               })}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={state.loading || state.sessionPage >= state.sessionPages}
+                onClick={() => client.changePage(state.sessionPage + 1)}
+              >
+                {t('rail.nextPage')}
+              </Button>
             </p>
           ) : null}
         </div>
@@ -170,7 +186,7 @@ export function RemoteWindowApp() {
                 approvals={state.approvals}
                 running={state.running}
                 truncated={state.truncated}
-                busy={state.busy}
+                busy={state.busy || !attached}
                 now={now}
                 t={t}
                 onLoadEarlier={() => void client.loadEarlier()}
@@ -179,6 +195,7 @@ export function RemoteWindowApp() {
               />
             </div>
             <RemoteComposer
+              key={JSON.stringify([state.workspaceId, state.conversationId, state.confirmed])}
               models={state.models}
               defaultModelId={state.defaultModelId}
               disabled={!attached}

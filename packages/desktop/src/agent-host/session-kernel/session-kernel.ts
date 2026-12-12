@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WorkspaceLeaseCoordinator } from '@kiturone/kapibala';
 import type { createManagedSession } from '@kiturone/kapibala-host/host';
+import { REMOTE_LIMITS } from '@kiturone/kapibala-protocol/remote';
 import { LIMITS, type Notification } from '../../shared/contracts.js';
 import {
   type Inspection,
@@ -54,6 +55,7 @@ export class DesktopSessionKernel {
   /** 同一会话的在途预占：后到的打开复用其结果，不重复装配。 */
   private readonly reserved = new Map<string, Promise<OpenedSession>>();
   /** 远程独占槽位；空闲计时只在这一小集合内推进。 */
+  private remoteOpening = 0;
   private readonly remote = new Set<Slot>();
   /** 按准入键登记的槽位观察方；与槽位生命周期无关，槽位回收后登记仍在。 */
   private readonly slotListeners = new Map<string, Set<(slot: Slot | undefined) => void>>();
@@ -188,6 +190,11 @@ export class DesktopSessionKernel {
       const known = this.findSlot(workspaceId, conversationId);
       if (known) return Promise.resolve().then(() => this.admit(known, origin));
     }
+    if (origin === 'remote') {
+      if (this.remote.size + this.remoteOpening >= REMOTE_LIMITS.remoteSessions)
+        return Promise.reject(new Error('SESSION_LIMIT'));
+      this.remoteOpening++;
+    }
     return this.track(
       args,
       this.occupancy() >= LIMITS.sessions
@@ -207,6 +214,7 @@ export class DesktopSessionKernel {
     this.openings.set(key ?? randomUUID(), task);
     if (key) this.reserved.set(key, task);
     const forget = () => {
+      if (args.origin === 'remote') this.remoteOpening--;
       if (key && this.reserved.get(key) === task) this.reserved.delete(key);
       for (const [token, pending] of this.openings)
         if (pending === task) this.openings.delete(token);

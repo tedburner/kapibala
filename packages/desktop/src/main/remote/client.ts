@@ -192,6 +192,7 @@ export class RemoteHostClient {
   private fail(reason: string): void {
     if (this.finished) return;
     this.finished = true;
+    this.peer?.close(reason);
     this.inbound.close(reason);
     this.phase = 'failed';
     this.reason = reason;

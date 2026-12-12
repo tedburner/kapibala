@@ -122,7 +122,7 @@ export function RemoteThreadView({
                 <Button
                   variant="solid"
                   size="sm"
-                  disabled={remaining <= 0}
+                  disabled={busy || remaining <= 0}
                   onClick={() => onReply(approval, 'allow_once')}
                 >
                   {t('remote.window.allowOnce')}
@@ -130,7 +130,7 @@ export function RemoteThreadView({
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={remaining <= 0}
+                  disabled={busy || remaining <= 0}
                   onClick={() => onReply(approval, 'deny_once')}
                 >
                   {t('remote.window.denyOnce')}

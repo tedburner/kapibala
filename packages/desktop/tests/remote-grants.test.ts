@@ -21,6 +21,7 @@ describe('RemoteGrantStore', () => {
   it('默认关闭共享且没有任何设备', () => {
     const grants = store();
     expect(grants.enabled).toBe(false);
+    expect(grants.sharing).toMatchObject({ canSend: false, canApprove: false });
     expect(grants.devices).toEqual([]);
     expect(grants.snapshot()).toEqual({
       kind: 'grants',
@@ -36,11 +37,17 @@ describe('RemoteGrantStore', () => {
     expect(grants.snapshot().devices).toEqual([]);
     grants.updateSharing({ enabled: true, workspaces: ['w1'] });
     expect(grants.snapshot().devices).toHaveLength(1);
+    expect(grants.devices[0]).toMatchObject({ canSend: false, canApprove: false });
+    grants.updateSharing({ canSend: true });
+    expect(grants.snapshot().devices[0]).toMatchObject({ canSend: true, canApprove: false });
+    grants.updateDevice('a'.repeat(64), { canSend: false });
+    grants.updateSharing({ canApprove: true });
+    expect(grants.snapshot().devices[0]).toMatchObject({ canSend: false, canApprove: true });
   });
 
   it('设备授权按全局工作区与能力上限收窄', () => {
     const grants = store();
-    grants.updateSharing({ enabled: true, workspaces: ['w1'], canApprove: false });
+    grants.updateSharing({ enabled: true, workspaces: ['w1'], canSend: true, canApprove: false });
     grants.pairDevice({
       deviceKey: 'b'.repeat(64),
       deviceName: 'Laptop',
@@ -68,6 +75,18 @@ describe('RemoteGrantStore', () => {
     const before = grants.device('d'.repeat(64))?.generation;
     grants.updateSharing({ enabled: false });
     expect(grants.device('d'.repeat(64))?.generation).toBe((before ?? 0) + 1);
+  });
+
+  it('移除工作区只推进受影响设备代际，撤销发送权限再次推进', () => {
+    const grants = store();
+    grants.updateSharing({ enabled: true, workspaces: ['a', 'b'], canSend: true });
+    for (const id of ['a', 'b'])
+      grants.pairDevice({ deviceKey: id.repeat(64), deviceName: id, workspaces: [id] });
+    grants.updateSharing({ workspaces: ['b'] });
+    expect(grants.device('a'.repeat(64))?.generation).toBe(2);
+    expect(grants.device('b'.repeat(64))?.generation).toBe(1);
+    grants.updateSharing({ canSend: false });
+    expect(grants.device('b'.repeat(64))?.generation).toBe(2);
   });
 
   it('重复配对推进代际并合并工作区', () => {

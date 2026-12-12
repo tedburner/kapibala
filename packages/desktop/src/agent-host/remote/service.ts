@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { EventLogger } from '@kiturone/kapibala';
 import {
   ApprovalReplyParams,
@@ -25,11 +25,13 @@ import type { Slot } from '../session-kernel/types.js';
 import type { SettingsService } from '../settings-service.js';
 import type { Workspaces } from '../workspaces.js';
 import { modelCatalog, resolveTurnBinding } from './catalog.js';
+import { clampText, remoteText } from './display-text.js';
 import type { RemoteGrantStore } from './grants.js';
-import { type LoadedHistory, type RemoteHistory, clampText } from './history.js';
+import type { RemoteHistory } from './history.js';
 import type { RemoteCallContext, RemoteMethodTable } from './host-endpoint.js';
-import { toRemoteReceipt } from './projection.js';
+import { projectEvent, toRemoteReceipt } from './projection.js';
 import { type ApprovalProjection, buildSnapshot, projectApproval } from './snapshot.js';
+import { type Subscription, operationScope } from './subscription.js';
 
 /** 远程业务层用到的宿主服务；不持有 DesktopHost，避免反向依赖。 */
 export interface RemoteServiceHost {
@@ -43,27 +45,6 @@ export interface RemoteServiceHost {
   readonly logger: EventLogger | undefined;
   /** 向主进程推送连接级或订阅级事件。 */
   emit(event: RemoteHostEvent): void;
-}
-
-/** 一个已附着会话的远程订阅；与本地 `slot.view` 完全独立，互不覆盖。 */
-interface Subscription {
-  readonly id: string;
-  readonly connectionId: string;
-  readonly deviceKey: string;
-  readonly workspaceId: string;
-  readonly workspaceName: string;
-  readonly conversationId: string;
-  readonly transport: RemoteTransport;
-  readonly history: LoadedHistory;
-  title: string;
-  sessionEpoch: number;
-  seq: number;
-  /** 当前数据源槽位；缺省表示只从落盘历史读取。 */
-  slotId?: string;
-  stopWatch: () => void;
-  unsubscribeEvents?: () => void;
-  /** 是否还能继续追加增量；槽位释放后转为只读历史视图。 */
-  live: boolean;
 }
 
 /** 已授权连接的登记：连接级通知（工作区摘要）不依赖是否附着了会话。 */
@@ -91,8 +72,7 @@ export class RemoteService {
   /** 会话历史代际：内容被替换时递增，让旧订阅的增量不再被信任。 */
   private readonly epochs = new Map<string, number>();
   private readonly lastHistoryEpoch = new Map<string, string>();
-  /** 远程发起的运行 ID → 订阅 ID；用于远程并发运行子预算判定。 */
-  private readonly remoteRuns = new Map<string, string>();
+  private readonly attaching = new Map<string, symbol>();
 
   constructor(private readonly host: RemoteServiceHost) {}
 
@@ -111,7 +91,7 @@ export class RemoteService {
       this.scope(ctx, SessionAttachParams, (params, key) => this.attach(ctx, params, key)),
     );
     table.register('session.detach', (ctx) =>
-      this.scope(ctx, SessionDetachParams, (params) => this.detach(params)),
+      this.scope(ctx, SessionDetachParams, (params) => this.detach(ctx, params)),
     );
     table.register('session.history', (ctx) =>
       this.scope(ctx, SessionHistoryParams, (params) => this.history(ctx, params)),
@@ -120,7 +100,7 @@ export class RemoteService {
       this.scope(ctx, MessageSendParams, (params, key) => this.send(ctx, params, key)),
     );
     table.register('operation.get', (ctx) =>
-      this.scope(ctx, OperationGetParams, (params) => this.operation(params)),
+      this.scope(ctx, OperationGetParams, (params) => this.operation(ctx, params)),
     );
     table.register('approval.reply', (ctx) =>
       this.scope(ctx, ApprovalReplyParams, (params, key) => this.reply(ctx, params, key)),
@@ -132,16 +112,13 @@ export class RemoteService {
     const subscriptionId = this.byConnection.get(connectionId);
     if (subscriptionId) this.drop(subscriptionId);
     this.connections.delete(connectionId);
+    this.attaching.delete(connectionId);
   }
 
   /** 授权收窄后只保留仍在授权名单内的连接；其余连接的订阅立即释放。 */
   retainConnections(active: readonly string[]): void {
     const keep = new Set(active);
-    for (const [connectionId, subscriptionId] of [...this.byConnection]) {
-      if (keep.has(connectionId)) continue;
-      this.drop(subscriptionId);
-      this.connections.delete(connectionId);
-    }
+    for (const id of this.connections.keys()) if (!keep.has(id)) this.releaseConnection(id);
   }
 
   /** 服务换代：通知全部访问端重新认证并释放订阅。 */
@@ -158,6 +135,7 @@ export class RemoteService {
     this.subscriptions.clear();
     this.byConnection.clear();
     this.connections.clear();
+    this.attaching.clear();
     this.approvals.clear();
   }
 
@@ -189,7 +167,6 @@ export class RemoteService {
     }
     if (event.type === 'run.changed') {
       const receipt = toRemoteReceipt(event.receipt);
-      if (receipt.phase === 'idle') this.remoteRuns.delete(receipt.runId);
       this.bumpSummary(receipt.workspaceId);
       this.emitForSlot(receipt.workspaceId, receipt.sessionId, REMOTE_EVENTS.runChanged, {
         receipt,
@@ -204,12 +181,15 @@ export class RemoteService {
     run: (params: T, deviceKey: string) => R | Promise<R>,
   ): R | Promise<R> {
     const device = this.host.grants.device(context.connection.deviceKey);
-    if (!device) throw new Error('REMOTE_UNAUTHORIZED');
+    if (!device || device.grantGeneration !== context.connection.grantGeneration)
+      throw new Error('UNAUTHENTICATED');
+    const parsed = schema.safeParse(context.params);
+    if (!parsed.success) throw new Error('INVALID_REQUEST');
     this.connections.set(context.connection.connectionId, {
       deviceKey: device.deviceKey,
       transport: context.connection.transport,
     });
-    return run(schema.parse(context.params), device.deviceKey);
+    return run(parsed.data, device.deviceKey);
   }
 
   private requireWorkspace(deviceKey: string, workspaceId: string): void {
@@ -239,11 +219,12 @@ export class RemoteService {
     const page = await this.host.workspaces
       .manager(params.workspaceId)
       .list(params.page ?? 1, { pageSize: REMOTE_LIMITS.sessionPage });
+    this.requireWorkspace(deviceKey, params.workspaceId);
     const items = page.items.map((item) => {
       const slot = this.host.kernel.findSlot(params.workspaceId, item.conversationId);
       return {
         conversationId: item.conversationId,
-        title: clampText(redact(item.title) || item.conversationId.slice(0, 8), 512),
+        title: clampText(remoteText(redact(item.title)) || item.conversationId.slice(0, 8), 512),
         lastActivityAt: item.lastActivityAt,
         messageCount: item.messageCount,
         pinned: item.pinned === true,
@@ -261,10 +242,19 @@ export class RemoteService {
   ): Promise<RemoteSnapshot> {
     this.requireWorkspace(deviceKey, params.workspaceId);
     const workspace = this.host.workspaces.get(params.workspaceId, true);
-    this.releaseConnection(context.connection.connectionId);
+    const id = context.connection.connectionId;
+    const ticket = Symbol();
+    this.attaching.set(id, ticket);
+    const old = this.byConnection.get(id);
+    if (old) this.drop(old);
     const key = `${params.workspaceId}\u0000${params.conversationId}`;
     const redact = this.host.settings.captureRedactor(params.workspaceId);
     const loaded = await this.host.history.load(params.workspaceId, params.conversationId);
+    if (this.attaching.get(id) !== ticket) throw new Error('SUBSCRIPTION_UNKNOWN');
+    this.requireWorkspace(deviceKey, params.workspaceId);
+    if (this.host.grants.device(deviceKey)?.grantGeneration !== context.connection.grantGeneration)
+      throw new Error('UNAUTHENTICATED');
+    this.host.workspaces.get(params.workspaceId, true);
     const previous = this.lastHistoryEpoch.get(key);
     if (previous !== undefined && previous !== loaded.epoch) this.bumpEpoch(key);
     this.lastHistoryEpoch.set(key, loaded.epoch);
@@ -295,7 +285,11 @@ export class RemoteService {
     return this.snapshot(subscription, redact);
   }
 
-  private detach(params: { subscriptionId: string }): Record<string, never> {
+  private detach(
+    context: RemoteCallContext,
+    params: { subscriptionId: string },
+  ): Record<string, never> {
+    this.requireSubscription(params.subscriptionId, context);
     this.drop(params.subscriptionId);
     return {};
   }
@@ -310,7 +304,14 @@ export class RemoteService {
       subscription.conversationId,
     );
     const redact = this.host.settings.captureRedactor(subscription.workspaceId);
-    const page = this.host.history.page(subscription.workspaceId, loaded, redact, params.cursor);
+    this.requireSubscription(params.subscriptionId, context);
+    const page = this.host.history.page(
+      subscription.workspaceId,
+      loaded,
+      redact,
+      params.cursor,
+      subscription.deviceKey,
+    );
     return {
       messages: page.messages,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
@@ -331,9 +332,15 @@ export class RemoteService {
     if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const subscription = this.requireSubscription(params.subscriptionId, context);
     // 回执优先：同一操作在槽位回收后重放时仍返回原结果，而不是被当作新发送。
-    const known = this.host.kernel.runs.find(params.operationId);
+    const scope = operationScope(context, subscription, params.operationId);
+    const digest = createHash('sha256')
+      .update(JSON.stringify([params.text, params.modelId, params.modelRevision]))
+      .digest('hex');
+    const known = this.host.kernel.runs.findRemote(scope, digest);
     if (known) return toRemoteReceipt(known);
     const slot = await this.ensureSlot(subscription);
+    this.requireSubscription(params.subscriptionId, context);
+    if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const turnModelBinding = params.modelId
       ? resolveTurnBinding(
           this.host.settings,
@@ -343,7 +350,6 @@ export class RemoteService {
           params.modelRevision,
         )
       : undefined;
-    if (this.activeRemoteRuns() >= REMOTE_LIMITS.remoteRuns) throw new Error('RUN_LIMIT');
     const receipt = await this.host.kernel.runs.start(
       {
         workspaceId: subscription.workspaceId,
@@ -353,9 +359,8 @@ export class RemoteService {
         ...(turnModelBinding ? { turnModelBinding } : {}),
       },
       undefined,
-      { requireLocalView: false },
+      { requireLocalView: false, remote: { scope, digest } },
     );
-    this.remoteRuns.set(receipt.runId, subscription.id);
     this.audit('remote.run_accepted', {
       transport: subscription.transport,
       deviceDigest: subscription.deviceKey,
@@ -364,8 +369,15 @@ export class RemoteService {
     return toRemoteReceipt(receipt);
   }
 
-  private operation(params: { operationId: string }) {
-    const receipt = this.host.kernel.runs.find(params.operationId);
+  private operation(
+    context: RemoteCallContext,
+    params: { subscriptionId: string; operationId: string },
+  ) {
+    const sub = this.requireSubscription(params.subscriptionId, context);
+    if (!this.host.grants.allowsSend(sub.deviceKey)) throw new Error('FORBIDDEN');
+    const receipt = this.host.kernel.runs.findRemote(
+      operationScope(context, sub, params.operationId),
+    );
     return receipt
       ? { status: 'accepted' as const, receipt: toRemoteReceipt(receipt) }
       : { status: 'unknown' as const };
@@ -384,12 +396,12 @@ export class RemoteService {
     if (!this.host.grants.allowsApprove(deviceKey)) throw new Error('FORBIDDEN');
     const subscription = this.requireSubscription(params.subscriptionId, context);
     const pending = this.host.kernel.interactions.approval(params.approvalId);
-    if (!pending) throw new Error('APPROVAL_EXPIRED');
+    if (!pending || pending.expiresAt <= Date.now()) throw new Error('APPROVAL_EXPIRED');
     if (pending.slot.scope.workspaceId !== subscription.workspaceId) throw new Error('FORBIDDEN');
     if (pending.slot.handle.conversationId !== subscription.conversationId)
       throw new Error('FORBIDDEN');
     const projection = this.approvals.get(params.approvalId);
-    if (projection && !projection.value.remoteSettleable) throw new Error('FORBIDDEN');
+    if (!projection?.value.remoteSettleable) throw new Error('FORBIDDEN');
     this.host.kernel.interactions.settleApproval(pending.slot, {
       workspaceId: subscription.workspaceId,
       sessionId: pending.slot.scope.sessionId,
@@ -412,8 +424,6 @@ export class RemoteService {
       subscription.conversationId,
     );
     if (existing) return existing;
-    const remoteOnly = this.host.kernel.allSlots().filter((slot) => slot.remoteOnly === true);
-    if (remoteOnly.length >= REMOTE_LIMITS.remoteSessions) throw new Error('SESSION_LIMIT');
     const opened = await this.host.kernel.open(
       subscription.workspaceId,
       subscription.conversationId,
@@ -427,23 +437,18 @@ export class RemoteService {
     });
   }
 
-  private activeRemoteRuns(): number {
-    let count = 0;
-    for (const [runId, subscriptionId] of [...this.remoteRuns]) {
-      const subscription = this.subscriptions.get(subscriptionId);
-      const slot = subscription
-        ? this.host.kernel.findSlot(subscription.workspaceId, subscription.conversationId)
-        : undefined;
-      if (slot?.run?.runId === runId && slot.run.phase !== 'idle') count++;
-      else this.remoteRuns.delete(runId);
-    }
-    return count;
-  }
-
   private requireSubscription(subscriptionId: string, context: RemoteCallContext): Subscription {
     const subscription = this.subscriptions.get(subscriptionId);
-    if (!subscription || subscription.connectionId !== context.connection.connectionId)
-      throw new Error('SESSION_NOT_FOUND');
+    if (
+      !subscription ||
+      subscription.connectionId !== context.connection.connectionId ||
+      subscription.deviceKey !== context.connection.deviceKey ||
+      this.host.grants.device(subscription.deviceKey)?.grantGeneration !==
+        context.connection.grantGeneration
+    )
+      throw new Error('SUBSCRIPTION_UNKNOWN');
+    this.requireWorkspace(subscription.deviceKey, subscription.workspaceId);
+    this.host.workspaces.get(subscription.workspaceId, true);
     return subscription;
   }
 
@@ -476,14 +481,24 @@ export class RemoteService {
     subscription.slotId = slot.scope.sessionId;
     subscription.live = true;
     subscription.seq = Math.max(subscription.seq, slot.handle.snapshot().sequence);
+    const redact = this.host.settings.captureRedactor(subscription.workspaceId);
     subscription.unsubscribeEvents = slot.handle.subscribeEvents((event) => {
       if (this.subscriptions.get(subscription.id) !== subscription) return;
       if (event.sequence <= subscription.seq) return;
+      if (event.change.type === 'history_replaced') {
+        this.emitTo(subscription.connectionId, REMOTE_EVENTS.sessionInvalidated, subscription.id, {
+          reason: 'HISTORY_STALE',
+        });
+        this.drop(subscription.id);
+        return;
+      }
+      const projected = projectEvent(event, redact);
+      if (!projected) return;
       subscription.seq = event.sequence;
       this.emitTo(subscription.connectionId, REMOTE_EVENTS.sessionEvent, subscription.id, {
         sessionEpoch: subscription.sessionEpoch,
         seq: event.sequence,
-        event: event as unknown as Record<string, unknown>,
+        event: projected,
       });
     });
   }

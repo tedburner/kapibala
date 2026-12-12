@@ -251,6 +251,9 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'remoteMethod',
     'reasonCode',
     'grantGeneration',
+    'grantRevision',
+    'count',
+    'status',
   ],
   'core.sandbox': [
     'sandboxBackend',

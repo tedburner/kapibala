@@ -64,7 +64,7 @@ import {
   resolveLocalImagePath,
 } from './preview-file.js';
 import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './preview-protocol.js';
-import { preferredListenHost, privateIpv4Addresses } from './remote/addresses.js';
+import { preferredListenHost } from './remote/addresses.js';
 import { RemoteGrantStore, type SharingSettings } from './remote/grants.js';
 import { RemoteHostStore } from './remote/hosts.js';
 import { loadRemoteIdentity } from './remote/identity.js';
@@ -809,7 +809,7 @@ async function connect(): Promise<void> {
  * 前置约束：只在 ready 之后、且渲染层通过受信 IPC 请求时创建；密钥读取与端口监听都推迟到这里。
  * 失败边界：身份或授权文件不可用时抛 REMOTE_STORAGE_UNAVAILABLE，调用方据此在设置页展示不可用原因，
  *   而不是在宽松权限下继续使用同一份凭据。
- * 设计取舍：监听地址固定选一个私网地址，其余私网地址只用于展示——同时绑多网卡会让「哪个地址能用」不可预测。
+ * 设计取舍：监听地址固定选一个私网地址——同时绑多网卡会让「哪个地址能用」不可预测。
  */
 function ensureRemoteAccess(): RemoteAccessService {
   if (remoteAccess) return remoteAccess;
@@ -835,18 +835,9 @@ function ensureRemoteAccess(): RemoteAccessService {
   return remoteAccess;
 }
 
-/**
- * 远程状态投影：补充全部私网地址（含端口），便于访问端手动核对。
- * 前置约束：只在真的处于监听状态时列出地址；未开启共享时不展示「看起来可连」的地址。
- */
-function remoteStatus(): RemoteStatus & { addresses: string[] } {
-  const status = ensureRemoteAccess().status();
-  return {
-    ...status,
-    addresses: status.enabled
-      ? privateIpv4Addresses().map((address) => `${address}:${status.port}`)
-      : [],
-  };
+/** 只展示已成功绑定的地址，避免未监听的网卡被误用。 */
+function remoteStatus(): RemoteStatus {
+  return ensureRemoteAccess().status();
 }
 
 /** 出站主机列表投影：配对记录 + 当前连接阶段，供设置页与远程窗口读取。 */
@@ -904,7 +895,7 @@ function parseSharingPatch(input: unknown): Partial<SharingSettings> {
     patch[key] = raw[key] as boolean;
   }
   if (raw.workspaces !== undefined) {
-    if (!Array.isArray(raw.workspaces) || raw.workspaces.length > 64)
+    if (!Array.isArray(raw.workspaces) || raw.workspaces.length > 32)
       throw new Error('INVALID_REQUEST');
     patch.workspaces = raw.workspaces.map((value) => {
       if (typeof value !== 'string' || value.length === 0 || value.length > 256)

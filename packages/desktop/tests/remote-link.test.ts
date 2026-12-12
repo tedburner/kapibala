@@ -11,6 +11,15 @@ import { RemoteAccessService } from '../src/main/remote/service.js';
 /** 宿主链路的替身：只实现远程服务真正调用的三个成员，并记录转发进来的请求。 */
 class FakeLink {
   generation = 1;
+  bindDelay = 0;
+  failSync = false;
+  event(connectionId: string, method: string, params: unknown): void {
+    this.listener?.({
+      type: 'event',
+      generation: { hostInstanceId: 'test-host', controlEpoch: 1 },
+      event: { kind: 'event', connectionId, method, params },
+    });
+  }
   readonly calls: Array<{ kind: string; method?: string; connectionId?: string }> = [];
   private listener?: (notice: RemoteServiceNotice) => void;
 
@@ -24,6 +33,10 @@ class FakeLink {
   async call(request: unknown): Promise<unknown> {
     const call = request as { kind: string; method?: string; connectionId?: string };
     this.calls.push(call);
+    if (call.kind === 'grants' && this.failSync) throw new Error('HOST_UNAVAILABLE');
+    if (call.method === 'test.invalid') throw new Error('INTERNAL_ERROR');
+    if (call.kind === 'bind' && this.bindDelay)
+      await new Promise((resolve) => setTimeout(resolve, this.bindDelay));
     if (call.kind === 'bind') return { status: 'authorized' };
     if (call.kind === 'call') return { echoed: call.method };
     return { status: 'ok' };
@@ -52,13 +65,12 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-async function setup() {
+function buildService(hostHome = home('host'), listenPort = 0) {
   const link = new FakeLink();
-  const hostHome = home('host');
   const service = new RemoteAccessService({
     homeDirectory: hostHome,
     listenHost: '127.0.0.1',
-    listenPort: 0,
+    listenPort,
     link: link as unknown as RemoteServiceLink,
     grants: new RemoteGrantStore(hostHome),
     hostName: '测试主机',
@@ -68,8 +80,12 @@ async function setup() {
   });
   service.start();
   link.attached();
-  await service.enable();
-  return { service, link };
+  return { service, link, hostHome };
+}
+async function setup() {
+  const fixture = buildService();
+  await fixture.service.enable();
+  return fixture;
 }
 
 /** 从邀请链接读出主机公钥与一次性凭据；传输层固定走回环，避免测试依赖真实私网地址。 */
@@ -92,6 +108,7 @@ function hostClient(
   const { identity } = options;
   const phases: string[] = [];
   const reasons: string[] = [];
+  const events: unknown[] = [];
   const client = new RemoteHostClient({
     url: `ws://127.0.0.1:${port}/kapibala`,
     hostStaticKey: secrets.hostStaticKey,
@@ -102,9 +119,9 @@ function hostClient(
       phases.push(phase);
       if (reason) reasons.push(reason);
     },
-    onEvent: () => {},
+    onEvent: (method, id, params) => events.push({ method, id, params }),
   });
-  return { client, identity, phases, reasons };
+  return { client, identity, phases, reasons, events };
 }
 
 async function waitFor<T>(probe: () => T | undefined, timeoutMs = 3_000): Promise<T> {
@@ -118,9 +135,39 @@ async function waitFor<T>(probe: () => T | undefined, timeoutMs = 3_000): Promis
 }
 
 describe('远程连接往返', () => {
+  it('监听冲突保持关闭，重启保留选择但须明确开启', async () => {
+    const { service, hostHome } = await setup();
+    const other = buildService(home('other'), service.status().port).service;
+    try {
+      await expect(other.enable()).rejects.toThrow();
+      expect(other.status()).toMatchObject({
+        enabled: false,
+        addresses: [],
+        sharing: { enabled: false },
+      });
+      await service.updateSharing({ workspaces: ['w1'] });
+    } finally {
+      await service.stop();
+      await other.stop();
+    }
+    const restarted = buildService(hostHome).service;
+    try {
+      expect(restarted.status()).toMatchObject({
+        enabled: false,
+        addresses: [],
+        sharing: { workspaces: ['w1'] },
+      });
+      await restarted.enable();
+      expect(restarted.status().addresses).toHaveLength(1);
+    } finally {
+      await restarted.stop();
+    }
+  });
+
   it('邀请配对经人工确认后建立 Noise 连接并转发白名单请求', async () => {
     const { service, link } = await setup();
     try {
+      link.bindDelay = 100;
       const status = service.issueInvitation();
       const uri = status.invitation?.uri ?? '';
       expect(uri.startsWith('kapibala://pair?')).toBe(true);
@@ -141,7 +188,17 @@ describe('远程连接往返', () => {
       expect(service.status().devices.map((device) => device.deviceKey)).toEqual([
         identity.deviceKey,
       ]);
+      await expect(client.request('test.invalid', {})).rejects.toThrow('HOST_UNAVAILABLE');
+      await expect(client.request('workspace.list', {})).resolves.toEqual({
+        echoed: 'workspace.list',
+      });
       client.close();
+      await waitFor(() => (service.status().connections === 0 ? true : undefined));
+      expect(
+        link.calls.some(
+          (call) => call.kind === 'unbind' && call.connectionId === bind?.connectionId,
+        ),
+      ).toBe(true);
     } finally {
       await service.stop();
     }
@@ -163,6 +220,46 @@ describe('远程连接往返', () => {
       await second.client.connect();
       expect(second.client.state.phase).toBe('connected');
       second.client.close();
+    } finally {
+      await service.stop();
+    }
+  });
+
+  it('两台设备只接收自己的事件，授权同步失败时全部失效', async () => {
+    const { service, link } = await setup();
+    async function pair(name: string) {
+      const uri = service.issueInvitation().invitation!.uri;
+      const device = hostClient(service.status().port, uri, {
+        identity: loadRemoteIdentity(home(name)),
+      });
+      const connecting = device.client.connect();
+      service.approvePairing(
+        (await waitFor(() => service.status().pairing ?? undefined)).pairingId,
+      );
+      await connecting;
+      await device.client.request('workspace.list', {});
+      return device;
+    }
+    try {
+      const a = await pair('one');
+      const b = await pair('two');
+      const id = link.calls.find((call) => call.kind === 'bind')!.connectionId!;
+      const subscriptionId = crypto.randomUUID();
+      link.event(id, 'workspace.summaryChanged', { workspaceId: 'w1', revision: 1 });
+      for (const method of [
+        'session.event',
+        'approval.requested',
+        'approval.closed',
+        'run.changed',
+      ])
+        link.event(id, method, { subscriptionId, seq: 1 });
+      await waitFor(() => (a.events.length === 5 ? true : undefined));
+      expect(a.events[1]).toMatchObject({ method: 'session.event', id: subscriptionId });
+      expect(b.events).toEqual([]);
+      expect(service.status().connections).toBe(2);
+      link.failSync = true;
+      await expect(service.updateSharing({ canApprove: true })).rejects.toThrow('HOST_UNAVAILABLE');
+      expect(service.status().connections).toBe(0);
     } finally {
       await service.stop();
     }

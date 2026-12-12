@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ImageBlock } from '@kiturone/kapibala';
 import type { ManagedHostSession } from '@kiturone/kapibala-host/host';
 import { withTurnModelBinding } from '@kiturone/kapibala-host/internal';
+import { REMOTE_LIMITS } from '@kiturone/kapibala-protocol/remote';
 import { LIMITS, type Notification, type RunReceipt } from '../../shared/contracts.js';
 import { safeError } from '../../shared/rpc.js';
 import type { Lane } from '../../shared/transport.js';
@@ -46,8 +47,10 @@ export class RunLedger {
   }
 
   /** 按操作 ID 读取回执副本；用于网络中断后的结果确认，不暴露内部记录。 */
-  find(operationId: string): RunReceipt | undefined {
-    const entry = this.operations.get(operationId);
+  findRemote(scope: string, digest?: string): RunReceipt | undefined {
+    const entry = this.operations.get(`remote:${scope}`);
+    if (entry && digest !== undefined && entry.digest !== digest)
+      throw new Error('OPERATION_CONFLICT');
     return entry ? { ...entry.receipt } : undefined;
   }
 
@@ -62,15 +65,18 @@ export class RunLedger {
   async start(
     p: StartRequest,
     execute?: (handle: ManagedHostSession) => Promise<void>,
-    options?: { requireLocalView?: boolean },
+    options?: { requireLocalView?: boolean; remote?: { scope: string; digest: string } },
   ): Promise<RunReceipt> {
     this.host.workspaces.get(p.workspaceId, true);
     // 单轮绑定只取模型 ID 入摘要：Provider 实例与凭据不序列化，也不进入任何持久或日志路径。
-    const digest = createHash('sha256')
-      .update(JSON.stringify({ ...p, turnModelBinding: p.turnModelBinding?.profile.id }))
-      .digest('hex');
+    const key = options?.remote ? `remote:${options.remote.scope}` : `local:${p.operationId}`;
+    const digest =
+      options?.remote?.digest ??
+      createHash('sha256')
+        .update(JSON.stringify({ ...p, turnModelBinding: p.turnModelBinding?.profile.id }))
+        .digest('hex');
     // 查重先于槽位归属检查：回执不随槽位生命周期结束，槽位被回收后同一操作的重放仍返回原结果。
-    const known = this.operations.get(p.operationId);
+    const known = this.operations.get(key);
     if (known) {
       if (known.digest !== digest) throw new Error('OPERATION_CONFLICT');
       const registered = this.kernel.session(p.sessionId);
@@ -85,6 +91,7 @@ export class RunLedger {
       throw new Error('SESSION_BUSY');
     if (options?.requireLocalView !== false && (!slot.view?.installed || !slot.view.valid))
       throw new Error('PRESENTATION_STALE');
+    if (options?.remote) this.reserveRemote();
     if (this.operations.size >= LIMITS.operations) {
       this.evictSettledOperations();
       if (this.operations.size >= LIMITS.operations) throw new Error('OPERATION_LIMIT');
@@ -120,10 +127,11 @@ export class RunLedger {
 
     slot.run = receipt;
     const operationEntry: OperationEntry = {
+      remote: Boolean(options?.remote),
       digest,
       receipt,
     };
-    this.operations.set(p.operationId, operationEntry);
+    this.operations.set(key, operationEntry);
     this.emitRun(slot);
     const imageAttachments: ImageBlock[] | undefined =
       p.attachments && p.attachments.length > 0
@@ -200,8 +208,8 @@ export class RunLedger {
         .catch(async (err) => {
           await slot.running;
           // 前置还原冲突或目标失效在模型启动前即中止，释放 operationId 便于用户确认覆盖后重试。
-          if (this.operations.get(p.operationId) === operationEntry) {
-            this.operations.delete(p.operationId);
+          if (this.operations.get(key) === operationEntry) {
+            this.operations.delete(key);
           }
           throw err;
         });
@@ -287,6 +295,24 @@ export class RunLedger {
       slot.run.phase = 'idle';
       slot.run.settledAt = Date.now();
       this.emitRun(slot);
+    }
+  }
+
+  /** 按运行来源计数，断开订阅不归还名额；远端仅能淘汰自己的最早终态回执。 */
+  private reserveRemote(): void {
+    let runs = 0;
+    let total = 0;
+    let oldest: string | undefined;
+    for (const [key, entry] of this.operations) {
+      if (!entry.remote) continue;
+      total++;
+      if (entry.receipt.phase !== 'idle') runs++;
+      else if (entry.receipt.settledAt !== undefined) oldest ??= key;
+    }
+    if (runs >= REMOTE_LIMITS.remoteRuns) throw new Error('RUN_LIMIT');
+    if (total >= REMOTE_LIMITS.remoteOperations || this.operations.size >= LIMITS.operations) {
+      if (!oldest) throw new Error('OPERATION_LIMIT');
+      this.operations.delete(oldest);
     }
   }
 

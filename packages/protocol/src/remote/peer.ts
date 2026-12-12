@@ -1,7 +1,7 @@
 import type { SecureChannel } from '../noise/channel.js';
 import { openRecord, sealRecord } from '../noise/records.js';
 import { FrameAssembler, REMOTE_MESSAGE, splitFrames } from './envelope.js';
-import { REMOTE_LIMITS } from './limits.js';
+import { REMOTE_ERROR_CODES, REMOTE_LIMITS } from './limits.js';
 
 /**
  * 一条已完成握手的远程连接。
@@ -90,10 +90,14 @@ export class RemotePeer {
         this.pending.delete(id);
         reject(new Error('HOST_UNAVAILABLE'));
       }, this.requestTimeoutMs);
-      timer.unref?.();
+      if (typeof timer === 'object') timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
     });
-    this.send({ kind: 'request', id, method, params });
+    try {
+      this.send({ kind: 'request', id, method, params });
+    } catch {
+      this.shutdown('TRANSPORT_CLOSED');
+    }
     return await response;
   }
 
@@ -114,9 +118,18 @@ export class RemotePeer {
 
   private send(message: unknown): void {
     const frameId = this.randomId();
-    for (const frame of splitFrames(message, frameId)) {
+    for (const frame of splitFrames(
+      message,
+      frameId,
+      REMOTE_LIMITS.chunkBytes,
+      this.channel.maxRecordPlaintext,
+    )) {
       this.wire.send(
-        sealRecord(this.channel.send, new TextEncoder().encode(JSON.stringify(frame))),
+        sealRecord(
+          this.channel.send,
+          new TextEncoder().encode(JSON.stringify(frame)),
+          this.channel.maxRecordPlaintext,
+        ),
       );
     }
   }
@@ -155,7 +168,9 @@ export class RemotePeer {
       return;
     }
     if (parsed.kind === 'request') {
-      void this.serve(parsed.id, parsed.method, parsed.params);
+      void this.serve(parsed.id, parsed.method, parsed.params).catch(() =>
+        this.shutdown('TRANSPORT_CLOSED'),
+      );
       return;
     }
     this.handlers.onEvent?.(parsed.method, parsed.subscriptionId, parsed.seq, parsed.params);
@@ -190,5 +205,5 @@ export class RemotePeer {
 /** 把任意异常收敛成固定错误码：白名单外的原因一律 `HOST_UNAVAILABLE`，不外泄主机内部措辞。 */
 export function normalizeCode(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
-  return /^[A-Z][A-Z0-9_]{0,63}$/.test(message) ? message : 'HOST_UNAVAILABLE';
+  return REMOTE_ERROR_CODES.some((code) => code === message) ? message : 'HOST_UNAVAILABLE';
 }

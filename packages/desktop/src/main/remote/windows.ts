@@ -223,6 +223,7 @@ export class RemoteWindowManager {
     });
     port1.start();
     session.port?.close();
+    session.subscriptions.clear();
     session.port = port1;
     sender.postMessage('kpbl:remote.port', { hostId: session.hostId }, [port2]);
   }
@@ -253,6 +254,8 @@ export class RemoteWindowManager {
     }
     try {
       const result = await runtime.client.request(method, params);
+      if (session.port !== port || this.links.get(session.hostId) !== runtime)
+        throw new Error('SERVICE_INVALIDATED');
       this.trackSubscription(session, method, params, result);
       port.postMessage({ kind: 'reply', id, result });
     } catch (error) {
@@ -269,7 +272,10 @@ export class RemoteWindowManager {
   ): void {
     if (method === 'session.attach') {
       const subscriptionId = (result as { subscriptionId?: unknown }).subscriptionId;
-      if (typeof subscriptionId === 'string') session.subscriptions.add(subscriptionId);
+      if (typeof subscriptionId === 'string') {
+        session.subscriptions.clear();
+        session.subscriptions.add(subscriptionId);
+      }
       return;
     }
     if (method === 'session.detach') {
@@ -280,6 +286,7 @@ export class RemoteWindowManager {
 
   /** 重新建立连接；旧连接失败后保留原因直到新连接接管。 */
   private resetLink(hostId: string): void {
+    this.sessionOfHost(hostId)?.subscriptions.clear();
     const existing = this.links.get(hostId);
     if (!existing) return;
     existing.client.close();
@@ -301,6 +308,7 @@ export class RemoteWindowManager {
       deviceName: this.deps.deviceName,
       ...(invitationCode ? { invitationCode } : {}),
       onPhase: (phase, reason) => {
+        if (phase !== 'connected') this.sessionOfHost(host.hostId)?.subscriptions.clear();
         runtime.phase = phase;
         runtime.reason = reason;
         if (phase === 'connected') this.deps.hosts.touch(host.hostId);

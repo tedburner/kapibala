@@ -47,7 +47,7 @@ export function App() {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const listeners = useRef(new Set<(event: RemoteEvent) => void>());
-  const linkRef = useRef<HostLink>();
+  const linkRef = useRef<HostLink | undefined>(undefined);
 
   useEffect(() => {
     void loadHosts().then(setHosts);
@@ -97,8 +97,13 @@ export function App() {
           deviceName: 'Kapibala Mobile',
           ...(invitationCode ? { invitationCode } : {}),
           onPhase: (nextPhase, reason) => {
+            if (linkRef.current !== next) return;
             setPhase(reason ? { phase: nextPhase, reason } : { phase: nextPhase });
-            if (nextPhase === 'failed') setError(reason ?? 'HOST_UNAVAILABLE');
+            if (nextPhase === 'failed') {
+              closeLink();
+              setScreen({ kind: 'hosts' });
+              setError(reason ?? 'HOST_UNAVAILABLE');
+            }
           },
           onEvent: (method, subscriptionId, params) => {
             for (const listener of listeners.current) listener({ method, subscriptionId, params });
@@ -109,6 +114,7 @@ export function App() {
         await next.connect();
         if (next.state.phase === 'connected') {
           await touchHost(host.hostId);
+          if (linkRef.current !== next) return;
           setScreen({ kind: 'session', host });
         } else {
           setError(next.state.reason ?? 'HOST_UNAVAILABLE');
@@ -152,6 +158,7 @@ export function App() {
     return (
       <SessionScreen
         link={link}
+        hostId={screen.host.hostId}
         hostName={screen.host.name}
         subscribe={subscribe}
         onBack={() => {

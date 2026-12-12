@@ -562,7 +562,8 @@ export const ZH_CN_MESSAGES = {
     '开启本机共享、签发一次性邀请码、确认配对请求，并按设备收窄可访问工作区与能力。',
 
   'remote.shareSection': '共享开关',
-  'remote.shareDesc': '开启后本机在局域网监听，只有持有效邀请码或已完成配对的设备可以接入。',
+  'remote.shareDesc':
+    '开启后本机在局域网监听，只有持有效邀请码或已完成配对的设备可以接入。应用重启后需重新开启共享。',
   'remote.shareToggle': '允许远程接入',
   'remote.statusEnabled': '已开启',
   'remote.statusDisabled': '已关闭',

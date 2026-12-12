@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   type AuthorizationResult,
-  type ByteStream,
   RecordParser,
   type SecureChannel,
   deviceFingerprint,
@@ -11,9 +10,9 @@ import {
 } from '@kiturone/kapibala-protocol/noise';
 import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
 import type { RemoteConnectionBind, RemoteStatus } from '../../shared/remote-contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
 import type { PairedDevice, RemoteGrantStore, SharingSettings } from './grants.js';
 import { type RemoteIdentity, loadRemoteIdentity } from './identity.js';
+import { createStream } from './inbound-stream.js';
 import { buildPairingLink } from './pairing-link.js';
 import { type Invitation, PairingCoordinator } from './pairing.js';
 import type { RemoteServiceLink, RemoteServiceNotice } from './service-link.js';
@@ -61,6 +60,8 @@ export class RemoteAccessService {
   private identity?: RemoteIdentity;
   private pairing = new PairingCoordinator();
   private server?: WebSocketServerHandle;
+  private listenerEpoch = 0;
+  private starting?: Promise<RemoteStatus>;
   private readonly connections = new Map<string, HostedConnection>();
   private readonly waiters = new Map<
     string,
@@ -69,12 +70,15 @@ export class RemoteAccessService {
       timer: ReturnType<typeof setTimeout> | undefined;
     }
   >();
+  private readonly inbound = new Set<WebSocketLike>();
   private unsubscribe?: () => void;
 
   constructor(private readonly deps: RemoteAccessDeps) {}
 
   /** 订阅宿主链路状态；在服务装配阶段调用一次。 */
   start(): void {
+    // 监听仅在本次应用会话有效，重启保留设备及工作区选择，须在本机重新开启。
+    if (this.deps.grants.enabled) this.deps.grants.updateSharing({ enabled: false });
     this.unsubscribe = this.deps.link.subscribe((notice) => this.onLinkNotice(notice));
   }
 
@@ -94,7 +98,7 @@ export class RemoteAccessService {
     const invitation = this.pairing.current();
     const waiting = this.pairing.waiting();
     return {
-      enabled: this.deps.grants.enabled,
+      enabled: !!this.server && this.deps.grants.enabled,
       port: this.server?.port ?? this.deps.listenPort ?? DEFAULT_PORT,
       addresses: this.server ? [`${this.deps.listenHost}:${this.server.port}`] : [],
       fingerprint: this.identity ? deviceFingerprint(this.identity.staticPublicKey) : '',
@@ -103,8 +107,8 @@ export class RemoteAccessService {
         deviceKey: device.deviceKey,
         deviceName: device.deviceName,
         workspaces: [...device.workspaces],
-        canSend: device.canSend,
-        canApprove: device.canApprove,
+        canSend: this.deps.grants.sharing.canSend && device.canSend,
+        canApprove: this.deps.grants.sharing.canApprove && device.canApprove,
         pairedAt: device.pairedAt,
         lastSeenAt: device.lastSeenAt ?? null,
       })),
@@ -129,18 +133,44 @@ export class RemoteAccessService {
 
   /** 开启共享并启动监听；已开启时返回当前状态。 */
   async enable(): Promise<RemoteStatus> {
+    if (this.starting) return this.starting;
+    const task = this.startListener(this.listenerEpoch);
+    this.starting = task;
+    try {
+      return await task;
+    } finally {
+      if (this.starting === task) this.starting = undefined;
+    }
+  }
+
+  /** 监听完成前若用户已关闭共享，立即释放迟到的监听器，禁止旧回调重新开启共享。 */
+  private async startListener(epoch: number): Promise<RemoteStatus> {
     const identity = this.ensureIdentity();
-    if (!this.deps.grants.enabled) this.deps.grants.updateSharing({ enabled: true });
+    if (!this.deps.link.generation) throw new Error('HOST_UNAVAILABLE');
     if (!this.server) {
-      this.server = await startWebSocketServer({
+      const server = await startWebSocketServer({
         host: this.deps.listenHost,
         port: this.deps.listenPort,
         path: '/kapibala',
         onConnection: (socket) => void this.handleInbound(socket),
       });
+      if (this.listenerEpoch !== epoch) {
+        await server.close();
+        throw new Error('REMOTE_DISABLED');
+      }
+      this.server = server;
+    }
+    try {
+      if (!this.deps.grants.enabled) this.deps.grants.updateSharing({ enabled: true });
+      if (!(await this.pushGrants())) throw new Error('HOST_UNAVAILABLE');
+      if (this.listenerEpoch !== epoch) throw new Error('REMOTE_DISABLED');
+    } catch (error) {
+      if (this.listenerEpoch !== epoch) throw error;
+      this.deps.grants.updateSharing({ enabled: false });
+      await this.stopServer();
+      throw error;
     }
     this.audit('remote.hosting_enabled', { status: 'enabled', hostDigest: identity.deviceKey });
-    await this.pushGrants();
     return this.status();
   }
 
@@ -160,6 +190,7 @@ export class RemoteAccessService {
   /** 签发一张单次邀请；返回可扫码的 URI。 */
   issueInvitation(): RemoteStatus {
     const identity = this.ensureIdentity();
+    if (!this.server || !this.deps.grants.enabled) throw new Error('REMOTE_DISABLED');
     const invitation = this.pairing.issue();
     this.audit('remote.invitation_issued', {
       status: 'issued',
@@ -211,32 +242,62 @@ export class RemoteAccessService {
 
   /** 更新共享设置（工作区集合与能力开关）；收窄时同步让旧连接失效。 */
   async updateSharing(patch: Partial<SharingSettings>): Promise<RemoteStatus> {
-    this.deps.grants.updateSharing(patch);
-    await this.pushGrants();
+    const { enabled, ...settings } = patch;
+    this.deps.grants.updateSharing(settings);
+    this.audit('remote.sharing_updated', {
+      status: 'updated',
+      count: this.deps.grants.sharing.workspaces.length,
+    });
+    for (const c of this.connections.values()) {
+      if (this.deps.grants.device(c.deviceKey)?.generation !== c.grantGeneration)
+        c.peer.close('FORBIDDEN');
+    }
+    if (enabled !== undefined) return enabled ? this.enable() : this.disable();
+    if (!(await this.pushGrants()) && this.server) throw new Error('HOST_UNAVAILABLE');
     return this.status();
   }
 
-  /** 把授权快照推给 agent-host；链路未就绪时跳过，下一次 attached 会重推。 */
-  async pushGrants(): Promise<void> {
-    if (!this.deps.link.generation) return;
+  /** 授权同步失败时关闭所有在途及已绑定连接，下次认证必须先成功同步。 */
+  async pushGrants(): Promise<boolean> {
     try {
+      if (!this.deps.link.generation) throw new Error('HOST_UNAVAILABLE');
       await this.deps.link.call(this.deps.grants.snapshot());
+      return true;
     } catch {
-      // 链路断开时由 attached 重推，这里不重试，避免频繁换代时堆积请求。
+      this.disconnect();
+      return false;
     }
   }
 
+  private disconnect(): void {
+    this.pairing.cancel();
+    for (const socket of [...this.inbound]) socket.close('SERVICE_INVALIDATED');
+    for (const id of this.waiters.keys())
+      this.resolveWaiter(id, { status: 'rejected', reasonCode: 'SERVICE_INVALIDATED' });
+  }
+
+  /** 服务换代才清空连接，业务事件严格按宿主指定的接收方投递。 */
   private onLinkNotice(notice: RemoteServiceNotice): void {
-    if (notice.type !== 'attached') {
-      for (const connection of [...this.connections.values()])
-        connection.peer.close('SERVICE_INVALIDATED');
-      this.connections.clear();
+    if (notice.type === 'attached') {
+      void this.pushGrants();
       return;
     }
-    void this.pushGrants();
+    if (notice.type === 'invalidated') {
+      this.disconnect();
+      return;
+    }
+    const { connectionId, method, params } = notice.event;
+    const meta = params as { subscriptionId?: string; seq?: number } | null;
+    for (const c of this.connections.values()) {
+      if (connectionId !== null && c.connectionId !== connectionId) continue;
+      c.peer.emit(method, meta?.subscriptionId ?? null, meta?.seq ?? null, params);
+    }
   }
 
   private async stopServer(): Promise<void> {
+    this.listenerEpoch++;
+    this.starting = undefined;
+    this.disconnect();
     const server = this.server;
     this.server = undefined;
     if (server) await server.close();
@@ -261,12 +322,21 @@ export class RemoteAccessService {
       socket.close('HOST_UNAVAILABLE');
       return;
     }
-    if (this.connections.size >= REMOTE_LIMITS.inboundConnections) {
+    if (this.inbound.size >= REMOTE_LIMITS.inboundConnections) {
       socket.close('TOO_MANY_CONNECTIONS');
       return;
     }
     const identity = this.ensureIdentity();
+    this.inbound.add(socket);
     const stream = createStream(socket);
+    let pendingId: string | undefined;
+    socket.onClose(() => {
+      this.inbound.delete(socket);
+      if (pendingId && this.pairing.settle(pendingId)) {
+        this.resolveWaiter(pendingId, { status: 'rejected', reasonCode: 'TRANSPORT_CLOSED' });
+        this.notifyStatus();
+      }
+    });
     let channel: SecureChannel | undefined;
     try {
       const result = await withTimeout(
@@ -288,12 +358,14 @@ export class RemoteAccessService {
             }
             if (decision.kind === 'rejected')
               return { status: 'rejected', reasonCode: decision.reasonCode };
+            pendingId = decision.pairingId;
             this.notifyStatus();
             return { status: 'pairing_pending', pairingId: decision.pairingId };
           },
         }),
         REMOTE_LIMITS.handshakeMs,
       );
+      if (stream.closed) return;
       channel = result.channel;
       const deviceKey = sha256Hex(result.device.devicePublicKey);
       if (result.authorization.status === 'pairing_pending') {
@@ -312,7 +384,8 @@ export class RemoteAccessService {
         socket.close('REMOTE_UNAUTHORIZED');
         return;
       }
-      await this.serveAuthorized(socket, channel, device, result.device.deviceName);
+      if (!(await this.pushGrants()) || stream.closed) return;
+      await this.serveAuthorized(socket, channel, device, result.device.deviceName, stream);
     } catch {
       socket.close('HANDSHAKE_FAILED');
     }
@@ -324,6 +397,7 @@ export class RemoteAccessService {
     channel: SecureChannel,
     device: PairedDevice,
     deviceName: string,
+    stream: ReturnType<typeof createStream>,
   ): Promise<void> {
     const connectionId = randomUUID();
     const bind: RemoteConnectionBind = {
@@ -338,6 +412,17 @@ export class RemoteAccessService {
       socket.close('REMOTE_UNAUTHORIZED');
       return;
     }
+    if (
+      stream.closed ||
+      !this.deps.grants.enabled ||
+      this.deps.grants.device(device.deviceKey)?.generation !== device.generation
+    ) {
+      void this.deps.link
+        .call({ kind: 'unbind', connectionId, reason: 'FORBIDDEN' })
+        .catch(() => {});
+      socket.close('FORBIDDEN');
+      return;
+    }
     const parser = new RecordParser(channel.maxRecordPlaintext);
     let deliver: ((ciphertext: Uint8Array) => void) | undefined;
     const wire: RemoteWire = {
@@ -350,16 +435,6 @@ export class RemoteAccessService {
       },
       close: (reason) => socket.close(reason),
     };
-    socket.onBytes((bytes) => {
-      let records: Uint8Array[];
-      try {
-        records = parser.push(bytes);
-      } catch {
-        peer.close('RECORD_FRAME_INVALID');
-        return;
-      }
-      for (const record of records) deliver?.(record);
-    });
     const peer = new RemotePeer(
       channel,
       wire,
@@ -389,6 +464,19 @@ export class RemoteAccessService {
       grantGeneration: device.generation,
     });
     this.notifyStatus();
+    stream.handoff(
+      (bytes) => {
+        let records: Uint8Array[];
+        try {
+          records = parser.push(bytes);
+        } catch {
+          peer.close('RECORD_FRAME_INVALID');
+          return;
+        }
+        for (const record of records) deliver?.(record);
+      },
+      (reason) => peer.close(reason),
+    );
     this.audit('remote.connection_established', {
       status: 'connected',
       deviceDigest: device.deviceKey,
@@ -446,40 +534,6 @@ export class RemoteAccessService {
   private audit(event: string, fields: Record<string, string | number>): void {
     this.deps.audit(event, fields);
   }
-}
-
-/** 把 WebSocket 消息流适配成 Noise 需要的字节流；关闭后读取立即失败。 */
-function createStream(socket: WebSocketLike): ByteStream {
-  const queue: Uint8Array[] = [];
-  let waiting: { resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void } | undefined;
-  let closed: string | undefined;
-  socket.onBytes((bytes) => {
-    if (waiting) {
-      const pending = waiting;
-      waiting = undefined;
-      pending.resolve(bytes);
-      return;
-    }
-    queue.push(bytes);
-  });
-  socket.onClose((reason) => {
-    closed = reason;
-    if (!waiting) return;
-    const pending = waiting;
-    waiting = undefined;
-    pending.reject(new Error('TRANSPORT_CLOSED'));
-  });
-  return {
-    send: (frame) => socket.send(frame),
-    receive: () => {
-      const ready = queue.shift();
-      if (ready) return Promise.resolve(ready);
-      if (closed) return Promise.reject(new Error('TRANSPORT_CLOSED'));
-      return new Promise<Uint8Array>((resolve, reject) => {
-        waiting = { resolve, reject };
-      });
-    },
-  };
 }
 
 /** 给握手加一个总的截止时间；超时按失败关闭连接。 */

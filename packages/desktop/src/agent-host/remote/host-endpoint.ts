@@ -183,7 +183,7 @@ export class RemoteHostEndpoint {
     this.callbacks.onGrants(grants, [...this.connections.keys()]);
     if (dropped > 0)
       this.audit('remote.connections_dropped', {
-        revision: grants.revision,
+        grantRevision: grants.revision,
         count: dropped,
       });
     return {};

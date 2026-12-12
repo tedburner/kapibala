@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { CanonicalMessage } from '@kiturone/kapibala';
 import { describe, expect, it } from 'vitest';
-import { RemoteHistory, clampText, projectCanonical } from '../src/agent-host/remote/history.js';
-import type { Workspaces } from '../src/agent-host/workspaces.js';
+import { clampText } from '../src/agent-host/remote/display-text.js';
+import { RemoteHistory, projectCanonical } from '../src/agent-host/remote/history.js';
+import { Workspaces } from '../src/agent-host/workspaces.js';
 
 /** 分页只读取传入的已加载历史，不触碰工作区管理器。 */
 const workspaces = {} as unknown as Workspaces;
@@ -28,8 +32,8 @@ describe('RemoteHistory', () => {
     const remote = new RemoteHistory(workspaces);
     const page = remote.head('w1', history(50), (value) => value);
     expect(page.messages).toHaveLength(40);
-    expect(page.messages[0]?.id).toBe('m10');
-    expect(page.messages.at(-1)?.id).toBe('m49');
+    expect(page.messages[0]?.blocks[0]?.text).toBe('第 10 条消息');
+    expect(page.messages.at(-1)?.blocks[0]?.text).toBe('第 49 条消息');
     expect(page.truncated).toBe(true);
     expect(page.nextCursor).toBeTruthy();
   });
@@ -38,11 +42,45 @@ describe('RemoteHistory', () => {
     const remote = new RemoteHistory(workspaces);
     const head = remote.head('w1', history(50), (value) => value);
     const older = remote.page('w1', history(50), (value) => value, head.nextCursor ?? '');
-    expect(older.messages.map((message) => message.id)).toEqual(
+    expect(older.messages.map((message) => JSON.parse(message.id)[2])).toEqual(
       Array.from({ length: 10 }, (_, index) => `m${index}`),
     );
     expect(older.nextCursor).toBeUndefined();
     expect(older.truncated).toBe(false);
+  });
+
+  it('持有写锁时可读，普通追加不影响旧游标，换设备或切分支必须重新取页', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-live-history-'));
+    const spaces = new Workspaces(home);
+    const workspace = spaces.openDefault();
+    const id = workspace.id;
+    spaces.confirm(id, workspace.trustToken, true);
+    const manager = spaces.manager(id);
+    const session = await manager.create();
+    try {
+      expect(new Workspaces(home).openDefault().id).toBe(id);
+      const remote = new RemoteHistory(spaces);
+      const read = () => remote.load(id, session.conversationId);
+      for (let i = 0; i < 42; i++)
+        await session.store.append({ ...text(i), timestamp: Date.now() });
+      const head = remote.head(id, await read(), (v) => v, 'device-a');
+      const cursor = head.nextCursor!;
+      await session.store.append({ ...text(42), timestamp: Date.now() });
+      const more = await read();
+      expect(remote.page(id, more, (v) => v, cursor, 'device-a').messages).toHaveLength(2);
+      expect(() => remote.page(id, more, (v) => v, cursor, 'device-b')).toThrow('HISTORY_STALE');
+      await session.store.createBranch(
+        'alternate',
+        (await session.store.readRecords())[1]!.recordId,
+      );
+      await session.store.selectBranch('alternate');
+      const changed = await read();
+      expect(() => remote.page(id, changed, (v) => v, cursor, 'device-a')).toThrow('HISTORY_STALE');
+    } finally {
+      await session.release();
+      await manager.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('消息不足一页时没有游标', () => {
@@ -83,18 +121,23 @@ describe('RemoteHistory', () => {
     // 单条消息经 UTF-8 截断后仍接近百 KB，一页只能容纳少数几条。
     expect(page.messages.length).toBeLessThan(6);
     expect(page.messages.length).toBeGreaterThan(0);
-    expect(page.messages.at(-1)?.id).toBe('big5');
+    expect(JSON.parse(page.messages.at(-1)!.id)[2]).toBe('big5');
     expect(page.nextCursor).toBeTruthy();
   });
 
-  it('工具结果合并进工具块，原始入参只保留一行摘要', () => {
+  it('工具只保留状态与名称，入参、路径和原始结果均不外发', () => {
     const projected = projectCanonical(
       [
         {
           id: 'a1',
           role: 'assistant',
           content: [
-            { type: 'tool_use', id: 't1', name: 'read_file', input: { path: '/tmp/x.ts' } },
+            {
+              type: 'tool_use',
+              id: 't1',
+              name: 'read_file',
+              input: { path: '/tmp/x.ts', internal: 'private-field' },
+            },
           ],
         },
         {
@@ -110,8 +153,7 @@ describe('RemoteHistory', () => {
     const tool = projected[0]?.blocks[0];
     expect(tool?.kind).toBe('tool');
     expect(tool?.tool?.status).toBe('succeeded');
-    expect(tool?.tool?.invocation).toBe('/tmp/x.ts');
-    expect(tool?.tool?.result).toBe('文件内容');
+    expect(JSON.stringify(projected)).not.toMatch(/x\.ts|private-field|文件内容/);
   });
 
   it('多字节文本按 UTF-8 边界截断，保留完整字符并附带截断标记', () => {

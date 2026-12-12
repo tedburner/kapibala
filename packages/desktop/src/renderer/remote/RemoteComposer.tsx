@@ -42,7 +42,10 @@ export function RemoteComposer({
     const text = draft.trim();
     if (!text || disabled || busy) return;
     const ok = await onSend(text, modelId || undefined);
-    if (ok) setDraft('');
+    if (ok) {
+      setDraft('');
+      setModelId('');
+    }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -72,7 +75,7 @@ export function RemoteComposer({
           variant="ghost"
           value={modelId}
           options={options}
-          disabled={disabled || models.length === 0}
+          disabled={disabled || busy || models.length === 0}
           onValueChange={setModelId}
         />
         {modelId && modelId !== defaultModelId ? (

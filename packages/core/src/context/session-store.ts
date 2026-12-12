@@ -230,7 +230,7 @@ export class SessionStore implements StatefulMessageStore {
   private constructor(
     filePath: string,
     schemaVersion = SESSION_SCHEMA_VERSION_V2,
-    private readonly readOptions: HistoryReadOptions = {},
+    private readonly readOptions: HistoryReadOptions & { readOnly?: boolean } = {},
   ) {
     assertHistoryReadBudget(0, readOptions);
     this.filePath = path.resolve(filePath);
@@ -244,7 +244,7 @@ export class SessionStore implements StatefulMessageStore {
 
   /** 判断当前会话是否为只读历史（v1 历史文件强制只读）。 */
   isReadOnly(): boolean {
-    return this.schemaVersion === SESSION_SCHEMA_VERSION_V1;
+    return this.readOptions.readOnly === true || this.schemaVersion === SESSION_SCHEMA_VERSION_V1;
   }
 
   /** 获取当前选中的活动分支标识。 */
@@ -294,10 +294,13 @@ export class SessionStore implements StatefulMessageStore {
     return store;
   }
 
-  /** 打开并验证已有会话；尾部残片先保存到隔离文件，中部损坏与未知版本拒绝恢复。 */
-  static async open(filePath: string, options: HistoryReadOptions = {}): Promise<SessionStore> {
+  /** 打开并验证已有会话；只读模式不隔离残尾、不持久化投影修复，遇损坏直接拒绝。 */
+  static async open(
+    filePath: string,
+    options: HistoryReadOptions & { readOnly?: boolean } = {},
+  ): Promise<SessionStore> {
     const store = new SessionStore(filePath, SESSION_SCHEMA_VERSION_V2, { ...options });
-    const { records, stamp } = store.readFile(true);
+    const { records, stamp } = store.readFile(!options.readOnly);
     store.records = records;
     store.refreshStamp();
     store.readStamp = stamp ?? store.stamp;
@@ -879,6 +882,7 @@ export class SessionStore implements StatefulMessageStore {
     payload: Record<string, unknown>,
     options?: { branchId?: string; parentId?: string },
   ): SessionRecord {
+    if (this.readOptions.readOnly) throw new Error('SESSION_READ_ONLY');
     if (this.schemaVersion === SESSION_SCHEMA_VERSION_V1) {
       throw new KapibalaError('Legacy v1 session is read-only; upgrade to v2 copy first', {
         code: 'LEGACY_SESSION_READ_ONLY',

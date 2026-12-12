@@ -138,6 +138,7 @@ export interface PendingInteraction {
  * 设计取舍：回收 Slot 不触发回执淘汰，这样同一操作在会话被回收后重放仍能被识别而不是被当作新发送。
  */
 export interface OperationEntry {
+  remote: boolean;
   digest: string;
   receipt: RunReceipt;
   pending?: Promise<RunReceipt>;

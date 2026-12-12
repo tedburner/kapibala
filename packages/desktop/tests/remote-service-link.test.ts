@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import type { ManagedHostSession } from '@kiturone/kapibala-host/host';
+import { type PresentationEvent, createPresentation } from '@kiturone/kapibala-host/view-model';
+import type { RemoteApproval, RemoteSnapshot } from '@kiturone/kapibala-protocol/remote';
 import { afterEach, expect, it, vi } from 'vitest';
+import { DesktopHost } from '../src/agent-host/desktop-host.js';
 import { RemoteHostEndpoint, RemoteMethodTable } from '../src/agent-host/remote/host-endpoint.js';
+import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import {
   type RemotePortLike,
   RemoteServiceLink,
@@ -216,4 +224,153 @@ it('渲染器重载换代：新一代链路接管后，旧端口的迟到关闭�
   const connectionId = randomUUID();
   expect(await link.call(bind(connectionId))).toEqual({ status: 'authorized', grantGeneration: 1 });
   expect(second.connection(connectionId)).toBeDefined();
+});
+
+it('本机持锁时两端可附着，运行、审批与回执按设备隔离，撤权后旧连接不可用', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-remote-business-'));
+  const events: RemoteServiceNotice[] = [];
+  const notify = vi.fn(async () => {});
+  const listeners = new Set<(event: PresentationEvent) => void>();
+  const host = new DesktopHost(home, notify, async (options) => {
+    const identity = { conversationId: options.conversationId!, branchId: 'main', viewEpoch: 1 };
+    const state = createPresentation(identity);
+    return {
+      conversationId: identity.conversationId,
+      worktree: () => undefined,
+      configuration: () => ({}),
+      isBusy: () => false,
+      snapshot: () => state,
+      subscribeEvents: (cb: (event: PresentationEvent) => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      subscribeInspection: () => () => {},
+      subscribeWatches: () => () => {},
+      watches: () => [],
+      cancel: async () => {},
+      dispose: async () => {},
+      run: async () => {
+        for (const cb of listeners)
+          cb({
+            ...identity,
+            sequence: 1,
+            change: {
+              type: 'append',
+              messageId: 'msg',
+              blockId: 'blk',
+              kind: 'text',
+              text: 'reply /tmp/hidden.txt',
+            },
+          });
+        await options.approvalChannel!.requestApproval({
+          toolName: 'write_file',
+          input: { path: 'proof.txt' },
+          capabilities: [],
+          rootDir: options.workspaceRoot!,
+          sessionAllowed: false,
+        });
+      },
+    } as unknown as ManagedHostSession;
+  });
+  const link = new RemoteServiceLink(() => {});
+  const { port1, port2 } = pair();
+  const identity = { hostInstanceId: randomUUID(), controlEpoch: 1 };
+  const endpoint = host.createRemoteEndpoint(identity, {
+    onGrants: () => {},
+    onUnbound: () => {},
+    onClosed: () => {},
+  });
+  endpoint.attach(hostTransport(port2));
+  link.subscribe((event) => events.push(event));
+  link.attach(identity, mainPort(port1));
+  const workspace = host.workspaces.openDefault();
+  const workspaceId = workspace.id;
+  host.workspaces.confirm(workspaceId, workspace.trustToken, true);
+  const manager = host.workspaces.manager(workspaceId);
+  const session = await manager.create();
+  const conversationId = session.conversationId;
+  const grant = new RemoteGrantStore(home);
+  grant.updateSharing({
+    enabled: true,
+    workspaces: [workspaceId],
+    canSend: true,
+    canApprove: true,
+  });
+  const a = randomUUID();
+  const b = randomUUID();
+  const request = (id: string, method: string, params: unknown) =>
+    link.call({ ...call(id, method), params });
+  const attach = (id: string) =>
+    request(id, 'session.attach', { workspaceId, conversationId }) as Promise<RemoteSnapshot>;
+  try {
+    await session.store.append({
+      role: 'user',
+      timestamp: Date.now(),
+      content: [{ type: 'text', text: 'hello' }],
+    });
+    const local = await host.dispatch('session.open', { workspaceId, conversationId });
+    for (const c of ['a', 'b'])
+      grant.pairDevice({ deviceKey: c.repeat(64), deviceName: c, workspaces: [workspaceId] });
+    await link.call(grant.snapshot());
+    await link.call({ ...bind(a), deviceKey: 'a'.repeat(64) });
+    await link.call(bind(b));
+    await expect(request(a, 'message.send', {})).rejects.toThrow('INVALID_REQUEST');
+    const first = await attach(a);
+    const second = await attach(b);
+    const operationId = randomUUID();
+    const body = { subscriptionId: first.subscriptionId, operationId, text: 'hello' };
+    const accepted = await request(a, 'message.send', body);
+    await expect(request(a, 'message.send', body)).resolves.toEqual(accepted);
+    await expect(request(a, 'message.send', { ...body, text: 'changed' })).rejects.toThrow(
+      'OPERATION_CONFLICT',
+    );
+    await expect(
+      request(b, 'operation.get', { operationId, subscriptionId: second.subscriptionId }),
+    ).resolves.toEqual({ status: 'unknown' });
+    await expect(
+      request(b, 'session.detach', { subscriptionId: first.subscriptionId }),
+    ).rejects.toThrow('SUBSCRIPTION_UNKNOWN');
+    const eventFor = (method: string) =>
+      events.flatMap((n) =>
+        n.type === 'event' && n.event.method === method && n.event.connectionId === a
+          ? [n.event.params]
+          : [],
+      );
+    await vi.waitFor(() => expect(eventFor('approval.requested')).toHaveLength(1));
+    expect(eventFor('session.event')).toHaveLength(1);
+    expect(JSON.stringify(eventFor('session.event'))).not.toContain('hidden.txt');
+    const { approval } = eventFor('approval.requested')[0] as { approval: RemoteApproval };
+    const again = await attach(a);
+    const subscriptionId = again.subscriptionId;
+    expect(again.approvals[0]?.approvalId).toBe(approval.approvalId);
+    await expect(
+      request(a, 'operation.get', { operationId, subscriptionId }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+    await request(a, 'approval.reply', {
+      subscriptionId,
+      approvalId: approval.approvalId,
+      runId: approval.runId,
+      choice: 'deny_once',
+    });
+    await vi.waitFor(() =>
+      expect(eventFor('run.changed').at(-1)).toMatchObject({ receipt: { phase: 'idle' } }),
+    );
+    expect(eventFor('approval.closed')).toHaveLength(1);
+    grant.updateSharing({ workspaces: [] });
+    await link.call(grant.snapshot());
+    expect(endpoint.connectionCount).toBe(0);
+    expect(listeners.size).toBe(0);
+    await expect(request(a, 'operation.get', { operationId, subscriptionId })).rejects.toThrow(
+      'REMOTE_UNAUTHENTICATED',
+    );
+    await expect(host.dispatch('session.open', { workspaceId, conversationId })).resolves.toEqual(
+      local,
+    );
+  } finally {
+    link.invalidate('TEST_DONE');
+    await host.disconnect();
+    await session.release();
+    await manager.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

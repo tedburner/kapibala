@@ -20,6 +20,9 @@ pnpm --filter @kiturone/kapibala-protocol build
 cd apps/mobile
 pnpm install
 
+# 独立检查类型并导出 Android 与 iOS 应用包
+pnpm verify
+
 # 3) 生成原生工程并跑真机 development build（iOS 需 Xcode，Android 需 Android Studio）
 pnpm ios
 pnpm android
@@ -31,7 +34,7 @@ pnpm android
 
 ## 配对与连接
 
-1. 在作为主机的桌面上打开「设置 → 远程访问」，开启共享并签发邀请；
+1. 在作为主机的桌面上打开「设置 → 远程访问」，选择共享工作区，开启共享并签发邀请。共享默认为只读，发送和审批权限需分别打开。桌面应用重启后需重新开启共享。
 2. 移动端点「扫描或粘贴邀请链接」，扫二维码或粘贴 `kapibala://pair?...`；
 3. 主机侧出现待确认设备，核对名称与指纹后批准（120 秒内）；
 4. 首次配对成功后写入系统凭据存储（Keychain / Keystore），之后从列表一键连接。
