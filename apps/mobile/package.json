@@ -1,0 +1,27 @@
+{
+  "name": "@kiturone/kapibala-mobile",
+  "version": "0.1.11",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kiturone/kapibala-protocol": "file:../../packages/protocol",
+    "expo": "~54.0.0",
+    "expo-build-properties": "~1.0.0",
+    "expo-camera": "~17.0.0",
+    "expo-crypto": "~15.0.0",
+    "expo-secure-store": "~15.0.0",
+    "expo-status-bar": "~3.0.0",
+    "react": "19.1.0",
+    "react-native": "0.81.4"
+  },
+  "devDependencies": {
+    "@types/react": "~19.1.0",
+    "typescript": "~5.9.2"
+  }
+}

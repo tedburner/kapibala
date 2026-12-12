@@ -1,0 +1,13 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "types": ["react"],
+    "paths": {
+      "@kiturone/kapibala-protocol/noise": ["../../packages/protocol/src/noise/index.ts"],
+      "@kiturone/kapibala-protocol/remote": ["../../packages/protocol/src/remote/index.ts"]
+    }
+  },
+  "include": ["index.js", "src/**/*.ts", "src/**/*.tsx"]
+}

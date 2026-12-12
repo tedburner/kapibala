@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { buildPairingLink, parsePairingLink } from '../src/main/remote/pairing-link.js';
+
+const key = new Uint8Array(32).fill(7);
+const code = new Uint8Array(32).fill(9);
+
+describe('配对链接', () => {
+  it('生成与解析往返一致，地址固定拼接协议路径', () => {
+    const link = buildPairingLink({
+      host: '192.168.1.20',
+      port: 47831,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'ABCD 1234',
+      name: '书房 Mac',
+    });
+    const parsed = parsePairingLink(link);
+    expect(parsed.url).toBe('ws://192.168.1.20:47831/kapibala');
+    expect(parsed.code).toEqual(code);
+    expect(parsed.hostStaticKey).toEqual(key);
+    expect(parsed.name).toBe('书房 Mac');
+    expect(parsed.fingerprint).toBe('ABCD 1234');
+  });
+
+  it.each(['8.8.8.8', '127.0.0.1', 'example.local', '::1', '172.32.0.1'])(
+    '拒绝非私网 IPv4 地址：%s',
+    (host) => {
+      const link = buildPairingLink({
+        host: '192.168.1.20',
+        port: 47831,
+        code,
+        hostStaticKey: key,
+        fingerprint: 'fp',
+        name: 'host',
+      }).replace('host=192.168.1.20', `host=${encodeURIComponent(host)}`);
+      expect(() => parsePairingLink(link)).toThrow('PAIRING_LINK_UNSUPPORTED_HOST');
+    },
+  );
+
+  it('缺少公钥或邀请码、长度不符都按链接无效处理', () => {
+    const base = buildPairingLink({
+      host: '10.0.0.2',
+      port: 47831,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'fp',
+      name: 'host',
+    });
+    const shortKey = base.replace(
+      /key=[^&]+/,
+      `key=${Buffer.from(new Uint8Array(16)).toString('base64url')}`,
+    );
+    expect(() => parsePairingLink(shortKey)).toThrow('PAIRING_LINK_INVALID');
+    expect(() => parsePairingLink(base.replace(/&code=[^&]+/, ''))).toThrow('PAIRING_LINK_INVALID');
+    expect(() => parsePairingLink('https://pair?host=10.0.0.2')).toThrow('PAIRING_LINK_INVALID');
+    expect(() => parsePairingLink('')).toThrow('PAIRING_LINK_INVALID');
+  });
+
+  it('端口必须显式给出且落在合法范围', () => {
+    const base = buildPairingLink({
+      host: '10.0.0.2',
+      port: 47831,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'fp',
+      name: 'host',
+    });
+    expect(() => parsePairingLink(base.replace('port=47831', 'port=0'))).toThrow(
+      'PAIRING_LINK_INVALID',
+    );
+    expect(() => parsePairingLink(base.replace('port=47831', 'port=70000'))).toThrow(
+      'PAIRING_LINK_INVALID',
+    );
+  });
+
+  it('主机名去换行并按上限截断', () => {
+    const link = buildPairingLink({
+      host: '10.0.0.2',
+      port: 47831,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'fp',
+      name: `${'主机'.repeat(80)}\nsecond`,
+    });
+    expect(parsePairingLink(link).name.length).toBeLessThanOrEqual(120);
+    expect(parsePairingLink(link).name.includes('\n')).toBe(false);
+  });
+});

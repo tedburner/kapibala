@@ -111,6 +111,25 @@ export class Workspaces {
       maxReadBytes: LIMITS.history,
     });
   }
+  /**
+   * 已登记工作区的只读投影，按显示名与 ID 稳定排序。
+   * 前置约束：只返回仍可通过物理根校验的条目；路径被替换或失效的工作区直接跳过，而不是让整表失败。
+   * 设计取舍：不在这里做信任过滤——信任是准入条件而不是可见性条件，调用方按用途自行要求。
+   */
+  list(): Workspace[] {
+    const items: Workspace[] = [];
+    for (const id of this.records.keys()) {
+      try {
+        items.push(this.get(id));
+      } catch {
+        /* 单个工作区失效不影响其余条目。 */
+      }
+    }
+    return items.sort(
+      (a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || (a.id < b.id ? -1 : 1),
+    );
+  }
+
   /** 按物理根目录反查已登记的工作区 ID（供外部会话通知精准归属侧栏分组）。 */
   findIdByRoot(root: string): string | undefined {
     let actual = root;

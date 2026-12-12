@@ -1,0 +1,57 @@
+{
+  "name": "@kiturone/kapibala-protocol",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Kapibala remote access wire contracts: Noise channel, remote application messages and Relay forwarding frames",
+  "license": "MIT",
+  "author": "tedburner",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tedburner/kapibala.git",
+    "directory": "packages/protocol"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./noise": {
+      "types": "./dist/noise/index.d.ts",
+      "import": "./dist/noise/index.js",
+      "default": "./dist/noise/index.js"
+    },
+    "./remote": {
+      "types": "./dist/remote/index.d.ts",
+      "import": "./dist/remote/index.js",
+      "default": "./dist/remote/index.js"
+    },
+    "./relay": {
+      "types": "./dist/relay/index.d.ts",
+      "import": "./dist/relay/index.js",
+      "default": "./dist/relay/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup --config tsup.config.ts",
+    "dev": "tsup --config tsup.config.ts --watch"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "tsup": "^8.3.6",
+    "typescript": "^5.7.3"
+  }
+}

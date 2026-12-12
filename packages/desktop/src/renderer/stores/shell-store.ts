@@ -34,7 +34,7 @@ export {
 /** 主舞台顶层视图面：工作台会话舞台、壳内整页设置中心与洞察大盘同级互斥（017 §0 铁律 3 & §5.1）。 */
 export type ActiveSurface = 'workspace' | 'settings' | 'insights' | 'automations';
 
-/** 壳内设置与代理中心的四大分组十四项二级导航标识（020 §3.1.3）。 */
+/** 壳内设置与代理中心的四大分组十五项二级导航标识（020 §3.1.3）。 */
 export type SettingsTabId =
   | 'general'
   | 'providers'
@@ -49,7 +49,8 @@ export type SettingsTabId =
   | 'lsp'
   | 'permissions'
   | 'archives'
-  | 'diagnostics';
+  | 'diagnostics'
+  | 'remote';
 
 /** `ShellStore` 状态与动作契约：纯易失 UI 拓扑状态，不直接持有磁盘持久化真源。 */
 export interface ShellStoreState {

@@ -1,22 +1,14 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type ApprovalChannel,
-  type ApprovalChoice,
-  type ApprovalRequest,
   CrossProjectSessionCatalog,
-  type ImageBlock,
   KapibalaError,
   PathSandbox,
-  type QuestionHandler,
-  type QuestionRequest,
-  type QuestionResolution,
   SessionLock,
   type SessionManager,
   SessionReferenceReader,
   type SessionWorktreeBinding,
-  WorkspaceLeaseCoordinator,
   digestLogPath,
   isSamePath,
   toNativePhysicalPath,
@@ -31,7 +23,6 @@ import {
   BlobStore,
   HostObservabilityHub,
   type LoadedSettings,
-  type ManagedHostSession,
   createManagedSession,
   loadSettings,
   redactText,
@@ -50,7 +41,7 @@ import {
   sanitizeDisplayText,
   scanImportableSkills,
 } from '@kiturone/kapibala-host/internal';
-import type { PresentationEvent, ViewFileDiff } from '@kiturone/kapibala-host/view-model';
+import type { ViewFileDiff } from '@kiturone/kapibala-host/view-model';
 import {
   LIMITS,
   type Method,
@@ -59,11 +50,7 @@ import {
   type Params,
   RESULTS,
   type RunReceipt,
-  encodedBytes,
 } from '../shared/contracts.js';
-import { type Inspection, InspectionSchema, type RuntimeSnapshot } from '../shared/observations.js';
-import { safeError } from '../shared/rpc.js';
-import { snapshotChunks } from '../shared/snapshots.js';
 import type { Lane } from '../shared/transport.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
@@ -164,48 +151,17 @@ const DESKTOP_UNHANDLED_COMMANDS: ReadonlyMap<string, string> = new Map([
   ['external', '桌面端请在新对话输入框选择外部代理，或在设置面板「外部代理」中管理配置。'],
 ]);
 
-type Scope = { workspaceId: string; sessionId: string };
-interface View {
-  id: string;
-  unsubscribe(): void;
-  snapshotId: string;
-  sequence: number;
-  posted: boolean;
-  valid: boolean;
-  installed: boolean;
-  buffer: PresentationEvent[];
-  bytes: number;
-}
-interface Slot {
-  scope: Scope;
-  handle: ManagedHostSession;
-  run?: RunReceipt;
-  running?: Promise<void>;
-  cancellation?: Promise<void>;
-  closing?: Promise<void>;
-  view?: View;
-  redact: (text: string) => string;
-  inspectionRevision: number;
-  inspectionScheduled?: boolean;
-  inspectionStream?: LatestSnapshot<Inspection>;
-  stopInspection?: () => void;
-  /** 监视状态订阅；用于把徽标数量并入运行快照。 */
-  stopWatches?: () => void;
-  cleanupFailed?: boolean;
-}
-interface PendingApproval {
-  slot: Slot;
-  runId: string;
-  sessionAllowed: boolean;
-  projectRuleAllowed: boolean;
-  /** reason 必须随裁决一并上报：超时自动拒绝与用户主动拒绝在渲染层需要不同的解释文案。 */
-  finish(choice: ApprovalChoice, reason: 'resolved' | 'timeout' | 'aborted'): void;
-}
-interface PendingQuestionEntry {
-  slot: Slot;
-  runId: string;
-  finish(resolution: QuestionResolution, reason: 'resolved' | 'aborted'): void;
-}
+import { RemoteGrantStore } from './remote/grants.js';
+import { RemoteHistory } from './remote/history.js';
+import {
+  type RemoteAuthorizer,
+  RemoteHostEndpoint,
+  type RemoteHostEndpointCallbacks,
+  RemoteMethodTable,
+} from './remote/host-endpoint.js';
+import { RemoteService } from './remote/service.js';
+import { DesktopSessionKernel } from './session-kernel/session-kernel.js';
+import type { Slot } from './session-kernel/types.js';
 
 /** 单 utility Host 的资源所有者；所有父子会话显式共享同一个工作区租约协调器。 */
 export class DesktopHost {
@@ -242,15 +198,6 @@ export class DesktopHost {
       readonly unsubscribe: () => void;
     }
   >();
-  private readonly leases = new WorkspaceLeaseCoordinator();
-  private readonly sessions = new Map<string, Slot>();
-  private readonly operations = new Map<
-    string,
-    { digest: string; receipt: RunReceipt; pending?: Promise<RunReceipt> }
-  >();
-  private readonly approvals = new Map<string, PendingApproval>();
-  private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
-  private readonly openings = new Set<Promise<unknown>>();
   /**
    * 有界内存 LRU 缓存（上限 8 条、15s TTL），避免客户端分片拉取大图 `dataUrl` 时
    * 重复从磁盘读取并重新 Base64 编码同一个 Blob。
@@ -261,25 +208,12 @@ export class DesktopHost {
   >();
   private readonly blobDataUrlCacheMax = 8;
   private readonly blobDataUrlCacheTtlMs = 15_000;
-  private dead = false;
-  private runtimeRevision = 0;
-  private readonly runtimeStream: LatestSnapshot<RuntimeSnapshot>;
   constructor(
     home: string,
     private readonly notify: (event: Notification, lane?: Lane) => Promise<void>,
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
   ) {
-    this.runtimeStream = new LatestSnapshot(
-      (subscriptionId, snapshot) =>
-        this.notify({ type: 'session.runtimeChanged', subscriptionId, snapshot }, 'data'),
-      (subscriptionId) => {
-        if (!this.dead)
-          void this.notify({ type: 'session.runtimeInvalidated', subscriptionId }, 'control').catch(
-            () => {},
-          );
-      },
-    );
     this.workspaces = new Workspaces(home);
     this.observability = new HostObservabilityHub({
       homeDir: this.workspaces.home,
@@ -311,7 +245,7 @@ export class DesktopHost {
       hostEnv: externalHostEnv,
       eventLogger: this.observability.forDomain('host.terminal', 'desktop-terminal'),
       onEvent: (evt) => {
-        if (this.dead) return;
+        if (this.kernel.dead) return;
         if (evt.type === 'data') {
           void this.notify(
             {
@@ -345,7 +279,7 @@ export class DesktopHost {
       executionCoordinator: this.executionCoordinator,
       eventLogger: this.observability.forDomain('host.external', 'desktop-external'),
       onAttentionEvent: (evt) => {
-        if (this.dead) return;
+        if (this.kernel.dead) return;
         const ownerRoot = evt.session.worktree?.projectRoot ?? evt.session.workspaceRoot;
         const wsId = this.workspaces.findIdByRoot(ownerRoot);
         if (!wsId) return;
@@ -363,7 +297,7 @@ export class DesktopHost {
       },
     });
     this.external.subscribeList((workspaceRoot) => {
-      if (this.dead) return;
+      if (this.kernel.dead) return;
       const wsId = workspaceRoot ? this.workspaces.findIdByRoot(workspaceRoot) : undefined;
       void this.notify(
         {
@@ -376,19 +310,55 @@ export class DesktopHost {
     // 启动清扫：进程异常退出遗留的死锁会让归档/恢复/删除以 SESSION_LOCKED 永久失败。
     // 只清「持有者确认死亡」与超宽限期的损坏锁；存活的锁（含本进程与并行实例的）一律不动。
     void SessionLock.sweepStaleDead(path.join(home, '.kapibala', 'sessions')).catch(() => {});
+    // 内核在全部服务就绪后装配：会话打开、运行准入、审批结算与本地展示订阅统一交给它，本类只做请求校验与接线。
+    this.kernel = new DesktopSessionKernel(
+      {
+        workspaces: this.workspaces,
+        settings: this.settings,
+        terminals: this.terminals,
+        checkpoints: this.checkpoints,
+        worktrees: this.worktrees,
+        external: this.external,
+        executionCoordinator: this.executionCoordinator,
+        observability: this.observability,
+        blobStore: this.blobStore,
+        notify: (event, lane) => this.handleNotify(event, lane),
+      },
+      assemble,
+    );
+    // 远程业务层在装配阶段一次性登记白名单；事件出口交给端点，未接入端口时调用会被端点静默丢弃。
+    this.remoteService = new RemoteService({
+      workspaces: this.workspaces,
+      settings: this.settings,
+      kernel: this.kernel,
+      grants: this.remoteGrants,
+      history: new RemoteHistory(this.workspaces),
+      generation: () => this.remoteEndpoint?.generation ?? { hostInstanceId: '', controlEpoch: 0 },
+      logger: this.observability.forDomain('host.remote', 'desktop-remote'),
+      emit: (event) => this.remoteEndpoint?.emit(event),
+    });
+    this.remoteService.register(this.remoteMethods);
+  }
+
+  /** 通知出口：远程事件先于本地投递，避免本地渲染阻塞时远程订阅错过审批与运行状态。 */
+  private handleNotify(event: Notification, lane?: Lane): Promise<void> {
+    this.remoteService?.onNotification(event);
+    return this.notify(event, lane);
   }
 
   /** 斜杠命令分发器（与 CLI 同一装配源）；首次使用时装配，进程内单例。 */
   private commandDispatcher?: ReturnType<typeof createDefaultCommandDispatcher>;
-  /** 命令交互（question/select/secret）挂起表；requestId → 应答回调与会话归属。 */
-  private readonly interactionPending = new Map<
-    string,
-    {
-      sessionId: string;
-      timer: ReturnType<typeof setTimeout>;
-      resolve: (value: string | undefined) => void;
-    }
-  >();
+  /** 会话内核：统一持有已打开会话、在途打开、运行回执与待结算交互。 */
+  private readonly kernel: DesktopSessionKernel;
+  /** 远程业务方法白名单；本地与远程处理器共用同一内核，方法只能在装配阶段登记。 */
+  readonly remoteMethods = new RemoteMethodTable();
+  /** 设备授权镜像：真源在主进程，agent-host 只消费推送来的快照。 */
+  private readonly remoteGrants = new RemoteGrantStore();
+  /** 远程授权判定；共享未开启或设备未登记时一律拒绝，保证共享默认关闭。 */
+  private readonly remoteAuthorizer: RemoteAuthorizer = this.remoteGrants;
+  /** 远程业务实现：会话订阅、历史分页、远程发送与审批都经同一内核。 */
+  private remoteService!: RemoteService;
+  private remoteEndpoint?: RemoteHostEndpoint;
 
   /**
    * 对已由外层 `RpcEndpoint.receive()` 完成 Zod 边界校验的请求参数做零开销类型收窄。
@@ -434,7 +404,7 @@ export class DesktopHost {
 
   /** 仅接收 Main 复核过的业务请求；每个分支仍校验当前 Host 内的资源归属。 */
   async dispatch(method: Method, params: unknown, selection?: string): Promise<unknown> {
-    if (this.dead) throw new Error('HOST_UNAVAILABLE');
+    if (this.kernel.dead) throw new Error('HOST_UNAVAILABLE');
     switch (method) {
       case 'workspace.openDefault':
         return this.workspaces.openDefault();
@@ -624,35 +594,21 @@ export class DesktopHost {
         return this.skillCatalog(this.validatedParams(method, params));
       case 'interaction.reply': {
         const p = this.validatedParams(method, params);
-        const pending = this.interactionPending.get(p.requestId);
-        if (!pending || pending.sessionId !== p.sessionId) throw new Error('INTERACTION_UNKNOWN');
-        clearTimeout(pending.timer);
-        this.interactionPending.delete(p.requestId);
-        pending.resolve(p.value);
-        this.notify(
-          {
-            ...p,
-            type: 'interaction.closed',
-            requestId: p.requestId,
-            reason: 'resolved',
-          },
-          'data',
-        ).catch(() => {});
+        this.kernel.interactions.replyInteraction(p);
         return {};
       }
       case 'session.runtimeSubscribe': {
         const p = this.validatedParams(method, params);
-        this.runtimeStream.subscribe(p.subscriptionId);
-        return this.runtimeSnapshot();
+        return this.kernel.subscribeRuntime(p.subscriptionId);
       }
       case 'session.runtimeUnsubscribe':
-        this.runtimeStream.unsubscribe(this.validatedParams(method, params).subscriptionId);
+        this.kernel.unsubscribeRuntime(this.validatedParams(method, params).subscriptionId);
         return {};
       case 'session.inspect': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
+        const slot = this.kernel.slot(p);
         if (slot.view?.id !== p.subscriptionId) throw new Error('PRESENTATION_STALE');
-        return this.inspect(slot);
+        return this.kernel.inspect(slot);
       }
       case 'session.list': {
         const p = this.validatedParams(method, params);
@@ -687,14 +643,14 @@ export class DesktopHost {
       }
       case 'session.create': {
         const p = this.validatedParams(method, params);
-        return this.open(p.workspaceId, undefined, p.profileId, p.worktree);
+        return this.kernel.open(p.workspaceId, undefined, p.profileId, p.worktree);
       }
       case 'session.open': {
         const p = this.validatedParams(method, params);
-        return this.open(p.workspaceId, p.conversationId);
+        return this.kernel.open(p.workspaceId, p.conversationId);
       }
       case 'session.close':
-        await this.close(this.slot(this.validatedParams(method, params)));
+        await this.kernel.close(this.kernel.slot(this.validatedParams(method, params)));
         return {};
       case 'session.archive':
       case 'session.restore':
@@ -715,7 +671,7 @@ export class DesktopHost {
       }
       case 'session.evidence': {
         // 只读聚合：直接复用 managed 会话的同一口径，不在这里另写统计。
-        const slot = this.slot(this.validatedParams(method, params));
+        const slot = this.kernel.slot(this.validatedParams(method, params));
         return slot.handle.evidence();
       }
       case 'session.contextInspect': {
@@ -732,7 +688,7 @@ export class DesktopHost {
           return this.external.inspectContext(p.externalSessionId);
         }
         if (!p.sessionId) throw new Error('SESSION_NOT_FOUND');
-        const slot = this.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId });
+        const slot = this.kernel.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId });
         return await slot.handle.inspectContext();
       }
       case 'session.branchWithSummary': {
@@ -746,17 +702,13 @@ export class DesktopHost {
       }
       case 'session.answerQuestion': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
-        const pending = this.pendingQuestions.get(p.requestId);
-        if (!pending || pending.slot !== slot) {
-          throw new Error('OPERATION_UNKNOWN');
-        }
-        pending.finish(p.resolution, 'resolved');
+        const slot = this.kernel.slot(p);
+        this.kernel.interactions.resolveQuestion(slot, p.requestId, p.resolution);
         return { resolved: true as const };
       }
       case 'session.configure': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
+        const slot = this.kernel.slot(p);
         this.workspaces.get(p.workspaceId, true);
         if (slot.cleanupFailed) throw new Error('SESSION_CLEANUP_FAILED');
         if (slot.closing) throw new Error('SESSION_BUSY');
@@ -857,38 +809,18 @@ export class DesktopHost {
         return await this.regenerate(this.validatedParams(method, params));
       case 'run.cancel': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
-        if (!slot.run || slot.run.runId !== p.runId) throw new Error('OPERATION_UNKNOWN');
-        if (slot.run.phase !== 'idle') {
-          slot.run.phase = 'cancelling';
-          this.emitRun(slot);
-          slot.cancellation ??= slot.handle.cancel();
-          void slot.cancellation.catch(() => {
-            if (slot.run) {
-              slot.run.phase = 'settling';
-              slot.run.error = safeError(new Error('SESSION_CLEANUP_FAILED'));
-              this.emitRun(slot);
-            }
-          });
-        }
-        return { ...slot.run };
+        const slot = this.kernel.slot(p);
+        return this.kernel.runs.cancel(slot, p.runId);
       }
       case 'run.status': {
-        const slot = this.slot(this.validatedParams(method, params));
-        this.settleIfDone(slot);
+        const slot = this.kernel.slot(this.validatedParams(method, params));
+        this.kernel.runs.settleIfDone(slot);
         return slot.run ?? null;
       }
       case 'approval.reply': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
-        const pending = this.approvals.get(p.approvalId);
-        if (!pending || pending.slot !== slot || pending.runId !== p.runId)
-          throw new Error('APPROVAL_EXPIRED');
-        if (p.choice === 'allow_session' && !pending.sessionAllowed) throw new Error('FORBIDDEN');
-        if (p.choice === 'allow_project' && !pending.projectRuleAllowed) {
-          throw new Error('FORBIDDEN');
-        }
-        pending.finish(p.choice, 'resolved');
+        const slot = this.kernel.slot(p);
+        this.kernel.interactions.settleApproval(slot, p);
         return {};
       }
       case 'reference.candidates': {
@@ -1223,36 +1155,22 @@ export class DesktopHost {
       case 'presentation.subscribe':
       case 'presentation.resync': {
         const p = this.validatedParams(method, params);
-        this.subscribe(this.slot(p), p.subscriptionId);
+        const slot = this.kernel.slot(p);
+        // 本地视图即本地持有：远程独占会话从这一刻起不再参与空闲回收。
+        this.kernel.claimLocal(slot);
+        this.kernel.views.subscribe(slot, p.subscriptionId);
         return {};
       }
       case 'presentation.unsubscribe': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
-        if (slot.view?.id === p.subscriptionId) {
-          slot.view.unsubscribe();
-          slot.view = undefined;
-          slot.inspectionStream?.unsubscribe(p.subscriptionId);
-        }
+        const slot = this.kernel.slot(p);
+        this.kernel.views.unsubscribe(slot, p.subscriptionId);
         return {};
       }
       case 'presentation.installed': {
         const p = this.validatedParams(method, params);
-        const slot = this.slot(p);
-        const view = slot.view;
-        if (
-          !view ||
-          p.subscriptionId !== view.id ||
-          p.snapshotId !== view.snapshotId ||
-          p.sequence !== view.sequence ||
-          !view.posted ||
-          !view.valid
-        )
-          throw new Error('PRESENTATION_STALE');
-        view.installed = true;
-        const buffered = view.buffer.splice(0);
-        view.bytes = 0;
-        for (const event of buffered) this.publish(slot, view, event);
+        const slot = this.kernel.slot(p);
+        this.kernel.views.install(slot, p);
         return {};
       }
       case 'external.harnesses': {
@@ -1408,7 +1326,7 @@ export class DesktopHost {
               staleSub.unsubscribe();
               this.externalStreams.delete(subscriptionId);
             }
-            if (!this.dead) {
+            if (!this.kernel.dead) {
               void this.notify(
                 {
                   type: 'external.snapshotInvalidated',
@@ -1569,7 +1487,7 @@ export class DesktopHost {
           homeDir: this.workspaces.home,
           observability: this.observability,
           getWorkspaceRoot: (id) => this.workspaces.get(id).root,
-          getSession: (id) => this.sessions.get(id),
+          getSession: (id) => this.kernel.session(id),
         });
         if (configRes.handled) return configRes.result;
         const res = await handleV019DesktopRpc(method, params, {
@@ -1584,26 +1502,20 @@ export class DesktopHost {
 
   /** 控制失联先撤销审批再清理全部句柄；任何失败均阻断新控制连接。 */
   async disconnect(): Promise<void> {
-    this.dead = true;
+    this.kernel.beginDisconnect();
+    // 远程入口先于句柄清理关闭：旧代连接不得在清理期间继续提交请求。
+    this.remoteService.invalidate('SERVICE_INVALIDATED');
+    this.remoteEndpoint?.detach('SERVICE_INVALIDATED');
     this.blobDataUrlCache.clear();
-    this.runtimeStream.close();
     for (const sub of this.externalStreams.values()) {
       sub.unsubscribe();
       sub.stream.close();
     }
     this.externalStreams.clear();
-    for (const pending of [...this.approvals.values()]) pending.finish('deny_once', 'aborted');
-    for (const pending of [...this.pendingQuestions.values()]) {
-      pending.finish({ status: 'unavailable', answers: {} }, 'aborted');
-    }
-    for (const [reqId, pending] of [...this.interactionPending.entries()]) {
-      this.interactionPending.delete(reqId);
-      clearTimeout(pending.timer);
-      pending.resolve(undefined);
-    }
-    const openings = await Promise.allSettled([...this.openings]);
+    // 先等在途打开各奔结果，再并行关闭会话与外部资源：半装配的句柄必须先落地或自行回滚。
+    const openings = await this.kernel.settleOpenings();
     const [results, externalRes] = await Promise.all([
-      Promise.allSettled([...this.sessions.values()].map((slot) => this.close(slot))),
+      this.kernel.closeAll(),
       Promise.allSettled([this.external.dispose(), this.terminals.dispose()]),
     ]);
     if (
@@ -1620,6 +1532,36 @@ export class DesktopHost {
     )
       throw new Error('SESSION_CLEANUP_FAILED');
   }
+  /** 为一代服务创建远程专用端点；身份由入口在 attach 时提供，端点随本实例的断连一起收口。 */
+  createRemoteEndpoint(
+    identity: { hostInstanceId: string; controlEpoch: number },
+    callbacks: RemoteHostEndpointCallbacks,
+  ): RemoteHostEndpoint {
+    const endpoint = new RemoteHostEndpoint(
+      identity,
+      this.remoteMethods,
+      this.remoteAuthorizer,
+      this.observability.forDomain('host.remote', 'desktop-remote'),
+      {
+        onClosed: (reason) => {
+          this.remoteService.invalidate(reason);
+          callbacks.onClosed(reason);
+        },
+        onGrants: (grants, active) => {
+          this.remoteGrants.apply(grants);
+          this.remoteService.retainConnections(active);
+          callbacks.onGrants(grants, active);
+        },
+        onUnbound: (connectionId) => {
+          this.remoteService.releaseConnection(connectionId);
+          callbacks.onUnbound(connectionId);
+        },
+      },
+    );
+    this.remoteEndpoint = endpoint;
+    return endpoint;
+  }
+
   /** 只供测试和监督读取的数字事实，不暴露会话、Provider、原历史或密钥。 */
   counts(): {
     sessions: number;
@@ -1627,241 +1569,9 @@ export class DesktopHost {
     approvals: number;
     operations: number;
   } {
-    return {
-      sessions: this.sessions.size,
-      runs: [...this.sessions.values()].filter((slot) => slot.run && slot.run.phase !== 'idle')
-        .length,
-      approvals: this.approvals.size,
-      operations: this.operations.size,
-    };
+    return this.kernel.counts();
   }
 
-  private open(
-    workspaceId: string,
-    conversationId?: string,
-    initialProfileId?: string,
-    worktree?: { readonly enabled?: boolean; readonly branch?: string; readonly baseRef?: string },
-  ) {
-    const task = this.openSession(workspaceId, conversationId, initialProfileId, worktree);
-    this.openings.add(task);
-    void task.finally(() => this.openings.delete(task)).catch(() => {});
-    return task;
-  }
-  private async openSession(
-    workspaceId: string,
-    conversationId?: string,
-    initialProfileId?: string,
-    worktreeOption?: {
-      readonly enabled?: boolean;
-      readonly branch?: string;
-      readonly baseRef?: string;
-    },
-  ) {
-    const workspace = this.workspaces.get(workspaceId, true);
-    const known =
-      conversationId !== undefined
-        ? [...this.sessions.values()].find(
-            (slot) =>
-              slot.scope.workspaceId === workspaceId &&
-              slot.handle.conversationId === conversationId,
-          )
-        : undefined;
-    if (known?.cleanupFailed) throw new Error('SESSION_CLEANUP_FAILED');
-    if (known?.closing) throw new Error('SESSION_BUSY');
-    if (known) {
-      const knownWt = known.handle.worktree();
-      return {
-        ...known.scope,
-        conversationId: known.handle.conversationId,
-        configuration: known.handle.configuration(),
-        ...(knownWt ? { worktree: knownWt } : {}),
-      };
-    }
-    if (this.sessions.size + this.openings.size >= LIMITS.sessions)
-      throw new Error('SESSION_LIMIT');
-    const scope = { workspaceId, sessionId: randomUUID() };
-    const slotRef: { current?: Slot } = {};
-    const approvalChannel: ApprovalChannel = {
-      requestApproval: (request, signal) =>
-        slotRef.current
-          ? this.approve(slotRef.current, request, signal)
-          : Promise.resolve('deny_once'),
-    };
-    const questionHandler: QuestionHandler = (request, signal) =>
-      slotRef.current
-        ? this.askQuestion(slotRef.current, request, signal)
-        : Promise.resolve({ status: 'unavailable', answers: {} });
-    let allocatedWorktree: Awaited<ReturnType<WorktreeService['create']>> | undefined;
-    if (!conversationId && worktreeOption?.enabled) {
-      allocatedWorktree = await this.worktrees.create({
-        projectRoot: workspace.root,
-        ...(worktreeOption.branch ? { branch: worktreeOption.branch } : {}),
-        ...(worktreeOption.baseRef ? { baseRef: worktreeOption.baseRef } : {}),
-      });
-    }
-    let handle: ManagedHostSession;
-    try {
-      handle = await this.assemble({
-        projectRoot: workspace.root,
-        workspaceRoot: allocatedWorktree ? allocatedWorktree.binding.worktreePath : workspace.root,
-        ...(allocatedWorktree ? { worktree: allocatedWorktree.binding } : {}),
-        checkpoints: this.checkpoints,
-        worktrees: this.worktrees,
-        getExternal: () => this.external,
-        executionCoordinator: this.executionCoordinator,
-        observability: this.observability,
-        blobStore: this.blobStore,
-        process: 'agent-host',
-        homeDirectory: this.workspaces.home,
-        conversationId,
-        initialProfileId,
-        approvalChannel,
-        questionHandler,
-        leaseCoordinator: this.leases,
-        maxReadBytes: LIMITS.history,
-        // 监视终态通知只携带身份与状态：窗口在后台时由主进程转成系统通知。
-        onWatchEvent: (notification) => {
-          if (this.dead) return;
-          void this.notify(
-            {
-              type: 'watch.triggered',
-              sessionId: scope.sessionId,
-              watchId: notification.watchId,
-              kind: notification.kind,
-              state: notification.state,
-            },
-            'control',
-          ).catch(() => {});
-        },
-        isHostIdle: () => {
-          const current = slotRef.current;
-          if (!current || this.dead || current.cleanupFailed || current.closing) return false;
-          this.settleIfDone(current);
-          if (current.run && current.run.phase !== 'idle') return false;
-          if (this.counts().runs >= LIMITS.runs) return false;
-          // 若当前标签已建立视图订阅但尚未完成初始快照安装，暂缓一拍避免运行在半安装视图上启动。
-          if (current.view && (!current.view.installed || !current.view.valid)) return false;
-          return true;
-        },
-        onAutoResume: (input, signal) =>
-          slotRef.current ? this.autoResume(slotRef.current, input, signal) : Promise.resolve(),
-      });
-    } catch (assembleErr) {
-      if (allocatedWorktree) {
-        await this.worktrees
-          .remove({ id: allocatedWorktree.record.id, force: true })
-          .catch(() => {});
-      }
-      throw assembleErr;
-    }
-    if (this.dead) {
-      await handle.dispose();
-      if (allocatedWorktree) {
-        await this.worktrees
-          .remove({ id: allocatedWorktree.record.id, force: true })
-          .catch(() => {});
-      }
-      throw new Error('HOST_UNAVAILABLE');
-    }
-    const slot: Slot = {
-      scope,
-      handle,
-      redact: this.settings.captureRedactor(workspaceId),
-      inspectionRevision: 0,
-    };
-    slotRef.current = slot;
-    const owned = slot;
-    slot.inspectionStream = new LatestSnapshot(
-      (subscriptionId, snapshot) =>
-        this.notify(
-          {
-            type: 'session.inspectionChanged',
-            ...scope,
-            subscriptionId,
-            snapshot,
-          },
-          'data',
-        ),
-      (subscriptionId) => {
-        if (!this.dead)
-          void this.notify(
-            {
-              type: 'session.inspectionInvalidated',
-              ...scope,
-              subscriptionId,
-            },
-            'control',
-          ).catch(() => {});
-      },
-    );
-    slot.stopInspection = handle.subscribeInspection(() => this.inspectionChanged(owned));
-    slot.stopWatches = handle.subscribeWatches(() => this.runtimeChanged());
-    this.sessions.set(scope.sessionId, slot);
-    this.runtimeChanged();
-    const openedWt = handle.worktree();
-    return {
-      ...scope,
-      conversationId: handle.conversationId,
-      configuration: handle.configuration(),
-      ...(openedWt ? { worktree: openedWt } : {}),
-    };
-  }
-  private runtimeSnapshot(): RuntimeSnapshot {
-    return {
-      revision: this.runtimeRevision,
-      items: [...this.sessions.values()].map((slot) => ({
-        ...slot.scope,
-        conversationId: slot.handle.conversationId,
-        runId: slot.run?.runId,
-        phase: slot.run?.phase ?? 'idle',
-        result: slot.run?.result,
-        approvals: [...this.approvals.values()].filter((pending) => pending.slot === slot).length,
-        cleanup: slot.closing ? 'closing' : slot.cleanupFailed ? 'failed' : 'none',
-        // 只统计仍在监视中的条目：终态不再需要徽标，历史可从观察面查看。
-        watches: slot.handle.watches().filter((item) => item.state === 'armed').length,
-        startedAt: slot.run?.startedAt,
-        settledAt: slot.run?.settledAt,
-      })),
-    };
-  }
-  private runtimeChanged(): void {
-    this.runtimeRevision++;
-    if (!this.dead) this.runtimeStream.push(this.runtimeSnapshot());
-  }
-  private inspect(slot: Slot): Inspection {
-    return InspectionSchema.parse({
-      ...slot.handle.inspection(),
-      revision: ++slot.inspectionRevision,
-    });
-  }
-  private inspectionChanged(slot: Slot): void {
-    if (this.dead || !slot.view || slot.inspectionScheduled) return;
-    slot.inspectionScheduled = true;
-    queueMicrotask(() => {
-      slot.inspectionScheduled = false;
-      if (this.dead || !slot.view) return;
-      try {
-        slot.inspectionStream?.push(this.inspect(slot));
-      } catch {
-        const subscriptionId = slot.view?.id;
-        slot.inspectionStream?.close();
-        if (subscriptionId)
-          void this.notify(
-            {
-              type: 'session.inspectionInvalidated',
-              ...slot.scope,
-              subscriptionId,
-            },
-            'control',
-          ).catch(() => {});
-      }
-    });
-  }
-  private slot(scope: Scope): Slot {
-    const slot = this.sessions.get(scope.sessionId);
-    if (!slot || slot.scope.workspaceId !== scope.workspaceId) throw new Error('SESSION_NOT_FOUND');
-    return slot;
-  }
   /** 历史页只投影白名单字段并统一脱敏；归档页与活跃页共用同一投影，避免两处字段漂移。 */
   private projectHistory(
     list: Awaited<ReturnType<SessionManager['list']>>,
@@ -2057,12 +1767,12 @@ export class DesktopHost {
     conversationId: string,
     method: 'session.archive' | 'session.restore' | 'session.delete',
   ): Promise<void> {
-    const slot = this.findSlot(workspaceId, conversationId);
+    const slot = this.kernel.findSlot(workspaceId, conversationId);
     let deletedWorktreeId = method === 'session.delete' ? slot?.handle.worktree()?.id : undefined;
     if (slot) {
       if (slot.closing) throw new Error('SESSION_BUSY');
       if (slot.run && slot.run.phase !== 'idle') throw new Error('SESSION_IN_USE');
-      await this.close(slot);
+      await this.kernel.close(slot);
     }
     if (method === 'session.archive' || method === 'session.delete') {
       await this.terminals.closeBySession(`native:${workspaceId}:${conversationId}`);
@@ -2083,7 +1793,7 @@ export class DesktopHost {
           deletedWorktreeId = matched?.items[0]?.worktree?.id;
         }
         await manager.deleteSession(conversationId);
-        for (const openSlot of this.sessions.values()) {
+        for (const openSlot of this.kernel.allSlots()) {
           if (openSlot.scope.workspaceId === workspaceId) {
             openSlot.handle.forgetDelegation(conversationId);
           }
@@ -2095,13 +1805,6 @@ export class DesktopHost {
     if (method === 'session.delete' && deletedWorktreeId) {
       await this.cleanupOrphanedWorktreeAfterSessionDelete(workspaceId, deletedWorktreeId);
     }
-  }
-  /** 同一空间内按会话 ID 找本进程持有的句柄；跨空间同名 ID 不会命中。 */
-  private findSlot(workspaceId: string, conversationId: string): Slot | undefined {
-    return [...this.sessions.values()].find(
-      (item) =>
-        item.scope.workspaceId === workspaceId && item.handle.conversationId === conversationId,
-    );
   }
   /**
    * 重命名已打开或未打开的会话。
@@ -2115,7 +1818,7 @@ export class DesktopHost {
     conversationId: string,
     title: string,
   ): Promise<void> {
-    const slot = this.findSlot(workspaceId, conversationId);
+    const slot = this.kernel.findSlot(workspaceId, conversationId);
     if (slot) {
       if (slot.closing) throw new Error('SESSION_BUSY');
       await slot.handle.rename(title);
@@ -2134,7 +1837,7 @@ export class DesktopHost {
     conversationId: string,
     pinned: boolean,
   ): Promise<void> {
-    const slot = this.findSlot(workspaceId, conversationId);
+    const slot = this.kernel.findSlot(workspaceId, conversationId);
     if (slot) {
       if (slot.closing) throw new Error('SESSION_BUSY');
       await slot.handle.setPinned(pinned);
@@ -2146,44 +1849,6 @@ export class DesktopHost {
     } finally {
       await manager.close();
     }
-  }
-  private async close(slot: Slot): Promise<void> {
-    if (slot.closing) return slot.closing;
-    slot.cleanupFailed = false;
-    slot.closing = (async () => {
-      for (const pending of [...this.approvals.values()])
-        if (pending.slot === slot) pending.finish('deny_once', 'aborted');
-      for (const pending of [...this.pendingQuestions.values()]) {
-        if (pending.slot === slot) {
-          pending.finish({ status: 'unavailable', answers: {} }, 'aborted');
-        }
-      }
-      for (const [reqId, pending] of [...this.interactionPending.entries()]) {
-        if (pending.sessionId === slot.scope.sessionId) {
-          this.interactionPending.delete(reqId);
-          clearTimeout(pending.timer);
-          pending.resolve(undefined);
-        }
-      }
-      await slot.handle.dispose();
-      await slot.running;
-      slot.view?.unsubscribe();
-      slot.inspectionStream?.close();
-      slot.stopInspection?.();
-      slot.stopWatches?.();
-      await this.terminals.closeBySession(
-        `native:${slot.scope.workspaceId}:${slot.handle.conversationId}`,
-      );
-      this.sessions.delete(slot.scope.sessionId);
-      this.runtimeChanged();
-    })().catch((error) => {
-      slot.closing = undefined;
-      slot.cleanupFailed = true;
-      this.runtimeChanged();
-      throw error;
-    });
-    this.runtimeChanged();
-    return slot.closing;
   }
   /**
    * 工作区或受管 Git Worktree 文件路径枚举（相对路径清单），供 composer `@` 文件补全与右侧工作台 `Files` 树使用。
@@ -2270,7 +1935,7 @@ export class DesktopHost {
     options?: { readonly includeArchived?: boolean },
   ): Promise<Set<string>> {
     const bound = new Set<string>();
-    for (const slot of this.sessions.values()) {
+    for (const slot of this.kernel.allSlots()) {
       if (slot.scope.workspaceId !== workspaceId) continue;
       const wtId = slot.handle.worktree()?.id;
       if (wtId) bound.add(wtId);
@@ -2351,15 +2016,15 @@ export class DesktopHost {
     workspaceRoot: string,
     worktreePath: string,
   ): Promise<void> {
-    const idleSlots = [...this.sessions.values()].filter((slot) => {
+    const idleSlots = this.kernel.allSlots().filter((slot) => {
       if (slot.scope.workspaceId !== workspaceId || slot.closing) return false;
-      this.settleIfDone(slot);
+      this.kernel.runs.settleIfDone(slot);
       if (slot.run && slot.run.phase !== 'idle') return false;
       const wt = slot.handle.worktree();
       return Boolean(wt && isSamePath(wt.worktreePath, worktreePath));
     });
     for (const slot of idleSlots) {
-      await this.close(slot);
+      await this.kernel.close(slot);
     }
     const idleExternals = this.external
       .listSessions(workspaceRoot)
@@ -2392,7 +2057,7 @@ export class DesktopHost {
       const keyWsId = rest.slice(0, colonIdx);
       const convId = rest.slice(colonIdx + 1);
       if (keyWsId !== workspaceId || !convId) throw new Error('FORBIDDEN');
-      const openSlot = this.findSlot(workspaceId, convId);
+      const openSlot = this.kernel.findSlot(workspaceId, convId);
       if (openSlot) {
         const wt = openSlot.handle.worktree();
         if (
@@ -2489,7 +2154,7 @@ export class DesktopHost {
     if (p.externalSessionId) {
       return this.external.resolveSessionId(p.externalSessionId, workspaceRoot);
     }
-    if (!p.conversationId && p.sessionId && !this.sessions.has(p.sessionId)) {
+    if (!p.conversationId && p.sessionId && !this.kernel.hasSession(p.sessionId)) {
       try {
         return this.external.resolveSessionId(p.sessionId, workspaceRoot);
       } catch {
@@ -2510,9 +2175,9 @@ export class DesktopHost {
       return { items: await this.external.listSessionCheckpoints(extId, ws.root) };
     }
     const openSlot = p.sessionId
-      ? this.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId })
+      ? this.kernel.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId })
       : p.conversationId
-        ? this.findSlot(p.workspaceId, p.conversationId)
+        ? this.kernel.findSlot(p.workspaceId, p.conversationId)
         : undefined;
     if (openSlot) {
       return { items: await openSlot.handle.checkpoints() };
@@ -2570,9 +2235,9 @@ export class DesktopHost {
       };
     }
     const openSlot = p.sessionId
-      ? this.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId })
+      ? this.kernel.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId })
       : p.conversationId
-        ? this.findSlot(p.workspaceId, p.conversationId)
+        ? this.kernel.findSlot(p.workspaceId, p.conversationId)
         : undefined;
     if (openSlot) {
       const diff = await openSlot.handle.checkpointDiff({
@@ -2660,12 +2325,12 @@ export class DesktopHost {
       };
     }
     const openSlot = p.sessionId
-      ? this.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId })
+      ? this.kernel.slot({ workspaceId: p.workspaceId, sessionId: p.sessionId })
       : p.conversationId
-        ? this.findSlot(p.workspaceId, p.conversationId)
+        ? this.kernel.findSlot(p.workspaceId, p.conversationId)
         : undefined;
     if (openSlot) {
-      this.settleIfDone(openSlot);
+      this.kernel.runs.settleIfDone(openSlot);
       if (
         openSlot.cleanupFailed ||
         openSlot.closing ||
@@ -2743,9 +2408,9 @@ export class DesktopHost {
       branchName && /^[a-zA-Z0-9_-]+$/.test(branchName)
         ? branchName
         : `branch-${Date.now().toString(36)}`;
-    const openSlot = this.findSlot(workspaceId, conversationId);
+    const openSlot = this.kernel.findSlot(workspaceId, conversationId);
     if (openSlot) {
-      this.settleIfDone(openSlot);
+      this.kernel.runs.settleIfDone(openSlot);
       if (openSlot.cleanupFailed) throw new Error('SESSION_CLEANUP_FAILED');
       if (
         openSlot.closing ||
@@ -2770,7 +2435,7 @@ export class DesktopHost {
       homeDirectory: this.workspaces.home,
       conversationId,
       approvalChannel: { requestApproval: async () => 'deny_once' },
-      leaseCoordinator: this.leases,
+      leaseCoordinator: this.kernel.leases,
       maxReadBytes: LIMITS.history,
     });
     try {
@@ -2789,7 +2454,8 @@ export class DesktopHost {
     input: string;
   }): Promise<Output<'run.command'>> {
     this.workspaces.get(p.workspaceId, true);
-    const slot = this.slot(p);
+    const slot = this.kernel.slot(p);
+    this.kernel.claimLocal(slot);
     const workspace = this.workspaces.get(p.workspaceId);
     const loaded: LoadedSettings = loadSettings({
       homeDir: this.workspaces.home,
@@ -2819,7 +2485,7 @@ export class DesktopHost {
     if (skillOnly && !skillSubcommands.has(skillOnly[1].toLowerCase())) {
       const kickoff = EXPLICIT_SKILL_KICKOFF;
       try {
-        await this.start(
+        await this.kernel.runs.start(
           {
             workspaceId: p.workspaceId,
             sessionId: p.sessionId,
@@ -2854,7 +2520,7 @@ export class DesktopHost {
    * 技能目录撑爆 wire 载荷。
    */
   private skillCatalog(p: { workspaceId: string; sessionId: string }): Output<'run.skillCatalog'> {
-    const slot = this.slot(p);
+    const slot = this.kernel.slot(p);
     const catalog = slot.handle.session.getSkills();
     const limit = 500;
     const filtered = catalog.skills.filter(
@@ -2880,49 +2546,12 @@ export class DesktopHost {
    * 必须显式抛错，绝不静默空操作制造假成功。
    */
   private commandContext(slot: Slot, feedback: string[], loaded: LoadedSettings): CommandContext {
-    const requestInteraction = async (
+    // 对话框往返交给内核统一挂起：与审批共用容量和失联清理，命令路径不再自建挂起表。
+    const requestInteraction = (
       kind: 'question' | 'secret' | 'select',
       prompt: string,
       options?: { value: string; label: string }[],
-    ): Promise<string | undefined> => {
-      if (this.interactionPending.size >= LIMITS.approvals) throw new Error('INTERACTION_LIMIT');
-      const requestId = randomUUID();
-      const promise = new Promise<string | undefined>((resolve) => {
-        const timer = setTimeout(() => {
-          const pending = this.interactionPending.get(requestId);
-          if (pending) {
-            this.interactionPending.delete(requestId);
-            pending.resolve(undefined);
-            this.notify(
-              {
-                ...slot.scope,
-                type: 'interaction.closed',
-                requestId,
-                reason: 'timeout',
-              },
-              'data',
-            ).catch(() => {});
-          }
-        }, LIMITS.approvalTimeout);
-        this.interactionPending.set(requestId, {
-          sessionId: slot.scope.sessionId,
-          timer,
-          resolve,
-        });
-      });
-      this.notify(
-        {
-          ...slot.scope,
-          type: 'interaction.requested',
-          requestId,
-          kind,
-          prompt,
-          ...(options ? { options } : {}),
-        },
-        'data',
-      ).catch(() => {});
-      return await promise;
-    };
+    ) => this.kernel.interactions.requestInteraction(slot, kind, prompt, options);
     const output: CommandOutput = {
       log: (message) => feedback.push(message),
       error: (message) => feedback.push(message),
@@ -3005,7 +2634,7 @@ export class DesktopHost {
           : workspace.root;
       })(),
       onCheckpointRestored: () => {
-        this.inspectionChanged(slot);
+        this.kernel.inspectionChanged(slot);
       },
       onBeforeRemoveWorktree: async (rec) => {
         await this.closeIdleResourcesInWorktree(workspace.id, workspace.root, rec.worktreePath);
@@ -3015,7 +2644,7 @@ export class DesktopHost {
         // 必须 await：start 的同步门禁（忙碌/展示未就绪/限额）拒绝时要把失败
         // 交回 dispatcher 输出为命令反馈——fire-and-forget 会让失败静默消失，
         // 用户只会看到「什么都没发生」。
-        await this.start(
+        await this.kernel.runs.start(
           {
             workspaceId: slot.scope.workspaceId,
             sessionId: slot.scope.sessionId,
@@ -3031,13 +2660,16 @@ export class DesktopHost {
   private async startWithOptionalRestore(
     p: import('../shared/contracts.js').Params<'run.start'>,
   ): Promise<RunReceipt> {
-    return this.start(p);
+    // 本地发送即本地持有：命中远程独占会话时原子接管，沿用原槽位。
+    this.kernel.claimLocal(this.kernel.slot(p));
+    return this.kernel.runs.start(p);
   }
 
   private async regenerate(
     p: import('../shared/contracts.js').Params<'run.regenerate'>,
   ): Promise<RunReceipt> {
-    return this.start({
+    this.kernel.claimLocal(this.kernel.slot(p));
+    return this.kernel.runs.start({
       workspaceId: p.workspaceId,
       sessionId: p.sessionId,
       operationId: p.operationId ?? randomUUID(),
@@ -3046,369 +2678,6 @@ export class DesktopHost {
       ...(p.restoreFiles !== undefined ? { restoreFiles: p.restoreFiles } : {}),
       ...(p.force !== undefined ? { force: p.force } : {}),
       ...(p.targetMessageId !== undefined ? { targetMessageId: p.targetMessageId } : {}),
-    });
-  }
-
-  private async start(
-    p: {
-      workspaceId: string;
-      sessionId: string;
-      operationId: string;
-      input: string;
-      /** 重试：托管层在持有写租约后按目标轮次身份对齐检查点并回退重跑。 */
-      regenerate?: boolean;
-      restoreFiles?: boolean;
-      force?: boolean;
-      /** 可选目标历史用户消息 ID；缺省重试最后一轮。 */
-      targetMessageId?: string;
-      /** 跨代理接力上下文。 */
-      handoff?: { readonly fromTitle: string; readonly context: string };
-      /** 跨会话引用身份选择。 */
-      references?: readonly {
-        readonly sessionId: string;
-        readonly recordId?: string;
-        readonly branchId?: string;
-      }[];
-      /** 已入库的多模态图片附件列表（单条消息上限 5 张）。 */
-      attachments?: readonly {
-        readonly blobSha256: string;
-        readonly mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
-        readonly byteLength: number;
-        readonly width?: number;
-        readonly height?: number;
-        readonly name?: string;
-        readonly sourcePath?: string;
-      }[];
-    },
-    execute?: (handle: ManagedHostSession) => Promise<void>,
-  ): Promise<RunReceipt> {
-    this.workspaces.get(p.workspaceId, true);
-    const slot = this.slot(p);
-    this.settleIfDone(slot);
-    const digest = createHash('sha256').update(JSON.stringify(p)).digest('hex');
-    const known = this.operations.get(p.operationId);
-    if (known) {
-      if (known.digest !== digest) throw new Error('OPERATION_CONFLICT');
-      return known.pending ? await known.pending : { ...known.receipt };
-    }
-    if (slot.cleanupFailed) throw new Error('SESSION_CLEANUP_FAILED');
-    if (slot.closing || slot.handle.isBusy() || (slot.run && slot.run.phase !== 'idle'))
-      throw new Error('SESSION_BUSY');
-    if (!slot.view?.installed || !slot.view.valid) throw new Error('PRESENTATION_STALE');
-    if (this.operations.size >= LIMITS.operations) {
-      this.evictSettledOperations();
-      if (this.operations.size >= LIMITS.operations) throw new Error('OPERATION_LIMIT');
-    }
-    if (this.counts().runs >= LIMITS.runs) throw new Error('RUN_LIMIT');
-    slot.redact = this.settings.captureRedactor(p.workspaceId);
-    slot.cancellation = undefined;
-    const receipt: RunReceipt = {
-      ...slot.scope,
-      runId: randomUUID(),
-      operationId: p.operationId,
-      phase: 'running',
-      startedAt: Date.now(),
-    };
-    const awaitPreFlight = !execute && Boolean(p.regenerate && p.restoreFiles);
-    let resolvePreFlight: (() => void) | undefined;
-    let rejectPreFlight: ((err: unknown) => void) | undefined;
-    let preFlightSettled = !awaitPreFlight;
-    const preFlightPromise = awaitPreFlight
-      ? new Promise<void>((resolve, reject) => {
-          resolvePreFlight = () => {
-            if (preFlightSettled) return;
-            preFlightSettled = true;
-            resolve();
-          };
-          rejectPreFlight = (err: unknown) => {
-            if (preFlightSettled) return;
-            preFlightSettled = true;
-            reject(err);
-          };
-        })
-      : undefined;
-
-    slot.run = receipt;
-    const operationEntry: { digest: string; receipt: RunReceipt; pending?: Promise<RunReceipt> } = {
-      digest,
-      receipt,
-    };
-    this.operations.set(p.operationId, operationEntry);
-    this.emitRun(slot);
-    const imageAttachments: ImageBlock[] | undefined =
-      p.attachments && p.attachments.length > 0
-        ? p.attachments.map((att) => ({
-            type: 'image',
-            mediaType: att.mediaType,
-            blobSha256: att.blobSha256,
-            byteLength: att.byteLength,
-            ...(att.width !== undefined ? { width: att.width } : {}),
-            ...(att.height !== undefined ? { height: att.height } : {}),
-            ...(att.name !== undefined ? { name: att.name } : {}),
-            ...(att.sourcePath !== undefined ? { sourcePath: att.sourcePath } : {}),
-          }))
-        : undefined;
-    slot.running = (
-      execute
-        ? execute(slot.handle)
-        : p.references && p.references.length > 0 && !p.regenerate
-          ? (() => {
-              const mappedRefs = p.references.map((ref) => ({
-                sessionId: ref.sessionId,
-                ...(ref.recordId !== undefined ? { recordIds: [ref.recordId] } : {}),
-                ...(ref.branchId !== undefined ? { branchId: ref.branchId } : {}),
-              }));
-              return imageAttachments?.length
-                ? slot.handle.runWithReferences(p.input, mappedRefs, undefined, imageAttachments)
-                : slot.handle.runWithReferences(p.input, mappedRefs);
-            })()
-          : slot.handle.run(p.input, undefined, {
-              regenerate: p.regenerate,
-              restoreFiles: p.restoreFiles,
-              forceRestore: p.force,
-              ...(p.targetMessageId ? { targetMessageId: p.targetMessageId } : {}),
-              ...(awaitPreFlight ? { onBeforeModelStart: resolvePreFlight } : {}),
-              ...(p.handoff ? { handoff: p.handoff } : {}),
-              ...(imageAttachments?.length ? { attachments: imageAttachments } : {}),
-            })
-    )
-      .then(
-        () => {
-          resolvePreFlight?.();
-          receipt.result = slot.handle.snapshot().operation?.result ?? 'completed';
-        },
-        (error) => {
-          rejectPreFlight?.(error);
-          receipt.result = 'failed';
-          receipt.error = safeError(error);
-        },
-      )
-      .then(async () => {
-        try {
-          await slot.cancellation;
-        } catch {
-          receipt.error = safeError(new Error('SESSION_CLEANUP_FAILED'));
-        }
-        receipt.phase = slot.handle.isBusy() ? 'settling' : 'idle';
-        if (receipt.phase === 'idle') receipt.settledAt = Date.now();
-        this.emitRun(slot);
-      });
-
-    if (preFlightPromise) {
-      const pendingReceipt = preFlightPromise
-        .then(() => {
-          operationEntry.pending = undefined;
-          return { ...receipt };
-        })
-        .catch(async (err) => {
-          await slot.running;
-          // 前置还原冲突或目标失效在模型启动前即中止，释放 operationId 便于用户确认覆盖后重试。
-          if (this.operations.get(p.operationId) === operationEntry) {
-            this.operations.delete(p.operationId);
-          }
-          throw err;
-        });
-      operationEntry.pending = pendingReceipt;
-      return await pendingReceipt;
-    }
-
-    return { ...receipt };
-  }
-
-  /**
-   * 监视自动续跑：与前台 `start` 共用同一份 `slot.run` 收据、审批准入与 `run.cancel` 停止能力，
-   * 同时允许后台会话标签（`slot.view === undefined`）在不要求前台视图订阅的前提下安全推进。
-   */
-  private async autoResume(slot: Slot, input: string, signal: AbortSignal): Promise<void> {
-    if (this.dead || signal.aborted || slot.cleanupFailed || slot.closing) return;
-    this.settleIfDone(slot);
-    if (slot.handle.isBusy() || (slot.run && slot.run.phase !== 'idle')) return;
-    if (this.counts().runs >= LIMITS.runs) return;
-    if (slot.view && (!slot.view.installed || !slot.view.valid)) return;
-    slot.redact = this.settings.captureRedactor(slot.scope.workspaceId);
-    slot.cancellation = undefined;
-    const operationId = randomUUID();
-    const receipt: RunReceipt = {
-      ...slot.scope,
-      runId: randomUUID(),
-      operationId,
-      phase: 'running',
-      startedAt: Date.now(),
-    };
-    slot.run = receipt;
-    this.emitRun(slot);
-    slot.running = slot.handle
-      .run(input, signal)
-      .then(
-        () => {
-          receipt.result = slot.handle.snapshot().operation?.result ?? 'completed';
-        },
-        (error) => {
-          receipt.result = 'failed';
-          receipt.error = safeError(error);
-        },
-      )
-      .then(async () => {
-        try {
-          await slot.cancellation;
-        } catch {
-          receipt.error = safeError(new Error('SESSION_CLEANUP_FAILED'));
-        }
-        receipt.phase = slot.handle.isBusy() ? 'settling' : 'idle';
-        if (receipt.phase === 'idle') receipt.settledAt = Date.now();
-        this.emitRun(slot);
-      });
-    await slot.running;
-  }
-  /** settling 只是「清理尚未确认」的过渡态；清理完成后没有任何事件会再推进它，
-   *  这里在读取与新建运行两个入口复查，避免收据永久卡在 settling 导致会话无法再次运行。 */
-  private settleIfDone(slot: Slot): void {
-    if (slot.run?.phase === 'settling' && !slot.handle.isBusy()) {
-      slot.run.phase = 'idle';
-      slot.run.settledAt = Date.now();
-      this.emitRun(slot);
-    }
-  }
-  /** 幂等记录只为拦截在途或结果未明的重放；已收口的终态收据按容量淘汰，
-   *  防止长期使用把记录累积到硬上限后所有新发送永久失败。被淘汰的旧 ID 重放等同新发送。 */
-  private evictSettledOperations(): void {
-    for (const [operationId, entry] of this.operations)
-      if (entry.receipt.phase === 'idle' && entry.receipt.settledAt !== undefined)
-        this.operations.delete(operationId);
-  }
-  private emitRun(slot: Slot): void {
-    this.runtimeChanged();
-    this.inspectionChanged(slot);
-    if (slot.run && !this.dead)
-      void this.notify({ type: 'run.changed', receipt: { ...slot.run } }, 'control').catch(
-        () => {},
-      );
-  }
-  private approve(
-    slot: Slot,
-    request: ApprovalRequest,
-    signal?: AbortSignal,
-  ): Promise<ApprovalChoice> {
-    this.settleIfDone(slot);
-    if (
-      this.dead ||
-      slot.closing ||
-      !this.sessions.has(slot.scope.sessionId) ||
-      signal?.aborted ||
-      this.approvals.size >= LIMITS.approvals
-    )
-      return Promise.resolve('deny_once');
-    const approvalId = randomUUID();
-    const runId =
-      slot.run && slot.run.phase !== 'idle'
-        ? slot.run.runId
-        : request.subagentOrigin
-          ? `subagent:${request.subagentOrigin.agentId}`
-          : 'background';
-    const subagentOrigin = request.subagentOrigin
-      ? {
-          agentId: request.subagentOrigin.agentId,
-          role: request.subagentOrigin.role,
-          description:
-            sanitizeDisplayText(slot.redact(request.subagentOrigin.description), 400) ||
-            request.subagentOrigin.role,
-          ...(request.subagentOrigin.childSessionId
-            ? { childSessionId: request.subagentOrigin.childSessionId }
-            : {}),
-          parentSessionId: request.subagentOrigin.parentSessionId,
-        }
-      : undefined;
-    return new Promise((resolve) => {
-      const finish = (choice: ApprovalChoice, reason: 'resolved' | 'timeout' | 'aborted') => {
-        if (!this.approvals.delete(approvalId)) return;
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        this.runtimeChanged();
-        if (!this.dead)
-          void this.notify({ type: 'approval.closed', approvalId, reason }, 'control').catch(
-            () => {},
-          );
-        resolve(choice);
-      };
-      const abort = () => finish('deny_once', 'aborted');
-      // 超时按拒绝收尾并显式广播 reason，让渲染层能解释「没有审批入口却出现 PERMISSION_DENIED」。
-      const timer = setTimeout(() => finish('deny_once', 'timeout'), LIMITS.approvalTimeout);
-      const ws = this.workspaces.get(slot.scope.workspaceId);
-      const projectRuleAllowed = Boolean(request.projectRuleAllowed && ws.trusted);
-      this.approvals.set(approvalId, {
-        slot,
-        runId,
-        sessionAllowed: request.sessionAllowed === true,
-        projectRuleAllowed,
-        finish,
-      });
-      this.runtimeChanged();
-      signal?.addEventListener('abort', abort, { once: true });
-      const clampWrites = (writes: readonly string[]): string[] =>
-        writes.slice(0, 64).map((w) => slot.redact(w).slice(0, 1024));
-      // 建议规则的 resource 必须先脱敏；若脱敏改变了原文（说明混入了凭证/敏感片段）或超长/为空，
-      // 则整条省略，既防止敏感串外泄又避免渲染端 Zod 契约校验失败。
-      const safeSuggestedRule = (() => {
-        if (!request.suggestedRule) return undefined;
-        const rawResource = request.suggestedRule.resource;
-        const redactedResource = slot.redact(rawResource);
-        if (
-          redactedResource !== rawResource ||
-          redactedResource.length === 0 ||
-          redactedResource.length > 512
-        ) {
-          return undefined;
-        }
-        return {
-          action: slot.redact(request.suggestedRule.action),
-          resource: redactedResource,
-          maxClass: request.suggestedRule.maxClass,
-        };
-      })();
-      void this.notify(
-        {
-          type: 'approval.requested',
-          workspaceName: ws.name,
-          workspaceRoot: ws.root,
-          conversationId: slot.handle.conversationId,
-          ...slot.scope,
-          runId,
-          approvalId,
-          toolName: slot.redact(request.toolName),
-          capabilities: [...(request.capabilities ?? [])],
-          description: slot.redact(JSON.stringify(request.input ?? {})).slice(0, 10_000),
-          sessionAllowed: request.sessionAllowed === true,
-          projectRuleAllowed,
-          ...(request.riskClass ? { riskClass: request.riskClass } : {}),
-          ...(safeSuggestedRule ? { suggestedRule: safeSuggestedRule } : {}),
-          ...(request.impact
-            ? {
-                impact: {
-                  writes: clampWrites(request.impact.writes),
-                  network: request.impact.network,
-                },
-              }
-            : {}),
-          ...(request.batchItems && request.batchItems.length > 0
-            ? {
-                batchItems: request.batchItems.slice(0, 32).map((item) => ({
-                  id: item.id,
-                  toolName: slot.redact(item.toolName),
-                  summary:
-                    sanitizeDisplayText(slot.redact(item.summary), 400) ||
-                    slot.redact(item.toolName),
-                  impact: {
-                    writes: clampWrites(item.impact.writes),
-                    network: item.impact.network,
-                  },
-                })),
-              }
-            : {}),
-          expiresAt: Date.now() + LIMITS.approvalTimeout,
-          ...(subagentOrigin ? { subagentOrigin } : {}),
-        },
-        'control',
-      ).catch(abort);
     });
   }
 
@@ -3448,157 +2717,5 @@ export class DesktopHost {
       expiresAt: now + this.blobDataUrlCacheTtlMs,
     });
     return dataUrl;
-  }
-  private askQuestion(
-    slot: Slot,
-    request: QuestionRequest,
-    signal?: AbortSignal,
-  ): Promise<QuestionResolution> {
-    this.settleIfDone(slot);
-    if (
-      this.dead ||
-      slot.closing ||
-      !this.sessions.has(slot.scope.sessionId) ||
-      signal?.aborted ||
-      this.pendingQuestions.size >= LIMITS.approvals
-    ) {
-      return Promise.resolve({ status: 'unavailable', answers: {} });
-    }
-    const requestId = request.requestId || randomUUID();
-    const runId = slot.run && slot.run.phase !== 'idle' ? slot.run.runId : (request.runId ?? 'run');
-    return new Promise((resolve) => {
-      const finish = (resolution: QuestionResolution, reason: 'resolved' | 'aborted') => {
-        if (!this.pendingQuestions.delete(requestId)) return;
-        signal?.removeEventListener('abort', abort);
-        if (!this.dead) {
-          void this.notify({ type: 'question.closed', requestId, reason }, 'control').catch(
-            () => {},
-          );
-        }
-        resolve(resolution);
-      };
-      const abort = () => finish({ status: 'skipped', answers: {} }, 'aborted');
-      this.pendingQuestions.set(requestId, {
-        slot,
-        runId,
-        finish,
-      });
-      signal?.addEventListener('abort', abort, { once: true });
-      void this.notify(
-        {
-          type: 'question.requested',
-          ...slot.scope,
-          conversationId: slot.handle.conversationId,
-          runId,
-          requestId,
-          ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-          questions: request.questions.map((q) => ({
-            id: q.id,
-            ...(q.header
-              ? { header: sanitizeDisplayText(slot.redact(q.header), 120) ?? q.id }
-              : {}),
-            question: sanitizeDisplayText(slot.redact(q.question), 1_000) ?? q.id,
-            ...(q.multiSelect ? { multiSelect: true } : {}),
-            options: q.options.map((opt) => ({
-              label: sanitizeDisplayText(slot.redact(opt.label), 240) ?? opt.label.slice(0, 240),
-              ...(opt.description
-                ? {
-                    description:
-                      sanitizeDisplayText(slot.redact(opt.description), 800) ?? undefined,
-                  }
-                : {}),
-            })),
-          })),
-        },
-        'control',
-      ).catch(abort);
-    });
-  }
-  private subscribe(slot: Slot, subscriptionId: string): void {
-    slot.view?.unsubscribe();
-    const view: View = {
-      id: subscriptionId,
-      unsubscribe: () => {},
-      snapshotId: randomUUID(),
-      sequence: 0,
-      posted: false,
-      valid: true,
-      installed: false,
-      buffer: [],
-      bytes: 0,
-    };
-    slot.view = view;
-    slot.inspectionStream?.subscribe(subscriptionId);
-    view.unsubscribe = slot.handle.subscribeEvents((event) => {
-      if (slot.view !== view || !view.valid) return;
-      if (!view.installed) {
-        const bytes = encodedBytes(event);
-        if (view.bytes + bytes > LIMITS.dataWindow) {
-          this.invalidate(slot, view, 'OUTPUT_CONGESTED');
-          return;
-        }
-        view.buffer.push(event);
-        view.bytes += bytes;
-      } else this.publish(slot, view, event);
-    });
-    const state = slot.handle.snapshot();
-    view.sequence = state.sequence;
-    // 订阅与快照捕获同处同步边界；只缓存水位之后的增量，不从合并通知反推 delta。
-    void (async () => {
-      try {
-        const chunks = [
-          ...snapshotChunks({ ...slot.scope, subscriptionId: view.id }, view.snapshotId, state),
-        ];
-        for (const chunk of chunks) {
-          if (slot.view !== view || !view.valid || this.dead) return;
-          if (chunk.index === chunk.count - 1) view.posted = true;
-          await this.notify({ ...chunk, subscriptionId: view.id }, 'data');
-        }
-      } catch (error) {
-        this.invalidate(
-          slot,
-          view,
-          error instanceof Error && error.message === 'SNAPSHOT_TOO_LARGE'
-            ? 'SNAPSHOT_TOO_LARGE'
-            : 'OUTPUT_CONGESTED',
-        );
-      }
-    })();
-  }
-  private publish(slot: Slot, view: View, event: PresentationEvent): void {
-    if (slot.view !== view || !view.valid || event.sequence <= view.sequence) return;
-    const notification: Notification = {
-      type: 'presentation.event',
-      ...slot.scope,
-      subscriptionId: view.id,
-      // 外层 `RpcEndpoint.sendEvent()` 已统一校验 `NOTIFICATION`（含 `PresentationEventSchema`），此处不重复 parse。
-      event: event as Extract<Notification, { type: 'presentation.event' }>['event'],
-    };
-    if (encodedBytes(notification) > LIMITS.frame - 1024) {
-      this.invalidate(slot, view, 'PRESENTATION_STALE');
-      // 超大提交要求页面显式换订阅重同步；不复用旧身份，避免迟到分块覆盖新快照。
-      return;
-    }
-    void this.notify(notification, 'data').catch(() =>
-      this.invalidate(slot, view, 'OUTPUT_CONGESTED'),
-    );
-  }
-  private invalidate(slot: Slot, view: View, reason: string): void {
-    if (slot.view !== view || !view.valid) return;
-    view.valid = false;
-    view.installed = false;
-    view.buffer = [];
-    view.bytes = 0;
-    view.unsubscribe();
-    if (!this.dead)
-      void this.notify(
-        {
-          type: 'presentation.invalidated',
-          ...slot.scope,
-          subscriptionId: view.id,
-          reason,
-        },
-        'control',
-      ).catch(() => {});
   }
 }

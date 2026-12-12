@@ -1,0 +1,32 @@
+// Kapibala 自部署 Relay 的 Wrangler 配置。
+//
+// 复制部署时必须替换 `name`（同一 Cloudflare 账号下服务名唯一），否则会覆盖
+// 已存在的 Relay。注册密钥不是配置项：用 `wrangler secret put RELAY_TOKEN` 写入，
+// 不落盘、不进仓库。
+//
+// 已知边界：Cloudflare 的请求级访问日志（Logpush / Workers Logs 中的 invocation 记录）
+// 默认包含原始 URL，即包含 `/v1/host/<routeId>` 里的路由标识。部署方必须在日志侧
+// 关闭请求 URL 或改用脱敏规则；本 Worker 自己的 console 输出只写聚合计数。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kapibala-relay",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-09-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TUNNEL",
+        "class_name": "Tunnel"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["Tunnel"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

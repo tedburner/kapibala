@@ -2,6 +2,7 @@ import { detectShell } from '@kiturone/kapibala';
 import { RpcEndpoint, safeError } from '../shared/rpc.js';
 import type { ControlIdentity } from '../shared/transport.js';
 import { DesktopHost } from './desktop-host.js';
+import type { RemoteHostEndpoint, RemotePortTransport } from './remote/host-endpoint.js';
 
 const parent = process.parentPort;
 if (!parent) throw new Error('Utility Host requires Electron parent port');
@@ -28,7 +29,13 @@ if (forwarded) {
   }
 }
 let current:
-  | { epoch: number; service: DesktopHost; rpc: RpcEndpoint; cleanup?: Promise<void> }
+  | {
+      epoch: number;
+      service: DesktopHost;
+      rpc: RpcEndpoint;
+      remote?: RemoteHostEndpoint;
+      cleanup?: Promise<void>;
+    }
   | undefined;
 let cleaned = false;
 
@@ -45,6 +52,23 @@ async function cleanup(epoch = current?.epoch): Promise<void> {
   control.rpc.peer.close();
   if (current === control) current = undefined;
 }
+/** Main 交付的一次 attach：身份与服务代际齐备才视为合法消息。 */
+interface AttachMessage {
+  kind: 'attach';
+  hostInstanceId: string;
+  controlEpoch: number;
+  homeDirectory: string;
+}
+function isAttachMessage(data: unknown): data is AttachMessage {
+  if (typeof data !== 'object' || data === null) return false;
+  const message = data as Partial<AttachMessage>;
+  return (
+    message.kind === 'attach' &&
+    typeof message.hostInstanceId === 'string' &&
+    Number.isSafeInteger(message.controlEpoch) &&
+    typeof message.homeDirectory === 'string'
+  );
+}
 parent.on('message', (event) => {
   const data = event.data as {
     kind?: string;
@@ -52,21 +76,21 @@ parent.on('message', (event) => {
     controlEpoch?: number;
     homeDirectory?: string;
   };
-  if (
-    data?.kind === 'attach' &&
-    typeof data.hostInstanceId === 'string' &&
-    Number.isSafeInteger(data.controlEpoch) &&
-    typeof data.homeDirectory === 'string' &&
-    event.ports.length === 1
-  ) {
-    if (current || cleaned) {
-      parent.postMessage({ kind: 'host.attachFailed', controlEpoch: data.controlEpoch });
+  if (data?.kind === 'attach') {
+    // 端口顺序是 Main 侧 attach 的隐式契约：先本地控制端口，后远程专用端口。
+    // 形状或端口数量不符、已有存活实例都必须显式拒绝：静默忽略会让 Main 干等到握手超时才报告不可用。
+    const shaped = isAttachMessage(data);
+    if (!shaped || event.ports.length !== 2 || current || cleaned) {
+      if (shaped)
+        parent.postMessage({ kind: 'host.attachFailed', controlEpoch: data.controlEpoch });
+      for (const extra of event.ports) extra.close();
       return;
     }
     const port = event.ports[0];
+    const remotePort = event.ports[1];
     const identity: ControlIdentity = {
       hostInstanceId: data.hostInstanceId,
-      controlEpoch: data.controlEpoch!,
+      controlEpoch: data.controlEpoch,
     };
     try {
       const service = new DesktopHost(
@@ -99,7 +123,31 @@ parent.on('message', (event) => {
         },
         true,
       );
-      current = { epoch: identity.controlEpoch, service, rpc };
+      // 远程端点复用同一个 DesktopHost：远程端口失联只关闭共享入口，不触发本地控制连接的清理。
+      const remote = service.createRemoteEndpoint(identity, {
+        onClosed: (reason) => {
+          if (current?.remote !== remote) return;
+          parent.postMessage({
+            kind: 'host.remoteDetached',
+            controlEpoch: identity.controlEpoch,
+            reason,
+          });
+        },
+        // 远程端点自己维护连接与授权对照表，入口不再复制一份；授权快照由主进程单独通道推送。
+        onGrants: () => {},
+        onUnbound: () => {},
+      });
+      const remoteTransport: RemotePortTransport = {
+        post: (frame) => remotePort.postMessage(frame),
+        listen: (receive) => {
+          remotePort.on('message', (message: { data: unknown }) => receive(message.data));
+          remotePort.start();
+        },
+        close: () => remotePort.close(),
+      };
+      current = { epoch: identity.controlEpoch, service, rpc, remote };
+      remote.attach(remoteTransport);
+      remotePort.on('close', () => remote.detach('REMOTE_PORT_CLOSED'));
       port.on('message', (message) => {
         void rpc.peer.receive(message.data);
       });
@@ -118,6 +166,8 @@ parent.on('message', (event) => {
       }, 250).unref();
     } catch {
       port.close();
+      remotePort.close();
+      current = undefined;
       parent.postMessage({ kind: 'host.attachFailed', controlEpoch: identity.controlEpoch });
     }
   } else if (data?.kind === 'detach') {

@@ -64,8 +64,12 @@ export default defineConfig({
       outDir: path.join(root, 'out/preload'),
       externalizeDeps: false,
       rollupOptions: {
-        input: path.join(root, 'src/preload/index.ts'),
-        output: { format: 'cjs', entryFileNames: 'index.cjs', inlineDynamicImports: true },
+        // 两个 preload 各自独立：主窗口只暴露本机控制面，远程窗口只暴露绑定主机后的受限 RPC。
+        input: {
+          index: path.join(root, 'src/preload/index.ts'),
+          remote: path.join(root, 'src/preload/remote.ts'),
+        },
+        output: { format: 'cjs', entryFileNames: '[name].cjs' },
         external: ['electron'],
       },
     },

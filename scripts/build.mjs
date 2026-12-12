@@ -12,7 +12,7 @@
  * 与 `ELECTRON_RUN_AS_NODE`，`--max-old-space-size` 等 CI 参数与 HOME 一律保留。
  *
  * 用法：
- * - `node scripts/build.mjs`           构建 core / mcp / cli（等价于原 `pnpm build`）
+ * - `node scripts/build.mjs`           构建 core / mcp / protocol / host / cli（等价于原 `pnpm build`）
  * - `node scripts/build.mjs --desktop` 额外构建桌面宿主（等价于原 `pnpm build:desktop`）
  */
 import { spawnSync } from 'node:child_process';
@@ -21,9 +21,22 @@ import { fileURLToPath } from 'node:url';
 import { resolvePnpmCommand, toolchainEnv } from './process-env.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const steps = [
-  ['--filter', '@kiturone/kapibala*', '--filter', '!@kiturone/kapibala-desktop', 'build'],
+/**
+ * 根构建收录的包：npm 发布包及其运行所需的内部依赖，逐个点名。
+ * 前置约束：这里的顺序不承担排序语义，构建先后由 pnpm 按依赖拓扑决定。
+ * 设计取舍：不用 `@kiturone/kapibala*` 通配——通配会把同前缀的移动应用、Worker 和协议包一并带入根构建，
+ *   它们各有独立的 Expo / Wrangler / 协议构建入口，必须在工作区里隔离。
+ */
+const BUILD_PACKAGES = [
+  '@kiturone/kapibala',
+  '@kiturone/kapibala-mcp',
+  // 私有协议包不是发布包，但桌面与其余运行时都以产物方式消费它的子路径，所以随根构建产出。
+  '@kiturone/kapibala-protocol',
+  '@kiturone/kapibala-host',
+  '@kiturone/kapibala-cli',
 ];
+
+const steps = [BUILD_PACKAGES.flatMap((name) => ['--filter', name]).concat('build')];
 if (process.argv.includes('--desktop'))
   steps.push(['--filter', '@kiturone/kapibala-desktop', 'build']);
 

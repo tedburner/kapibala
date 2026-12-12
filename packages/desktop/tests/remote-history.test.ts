@@ -1,0 +1,126 @@
+import type { CanonicalMessage } from '@kiturone/kapibala';
+import { describe, expect, it } from 'vitest';
+import { RemoteHistory, clampText, projectCanonical } from '../src/agent-host/remote/history.js';
+import type { Workspaces } from '../src/agent-host/workspaces.js';
+
+/** 分页只读取传入的已加载历史，不触碰工作区管理器。 */
+const workspaces = {} as unknown as Workspaces;
+
+function text(index: number): CanonicalMessage {
+  return {
+    id: `m${index}`,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    content: [{ type: 'text', text: `第 ${index} 条消息` }],
+  } as CanonicalMessage;
+}
+
+function history(count: number, epoch = 'epoch-1') {
+  return {
+    conversationId: 'c1',
+    title: '会话',
+    epoch,
+    messages: Array.from({ length: count }, (_, index) => text(index)),
+  };
+}
+
+describe('RemoteHistory', () => {
+  it('首屏取最近 40 条并给出续读游标', () => {
+    const remote = new RemoteHistory(workspaces);
+    const page = remote.head('w1', history(50), (value) => value);
+    expect(page.messages).toHaveLength(40);
+    expect(page.messages[0]?.id).toBe('m10');
+    expect(page.messages.at(-1)?.id).toBe('m49');
+    expect(page.truncated).toBe(true);
+    expect(page.nextCursor).toBeTruthy();
+  });
+
+  it('按游标读到更早的一页，且不重复已返回的消息', () => {
+    const remote = new RemoteHistory(workspaces);
+    const head = remote.head('w1', history(50), (value) => value);
+    const older = remote.page('w1', history(50), (value) => value, head.nextCursor ?? '');
+    expect(older.messages.map((message) => message.id)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `m${index}`),
+    );
+    expect(older.nextCursor).toBeUndefined();
+    expect(older.truncated).toBe(false);
+  });
+
+  it('消息不足一页时没有游标', () => {
+    const remote = new RemoteHistory(workspaces);
+    const page = remote.head('w1', history(5), (value) => value);
+    expect(page.messages).toHaveLength(5);
+    expect(page.nextCursor).toBeUndefined();
+  });
+
+  it('篡改游标、换工作区或历史换代都按 HISTORY_STALE 拒绝', () => {
+    const remote = new RemoteHistory(workspaces);
+    const head = remote.head('w1', history(50), (value) => value);
+    const cursor = head.nextCursor ?? '';
+    const [body, signature] = cursor.split('.');
+    expect(() => remote.page('w1', history(50), (v) => v, `${body}.${signature}x`)).toThrow(
+      'HISTORY_STALE',
+    );
+    expect(() => remote.page('w2', history(50), (v) => v, cursor)).toThrow('HISTORY_STALE');
+    expect(() => remote.page('w1', history(50, 'epoch-2'), (v) => v, cursor)).toThrow(
+      'HISTORY_STALE',
+    );
+    expect(() => remote.page('w1', history(50), (v) => v, 'not-a-cursor')).toThrow('HISTORY_STALE');
+  });
+
+  it('按字节预算截断时仍从最右端开始取，并保留更早的游标', () => {
+    const remote = new RemoteHistory(workspaces);
+    const loaded = {
+      conversationId: 'c1',
+      title: '大消息',
+      epoch: 'epoch-1',
+      messages: Array.from({ length: 6 }, (_, index) => ({
+        id: `big${index}`,
+        role: 'user',
+        content: [{ type: 'text', text: '长'.repeat(60_000) }],
+      })) as CanonicalMessage[],
+    };
+    const page = remote.head('w1', loaded, (value) => value);
+    // 单条消息经 UTF-8 截断后仍接近百 KB，一页只能容纳少数几条。
+    expect(page.messages.length).toBeLessThan(6);
+    expect(page.messages.length).toBeGreaterThan(0);
+    expect(page.messages.at(-1)?.id).toBe('big5');
+    expect(page.nextCursor).toBeTruthy();
+  });
+
+  it('工具结果合并进工具块，原始入参只保留一行摘要', () => {
+    const projected = projectCanonical(
+      [
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 't1', name: 'read_file', input: { path: '/tmp/x.ts' } },
+          ],
+        },
+        {
+          id: 'a2',
+          role: 'tool',
+          content: [{ type: 'tool_result', toolUseId: 't1', content: '文件内容' }],
+        },
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: '继续' }] },
+      ] as CanonicalMessage[],
+      (value) => value,
+    );
+    expect(projected).toHaveLength(2);
+    const tool = projected[0]?.blocks[0];
+    expect(tool?.kind).toBe('tool');
+    expect(tool?.tool?.status).toBe('succeeded');
+    expect(tool?.tool?.invocation).toBe('/tmp/x.ts');
+    expect(tool?.tool?.result).toBe('文件内容');
+  });
+
+  it('多字节文本按 UTF-8 边界截断，保留完整字符并附带截断标记', () => {
+    const clamped = clampText('中文内容'.repeat(50), 30);
+    const [prefix] = clamped.split('\n');
+    expect(Buffer.byteLength(prefix ?? '', 'utf8')).toBeLessThanOrEqual(30);
+    // 30 字节正好是 10 个三字节汉字，截断不得出现半个字符或替换符。
+    expect(prefix).toBe('中文内容中文内容中文');
+    expect(clamped.includes('\uFFFD')).toBe(false);
+    expect(clamped.endsWith('已截断）')).toBe(true);
+  });
+});

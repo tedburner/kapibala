@@ -39,6 +39,7 @@ export const LOG_DOMAINS = [
   'host.insights',
   'host.lsp',
   'host.acp-server',
+  'host.remote',
   'desktop.main',
   'desktop.host',
   'desktop.renderer',
@@ -242,6 +243,15 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'resourceId',
   ],
   'host.acp-server': ['acpClientName', 'acpMethod', 'acpMcpCount'],
+  'host.remote': [
+    'transport',
+    'deviceDigest',
+    'connectionDigest',
+    'decision',
+    'remoteMethod',
+    'reasonCode',
+    'grantGeneration',
+  ],
   'core.sandbox': [
     'sandboxBackend',
     'sandboxAvailable',

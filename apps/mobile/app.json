@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "Kapibala Remote",
+    "slug": "kapibala-remote",
+    "version": "0.1.11",
+    "scheme": "kapibala",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "platforms": ["ios", "android"],
+    "ios": {
+      "bundleIdentifier": "app.kapibala.remote",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "扫描主机上的配对二维码，与那台电脑建立加密连接。",
+        "NSLocalNetworkUsageDescription": "连接同一局域网内已配对的 Kapibala 主机。",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "package": "app.kapibala.remote",
+      "permissions": ["android.permission.CAMERA", "android.permission.INTERNET"]
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "扫描主机上的配对二维码，与那台电脑建立加密连接。"
+        }
+      ]
+    ]
+  }
+}

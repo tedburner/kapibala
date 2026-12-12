@@ -5,6 +5,7 @@ import {
   RendererErrorBoundary,
   reportRendererDiagnosticError,
 } from './error-boundary.js';
+import { RemoteWindowApp } from './remote/RemoteWindowApp.js';
 import './styles/index.css';
 
 const root = document.getElementById('root');
@@ -15,6 +16,12 @@ document.documentElement.dataset.platform = navigator.userAgent.includes('Mac OS
   : navigator.userAgent.includes('Windows')
     ? 'win32'
     : 'linux';
+
+/**
+ * 远程窗口与主窗口共用同一份渲染产物，靠入口参数分流：
+ * 远程窗口只注入专用 preload，因此即便强行进入本地分支也拿不到控制面 API。
+ */
+const remoteHost = new URLSearchParams(window.location.search).get('remoteHost');
 
 window.addEventListener('error', (event) => {
   reportRendererDiagnosticError({
@@ -42,6 +49,6 @@ createRoot(root, {
 }).render(
   <RendererErrorBoundary>
     <FaultProbe />
-    <App />
+    {remoteHost ? <RemoteWindowApp /> : <App />}
   </RendererErrorBoundary>,
 );

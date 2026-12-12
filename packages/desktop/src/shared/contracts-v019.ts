@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { RemoteSharingPatch, RemoteStatus } from './remote-contracts.js';
+import type { RemoteHostList } from './remote-window.js';
 
 const empty = z.object({}).strict();
 
@@ -178,6 +180,33 @@ export interface V019DesktopApiExtension {
     history: (
       params?: z.infer<(typeof V019_PARAMS)['automation.history']>,
     ) => Promise<z.infer<(typeof V019_RESULTS)['automation.history']>>;
+  };
+  /**
+   * 远程访问：全部请求经固定 IPC 通道进入主进程，页面不改写监听地址或端口。
+   * 前置约束：只有打开共享开关后才会监听；每次调用都返回最新状态，页面无需自行合并。
+   */
+  remote: {
+    status: () => Promise<RemoteStatus>;
+    enable: () => Promise<RemoteStatus>;
+    disable: () => Promise<RemoteStatus>;
+    /** 签发一张单次邀请；重复调用会作废上一张。 */
+    invite: () => Promise<RemoteStatus>;
+    approvePairing: (pairingId: string) => Promise<RemoteStatus>;
+    denyPairing: (pairingId: string) => Promise<RemoteStatus>;
+    revoke: (deviceKey: string) => Promise<RemoteStatus>;
+    updateSharing: (patch: RemoteSharingPatch) => Promise<RemoteStatus>;
+    /** 订阅主进程推送的状态变化（配对请求、连接数、共享开关）；返回取消函数。 */
+    onStatus: (listener: (status: RemoteStatus) => void) => () => void;
+    /** 已配对主机列表（访问端视角）：配对记录 + 当前连接阶段。 */
+    hosts: () => Promise<RemoteHostList>;
+    /** 用邀请链接发起配对；握手与人工确认在后台进行，进度经 `onHosts` 推送。 */
+    pairHost: (link: string) => Promise<RemoteHostList>;
+    connectHost: (hostId: string) => Promise<RemoteHostList>;
+    forgetHost: (hostId: string) => Promise<RemoteHostList>;
+    /** 打开该主机的远程窗口；已有窗口时只聚焦。 */
+    openWindow: (hostId: string) => Promise<RemoteHostList>;
+    /** 订阅出站主机状态变化；返回取消函数。 */
+    onHosts: (listener: (list: RemoteHostList) => void) => () => void;
   };
   mcpOAuth?: {
     status: (

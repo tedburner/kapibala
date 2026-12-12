@@ -26,6 +26,11 @@ const frameSchema = z.discriminatedUnion('kind', [
       kind: z.literal('close'),
       hostInstanceId: z.string(),
       controlEpoch: z.number().int(),
+      /** 仅在启用 carryCloseReason 的通道上出现：让对端知道本端为何主动关闭。 */
+      reason: z
+        .string()
+        .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+        .optional(),
     })
     .strict(),
 ]);
@@ -61,7 +66,11 @@ const laneState = (): LaneState => ({
   chain: Promise.resolve(),
 });
 
-/** 有界 JSON 传输；postMessage 没有背压，额度仅由当前代次的连续接收 ACK 释放。 */
+/**
+ * 有界 JSON 传输；postMessage 没有背压，额度仅由当前代次的连续接收 ACK 释放。
+ * `carryCloseReason` 让关闭帧携带原因码：接收端据以调用 onClose，而不是统一归为 PEER_CLOSED。
+ * 设计取舍：缺省关闭以保持本地控制通道的既有语义（渲染层依赖 PEER_CLOSED 判定重连），只有远程专用端口启用。
+ */
 export class BoundedPeer {
   private readonly lanes = { data: laneState(), control: laneState() };
   private closed = false;
@@ -70,6 +79,7 @@ export class BoundedPeer {
     private readonly post: (frame: string) => void,
     private readonly consume: (body: unknown, lane: Lane) => void | Promise<void>,
     private readonly onClose: (reason: string) => void = () => {},
+    private readonly options: { readonly carryCloseReason?: boolean } = {},
   ) {}
 
   /** 额度不足立即拒绝，不在内存堆积任意多个发送请求；快照生产者逐块等待 ACK。 */
@@ -136,7 +146,10 @@ export class BoundedPeer {
       )
         return;
       if (frame.kind === 'close') {
-        this.close('PEER_CLOSED', false);
+        this.close(
+          frame.reason && this.options.carryCloseReason ? frame.reason : 'PEER_CLOSED',
+          false,
+        );
         return;
       }
       const state = this.lanes[frame.lane];
@@ -215,6 +228,7 @@ export class BoundedPeer {
           JSON.stringify({
             ...this.identity,
             kind: 'close',
+            ...(this.options.carryCloseReason ? { reason } : {}),
           }),
         );
       } catch {

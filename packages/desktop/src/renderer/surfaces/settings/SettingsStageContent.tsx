@@ -18,6 +18,7 @@ import { MemoryPage } from './MemoryPage.js';
 import { PermissionsPage } from './PermissionsPage.js';
 import { PluginsPage } from './PluginsPage.js';
 import { ProvidersPage } from './ProvidersPage.js';
+import { RemoteAccessPage } from './RemoteAccessPage.js';
 import { RoutingPage } from './RoutingPage.js';
 import { SkillsPage } from './SkillsPage.js';
 import type { ExternalHarnessItem, ExternalTemplateItem } from './external-helpers.js';
@@ -223,5 +224,7 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
           report={props.report}
         />
       );
+    case 'remote':
+      return <RemoteAccessPage active spaces={props.spaces} />;
   }
 }

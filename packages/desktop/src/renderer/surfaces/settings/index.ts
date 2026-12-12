@@ -151,6 +151,22 @@ export {
   type RoutingPageProps,
 } from './RoutingPage.js';
 export {
+  RemoteAccessPage,
+  type RemoteAccessPageProps,
+} from './RemoteAccessPage.js';
+export {
+  RemoteDevicesSection,
+  type RemoteDevicesSectionProps,
+} from './RemoteDevicesSection.js';
+export {
+  RemotePairingBanner,
+  type RemotePairingBannerProps,
+} from './RemotePairingBanner.js';
+export {
+  RemoteSharingSection,
+  type RemoteSharingSectionProps,
+} from './RemoteSharingSection.js';
+export {
   SettingsStage,
   type SettingsStageProps,
 } from './SettingsStage.js';

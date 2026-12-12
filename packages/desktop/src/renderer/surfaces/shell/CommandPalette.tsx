@@ -60,6 +60,7 @@ const SETTINGS_KEYWORDS: Readonly<Record<SettingsTabId, string>> = {
   permissions: 'permission approval trust 权限 审批 信任',
   archives: 'archive worktree 归档 恢复 查看 工作树',
   diagnostics: 'diagnostics logs 诊断 状态 日志',
+  remote: 'remote access lan pairing invite device fingerprint 远程 访问 局域网 配对 邀请 设备',
 };
 
 /**

@@ -1,0 +1,125 @@
+/**
+ * 离线磁盘日志可解析字段的唯一清单，独立成模块供主进程日志读取与诊断导出共用。
+ * 设计取舍：与 Core `SAFE_FIELDS_BY_DOMAIN` 保持同构，但 Main 不引入 `@kiturone/*` 依赖，
+ *   因此新增日志域时两处必须同步登记，否则该域字段会在离线诊断包里被静默丢弃。
+ */
+export const DISK_SAFE_FIELDS: ReadonlySet<string> = new Set([
+  // common
+  'mode',
+  'sessionMode',
+  'status',
+  'phase',
+  'errorCode',
+  'category',
+  'retryPolicy',
+  'reason',
+  'durationMs',
+  'attempt',
+  'step',
+  'maxRetries',
+  'delayMs',
+  'count',
+  'source',
+  'caller',
+  'invocationId',
+  'messageId',
+  'persistence',
+  'processId',
+  'pid',
+  'signal',
+  'exitCode',
+  'epoch',
+  // core.model
+  'modelId',
+  'modelRole',
+  'provider',
+  'providerCode',
+  'providerType',
+  'transportCode',
+  'httpStatus',
+  'promptTokens',
+  'completionTokens',
+  'totalTokens',
+  'cachedPromptTokens',
+  'cacheCreationTokens',
+  'costMicros',
+  'currency',
+  'throughputTokPerSec',
+  // core.tool
+  'toolName',
+  'shell',
+  'executableDigest',
+  'cwdDigest',
+  'pathDigest',
+  'commandDigest',
+  'commandPreview',
+  'commandLength',
+  'argumentCount',
+  'executionFingerprint',
+  'outputBytes',
+  'outputTruncated',
+  'outputFileTruncated',
+  'reclaimed',
+  'offset',
+  'startLine',
+  'endLine',
+  // core.skill
+  'skillName',
+  'skillNames',
+  'skillScope',
+  'contentDigest',
+  'renderedDigest',
+  'resourceDigest',
+  // core.media
+  'blobSha256',
+  'mediaType',
+  'byteLength',
+  // core.net
+  'redirectCount',
+  'hostDigest',
+  // core.process
+  'handleId',
+  // host.external
+  'harnessId',
+  'driverKind',
+  // host.worktree
+  'worktreeId',
+  'branch',
+  // host.checkpoint
+  'checkpointOrdinal',
+  'probeMs',
+  // host.watch
+  'watchId',
+  'watchKind',
+  'cooldownMs',
+  // host.mcp
+  'mcpServer',
+  'server',
+  'promptName',
+  'transport',
+  // host.permission
+  'decision',
+  'decisionSource',
+  'ruleSource',
+  'approvalChoice',
+  'ruleId',
+  'ruleScope',
+  'maxClass',
+  // host.hook
+  'hookEvent',
+  'hookSource',
+  // host.terminal
+  'ptyBackend',
+  'cols',
+  'rows',
+  // host.remote
+  'deviceDigest',
+  'connectionDigest',
+  'remoteMethod',
+  'reasonCode',
+  'grantGeneration',
+  // desktop
+  'errorName',
+  'componentStackDigest',
+  'surface',
+]);

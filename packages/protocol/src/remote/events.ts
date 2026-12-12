@@ -1,0 +1,26 @@
+/**
+ * 主机推送的事件方法名。
+ * 前置约束：事件只由主机发出，访问端不得用同名方法反向请求；业务请求一律走 `REMOTE_METHODS`。
+ * 设计取舍：连接级事件（服务换代、工作区摘要、模型目录）不带订阅标识，会话增量一定带订阅标识，
+ * 两者在协议层用同一套 `emit` 承载，由名字区分归属，避免为「有没有订阅」再发明一种帧。
+ */
+export const REMOTE_EVENTS = Object.freeze({
+  /** 会话展示增量；订阅级，带 `sessionEpoch` 与单调水位。 */
+  sessionEvent: 'session.event',
+  /** 一条新的待审批；订阅级。 */
+  approvalRequested: 'approval.requested',
+  /** 审批已结算或过期；订阅级。 */
+  approvalClosed: 'approval.closed',
+  /** 订阅失效（水位无法衔接、队列溢出、历史替换）；订阅级，收到后必须重新附着。 */
+  sessionInvalidated: 'session.invalidated',
+  /** 运行收据变化；订阅级。 */
+  runChanged: 'run.changed',
+  /** 模型目录修订号变化；连接级，`workspaceId` 维度。 */
+  modelChanged: 'model.changed',
+  /** 工作区摘要变化；连接级，不依赖是否附着了会话。 */
+  workspaceSummaryChanged: 'workspace.summaryChanged',
+  /** 服务换代；连接级，收到后必须重新认证。 */
+  serviceInvalidated: 'service.invalidated',
+} as const);
+
+export type RemoteEventName = (typeof REMOTE_EVENTS)[keyof typeof REMOTE_EVENTS];

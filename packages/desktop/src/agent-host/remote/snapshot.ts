@@ -1,0 +1,121 @@
+import type { RemoteApproval, RemoteSnapshot } from '@kiturone/kapibala-protocol/remote';
+import type { Notification } from '../../shared/contracts.js';
+import type { ControlIdentity } from '../../shared/transport.js';
+import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
+import type { Slot } from '../session-kernel/types.js';
+import type { LoadedHistory, RemoteHistory } from './history.js';
+import { clampText } from './history.js';
+import { type RemoteOperationView, toRemoteMessage } from './projection.js';
+
+/** 快照投影所需的只读输入；不包含任何可变订阅状态。 */
+export interface SnapshotInput {
+  readonly kernel: DesktopSessionKernel;
+  readonly history: RemoteHistory;
+  readonly generation: ControlIdentity;
+  readonly subscription: {
+    readonly id: string;
+    readonly workspaceId: string;
+    readonly workspaceName: string;
+    readonly conversationId: string;
+    readonly title: string;
+    readonly sessionEpoch: number;
+    readonly seq: number;
+    readonly slotId?: string;
+    readonly history: LoadedHistory;
+  };
+  readonly approvals: (slot: Slot | undefined) => RemoteApproval[];
+  /** 当前工作区的凭证脱敏器；首屏历史投影必须与本地视图使用同一份。 */
+  readonly redact: (text: string) => string;
+}
+
+/** 缓存的待审批投影；只在通知出现时登记，结算或过期后删除。 */
+export interface ApprovalProjection {
+  readonly approvalId: string;
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly value: RemoteApproval;
+}
+
+/**
+ * 组装一次会话快照。
+ * 前置约束：槽位存在时以槽位的展示状态为准（含未落盘的流式消息），否则回退到落盘历史首屏。
+ * 失败边界：不抛错——历史首屏只读取已加载的那一份，投影失败由调用方在更外层收敛。
+ * 设计取舍：快照与增量共用同一水位（`seq`），客户端因此可以在快照安装前先缓存增量再按序合并。
+ */
+export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
+  const { subscription } = input;
+  const slot = subscription.slotId
+    ? input.kernel.findSlot(subscription.workspaceId, subscription.conversationId)
+    : undefined;
+  const state = slot?.handle.snapshot();
+  const page = input.history.head(subscription.workspaceId, subscription.history, input.redact);
+  const messages = state ? state.messages.map(toRemoteMessage) : page.messages;
+  const pendingMessages = state ? state.pendingMessages.map(toRemoteMessage) : [];
+  const operation: RemoteOperationView | undefined = state?.operation
+    ? {
+        id: state.operation.id,
+        phase: state.operation.phase,
+        ...(state.operation.result ? { result: state.operation.result } : {}),
+      }
+    : slot?.run
+      ? {
+          id: slot.run.runId,
+          phase: slot.run.phase,
+          ...(slot.run.result ? { result: slot.run.result } : {}),
+        }
+      : undefined;
+  const generation = input.generation;
+  return {
+    hostInstanceId: generation.hostInstanceId,
+    controlEpoch: generation.controlEpoch,
+    subscriptionId: subscription.id,
+    sessionEpoch: subscription.sessionEpoch,
+    sequence: subscription.seq,
+    workspaceId: subscription.workspaceId,
+    workspaceName: subscription.workspaceName,
+    conversationId: subscription.conversationId,
+    title: subscription.title,
+    messages,
+    pendingMessages,
+    order: state ? [...state.order] : messages.map((message) => message.id),
+    ...(operation ? { operation } : {}),
+    notices: state ? state.notices.map((notice) => ({ ...notice })) : [],
+    ...(state?.todos
+      ? { todos: { ...state.todos, items: state.todos.items.map((item) => ({ ...item })) } }
+      : {}),
+    ...(state?.retryStatus ? { retryStatus: { ...state.retryStatus } } : {}),
+    ...(state?.worktree ? { worktree: { ...state.worktree } } : {}),
+    ...(state?.diffSummary ? { diffSummary: { ...state.diffSummary } } : {}),
+    approvals: subscription.slotId ? input.approvals(slot) : [],
+    ...(page.nextCursor ? { historyCursor: page.nextCursor } : {}),
+    truncated: page.truncated,
+    generatedAt: Date.now(),
+  };
+}
+
+/**
+ * 把审批通知投影成远程审批。
+ * 设计取舍：脱敏改写了审批目标时把 `remoteSettleable` 置假——远端看到的信息不足以判断该操作，
+ *   这类审批只允许本机结算，避免「看不全也能点同意」。
+ */
+export function projectApproval(
+  event: Extract<Notification, { type: 'approval.requested' }>,
+): ApprovalProjection {
+  return {
+    approvalId: event.approvalId,
+    workspaceId: event.workspaceId,
+    sessionId: event.sessionId,
+    value: {
+      approvalId: event.approvalId,
+      runId: event.runId,
+      toolName: clampText(event.toolName, 256),
+      capabilities: event.capabilities.slice(0, 32).map((item) => clampText(item, 64)),
+      description: clampText(event.description, 64 * 1024),
+      sessionAllowed: event.sessionAllowed,
+      projectRuleAllowed: event.projectRuleAllowed === true,
+      ...(event.riskClass ? { riskClass: event.riskClass } : {}),
+      expiresAt: event.expiresAt,
+      remoteSettleable: !event.description.includes('[REDACTED]'),
+    },
+  };
+}

@@ -1,0 +1,21 @@
+{
+  "profile": "kapibala-remote-channel-v1",
+  "protocolName": "Noise_NK_25519_ChaChaPoly_SHA256",
+  "prologue": "6b61706962616c612d72656d6f74652f7631",
+  "keys": {
+    "hostStatic": "ccfe38d6699df4193094d55f6aafecdb842ff122d8857a9286b952aa26fd1dd7",
+    "hostEphemeral": "c3fe24a38d62ba9b00b06920c1efab3c1ab7989c3727b340b3320aea192b3344",
+    "clientEphemeral": "0e99eb483a17d938b626557b8b368ea91bbfcc1e02b0f73c0ba5d13ce5a4ca64"
+  },
+  "deviceSecretKey": "bc67b323510d3c1209d57971e3c7d3c2d47141c0c7a6e98a3349489f298dc2a7",
+  "devicePublicKey": "efcffc89bc57ccc2babcd958b079b6e4e0f3e6bcdbf1fc7eacd6bd28b4def568",
+  "frames": {
+    "clientHello": "f820812f7ece9605a99ada199aacb9ca5ec8a3db9c219e1d7c711f67c56f8d1f2eac15d7b35f0b24ad6f9025a61bb3cc578d0e33e58ea973",
+    "serverWelcome": "5a3e10cb6ec5efabcfb7c358ebc3d74a2240ac51ee0b219c0943da921437742209e03ef66e2dcc0f2c1ace984ee293a8a6a22c899ab2cc91",
+    "handshakeHash": "b3d94a8af895742078ff7974a82e4c7b2c299588ab26fb932dc185f3b170edbf",
+    "clientIntroduction": "000000a47a2299e5e7d46d0bf6e51389014c1bdfdd04203fc7caa1da6930ea06e193c0ffe4e691bb01db2ad74f3cfd180d6b9cb14fcdbb06e409443050f52e21903d7dee393865c722ac196f6de0c0ce8dd9ef3270f488efef75ebb82059813c160e52ce3bfc9556aefd9bc94963562b70654c878eb8bd56bbb7911ba2846b98f4ac362ab10be70d10e8c40588965e4e528374f4fdd873f9cbe33da3556241e03d44b8cf3736ec2f",
+    "authorization": "00000013d7561c218897607ea8c230403d8d887a3f3615",
+    "clientData": "0000001f717a7c48969fb7e7b5b725ac3b80242be955faedd416d70fe4e808e6d52420",
+    "hostData": "0000001dbd703de6b3746e102d3d3912085abd7728c699724fdc59672683e95708"
+  }
+}

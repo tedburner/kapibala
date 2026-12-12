@@ -83,8 +83,12 @@ export function checkDesktop(artifacts = false): void {
             `${relative}: browser imports privileged ${specifier}`,
           );
         if (relative.startsWith('main/'))
+          // 主进程是网络与授权的终止点：允许使用只含 wire/加密原语的协议包，
+          // 其余 @kiturone/* 属于执行域（会话、工具、运行），只能经 agent-host 端口访问。
           insist(
-            !specifier.includes('@kiturone/') && !specifier.includes('agent-host'),
+            (!specifier.includes('@kiturone/') ||
+              specifier.startsWith('@kiturone/kapibala-protocol')) &&
+              !specifier.includes('agent-host'),
             `${relative}: Main imports execution domain`,
           );
         if (relative.startsWith('renderer/')) {
@@ -177,6 +181,8 @@ export function checkDesktop(artifacts = false): void {
     '@kiturone/kapibala',
     '@kiturone/kapibala-host',
     '@kiturone/kapibala-cli',
+    // 远程访问的 wire 与加密原语：主进程是 Noise 终止点，只使用纯协议包，不触达执行域。
+    '@kiturone/kapibala-protocol',
     '@phosphor-icons/react',
     '@tanstack/react-virtual',
     'node-pty',
@@ -234,18 +240,24 @@ export function checkDesktop(artifacts = false): void {
       html.includes('Content-Security-Policy'),
     'Missing first-frame theme or CSP',
   );
+  // 窗口创建守卫集中在 app-window，IPC 来源校验与导航断连留在入口；两处缺一不可。
   const main = fs.readFileSync(path.join(desktop, 'src/main/index.ts'), 'utf8');
+  const appWindow = fs.readFileSync(path.join(desktop, 'src/main/app-window.ts'), 'utf8');
+  for (const setting of [
+    'senderFrame !== window.webContents.mainFrame',
+    'normalizeMainFrameUrl(event.senderFrame.url) !== expectedURL',
+    "renderer.peer.close('RENDERER_NAVIGATED')",
+  ])
+    insist(main.includes(setting), `Missing desktop source guard: ${setting}`);
   for (const setting of [
     'contextIsolation: true',
     'sandbox: true',
     'nodeIntegration: false',
     'webSecurity: true',
-    'senderFrame !== window.webContents.mainFrame',
-    'normalizeMainFrameUrl(event.senderFrame.url) !== expectedURL',
     'expectedURL = normalizeUrl(initial.href)',
-    "if (mainFrame && !inPlace) renderer?.peer.close('RENDERER_NAVIGATED')",
+    'if (mainFrame && !inPlace) host.onMainFrameNavigated()',
   ])
-    insist(main.includes(setting), `Missing desktop source guard: ${setting}`);
+    insist(appWindow.includes(setting), `Missing desktop source guard: ${setting}`);
   for (const file of [
     ...files(path.join(desktop, 'scripts')).filter((item) => item.endsWith('.mjs')),
     ...files(path.join(desktop, 'e2e')).filter((item) => item.endsWith('.ts')),

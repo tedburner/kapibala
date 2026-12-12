@@ -63,7 +63,7 @@ const SETTINGS_NAV_GROUP_ORDER: readonly SettingsNavGroupId[] = [
   'operations',
 ];
 
-/** 按当前解析语言动态构造十四项设置分类导航项，隶属四大一级分组（首项固定为「常规 / General」）。 */
+/** 按当前解析语言动态构造十五项设置分类导航项，隶属四大一级分组（首项固定为「常规 / General」）。 */
 export function buildSettingsNavItems(
   locale: ResolvedDesktopLocale = 'zh-CN',
 ): readonly SettingsNavItem[] {
@@ -184,6 +184,15 @@ export function buildSettingsNavItems(
       wide: true,
       keywords: 'diagnostics logs runtime reconnect 诊断 日志 运行状态',
     },
+    {
+      id: 'remote',
+      group: 'operations',
+      label: tr('settings.nav.remote'),
+      icon: 'globe',
+      description: tr('settings.nav.remoteDesc'),
+      wide: true,
+      keywords: 'remote lan pairing invite device fingerprint share 远程 局域网 配对 邀请 设备',
+    },
   ];
 }
 
@@ -221,7 +230,7 @@ export function groupSettingsNavItems(
 }
 
 /**
- * 壳内设置与代理中心默认简体中文十四项一级导航真源（020 §3.1.3）。
+ * 壳内设置与代理中心默认简体中文十五项一级导航真源（020 §3.1.3）。
  */
 export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = Object.freeze(
   buildSettingsNavItems('zh-CN'),

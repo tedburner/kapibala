@@ -48,6 +48,20 @@ packages/desktop/out/
 packages/desktop/test-results/
 packages/desktop/playwright-report/
 
+# Remote access apps: Expo / React Native generated native projects and signing materials
+apps/*/.expo/
+apps/*/android/
+apps/*/ios/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+
+# Self-hosted Relay (Cloudflare Workers): local state, deploy output and secrets
+.wrangler/
+.dev.vars
+.dev.vars.*
+
 # Local pnpm download cache
 .pnpm-store/
 

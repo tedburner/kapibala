@@ -104,6 +104,18 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     domain: 'host.terminal',
     description: '桌面宿主保活伪终端（node-pty 惰性加载、异常降级与进程退出）',
   },
+  remote: {
+    kind: 'subsystem',
+    domain: 'host.remote',
+    auditEvents: [
+      'remote.connection_authorized',
+      'remote.connection_pairing',
+      'remote.connection_rejected',
+      'remote.connection_closed',
+      'remote.call_rejected',
+    ],
+    description: '桌面远程访问准入：连接授权与拒绝、解绑及白名单外调用的安全审计',
+  },
   context: {
     kind: 'subsystem',
     domain: 'core.context',

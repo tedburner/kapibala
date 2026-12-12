@@ -56,6 +56,12 @@ import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
 import { PermissionsConfigService } from './resource/permissions-config.js';
 import {
+  type TurnModelBinding,
+  handoffPrepareFrom,
+  readTurnModelBinding,
+  withTurnModelBinding,
+} from './run-options.js';
+import {
   applyManagedSessionSettings,
   attachManagedSessionCapabilities,
 } from './session-capabilities.js';
@@ -1032,6 +1038,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         readonly onBeforeModelStart?: () => void;
         readonly allowMidStreamRetry?: boolean;
         readonly attachments?: readonly ImageBlock[];
+        /** 单轮主任务绑定；缺省走会话角色解析。 */
+        readonly turnModelBinding?: TurnModelBinding;
       },
     ): AsyncGenerator<SessionEvent> {
       if (worktreeMissing) {
@@ -1284,7 +1292,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
             })
             .catch(() => undefined);
         }
-        const activeRunTurnMeta = resolveLocalTurnMeta(selectedProfileId, selectedRole, settings);
+        const turnModelId = runOptions?.turnModelBinding?.profile.id ?? selectedProfileId;
+        const activeRunTurnMeta = resolveLocalTurnMeta(turnModelId, selectedRole, settings);
         const bindCurrentRunTurnMeta = (): void => {
           const hist = current.getHistory();
           for (let idx = hist.length - 1; idx >= Math.max(0, hist.length - 6); idx--) {
@@ -1329,10 +1338,13 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
               })
             : effectiveSkillName
               ? current.runSkill(effectiveSkillName, effectiveInput, { signal: combinedSignal })
-              : current.run(effectiveInput, {
-                  signal: combinedSignal,
-                  ...(attachments?.length ? { attachments } : {}),
-                });
+              : current.run(
+                  effectiveInput,
+                  withTurnModelBinding(
+                    { signal: combinedSignal, ...(attachments?.length ? { attachments } : {}) },
+                    runOptions?.turnModelBinding,
+                  ),
+                );
           for await (const event of source) {
             // 在首个工具落地执行前确保并发前置检查点基线（含 5s 超时熔断预算）已完成就位。
             if (event.type === 'tool_start' && preTurnPromise && !preTurnResolved) {
@@ -1491,22 +1503,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       conversationId: ownedHandle.conversationId,
       session: current,
       async run(input, signal, runOpts) {
-        const handoffPrepare =
-          runOpts?.handoff && !runOpts.regenerate
-            ? async (): Promise<PreparedTaskResult> => ({
-                content: [
-                  {
-                    type: 'text',
-                    text: runOpts.handoff!.context,
-                    promptSource: {
-                      version: 1,
-                      server: 'kapibala-handoff',
-                      name: runOpts.handoff!.fromTitle || '历史会话',
-                    },
-                  },
-                ],
-              })
-            : undefined;
+        const handoffPrepare = handoffPrepareFrom(runOpts);
         for await (const _ of run(input, signal, undefined, handoffPrepare, {
           regenerate: runOpts?.regenerate,
           restoreFiles: runOpts?.restoreFiles,
@@ -1515,6 +1512,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           onBeforeModelStart: runOpts?.onBeforeModelStart,
           allowMidStreamRetry: runOpts?.allowMidStreamRetry,
           attachments: runOpts?.attachments,
+          turnModelBinding: readTurnModelBinding(runOpts),
         })) {
           /* 投影已在内部完成。 */
         }

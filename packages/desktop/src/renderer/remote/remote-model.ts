@@ -1,0 +1,104 @@
+import type { PresentationState, ViewMessage } from '@kiturone/kapibala-host/view-model';
+import type {
+  RemoteApproval,
+  RemoteLinkPhase,
+  RemoteSnapshot,
+  RemoteWindowBinding,
+} from '../../shared/remote-window.js';
+
+/** 模型目录条目：与协议 `model.list` 结果同形的渲染层收窄视图。 */
+export interface RemoteModelEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly vendorName?: string;
+  readonly supportsVision?: boolean;
+  readonly supportsThinking?: boolean;
+}
+
+/** 远程窗口的会话条目；只保留列表渲染需要的字段，不复用本机会话树结构。 */
+export interface RemoteSessionItem {
+  readonly conversationId: string;
+  readonly title: string;
+  readonly lastActivityAt: number;
+  readonly messageCount: number;
+  readonly pinned: boolean;
+  readonly running: boolean;
+  readonly approvalCount: number;
+}
+
+/** 远程窗口的全部可变状态；写入只发生在 hook 内，组件按只读方式消费。 */
+export interface RemoteClientState {
+  binding?: RemoteWindowBinding;
+  phase: RemoteLinkPhase;
+  reason?: string;
+  workspaces: Array<{ id: string; name: string }>;
+  workspaceId?: string;
+  models: RemoteModelEntry[];
+  modelRevision?: string;
+  defaultModelId?: string;
+  sessions: RemoteSessionItem[];
+  sessionPage: number;
+  sessionPages: number;
+  sessionTotal: number;
+  conversationId?: string;
+  title?: string;
+  messages: readonly ViewMessage[];
+  approvals: RemoteApproval[];
+  running: boolean;
+  historyCursor?: string;
+  truncated: boolean;
+  loading: boolean;
+  busy: boolean;
+  error?: string;
+}
+
+export const INITIAL_REMOTE_STATE: RemoteClientState = {
+  phase: 'connecting',
+  workspaces: [],
+  models: [],
+  sessions: [],
+  sessionPage: 1,
+  sessionPages: 1,
+  sessionTotal: 0,
+  messages: [],
+  approvals: [],
+  running: false,
+  truncated: false,
+  loading: false,
+  busy: false,
+};
+
+/** 生成一次发送的幂等键；渲染进程不一定有 `crypto.randomUUID`，逐段兜底到随机字节。 */
+export function operationId(): string {
+  const cryptoLike = globalThis.crypto;
+  if (cryptoLike?.randomUUID) return cryptoLike.randomUUID();
+  const bytes = cryptoLike.getRandomValues(new Uint8Array(16));
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** 把桥接拒绝原因收敛成固定错误码；未知异常不向用户泄漏内部措辞。 */
+export function describeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Z][A-Z0-9_]{0,63}$/.test(message) ? message : 'REMOTE_FAILED';
+}
+
+/**
+ * 把主机快照转成展示状态。
+ * 前置约束：视图身份先留空——快照不携带分支与展示代际，必须由第一条增量补齐；
+ *   在补齐之前到达的增量按「同一次附着」处理，补齐之后只接受同一分支。
+ * 设计取舍：快照与增量共用宿主归约器，临时消息、流式块与历史替换的合并规则只有一份。
+ */
+export function toPresentation(snapshot: RemoteSnapshot): PresentationState {
+  return {
+    identity: { conversationId: snapshot.conversationId, branchId: '', viewEpoch: -1 },
+    sequence: snapshot.sequence,
+    messages: [...snapshot.messages],
+    pendingMessages: [...snapshot.pendingMessages],
+    order: [...snapshot.order],
+    expanded: {},
+    notices: [...snapshot.notices],
+    ...(snapshot.operation ? { operation: snapshot.operation } : {}),
+    ...(snapshot.todos ? { todos: snapshot.todos } : {}),
+    ...(snapshot.retryStatus ? { retryStatus: snapshot.retryStatus } : {}),
+  };
+}

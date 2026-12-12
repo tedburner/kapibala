@@ -55,6 +55,7 @@ describe('M1.1 Core logging domains, SAFE_FIELDS & query engine', () => {
       'host.insights',
       'host.lsp',
       'host.acp-server',
+      'host.remote',
       'desktop.main',
       'desktop.host',
       'desktop.renderer',

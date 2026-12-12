@@ -237,6 +237,16 @@ function forkHistory(
   ];
 }
 
+/**
+ * 单轮主任务绑定：宿主在发起一次运行时随内部选项传入，只作用于这一轮。
+ * 前置约束：不进入公开声明，由宿主内部入口构造；profile 与 provider 必须端点一致。
+ * 设计取舍：会话角色配置不被改写，摘要任务与子代理继续读取各自的角色绑定。
+ */
+interface TurnModelBinding {
+  readonly profile: ModelProfile;
+  readonly provider: ModelProvider;
+}
+
 export class AgentSession {
   private readonly skillRegistry?: SkillRegistry;
   private readonly skillRuntime?: SkillRuntime;
@@ -697,10 +707,12 @@ export class AgentSession {
   }
 
   /** 严格解析主任务快照，在输入落盘与网络调用之前检查角色、凭据与预算。 */
-  private resolvePrimaryBinding(role: PrimaryModelRole) {
+  private resolvePrimaryBinding(role: PrimaryModelRole, turn?: TurnModelBinding) {
     if (!['default', 'planning', 'execution', 'fast'].includes(role))
       throw new ModelError('Invalid primary model role', { stage: 'request', retryable: false });
-    const binding = this.router.getBinding(role, true);
+    // 传入 `turn` 时改用单轮绑定：校验口径与角色绑定一致，但不读取也不改写会话的角色配置。
+    // 说明写在方法体内而不是 JSDoc：声明快照会收录成员注释，保持 AgentSession 的公开声明文本不变。
+    const binding = turn ?? this.router.getBinding(role, true);
     createContextBudget(binding.profile.contextWindow, binding.profile.maxOutputTokens);
     if (binding.provider.credentialsReady === false)
       throw new ModelError(`Model role '${role}' requires credentials`, {
@@ -1392,6 +1404,9 @@ export class AgentSession {
           role: options?.role,
           retry: options?.retry,
           attachments: options?.attachments,
+          // 单轮绑定是宿主内部约定的附加字段：公开选项类型保持不变，这里原样转交。
+          turnModelBinding: (options as { turnModelBinding?: TurnModelBinding } | undefined)
+            ?.turnModelBinding,
         }),
       options?.signal,
     );
@@ -1598,6 +1613,8 @@ export class AgentSession {
       role?: PrimaryModelRole;
       retry?: Partial<ModelRetryOptions>;
       attachments?: readonly ImageBlock[];
+      /** 单轮主任务绑定；缺省走角色绑定解析。 */
+      turnModelBinding?: TurnModelBinding;
     },
     skillName?: string,
     prepare?: (context: PreparedTaskContext) => Promise<PreparedTaskResult>,
@@ -1607,7 +1624,8 @@ export class AgentSession {
       this.assertIdle('start another run');
     }
     const role = options?.role ?? this.primaryRole;
-    const { profile, provider } = this.resolvePrimaryBinding(role);
+    const turnBinding = options?.turnModelBinding;
+    const { profile, provider } = this.resolvePrimaryBinding(role, turnBinding);
     this.lastPrimaryProfile = profile;
     this.lastPrimaryProvider = provider;
     this.lastPrimaryRole = role;
@@ -2418,6 +2436,13 @@ export class AgentSession {
         } finally {
           this.skillRuntime?.clear();
           this.skillRuntime?.syncTools();
+          // 单轮绑定随本轮结束（成功、失败或取消）：清掉最近主任务快照，
+          // 后续发送、手动压缩与 Fork 捕获都回到会话原配置，不沿用覆写模型。
+          if (turnBinding) {
+            this.lastPrimaryProfile = undefined;
+            this.lastPrimaryProvider = undefined;
+            this.lastPrimaryRole = undefined;
+          }
           if (!lockHeld) {
             this.activeRun = false;
           }

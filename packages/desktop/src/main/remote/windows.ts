@@ -1,0 +1,356 @@
+import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
+import { REMOTE_EVENTS } from '@kiturone/kapibala-protocol/remote';
+import {
+  type BrowserWindow,
+  MessageChannelMain,
+  type MessagePortMain,
+  type WebContents,
+} from 'electron';
+import type { ResolvedDesktopLocale } from '../../shared/i18n/index.js';
+import {
+  REMOTE_WINDOW_METHODS,
+  type RemoteHostSummary,
+  type RemoteLinkPhase,
+  type RemoteWindowBinding,
+  type RemoteWindowRequest,
+} from '../../shared/remote-window.js';
+import { RemoteHostClient } from './client.js';
+import type { PairedHost, RemoteHostStore } from './hosts.js';
+import type { RemoteIdentity } from './identity.js';
+
+/** 远程窗口的创建结果；`expectedURL` 用于校验窗口主框架来源。 */
+export interface CreatedRemoteWindow {
+  readonly win: BrowserWindow;
+  readonly expectedURL: string;
+}
+
+/**
+ * 远程窗口管理器的外部依赖。
+ * 设计取舍：窗口创建交给入口（复用同一套安全守卫与图标），管理器只持有登记表与连接，
+ *   这样新增窗口种类不需要在管理器里复制沙箱、权限与请求拦截策略。
+ */
+export interface RemoteWindowManagerDeps {
+  /** 用远程窗口专用的 preload 与入口参数创建窗口。 */
+  readonly createWindow: (hostId: string, title: string) => CreatedRemoteWindow;
+  readonly hosts: RemoteHostStore;
+  readonly identity: () => RemoteIdentity;
+  /** 本机在主机侧显示的设备名。 */
+  readonly deviceName: string;
+  /** 远程窗口的界面语言；由入口按本机偏好解析后下发。 */
+  readonly locale: () => ResolvedDesktopLocale;
+  readonly audit: (event: string, fields: Record<string, string | number>) => void;
+  /** 连接阶段变化后刷新设置页列表。 */
+  readonly notifyMain: () => void;
+}
+
+interface WindowSession {
+  readonly hostId: string;
+  readonly webContentsId: number;
+  readonly win: BrowserWindow;
+  /** 创建时确定的入口 URL；IPC 来源校验要求发送帧与它逐字一致。 */
+  readonly expectedURL: string;
+  port?: MessagePortMain;
+  /** 本窗口附着的订阅；事件按它过滤，避免同一主机的两个窗口互相看到对方的会话流。 */
+  readonly subscriptions: Set<string>;
+}
+
+interface LinkRuntime {
+  readonly client: RemoteHostClient;
+  phase: RemoteLinkPhase;
+  reason?: string;
+}
+
+/**
+ * 出站远程窗口与连接的登记表。
+ *
+ * 前置约束：
+ * - 一台主机同时只有一个远程窗口与一条连接；重复打开只聚焦既有窗口；
+ * - 渲染层只能经专用端口调用 `REMOTE_WINDOW_METHODS` 白名单内的方法，参数与结果都不落地；
+ * - 窗口关闭、连接失败或主机记录被移除时必须释放订阅与端口，不能留下半条通道。
+ *
+ * 失败边界：连接失败只影响该主机的窗口，本机窗口与其它主机不受影响；
+ *   未知主机、未知窗口与非白名单方法一律以固定错误码拒绝。
+ *
+ * 设计取舍：连接按主机共享、窗口按主机唯一，是为了让「同一台主机两个窗口」这种状态不可能出现——
+ *   否则同一会话会被两条独立订阅观察，审批与回执会各算一次，用户看到的结果互相矛盾。
+ */
+export class RemoteWindowManager {
+  private readonly windows = new Map<number, WindowSession>();
+  private readonly links = new Map<string, LinkRuntime>();
+
+  constructor(private readonly deps: RemoteWindowManagerDeps) {}
+
+  /** 打开或聚焦一台主机的远程窗口；主机记录不存在时拒绝。 */
+  open(hostId: string): void {
+    const host = this.deps.hosts.get(hostId);
+    if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
+    const existing = this.sessionOfHost(hostId);
+    if (existing && !existing.win.isDestroyed()) {
+      if (existing.win.isMinimized()) existing.win.restore();
+      existing.win.show();
+      existing.win.focus();
+      return;
+    }
+    const created = this.deps.createWindow(hostId, `${host.name} · Kapibala`);
+    const webContentsId = created.win.webContents.id;
+    this.windows.set(webContentsId, {
+      hostId,
+      webContentsId,
+      win: created.win,
+      expectedURL: created.expectedURL,
+      subscriptions: new Set(),
+    });
+    created.win.on('closed', () => this.onClosed(webContentsId));
+    this.deps.audit('remote.window_opened', { status: 'opened', hostDigest: hostId });
+  }
+
+  /** 是否为已登记的远程窗口；IPC 来源校验依赖它。 */
+  isRemoteWindow(webContentsId: number): boolean {
+    return this.windows.has(webContentsId);
+  }
+
+  /** 远程窗口的预期入口 URL；来源校验拿它和发送帧地址逐字比较。 */
+  expectedUrl(webContentsId: number): string | undefined {
+    return this.windows.get(webContentsId)?.expectedURL;
+  }
+
+  /** 设置页读取的出站主机列表：配对记录 + 当前连接阶段。 */
+  summaries(): RemoteHostSummary[] {
+    return this.deps.hosts.list().map((host) => {
+      const runtime = this.links.get(host.hostId);
+      const phase = runtime?.phase ?? 'idle';
+      return {
+        hostId: host.hostId,
+        name: host.name,
+        url: host.url,
+        fingerprint: deviceFingerprint(host.hostStaticKey),
+        phase,
+        ...(runtime?.reason === undefined ? {} : { reason: runtime.reason }),
+        pairedAt: host.pairedAt,
+        lastSeenAt: host.lastSeenAt,
+        windowOpen: this.sessionOfHost(host.hostId) !== undefined,
+      };
+    });
+  }
+
+  /**
+   * 远程窗口 preload 的绑定入口：交付主机信息并新建一条专用端口。
+   * 前置约束：只有已登记窗口可以调用；重复调用会替换旧端口，旧端口随之关闭。
+   */
+  bind(sender: WebContents): RemoteWindowBinding {
+    const session = this.windows.get(sender.id);
+    if (!session) throw new Error('REMOTE_WINDOW_UNKNOWN');
+    const host = this.deps.hosts.get(session.hostId);
+    if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
+    this.attachPort(session, sender);
+    const existing = this.links.get(host.hostId);
+    if (existing?.phase === 'failed') this.resetLink(host.hostId);
+    const runtime = this.ensureLink(host);
+    void runtime.client.connect();
+    return {
+      hostId: host.hostId,
+      hostName: host.name,
+      url: host.url,
+      fingerprint: deviceFingerprint(host.hostStaticKey),
+      phase: runtime.phase,
+      ...(runtime.reason === undefined ? {} : { reason: runtime.reason }),
+      locale: this.deps.locale(),
+    };
+  }
+
+  /** 删除配对记录时同时关闭窗口与连接。 */
+  forget(hostId: string): void {
+    const session = this.sessionOfHost(hostId);
+    if (session && !session.win.isDestroyed()) session.win.destroy();
+    const runtime = this.links.get(hostId);
+    runtime?.client.close();
+    this.links.delete(hostId);
+  }
+
+  /**
+   * 用一次性邀请码发起首次配对。
+   * 前置约束：邀请码只用于这一次握手，不写入配对记录；阶段变化经事件回报，不在 IPC 上阻塞等待人工确认。
+   */
+  pair(hostId: string, code: Uint8Array): void {
+    const host = this.deps.hosts.get(hostId);
+    if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
+    this.resetLink(hostId);
+    const runtime = this.ensureLink(host, code);
+    void runtime.client.connect();
+  }
+
+  /** 重新建立一条已有配对记录的连接；失败原因通过阶段事件回报。 */
+  reconnect(hostId: string): void {
+    const host = this.deps.hosts.get(hostId);
+    if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
+    this.resetLink(hostId);
+    const runtime = this.ensureLink(host);
+    void runtime.client.connect();
+  }
+
+  /** 主进程退出：关闭全部出站连接；窗口由入口统一销毁。 */
+  closeAll(): void {
+    for (const runtime of this.links.values()) runtime.client.close();
+    this.links.clear();
+  }
+
+  private onClosed(webContentsId: number): void {
+    const session = this.windows.get(webContentsId);
+    if (!session) return;
+    this.windows.delete(webContentsId);
+    session.port?.close();
+    session.subscriptions.clear();
+    if (this.sessionOfHost(session.hostId)) return;
+    const runtime = this.links.get(session.hostId);
+    runtime?.client.close();
+    this.links.delete(session.hostId);
+    this.deps.audit('remote.window_closed', { status: 'closed', hostDigest: session.hostId });
+    this.deps.notifyMain();
+  }
+
+  private sessionOfHost(hostId: string): WindowSession | undefined {
+    for (const session of this.windows.values()) {
+      if (session.hostId === hostId) return session;
+    }
+    return undefined;
+  }
+
+  /** 建立窗口专用的双向端口；渲染层只能经它收发，无法直接触碰 IPC 或密钥。 */
+  private attachPort(session: WindowSession, sender: WebContents): void {
+    const { port1, port2 } = new MessageChannelMain();
+    port1.on('message', (event) => {
+      void this.dispatch(session, event.data, port1);
+    });
+    port1.start();
+    session.port?.close();
+    session.port = port1;
+    sender.postMessage('kpbl:remote.port', { hostId: session.hostId }, [port2]);
+  }
+
+  /** 处理一条来自渲染层的请求：白名单校验 → 连接转发 → 结果回送。 */
+  private async dispatch(
+    session: WindowSession,
+    raw: unknown,
+    port: MessagePortMain,
+  ): Promise<void> {
+    if (typeof raw !== 'object' || raw === null) return;
+    const request = raw as RemoteWindowRequest;
+    if (request.kind === 'reconnect') {
+      this.reconnect(session.hostId);
+      return;
+    }
+    if (request.kind !== 'call') return;
+    const { id, method, params } = request;
+    if (typeof id !== 'string' || typeof method !== 'string') return;
+    if (!(REMOTE_WINDOW_METHODS as readonly string[]).includes(method)) {
+      port.postMessage({ kind: 'reply', id, error: 'UNSUPPORTED_METHOD' });
+      return;
+    }
+    const runtime = this.links.get(session.hostId);
+    if (!runtime) {
+      port.postMessage({ kind: 'reply', id, error: 'SERVICE_INVALIDATED' });
+      return;
+    }
+    try {
+      const result = await runtime.client.request(method, params);
+      this.trackSubscription(session, method, params, result);
+      port.postMessage({ kind: 'reply', id, result });
+    } catch (error) {
+      port.postMessage({ kind: 'reply', id, error: errorCode(error) });
+    }
+  }
+
+  /** 附着成功时登记订阅；释放或失效时移除，事件按它过滤。 */
+  private trackSubscription(
+    session: WindowSession,
+    method: string,
+    params: unknown,
+    result: unknown,
+  ): void {
+    if (method === 'session.attach') {
+      const subscriptionId = (result as { subscriptionId?: unknown }).subscriptionId;
+      if (typeof subscriptionId === 'string') session.subscriptions.add(subscriptionId);
+      return;
+    }
+    if (method === 'session.detach') {
+      const subscriptionId = (params as { subscriptionId?: unknown } | null)?.subscriptionId;
+      if (typeof subscriptionId === 'string') session.subscriptions.delete(subscriptionId);
+    }
+  }
+
+  /** 重新建立连接；旧连接失败后保留原因直到新连接接管。 */
+  private resetLink(hostId: string): void {
+    const existing = this.links.get(hostId);
+    if (!existing) return;
+    existing.client.close();
+    this.links.delete(hostId);
+  }
+
+  private ensureLink(host: PairedHost, invitationCode?: Uint8Array): LinkRuntime {
+    const existing = this.links.get(host.hostId);
+    if (existing) return existing;
+    const identity = this.deps.identity();
+    // 阶段回调需要在 client 构造完成后回写同一份 runtime，因此先建对象再挂 client。
+    const runtime: { phase: RemoteLinkPhase; reason?: string; client?: RemoteHostClient } = {
+      phase: 'idle',
+    };
+    const client = new RemoteHostClient({
+      url: host.url,
+      hostStaticKey: host.hostStaticKey,
+      deviceSecretKey: identity.deviceSecretKey,
+      deviceName: this.deps.deviceName,
+      ...(invitationCode ? { invitationCode } : {}),
+      onPhase: (phase, reason) => {
+        runtime.phase = phase;
+        runtime.reason = reason;
+        if (phase === 'connected') this.deps.hosts.touch(host.hostId);
+        this.broadcastPhase(host.hostId, phase, reason);
+        this.deps.notifyMain();
+      },
+      onEvent: (method, subscriptionId, params) =>
+        this.broadcastEvent(host.hostId, method, subscriptionId, params),
+    });
+    runtime.client = client;
+    const created = runtime as LinkRuntime;
+    this.links.set(host.hostId, created);
+    return created;
+  }
+
+  private broadcastPhase(hostId: string, phase: RemoteLinkPhase, reason?: string): void {
+    const session = this.sessionOfHost(hostId);
+    if (!session?.port) return;
+    session.port.postMessage({
+      kind: 'phase',
+      phase,
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+
+  /**
+   * 事件分发。
+   * 前置约束：连接级事件广播给该主机的窗口；订阅级事件只发给登记了该订阅的窗口。
+   * 失败边界：没有匹配窗口时静默丢弃——事件是增量，窗口会在下一次附着重取快照。
+   */
+  private broadcastEvent(
+    hostId: string,
+    method: string,
+    subscriptionId: string | null,
+    params: unknown,
+  ): void {
+    const session = this.sessionOfHost(hostId);
+    if (!session?.port) return;
+    if (subscriptionId === null) {
+      session.port.postMessage({ kind: 'event', method, subscriptionId, params });
+      return;
+    }
+    if (!session.subscriptions.has(subscriptionId)) return;
+    if (method === REMOTE_EVENTS.sessionInvalidated) session.subscriptions.delete(subscriptionId);
+    session.port.postMessage({ kind: 'event', method, subscriptionId, params });
+  }
+}
+
+/** 把异常收敛为固定错误码；未知异常不向窗口泄漏主机内部措辞。 */
+function errorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Z][A-Z0-9_]{0,63}$/.test(message) ? message : 'HOST_UNAVAILABLE';
+}

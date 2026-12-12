@@ -5,11 +5,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   net,
-  BrowserWindow,
+  type BrowserWindow,
   Notification as ElectronNotification,
-  Menu,
   MessageChannelMain,
-  Tray,
+  type Tray,
   app,
   dialog,
   ipcMain,
@@ -26,10 +25,18 @@ import {
   type Workspace,
   notificationLane,
 } from '../shared/contracts.js';
-import { resolveDesktopLocale, translateDesktop } from '../shared/i18n/index.js';
-import { isAllowedLoopbackSubframeUrl } from '../shared/preview-url.js';
-import { HTML_PREVIEW_LIMIT, PREVIEW_SCHEME } from '../shared/preview.js';
+import { resolveDesktopLocale } from '../shared/i18n/index.js';
+import { HTML_PREVIEW_LIMIT } from '../shared/preview.js';
+import type { RemoteStatus } from '../shared/remote-contracts.js';
+import type { RemoteHostSummary } from '../shared/remote-window.js';
 import { RpcEndpoint, safeError } from '../shared/rpc.js';
+import {
+  type AppWindowHost,
+  type AppWindowVariant,
+  createAppWindow,
+  currentDisplayMode,
+  syncWindowTheme,
+} from './app-window.js';
 import { readBuildInfo, testPaths } from './build-info.js';
 import { ControlLifetime } from './control-lifetime.js';
 import { HostGuard } from './guard.js';
@@ -42,6 +49,12 @@ import {
   queryLogsFromMainDisk,
   sanitizeMainFields,
 } from './main-logger.js';
+import {
+  type AppMenuActions,
+  applyTrayMenu,
+  createTray,
+  setApplicationMenu,
+} from './native-menus.js';
 import { NativeNotices } from './native-notices.js';
 import { type DesktopPersistedState, Preferences } from './preferences.js';
 import { PreviewDocuments } from './preview-documents.js';
@@ -51,16 +64,19 @@ import {
   resolveLocalImagePath,
 } from './preview-file.js';
 import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './preview-protocol.js';
+import { preferredListenHost, privateIpv4Addresses } from './remote/addresses.js';
+import { RemoteGrantStore, type SharingSettings } from './remote/grants.js';
+import { RemoteHostStore } from './remote/hosts.js';
+import { loadRemoteIdentity } from './remote/identity.js';
+import { registerRemoteIpc } from './remote/ipc.js';
+import { RemoteServiceLink } from './remote/service-link.js';
+import { RemoteAccessService } from './remote/service.js';
+import { RemoteWindowManager } from './remote/windows.js';
 import { HostSupervisor } from './supervisor.js';
 import { checkForDesktopUpdate } from './update-check.js';
 import { downloadUpdate, isTrustedReleaseUrl } from './update-download.js';
-import { isAllowedRemoteImageUrl, normalizeMainFrameUrl, normalizeUrl } from './url.js';
-import { ensureWindowsBrandIco, resolveWindowsAppId } from './win-icon.js';
-import {
-  WINDOW_SURFACES,
-  resolveWindowChromeOptions,
-  titleBarOverlayOptions,
-} from './window-chrome.js';
+import { normalizeMainFrameUrl, normalizeUrl } from './url.js';
+import { resolveWindowsAppId } from './win-icon.js';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 app.setName('Kapibala');
@@ -189,6 +205,13 @@ const notices = new NativeNotices(
 );
 let guard: HostGuard;
 let supervisor: HostSupervisor | undefined;
+// 远程链路只跟随服务代际：共享入口的监听与认证由远程服务订阅它的状态，入口本身不在这里装配。
+const remoteLink = new RemoteServiceLink(recordMainEvent);
+/** 远程访问服务按需装配：未打开共享设置页时不读取密钥、不监听端口。 */
+let remoteAccess: RemoteAccessService | undefined;
+/** 出站配对记录与远程窗口按需装配：只有用户连接其他电脑时才读取配对文件。 */
+let remoteHosts: RemoteHostStore | undefined;
+let remoteWindows: RemoteWindowManager | undefined;
 let backend: RpcEndpoint | undefined;
 let renderer: RpcEndpoint | undefined;
 let connecting = false;
@@ -219,18 +242,7 @@ let cachedUpdateCheck:
     }
   | undefined;
 const registry = new Map<string, Workspace>();
-const surfaces = WINDOW_SURFACES;
-const displayMode = () =>
-  nativeTheme.shouldUseDarkColors ? ('dark' as const) : ('light' as const);
-
-function syncWindowTheme(target: BrowserWindow | undefined): void {
-  if (!target || target.isDestroyed()) return;
-  const mode = displayMode();
-  target.setBackgroundColor(surfaces[mode]);
-  if (process.platform === 'win32') {
-    target.setTitleBarOverlay(titleBarOverlayOptions(mode));
-  }
-}
+const displayMode = currentDisplayMode;
 
 function projectPreferences(
   state: DesktopPersistedState = preferences.read(),
@@ -255,6 +267,8 @@ function unavailable(): void {
   notices.reset();
   blocked = true;
   backend = undefined;
+  // 宿主不可用时先关闭远程准入，旧代连接不得在状态未知期间继续提交请求。
+  remoteLink.invalidate('SERVICE_INVALIDATED');
   if (renderer)
     void renderer
       .sendEvent(
@@ -265,6 +279,7 @@ function unavailable(): void {
 }
 async function startHost(): Promise<void> {
   hostInstanceId = randomUUID();
+  remoteLink.invalidate('HOST_RESTARTED');
   supervisor = new HostSupervisor(
     guard,
     hostInstanceId,
@@ -313,6 +328,9 @@ async function requestQuit(): Promise<void> {
   quitTask = (async () => {
     // 退出时中止在途下载，避免进程结束留下未完成的临时文件。
     updateDownload?.abort();
+    // 先关闭远程入口：远端不得在宿主清理期间继续提交请求或结算审批。
+    remoteWindows?.closeAll();
+    await remoteAccess?.stop().catch(() => {});
     // blocked 且 Host 已退出 = 既有清理未知场景；shutdown 超时或失败会另行置位。
     let unconfirmed = supervisor ? blocked && supervisor.hasExited() : false;
     if (supervisor && !supervisor.hasExited()) {
@@ -711,6 +729,8 @@ async function connect(): Promise<void> {
         if (renderer === rpc) {
           lifetime.detach();
           renderer = undefined;
+          // 本地控制连接重建即服务换代：先停远程准入再断开旧 Host 连接，远端须重新认证。
+          remoteLink.invalidate('SERVICE_INVALIDATED');
           cleanup =
             supervisor?.detach().catch(() => {
               unavailable();
@@ -724,7 +744,7 @@ async function connect(): Promise<void> {
     let attachFailed = false;
     if (supervisor && !blocked)
       try {
-        backend = await supervisor.attach(epoch, async (notification) => {
+        const attached = await supervisor.attach(epoch, async (notification) => {
           notices.observe(notification);
           if (renderer !== rpc) return;
           try {
@@ -734,6 +754,9 @@ async function connect(): Promise<void> {
             rpc.peer.close('OUTPUT_CONGESTED');
           }
         });
+        backend = attached.rpc;
+        // 远程端口与本地控制端口同代交付；共享是否开放由远程服务另行判定，端口就绪本身不开放网络入口。
+        remoteLink.attach({ hostInstanceId, controlEpoch: epoch }, attached.remotePort);
         recordMainEvent({
           level: 'info',
           event: 'main.epoch_connected',
@@ -750,6 +773,7 @@ async function connect(): Promise<void> {
         notices.reset();
         blocked = true;
         backend = undefined;
+        remoteLink.invalidate('SERVICE_INVALIDATED');
       }
     port1.on('message', (event) => {
       if (renderer === rpc && window === targetWindow && !targetWindow.isDestroyed())
@@ -776,224 +800,165 @@ async function connect(): Promise<void> {
     connecting = false;
   }
 }
-function createWindow(): void {
-  const state = preferences.read();
-  nativeTheme.themeSource = state.theme;
-  const windowsIconFile =
-    process.platform === 'win32'
-      ? ensureWindowsBrandIco(brandIconFile, app.getPath('userData'), (file) =>
-          nativeImage.createFromPath(file),
-        )
-      : undefined;
-  const mode = displayMode();
-  const chrome = resolveWindowChromeOptions(process.platform, mode);
-  const win = new BrowserWindow({
-    title: 'Kapibala',
-    icon: windowsIconFile ?? brandIconFile,
-    width: state.width,
-    height: state.height,
-    minWidth: 800,
-    minHeight: 600,
-    show: false,
-    backgroundColor: surfaces[mode],
-    ...chrome.browserWindow,
-    webPreferences: {
-      preload: path.join(directory, '../preload/index.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      webSecurity: true,
-      backgroundThrottling: !backgroundTest,
-      additionalArguments: [`--kpbl-mode=${mode}`],
-    },
-  });
-  if (chrome.hideMenuBar) win.setMenuBarVisibility(false);
-  window = win;
-  if (process.platform === 'win32' && windowsIconFile) {
-    // 显式为 HWND 写入独立 AppUserModelID 与多分辨率 .ico RelaunchIconResource，
-    // 否则 Windows 10/11 任务栏在开发态会沿用 electron.exe 内嵌的黑色原子图标。
-    win.setAppDetails({
-      appId: windowsAppId,
-      appIconPath: windowsIconFile,
-      appIconIndex: 0,
-      relaunchDisplayName: 'Kapibala',
-    });
-    win.setIcon(windowsIconFile);
-  }
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event) => event.preventDefault());
-  // 子帧导航与 302 重定向守卫：严禁沙箱子帧跳转到主渲染开发端口或非受控外部地址。
-  win.webContents.on('will-frame-navigate', (details) => {
-    if (!details.isMainFrame) {
-      const allowedSubframeNav =
-        details.url.startsWith(`${PREVIEW_SCHEME}:`) ||
-        isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: developmentURL });
-      if (!allowedSubframeNav) {
-        details.preventDefault();
+/**
+ * 创建主窗口。窗口安全守卫集中在 app-window，这里只把入口状态接成宿主回调。
+ * 前置约束：preferences 已在 ready 之后初始化。
+ */
+/**
+ * 按需装配远程访问服务。
+ * 前置约束：只在 ready 之后、且渲染层通过受信 IPC 请求时创建；密钥读取与端口监听都推迟到这里。
+ * 失败边界：身份或授权文件不可用时抛 REMOTE_STORAGE_UNAVAILABLE，调用方据此在设置页展示不可用原因，
+ *   而不是在宽松权限下继续使用同一份凭据。
+ * 设计取舍：监听地址固定选一个私网地址，其余私网地址只用于展示——同时绑多网卡会让「哪个地址能用」不可预测。
+ */
+function ensureRemoteAccess(): RemoteAccessService {
+  if (remoteAccess) return remoteAccess;
+  remoteAccess = new RemoteAccessService({
+    homeDirectory,
+    listenHost: preferredListenHost(),
+    listenPort: 47831,
+    link: remoteLink,
+    grants: new RemoteGrantStore(homeDirectory),
+    hostName: os.hostname(),
+    workspaces: () => [...registry.values()].map((item) => ({ id: item.id, name: item.name })),
+    notify: (status) => {
+      try {
+        window?.webContents.send('kpbl:remote.status', status);
+      } catch {
+        /* 窗口已销毁时忽略；状态可在下次请求时重新读取。 */
       }
-    }
+    },
+    audit: (event, fields) =>
+      recordMainEvent({ level: 'info', event, sessionId: 'desktop-remote', fields }),
   });
-  // 复制使用标准剪贴板写接口；只放行当前主页面，拒绝读取与所有其它浏览器权限。
-  win.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) =>
-    callback(
-      contents === win.webContents &&
-        permission === 'clipboard-sanitized-write' &&
-        details.isMainFrame &&
-        normalizeMainFrameUrl(details.requestingUrl) === expectedURL &&
-        normalizeMainFrameUrl(contents.mainFrame.url) === expectedURL,
-    ),
-  );
-  win.webContents.session.setPermissionCheckHandler(
-    (contents, permission, _origin, details) =>
-      contents === win.webContents &&
-      permission === 'clipboard-sanitized-write' &&
-      details.isMainFrame &&
-      normalizeMainFrameUrl(details.requestingUrl ?? '') === expectedURL &&
-      normalizeMainFrameUrl(contents.mainFrame.url) === expectedURL,
-  );
-  win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
-    const url = normalizeUrl(details.url);
-    const allowedFile = url.startsWith(
-      normalizeUrl(pathToFileURL(path.resolve(directory, '../renderer') + path.sep).href),
-    );
-    const isSubFrameNavigation = details.resourceType === 'subFrame';
-    const isMainFrameRequest =
-      !isSubFrameNavigation &&
-      (details.resourceType === 'mainFrame' || details.frame === win.webContents.mainFrame);
-    const allowedDevelopment =
-      Boolean(developmentURL) &&
-      isMainFrameRequest &&
-      [
-        new URL(developmentURL!).origin,
-        new URL(developmentURL!.replace('http:', 'ws:')).origin,
-      ].includes(new URL(url).origin);
-    // 预览文档走独立协议；不在白名单里会被这里统一取消，表现为 iframe 空白。
-    const allowedPreview = url.startsWith(`${PREVIEW_SCHEME}:`);
-    // 工作台本地开发服务预览：仅允许非主帧（沙箱子帧 iframe 及其内部 HMR）访问非宿主端口的本机回环开发端口。
-    const allowedLoopbackPreview =
-      !isMainFrameRequest &&
-      isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: developmentURL });
-    // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与公网 http(s)，
-    // 阻断本机回环、云元数据与内网段以防 SSRF，脚本/样式/字体等请求继续被取消。
-    const allowedRemoteImage = details.resourceType === 'image' && isAllowedRemoteImageUrl(url);
-    // `data:` 仅对图片与字体放行，纵深防御避免子帧或脚本借 `data:` 绕过外链约束。
-    const allowedDataUrl =
-      url.startsWith('data:') &&
-      (details.resourceType === 'image' || details.resourceType === 'font');
-    callback({
-      cancel:
-        !allowedFile &&
-        !allowedDevelopment &&
-        !allowedPreview &&
-        !allowedLoopbackPreview &&
-        !allowedRemoteImage &&
-        !url.startsWith('devtools://') &&
-        !allowedDataUrl,
-    });
-  });
-  win.webContents.on('render-process-gone', (_event, details) => {
-    recordMainEvent({
-      level: 'error',
-      event: 'main.renderer_gone',
-      fields: {
-        reason: details.reason,
-        exitCode: details.exitCode,
-      },
-    });
-    renderer?.peer.close('RENDERER_GONE');
-  });
-  win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-    // 页内锚点跳转（inPlace = true）不改变物理文档与安全上下文，只有真实跨页导航才关闭控制通道。
-    if (mainFrame && !inPlace) renderer?.peer.close('RENDERER_NAVIGATED');
-  });
-  win.on('ready-to-show', () => revealWindow(win));
-  win.on('close', (event) => {
-    if (quitting) return;
-    event.preventDefault();
-    // Linux 无法仅凭 Tray 对象确认桌面确实展示入口，关窗保留原生退出确认。
-    if (process.platform === 'darwin' || (process.platform === 'win32' && tray)) win.hide();
-    else {
-      const isEn = currentResolvedLocale() === 'en';
-      void dialog
-        .showMessageBox(win, {
-          type: 'question',
-          message: isEn
-            ? 'Running tasks will be stopped and cleaned up before quitting'
-            : '退出前将停止任务并等待清理',
-          buttons: isEn ? ['Cancel', 'Stop and Quit'] : ['取消', '停止并退出'],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        .then((answer) => {
-          if (answer.response === 1) void requestQuit().catch(() => {});
-        });
-    }
-  });
-  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-  win.on('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      const [width, height] = win.getSize();
-      preferences.bounds(width, height);
-    }, 150);
-  });
-  win.on('closed', () => {
-    clearTimeout(resizeTimer);
-    if (window === win) window = undefined;
-  });
-  const initial = new URL(developmentURL ?? pathToFileURL(rendererFile).href);
-  initial.searchParams.set('mode', displayMode());
-  // 与 Chromium 回读的帧 URL 对齐：pathToFileURL 会把 8.3 短名里的 ~ 编码成 %7E，
-  // 帧 URL 却保留字面 ~；两侧统一规范化后再做字面比较（见 url.ts）。
-  expectedURL = normalizeUrl(initial.href);
-  if (developmentURL) void win.loadURL(expectedURL);
-  else void win.loadFile(rendererFile, { query: { mode: displayMode() } });
+  remoteAccess.start();
+  return remoteAccess;
 }
 
+/**
+ * 远程状态投影：补充全部私网地址（含端口），便于访问端手动核对。
+ * 前置约束：只在真的处于监听状态时列出地址；未开启共享时不展示「看起来可连」的地址。
+ */
+function remoteStatus(): RemoteStatus & { addresses: string[] } {
+  const status = ensureRemoteAccess().status();
+  return {
+    ...status,
+    addresses: status.enabled
+      ? privateIpv4Addresses().map((address) => `${address}:${status.port}`)
+      : [],
+  };
+}
+
+/** 出站主机列表投影：配对记录 + 当前连接阶段，供设置页与远程窗口读取。 */
+function remoteHostStatus(): { hosts: RemoteHostSummary[] } {
+  return { hosts: ensureRemoteWindows().summaries() };
+}
+
+/**
+ * 按需装配出站配对记录与远程窗口管理器。
+ * 前置约束：只在渲染层通过受信 IPC 请求时创建；配对文件与设备身份都推迟到这里读取。
+ * 设计取舍：窗口创建复用入口的 `createWindow`，因此沙箱、权限与请求拦截策略只有一份；
+ *   管理器只负责登记表、连接与端口，不复制窗口安全守卫。
+ */
+function ensureRemoteWindows(): RemoteWindowManager {
+  if (remoteWindows) return remoteWindows;
+  const hosts = new RemoteHostStore(homeDirectory);
+  remoteHosts = hosts;
+  remoteWindows = new RemoteWindowManager({
+    createWindow: (hostId, title) =>
+      createWindow({
+        preload: path.join(directory, '../preload/remote.cjs'),
+        query: { remoteHost: hostId },
+        title,
+        detached: true,
+      }),
+    hosts,
+    identity: () => loadRemoteIdentity(homeDirectory),
+    deviceName: os.hostname(),
+    locale: currentResolvedLocale,
+    audit: (event, fields) =>
+      recordMainEvent({ level: 'info', event, sessionId: 'desktop-remote', fields }),
+    notifyMain: () => {
+      try {
+        window?.webContents.send('kpbl:remote.hosts', remoteHostStatus());
+      } catch {
+        /* 窗口已销毁时忽略；状态可在下次请求时重新读取。 */
+      }
+    },
+  });
+  return remoteWindows;
+}
+
+/**
+ * 校验设置页提交的共享设置补丁。
+ * 前置约束：只接受已知字段，工作区集合按上限截断拒绝超长输入。
+ * 失败边界：任何字段类型不符都整体拒绝，不做「部分生效」——半份设置会让权限状态难以解释。
+ */
+function parseSharingPatch(input: unknown): Partial<SharingSettings> {
+  if (typeof input !== 'object' || input === null) throw new Error('INVALID_REQUEST');
+  const raw = input as Record<string, unknown>;
+  const patch: Partial<SharingSettings> = {};
+  for (const key of ['enabled', 'canSend', 'canApprove'] as const) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== 'boolean') throw new Error('INVALID_REQUEST');
+    patch[key] = raw[key] as boolean;
+  }
+  if (raw.workspaces !== undefined) {
+    if (!Array.isArray(raw.workspaces) || raw.workspaces.length > 64)
+      throw new Error('INVALID_REQUEST');
+    patch.workspaces = raw.workspaces.map((value) => {
+      if (typeof value !== 'string' || value.length === 0 || value.length > 256)
+        throw new Error('INVALID_REQUEST');
+      return value;
+    });
+  }
+  return patch;
+}
+
+function createWindow(variant?: AppWindowVariant): ReturnType<typeof createAppWindow> {
+  const host: AppWindowHost = {
+    backgroundTest,
+    readWindowPreferences: () => preferences.read(),
+    saveWindowBounds: (width, height) => preferences.bounds(width, height),
+    isQuitting: () => quitting,
+    hasTray: () => Boolean(tray),
+    requestQuit,
+    resolveLocale: currentResolvedLocale,
+    recordMainEvent,
+    onRendererGone: () => renderer?.peer.close('RENDERER_GONE'),
+    onMainFrameNavigated: () => {
+      if (renderer) renderer.peer.close('RENDERER_NAVIGATED');
+    },
+    onWindowClosed: (target) => {
+      if (window === target) window = undefined;
+    },
+    reveal: revealWindow,
+  };
+  return createAppWindow(
+    { directory, rendererFile, developmentURL, brandIconFile, windowsAppId },
+    host,
+    variant,
+  );
+}
+function createMainWindow(): void {
+  const created = createWindow();
+  window = created.win;
+  expectedURL = created.expectedURL;
+}
+
+/** 菜单与托盘菜单统一按当前语言重建；动作只做转发，不在这里承载业务。 */
 function syncNativeMenus(): void {
   const lang = currentResolvedLocale();
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: 'Kapibala',
-        submenu: [
-          {
-            label: translateDesktop(lang, 'menu.reconnect'),
-            click: () => {
-              void recover().catch(() => {});
-            },
-          },
-          {
-            label: translateDesktop(lang, 'menu.quit'),
-            accelerator: 'CmdOrCtrl+Q',
-            click: () => {
-              void requestQuit().catch(() => {});
-            },
-          },
-        ],
-      },
-      { role: 'editMenu', label: translateDesktop(lang, 'menu.edit') },
-      { role: 'viewMenu', label: translateDesktop(lang, 'menu.view') },
-    ]),
-  );
-  if (tray) {
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        {
-          label: lang === 'en' ? 'Show Kapibala' : '显示 Kapibala',
-          click: () => {
-            revealWindow();
-          },
-        },
-        {
-          label: lang === 'en' ? 'Stop Tasks and Quit' : '停止任务并退出',
-          click: () => {
-            void requestQuit().catch(() => {});
-          },
-        },
-      ]),
-    );
-  }
+  const actions: AppMenuActions = {
+    recover: () => {
+      void recover().catch(() => {});
+    },
+    quit: () => {
+      void requestQuit().catch(() => {});
+    },
+  };
+  setApplicationMenu(lang, actions);
+  if (tray) applyTrayMenu(tray, lang, { ...actions, show: () => revealWindow() });
 }
 
 if (!app.isPackaged && process.send && process.env.KPBL_DESKTOP_DEV_TOKEN) {
@@ -1018,7 +983,7 @@ else {
   app.on('activate', () => {
     if (backgroundTest) return;
     if (window) revealWindow();
-    else createWindow();
+    else createMainWindow();
   });
   void app.whenReady().then(async () => {
     preferences = new Preferences(app.getPath('userData'));
@@ -1046,6 +1011,21 @@ else {
       if (!isTrustedMainFrameEvent(event) || renderer || connecting) return;
       void connect().catch(unavailable);
     });
+    // 远程访问：只接受主窗口主框架的请求；参数在白名单内逐项校验，不接受任意透传。
+    registerRemoteIpc({
+      trusted: isTrustedMainFrameEvent,
+      normalizeUrl: normalizeMainFrameUrl,
+      status: remoteStatus,
+      service: ensureRemoteAccess,
+      hosts: () => {
+        ensureRemoteWindows();
+        return remoteHosts as RemoteHostStore;
+      },
+      windows: ensureRemoteWindows,
+      hostStatus: remoteHostStatus,
+      sharingPatch: parseSharingPatch,
+    });
+
     // 预览只接受来自当前主页面的登记请求：其它帧/来源一律拒绝，避免把任意内容塞进协议表。
     ipcMain.handle('kpbl:preview', (event, html: unknown) => {
       if (!isTrustedMainFrameEvent(event)) throw new Error('FORBIDDEN');
@@ -1082,10 +1062,7 @@ else {
     });
     if (!backgroundTest && process.platform !== 'darwin') {
       try {
-        tray = new Tray(
-          nativeImage.createFromPath(brandIconFile).resize({ width: 20, height: 20 }),
-        );
-        tray.setToolTip('Kapibala');
+        tray = createTray(nativeImage.createFromPath(brandIconFile));
         syncNativeMenus();
         tray.on('click', () => revealWindow());
       } catch {
@@ -1093,7 +1070,7 @@ else {
       }
     }
     installPreviewProtocol(previews);
-    createWindow();
+    createMainWindow();
     if (backgroundTest) {
       recordMainEvent({
         level: 'info',

@@ -1,0 +1,396 @@
+import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { StatusBar } from 'expo-status-bar';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { type RemoteEvent, SessionScreen } from './SessionScreen';
+import { HostLink, type LinkPhase } from './link';
+import { parsePairingLink } from './pairing';
+import {
+  type StoredHost,
+  loadDeviceSecret,
+  loadHosts,
+  removeHost,
+  saveHost,
+  touchHost,
+} from './storage';
+
+type Screen =
+  | { kind: 'hosts' }
+  | { kind: 'pair'; invitation: string }
+  | { kind: 'session'; host: StoredHost };
+
+/**
+ * 移动端根组件：配对、主机选择与会话入口。
+ *
+ * 前置约束：
+ * - 只在前台维护连接；切到后台立即关闭，系统没有推送通道，界面也明确提示这一点；
+ * - 设备私钥来自系统凭据存储，主机公钥来自邀请链接或配对记录。
+ *
+ * 失败边界：连接失败、配对被拒与授权撤销都回到主机列表并显示固定原因码；
+ *   已保存的配对记录不会因为一次失败被删除，只有用户显式移除才会清掉。
+ */
+export function App() {
+  const [hosts, setHosts] = useState<StoredHost[]>([]);
+  const [screen, setScreen] = useState<Screen>({ kind: 'hosts' });
+  const [link, setLink] = useState<HostLink>();
+  const [phase, setPhase] = useState<{ phase: LinkPhase; reason?: string }>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const listeners = useRef(new Set<(event: RemoteEvent) => void>());
+  const linkRef = useRef<HostLink>();
+
+  useEffect(() => {
+    void loadHosts().then(setHosts);
+  }, []);
+
+  const subscribe = useCallback((listener: (event: RemoteEvent) => void) => {
+    listeners.current.add(listener);
+    return () => {
+      listeners.current.delete(listener);
+    };
+  }, []);
+
+  /** 关闭当前连接；离开会话或切到后台都走这一条路径。 */
+  const closeLink = useCallback(() => {
+    linkRef.current?.close();
+    linkRef.current = undefined;
+    setLink(undefined);
+    setPhase(undefined);
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active') return;
+      if (!linkRef.current) return;
+      closeLink();
+      setScreen({ kind: 'hosts' });
+      setError('APP_BACKGROUND');
+    });
+    return () => subscription.remove();
+  }, [closeLink]);
+
+  /**
+   * 连接一台主机。
+   * 前置约束：`host` 必须已有配对记录；首次配对走 `invitationCode` 分支。
+   */
+  const connect = useCallback(
+    async (host: StoredHost, invitationCode?: Uint8Array) => {
+      closeLink();
+      setBusy(true);
+      setError(undefined);
+      try {
+        const deviceSecretKey = await loadDeviceSecret();
+        const next = new HostLink({
+          url: host.url,
+          hostStaticKey: base64Bytes(host.hostStaticKey),
+          deviceSecretKey,
+          deviceName: 'Kapibala Mobile',
+          ...(invitationCode ? { invitationCode } : {}),
+          onPhase: (nextPhase, reason) => {
+            setPhase(reason ? { phase: nextPhase, reason } : { phase: nextPhase });
+            if (nextPhase === 'failed') setError(reason ?? 'HOST_UNAVAILABLE');
+          },
+          onEvent: (method, subscriptionId, params) => {
+            for (const listener of listeners.current) listener({ method, subscriptionId, params });
+          },
+        });
+        linkRef.current = next;
+        setLink(next);
+        await next.connect();
+        if (next.state.phase === 'connected') {
+          await touchHost(host.hostId);
+          setScreen({ kind: 'session', host });
+        } else {
+          setError(next.state.reason ?? 'HOST_UNAVAILABLE');
+        }
+      } catch (err) {
+        setError(messageOf(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [closeLink],
+  );
+
+  /** 首次配对：解析邀请链接，配对成功后立即写入本地记录。 */
+  const pair = useCallback(
+    async (invitation: string) => {
+      setBusy(true);
+      setError(undefined);
+      try {
+        const target = parsePairingLink(invitation);
+        const host: StoredHost = {
+          hostId: sha256Hex(target.hostStaticKey),
+          name: target.name,
+          url: target.url,
+          hostStaticKey: base64Url(target.hostStaticKey),
+          pairedAt: Date.now(),
+          lastSeenAt: null,
+        };
+        await connect(host, target.invitationCode);
+        if (linkRef.current?.state.phase === 'connected') setHosts(await saveHost(host));
+      } catch (err) {
+        setError(messageOf(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [connect],
+  );
+
+  if (screen.kind === 'session' && link)
+    return (
+      <SessionScreen
+        link={link}
+        hostName={screen.host.name}
+        subscribe={subscribe}
+        onBack={() => {
+          closeLink();
+          setScreen({ kind: 'hosts' });
+        }}
+      />
+    );
+
+  if (screen.kind === 'pair')
+    return (
+      <PairScreen
+        initial={screen.invitation}
+        busy={busy}
+        error={error}
+        phase={phase}
+        onCancel={() => {
+          setScreen({ kind: 'hosts' });
+          setError(undefined);
+        }}
+        onSubmit={(value) => void pair(value)}
+      />
+    );
+
+  return (
+    <View style={styles.root}>
+      <StatusBar style="light" />
+      <Text style={styles.title}>Kapibala 远程</Text>
+      <Text style={styles.hint}>
+        需要前台在线；系统没有推送通道，切到后台或锁屏后连接会断开。审批只能在倒计时内于本页处理。
+      </Text>
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {hosts.length === 0 ? (
+        <Text style={styles.empty}>还没有配对过主机。使用桌面端「远程访问」里的邀请链接开始。</Text>
+      ) : (
+        <FlatList
+          data={hosts}
+          keyExtractor={(item) => item.hostId}
+          contentContainerStyle={styles.list}
+          renderItem={({ item }) => (
+            <View style={styles.hostRow}>
+              <Pressable style={styles.hostMain} onPress={() => void connect(item)} disabled={busy}>
+                <Text style={styles.hostName}>{item.name}</Text>
+                <Text style={styles.hostMeta}>{item.url}</Text>
+                <Text style={styles.hostMeta}>
+                  {item.lastSeenAt
+                    ? `最近连接 ${new Date(item.lastSeenAt).toLocaleString()}`
+                    : '尚未连接成功过'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void removeHost(item.hostId).then(setHosts)}
+                hitSlop={10}
+                style={styles.remove}
+              >
+                <Text style={styles.removeText}>移除</Text>
+              </Pressable>
+            </View>
+          )}
+        />
+      )}
+      <Pressable style={styles.primary} onPress={() => setScreen({ kind: 'pair', invitation: '' })}>
+        <Text style={styles.primaryText}>{busy ? '连接中…' : '扫描或粘贴邀请链接'}</Text>
+      </Pressable>
+      {busy ? <ActivityIndicator color="#8b8b8b" style={styles.spinner} /> : null}
+    </View>
+  );
+}
+
+/** 配对页：优先相机扫码，也允许手动粘贴；两种入口产出同一条邀请链接。 */
+function PairScreen({
+  initial,
+  busy,
+  error,
+  phase,
+  onCancel,
+  onSubmit,
+}: {
+  readonly initial: string;
+  readonly busy: boolean;
+  readonly error?: string;
+  readonly phase?: { phase: LinkPhase; reason?: string };
+  readonly onCancel: () => void;
+  readonly onSubmit: (value: string) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const [scanning, setScanning] = useState(false);
+  const [permission, requestPermission] = useCameraPermissions();
+
+  return (
+    <View style={styles.root}>
+      <StatusBar style="light" />
+      <View style={styles.header}>
+        <Pressable onPress={onCancel} hitSlop={12}>
+          <Text style={styles.action}>返回</Text>
+        </Pressable>
+        <Text style={styles.title}>配对主机</Text>
+        <View style={styles.actionSpacer} />
+      </View>
+      {scanning && permission?.granted ? (
+        <View style={styles.scanner}>
+          <CameraView
+            style={StyleSheet.absoluteFill}
+            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+            onBarcodeScanned={({ data }) => {
+              setScanning(false);
+              setValue(data);
+              onSubmit(data);
+            }}
+          />
+        </View>
+      ) : (
+        <TextInput
+          style={styles.linkInput}
+          value={value}
+          onChangeText={setValue}
+          placeholder="kapibala://pair?..."
+          placeholderTextColor="#6f6f6f"
+          autoCapitalize="none"
+          autoCorrect={false}
+          multiline
+        />
+      )}
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {phase?.phase === 'pairing' ? (
+        <Text style={styles.hint}>等待对方电脑确认配对，最长 120 秒。</Text>
+      ) : null}
+      <View style={styles.row}>
+        <Pressable
+          style={styles.secondary}
+          onPress={() => {
+            if (permission?.granted) setScanning(true);
+            else void requestPermission();
+          }}
+        >
+          <Text style={styles.secondaryText}>扫码</Text>
+        </Pressable>
+        <Pressable style={styles.primary} disabled={busy} onPress={() => onSubmit(value)}>
+          <Text style={styles.primaryText}>{busy ? '配对中…' : '开始配对'}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function base64Url(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let out = '';
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 6) {
+      bits -= 6;
+      out += alphabet[(buffer >> bits) & 0x3f];
+    }
+  }
+  if (bits > 0) out += alphabet[(buffer << (6 - bits)) & 0x3f];
+  return out;
+}
+
+function base64Bytes(value: string): Uint8Array {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const clean = value.replace(/=+$/, '');
+  const out = new Uint8Array(Math.floor((clean.length * 6) / 8));
+  let buffer = 0;
+  let bits = 0;
+  let index = 0;
+  for (const char of clean) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) throw new Error('HOST_STORAGE_INVALID');
+    buffer = (buffer << 6) | digit;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[index] = (buffer >> bits) & 0xff;
+      index += 1;
+    }
+  }
+  return out.subarray(0, index);
+}
+
+function messageOf(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Z][A-Z0-9_]{0,63}$/.test(message) ? message : 'REMOTE_FAILED';
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#121212', padding: 16 },
+  title: { color: '#f2f2f2', fontSize: 20, fontWeight: '700', marginBottom: 8 },
+  hint: { color: '#8b8b8b', fontSize: 12, lineHeight: 18, marginBottom: 12 },
+  error: { color: '#ffb4b4', fontSize: 13, marginVertical: 8 },
+  empty: { color: '#8b8b8b', fontSize: 13, marginVertical: 24 },
+  list: { gap: 10, paddingBottom: 16 },
+  hostRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#1b1b1b',
+  },
+  hostMain: { flex: 1, gap: 4 },
+  hostName: { color: '#f2f2f2', fontSize: 16, fontWeight: '600' },
+  hostMeta: { color: '#8b8b8b', fontSize: 12 },
+  remove: { paddingHorizontal: 8, paddingVertical: 6 },
+  removeText: { color: '#ff9d9d', fontSize: 13 },
+  primary: {
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#2f4d7a',
+  },
+  primaryText: { color: '#ffffff', fontSize: 15, fontWeight: '600' },
+  secondary: {
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#232323',
+  },
+  secondaryText: { color: '#dcdcdc', fontSize: 15 },
+  row: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  action: { color: '#7fb2ff', fontSize: 14 },
+  actionSpacer: { width: 28 },
+  scanner: { height: 280, borderRadius: 12, overflow: 'hidden', marginBottom: 12 },
+  linkInput: {
+    minHeight: 96,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#1e1e1e',
+    color: '#f2f2f2',
+    textAlignVertical: 'top',
+  },
+  spinner: { marginTop: 12 },
+});

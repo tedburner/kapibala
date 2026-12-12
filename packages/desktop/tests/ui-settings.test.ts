@@ -144,8 +144,8 @@ beforeAll(async () => {
   dialogsMod = (await import(dialogsPath)) as LoadedDialogsModule;
 });
 
-describe('SettingsStage 壳内设置中心顶层结构与四大分组十四项导航契约', () => {
-  it('渲染 <section aria-label="设置中心">、返回工作台按钮及四大分组十四项设置分类', () => {
+describe('SettingsStage 壳内设置中心顶层结构与四大分组十五项导航契约', () => {
+  it('渲染 <section aria-label="设置中心">、返回工作台按钮及四大分组十五项设置分类', () => {
     expect(settingsMod.SETTINGS_NAV_ITEMS.map((i) => i.label)).toEqual([
       '常规',
       '模型与服务商',
@@ -161,6 +161,7 @@ describe('SettingsStage 壳内设置中心顶层结构与四大分组十四项�
       '权限审批',
       '会话归档',
       '诊断',
+      '远程访问',
     ]);
 
     const filteredGroups = settingsMod.groupSettingsNavItems(
@@ -216,6 +217,7 @@ describe('SettingsStage 壳内设置中心顶层结构与四大分组十四项�
       '权限审批',
       '会话归档',
       '诊断',
+      '远程访问',
     ]) {
       expect(html).toContain(label);
     }
