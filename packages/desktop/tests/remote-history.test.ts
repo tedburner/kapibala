@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { CanonicalMessage } from '@kiturone/kapibala';
 import { createPresentation, reducePresentation } from '@kiturone/kapibala-host/view-model';
 import { REMOTE_LIMITS, RemoteMessage } from '@kiturone/kapibala-protocol/remote';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { clampText } from '../src/agent-host/remote/display-text.js';
 import { RemoteHistory, projectCanonical } from '../src/agent-host/remote/history.js';
 import { projectEvent, toRemoteMessage } from '../src/agent-host/remote/projection.js';
@@ -85,6 +85,30 @@ describe('RemoteHistory', () => {
       await session.release();
       await manager.close();
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('跨越旧轮换边界仍可分页，达到五分钟或服务换代后失效', () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const remote = new RemoteHistory(workspaces);
+      const loaded = history(50);
+      const issue = () => remote.head('w', loaded, String, 'device').nextCursor!;
+      const read = (cursor: string) => remote.page('w', loaded, String, cursor, 'device');
+      now.mockReturnValue(0);
+      issue();
+      const issued = 49 * 60_000;
+      now.mockReturnValue(issued);
+      const cursor = issue();
+      now.mockReturnValue(issued + REMOTE_LIMITS.cursorTtlMs - 1);
+      expect(read(cursor).messages).toHaveLength(10);
+      now.mockReturnValue(issued + REMOTE_LIMITS.cursorTtlMs);
+      expect(() => read(cursor)).toThrow('HISTORY_STALE');
+      const next = issue();
+      remote.invalidateCursors();
+      expect(() => read(next)).toThrow('HISTORY_STALE');
+    } finally {
+      now.mockRestore();
     }
   });
 
@@ -189,7 +213,14 @@ describe('RemoteHistory', () => {
     expect(projected).toHaveLength(2);
     const tool = projected[0]?.blocks[0];
     expect(tool?.kind).toBe('tool');
-    expect(tool?.tool?.status).toBe('succeeded');
+    expect(tool?.tool).toMatchObject({
+      status: 'succeeded',
+      displayName: '读文件',
+      verb: '读取',
+      input: '',
+      invocation: '',
+    });
+    expect(tool?.tool).not.toHaveProperty('chip');
     expect(JSON.stringify(projected)).not.toMatch(/x\.ts|private-field|文件内容/);
   });
 

@@ -608,6 +608,8 @@ export const EN_MESSAGES = {
   'remote.port': 'Listening port',
   'remote.portDesc': 'Peers connect on this port; it is released when sharing is off.',
   'remote.addresses': 'Reachable addresses',
+  'remote.lanUnavailable':
+    'No LAN address is available for sharing. Connect to a local network and restart sharing, or configure a Tailscale WSS address.',
   'remote.notListening': 'Not listening',
   'remote.copy': 'Copy',
   'remote.copied': 'Copied',

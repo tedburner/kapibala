@@ -10,6 +10,7 @@ import {
 } from '@kiturone/kapibala-protocol/noise';
 import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
 import type { RemoteConnectionBind, RemoteStatus } from '../../shared/remote-contracts.js';
+import { preferredListenHost, privateIpv4Addresses } from './addresses.js';
 import type { PairedDevice, RemoteGrantStore, SharingSettings } from './grants.js';
 import { withTimeout } from './handshake-timeout.js';
 import { type RemoteIdentity, loadRemoteIdentity } from './identity.js';
@@ -26,7 +27,6 @@ import {
 /** 主进程远程访问的依赖；全部由 main/index 在装配时注入。 */
 export interface RemoteAccessDeps {
   readonly homeDirectory: string;
-  readonly listenHost: string;
   readonly listenPort: number;
   readonly link: RemoteServiceLink;
   readonly grants: RemoteGrantStore;
@@ -64,13 +64,6 @@ export class RemoteAccessService {
   private listenerEpoch = 0;
   private starting?: Promise<RemoteStatus>;
   private readonly connections = new Map<string, HostedConnection>();
-  private readonly waiters = new Map<
-    string,
-    {
-      resolve: (result: AuthorizationResult) => void;
-      timer: ReturnType<typeof setTimeout> | undefined;
-    }
-  >();
   private readonly inbound = new Set<WebSocketLike>();
   private unsubscribe?: () => void;
 
@@ -109,7 +102,7 @@ export class RemoteAccessService {
       enabled: !!this.server && this.deps.grants.enabled,
       port: this.server?.port ?? this.deps.listenPort ?? DEFAULT_PORT,
       addresses: this.server
-        ? [this.deps.grants.sharing.tailnetUrl || `${this.listenHost}:${this.server.port}`]
+        ? [this.deps.grants.sharing.tailnetUrl || `${this.server.host}:${this.server.port}`]
         : [],
       fingerprint: this.identity ? deviceFingerprint(this.identity.staticPublicKey) : '',
       sharing: this.deps.grants.sharing,
@@ -160,7 +153,7 @@ export class RemoteAccessService {
     if (!this.deps.link.generation) throw new Error('HOST_UNAVAILABLE');
     if (!this.server) {
       const server = await startWebSocketServer({
-        host: this.listenHost,
+        host: this.deps.grants.sharing.tailnetUrl ? '127.0.0.1' : preferredListenHost(),
         port: this.deps.listenPort,
         path: '/kapibala',
         onConnection: (socket) => void this.handleInbound(socket),
@@ -210,6 +203,14 @@ export class RemoteAccessService {
   issueInvitation(): RemoteStatus {
     const identity = this.ensureIdentity();
     if (!this.server || !this.deps.grants.enabled) throw new Error('REMOTE_DISABLED');
+    if (
+      !this.deps.grants.sharing.tailnetUrl &&
+      !privateIpv4Addresses().includes(this.server.host)
+    ) {
+      this.pairing.cancel('INVITATION_INVALID');
+      this.notifyStatus();
+      throw new Error('REMOTE_LAN_UNAVAILABLE');
+    }
     const invitation = this.pairing.issue();
     this.audit('remote.invitation_issued', {
       status: 'issued',
@@ -221,16 +222,15 @@ export class RemoteAccessService {
 
   /** 批准待确认设备；工作区集合取当前共享设置。 */
   approvePairing(pairingId: string): RemoteStatus {
-    const waiting = this.pairing.settle(pairingId);
-    if (!waiting) throw new Error('PAIRING_NOT_FOUND');
-    this.persist(() =>
-      this.deps.grants.pairDevice({
-        deviceKey: waiting.deviceKey,
-        deviceName: waiting.deviceName,
-        workspaces: this.deps.grants.sharing.workspaces,
-      }),
-    );
-    this.resolveWaiter(pairingId, { status: 'authorized' });
+    const waiting = this.pairing.approve(pairingId, (request) => {
+      this.persist(() =>
+        this.deps.grants.pairDevice({
+          deviceKey: request.deviceKey,
+          deviceName: request.deviceName,
+          workspaces: this.deps.grants.sharing.workspaces,
+        }),
+      );
+    });
     this.audit('remote.device_paired', {
       status: 'paired',
       deviceDigest: waiting.deviceKey,
@@ -243,7 +243,6 @@ export class RemoteAccessService {
   denyPairing(pairingId: string): RemoteStatus {
     const waiting = this.pairing.settle(pairingId);
     if (!waiting) throw new Error('PAIRING_NOT_FOUND');
-    this.resolveWaiter(pairingId, { status: 'rejected', reasonCode: 'PAIRING_DENIED' });
     this.audit('remote.pairing_denied', { status: 'denied', deviceDigest: waiting.deviceKey });
     return this.status();
   }
@@ -311,8 +310,6 @@ export class RemoteAccessService {
   private disconnect(): void {
     this.pairing.cancel();
     for (const socket of [...this.inbound]) socket.close('SERVICE_INVALIDATED');
-    for (const id of this.waiters.keys())
-      this.resolveWaiter(id, { status: 'rejected', reasonCode: 'SERVICE_INVALIDATED' });
   }
 
   /** 服务换代才清空连接，业务事件严格按宿主指定的接收方投递。 */
@@ -369,10 +366,10 @@ export class RemoteAccessService {
     this.inbound.add(socket);
     const stream = createStream(socket);
     let pendingId: string | undefined;
+    let verdict: Promise<AuthorizationResult> | undefined;
     socket.onClose(() => {
       this.inbound.delete(socket);
-      if (pendingId && this.pairing.settle(pendingId)) {
-        this.resolveWaiter(pendingId, { status: 'rejected', reasonCode: 'TRANSPORT_CLOSED' });
+      if (pendingId && this.pairing.settle(pendingId, 'TRANSPORT_CLOSED')) {
         this.notifyStatus();
       }
     });
@@ -398,6 +395,7 @@ export class RemoteAccessService {
             if (decision.kind === 'rejected')
               return { status: 'rejected', reasonCode: decision.reasonCode };
             pendingId = decision.pairingId;
+            verdict = decision.verdict;
             return { status: 'pairing_pending', pairingId: decision.pairingId };
           },
         }),
@@ -408,9 +406,12 @@ export class RemoteAccessService {
       channel = result.channel;
       const deviceKey = sha256Hex(result.device.devicePublicKey);
       if (result.authorization.status === 'pairing_pending') {
-        const verdict = this.awaitPairing(result.authorization.pairingId);
+        if (!verdict) throw new Error('PAIRING_NOT_FOUND');
         this.notifyStatus();
         const final = await verdict;
+        if (stream.closed) return;
+        if (final.status === 'rejected' && final.reasonCode === 'PAIRING_TIMEOUT')
+          this.notifyStatus();
         socket.send(sealAuthorizationResult(channel, final));
         if (final.status !== 'authorized') {
           socket.close('PAIRING_DENIED');
@@ -525,41 +526,17 @@ export class RemoteAccessService {
     });
   }
 
-  /** 等待本机用户对待确认设备的裁决；超时按拒绝结算并释放槽位。 */
-  private awaitPairing(pairingId: string): Promise<AuthorizationResult> {
-    return new Promise<AuthorizationResult>((resolve) => {
-      const timer = setTimeout(
-        () => {
-          this.waiters.delete(pairingId);
-          this.pairing.settle(pairingId);
-          this.notifyStatus();
-          resolve({ status: 'rejected', reasonCode: 'PAIRING_TIMEOUT' });
-        },
-        Math.max(0, (this.pairing.waiting()?.expiresAt ?? 0) - Date.now()),
-      );
-      timer.unref?.();
-      this.waiters.set(pairingId, { resolve, timer });
-    });
-  }
-
-  private resolveWaiter(pairingId: string, result: AuthorizationResult): void {
-    const waiter = this.waiters.get(pairingId);
-    if (!waiter) return;
-    this.waiters.delete(pairingId);
-    if (waiter.timer) clearTimeout(waiter.timer);
-    waiter.resolve(result);
-  }
-
   /**
    * 邀请 URI：含主机地址、一次性凭据、主机静态公钥与显示名。
    * 设计取舍：公钥必须随邀请分发——NK 握手只认事先持有的主机公钥，
    *   只给指纹会让访问端无法在首次连接时验证对端，只能退回「先连上再说」的不安全路径。
    */
   private invitationUri(invitation: Invitation): string {
-    const port = this.server?.port ?? this.deps.listenPort ?? DEFAULT_PORT;
+    if (!this.server) throw new Error('REMOTE_DISABLED');
+    const { host, port } = this.server;
     const identity = this.ensureIdentity();
     return buildPairingLink({
-      host: this.listenHost,
+      host,
       tailnetUrl: this.deps.grants.sharing.tailnetUrl,
       port,
       code: invitation.code,
@@ -567,10 +544,6 @@ export class RemoteAccessService {
       fingerprint: deviceFingerprint(identity.staticPublicKey),
       name: this.deps.hostName,
     });
-  }
-
-  private get listenHost(): string {
-    return this.deps.grants.sharing.tailnetUrl ? '127.0.0.1' : this.deps.listenHost;
   }
 
   private notifyStatus(): void {

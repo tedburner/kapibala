@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { closePayloadError, validControlHeader } from './websocket-control.js';
 
 /** 服务端已建立的 WebSocket 连接；只暴露远程访问需要的收发与关闭。 */
 export interface WebSocketLike {
@@ -24,6 +25,8 @@ export interface WebSocketServerOptions {
 }
 
 export interface WebSocketServerHandle {
+  /** 实际绑定的地址，签发邀请时不重新选择网卡。 */
+  readonly host: string;
   /** 实际监听端口；`port: 0` 时由系统分配，调用方据此展示地址。 */
   readonly port: number;
   close(): Promise<void>;
@@ -101,6 +104,7 @@ export function startWebSocketServer(
       });
       const address = server.address() as AddressInfo | null;
       resolve({
+        host: address?.address ?? options.host,
         port: address?.port ?? options.port,
         close: () => {
           if (closing) return closing;
@@ -157,7 +161,17 @@ class WebSocketConnection implements WebSocketLike {
   close(reason = 'CLOSED'): void {
     if (this.closed) return;
     const body = Buffer.from(reason, 'utf8').subarray(0, 64);
-    const payload = Buffer.concat([Buffer.from([0x03, 0xe8]), body]);
+    const payload = Buffer.alloc(2 + body.length);
+    const code =
+      reason === 'PROTOCOL_ERROR'
+        ? 1002
+        : reason === 'INVALID_UTF8'
+          ? 1007
+          : reason === 'FRAME_TOO_LARGE'
+            ? 1009
+            : 1000;
+    payload.writeUInt16BE(code);
+    body.copy(payload, 2);
     this.socket.write(encodeFrame(0x8, payload));
     this.finish(reason);
     this.socket.end();
@@ -205,6 +219,10 @@ class WebSocketConnection implements WebSocketLike {
       return undefined;
     }
     let length = second & 0x7f;
+    if (opcode >= 0x8 && !validControlHeader(opcode, final, length)) {
+      this.close('PROTOCOL_ERROR');
+      return undefined;
+    }
     let offset = 2;
     if (length === 126) {
       if (this.buffer.length < 4) return undefined;
@@ -262,7 +280,7 @@ class WebSocketConnection implements WebSocketLike {
         this.close('PROTOCOL_ERROR');
         return;
       case 0x8:
-        this.close('PEER_CLOSED');
+        this.close(closePayloadError(frame.payload) ?? 'PEER_CLOSED');
         return;
       case 0x9:
         this.socket.write(encodeFrame(0xa, frame.payload));

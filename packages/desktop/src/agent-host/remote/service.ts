@@ -123,6 +123,7 @@ export class RemoteService {
 
   /** 服务换代：通知全部访问端重新认证并释放订阅。 */
   invalidate(reason: string): void {
+    this.host.history.invalidateCursors();
     const generation = this.host.generation();
     const event = {
       hostInstanceId: generation.hostInstanceId,

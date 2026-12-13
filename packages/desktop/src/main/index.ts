@@ -64,7 +64,6 @@ import {
   resolveLocalImagePath,
 } from './preview-file.js';
 import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './preview-protocol.js';
-import { preferredListenHost } from './remote/addresses.js';
 import { RemoteGrantStore, type SharingSettings } from './remote/grants.js';
 import { RemoteHostStore } from './remote/hosts.js';
 import { loadRemoteIdentity } from './remote/identity.js';
@@ -815,7 +814,6 @@ function ensureRemoteAccess(): RemoteAccessService {
   if (remoteAccess) return remoteAccess;
   remoteAccess = new RemoteAccessService({
     homeDirectory,
-    listenHost: preferredListenHost(),
     listenPort: 47831,
     link: remoteLink,
     grants: new RemoteGrantStore(homeDirectory),

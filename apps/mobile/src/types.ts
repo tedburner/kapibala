@@ -4,6 +4,7 @@ export interface BlockView {
   readonly kind: string;
   readonly text: string;
   readonly toolName?: string;
+  readonly toolVerb?: string;
 }
 
 export interface MessageView {
@@ -57,7 +58,12 @@ export function toMessages(raw: unknown): MessageView[] {
     const message = item as {
       id: string;
       role: string;
-      blocks?: Array<{ id: string; kind: string; text?: string; tool?: { displayName?: string } }>;
+      blocks?: Array<{
+        id: string;
+        kind: string;
+        text?: string;
+        tool?: { displayName?: string; verb?: string };
+      }>;
     };
     return {
       id: message.id,
@@ -66,6 +72,7 @@ export function toMessages(raw: unknown): MessageView[] {
         id: block.id,
         kind: block.kind,
         text: block.text ?? '',
+        ...(block.tool?.verb ? { toolVerb: block.tool.verb } : {}),
         ...(block.tool?.displayName ? { toolName: block.tool.displayName } : {}),
       })),
     };

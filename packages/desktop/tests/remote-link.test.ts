@@ -70,12 +70,14 @@ afterEach(() => {
 
 function buildService(hostHome = home('host'), listenPort = 0, notify: () => void = () => {}) {
   const link = new FakeLink();
+  const grants = new RemoteGrantStore(hostHome);
+  // 使用与 Serve 相同的回环监听；测试客户端直接连接本机，不依赖网卡和外部代理。
+  grants.updateSharing({ tailnetUrl: 'wss://host.example.ts.net/kapibala' });
   const service = new RemoteAccessService({
     homeDirectory: hostHome,
-    listenHost: '127.0.0.1',
     listenPort,
     link: link as unknown as RemoteServiceLink,
-    grants: new RemoteGrantStore(hostHome),
+    grants,
     hostName: '测试主机',
     workspaces: () => [{ id: 'w1', name: '测试工作区' }],
     notify,
@@ -440,3 +442,38 @@ it('升级请求同包携带首帧时交付一次，半开连接不阻塞关停'
     await server.close();
   }
 }, 5000);
+
+it('拒绝与断线后仍可重试，重签使旧确认立即失效，批准后消费新邀请', async () => {
+  const { service } = await setup();
+  const identity = loadRemoteIdentity(home('guest'));
+  async function attempt(uri: string) {
+    const { client } = hostClient(service.status().port, uri, { identity });
+    const done = client.connect();
+    const request = await waitFor(() => service.status().pairing ?? undefined);
+    return { client, done, id: request.pairingId };
+  }
+  try {
+    const uri = service.issueInvitation().invitation!.uri;
+    const denied = await attempt(uri);
+    service.denyPairing(denied.id);
+    await denied.done;
+    expect(denied.client.state.reason).toBe('PAIRING_DENIED');
+    const lost = await attempt(uri);
+    lost.client.close();
+    await lost.done;
+    await waitFor(() => !service.status().pairing || undefined);
+    const old = await attempt(uri);
+    const fresh = service.issueInvitation().invitation!.uri;
+    await old.done;
+    expect(old.client.state.reason).toBe('INVITATION_INVALID');
+    const current = await attempt(fresh);
+    expect(() => service.approvePairing(old.id)).toThrow('PAIRING_NOT_FOUND');
+    expect(service.status().devices).toHaveLength(0);
+    expect(service.approvePairing(current.id).invitation).toBeNull();
+    await current.done;
+    expect(current.client.state.phase).toBe('connected');
+    current.client.close();
+  } finally {
+    await service.stop();
+  }
+}, 15_000);

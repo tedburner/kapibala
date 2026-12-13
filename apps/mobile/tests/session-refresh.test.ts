@@ -5,7 +5,7 @@ import {
   restoreHistory,
   summaryRefresh,
 } from '../src/session-refresh.js';
-import type { SnapshotView } from '../src/types.js';
+import { type SnapshotView, toMessages } from '../src/types.js';
 
 function messages(...ids: string[]) {
   return ids.map((id) => ({ id, role: 'assistant', blocks: [] }));
@@ -116,4 +116,20 @@ describe('断线后核对发送结果', () => {
     ).toBeUndefined();
     expect(pending.get('session')).toBe('second');
   });
+});
+
+it('工具行使用主机提供的名称与动作，不接收命令或路径摘要', () => {
+  const tool = {
+    name: 'read_file',
+    displayName: '读文件',
+    verb: '读取',
+    chip: 'private',
+    input: 'private',
+  };
+  const [message] = toMessages([
+    { id: 'm', role: 'assistant', blocks: [{ id: 'b', kind: 'tool', tool }] },
+  ]);
+  expect(message?.blocks).toEqual([
+    { id: 'b', kind: 'tool', text: '', toolName: '读文件', toolVerb: '读取' },
+  ]);
 });

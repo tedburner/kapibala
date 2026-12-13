@@ -685,7 +685,7 @@ function MessageBubble({ message }: { readonly message: MessageView }) {
       {message.blocks.map((block) =>
         block.kind === 'tool' ? (
           <Text key={block.id} style={styles.toolLine}>
-            工具 · {block.toolName ?? ''}
+            {block.toolVerb ?? '工具'} · {block.toolName ?? ''}
           </Text>
         ) : (
           <Text key={block.id} style={styles.bubbleText}>

@@ -153,7 +153,12 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
       setStatus(await withSettingsWatchdog(task(bridge), t('remote.timeout')));
       if (key === 'endpoint') setEndpoint(undefined);
     } catch (err) {
-      setError(t('remote.actionFailed', { message: describeError(err, t('remote.unknownError')) }));
+      const message = describeError(err, t('remote.unknownError'));
+      setError(
+        message.includes('REMOTE_LAN_UNAVAILABLE')
+          ? t('remote.lanUnavailable')
+          : t('remote.actionFailed', { message }),
+      );
     } finally {
       setPending(undefined);
     }

@@ -350,13 +350,6 @@ export function useRemoteClient() {
     [detach, loadWorkspace, patch],
   );
 
-  const selectSession = useCallback(
-    (conversationId: string): void => {
-      void openSession(conversationId);
-    },
-    [openSession],
-  );
-
   const send = useCallback(
     async (text: string, modelId?: string): Promise<boolean> => {
       const { workspaceId, conversationId, modelRevision } = stateRef.current;
@@ -420,7 +413,15 @@ export function useRemoteClient() {
     [bridge, fail],
   );
 
-  const loadEarlier = useRemoteHistory(bridge, stateRef, subscription, presentation, patch, fail);
+  const loadEarlier = useRemoteHistory(
+    bridge,
+    stateRef,
+    subscription,
+    presentation,
+    patch,
+    fail,
+    openSession,
+  );
 
   const retry = useCallback((): void => {
     reconnect.cancel();
@@ -435,7 +436,7 @@ export function useRemoteClient() {
     },
     state,
     selectWorkspace,
-    selectSession,
+    selectSession: openSession,
     send,
     reply,
     loadEarlier,

@@ -126,8 +126,15 @@ function mapBlocks(
       ? {
           tool: {
             callId: block.tool.callId,
-            name: remoteText(block.tool.name).slice(0, 256),
-            displayName: remoteText(block.tool.name).slice(0, 256),
+            name: clampText(remoteText(redact(block.tool.name)), 256),
+            // chip 由路径、命令等入参生成，只投影名称与动作，不转发目标摘要。
+            displayName: clampText(
+              remoteText(redact(block.tool.displayName || block.tool.name)),
+              256,
+            ),
+            ...(block.tool.verb
+              ? { verb: clampText(remoteText(redact(block.tool.verb)), 64) }
+              : {}),
             invocation: '',
             input: '',
             status: block.tool.status,

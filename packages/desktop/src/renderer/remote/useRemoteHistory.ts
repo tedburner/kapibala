@@ -2,7 +2,7 @@ import { type PresentationState, selectMessages } from '@kiturone/kapibala-host/
 import { type RefObject, useCallback } from 'react';
 import type { RemoteMessage } from '../../shared/remote-window.js';
 import type { RemoteWindowBridge } from './bridge.js';
-import type { RemoteClientState } from './remote-model.js';
+import { type RemoteClientState, describeError } from './remote-model.js';
 
 /** 旧订阅的分页响应直接丢弃，保留当前订阅在等待期间收到的全部增量。 */
 export function useRemoteHistory(
@@ -12,6 +12,7 @@ export function useRemoteHistory(
   presentation: RefObject<PresentationState | undefined>,
   patch: (next: Partial<RemoteClientState>) => void,
   fail: (error: unknown) => void,
+  openSession: (conversationId: string) => Promise<void>,
 ) {
   return useCallback(async (): Promise<void> => {
     const cursor = stateRef.current.historyCursor;
@@ -39,7 +40,13 @@ export function useRemoteHistory(
         busy: false,
       });
     } catch (error) {
-      if (subscription.current === id) fail(error);
+      if (subscription.current !== id) return;
+      const conversationId = stateRef.current.conversationId;
+      if (conversationId && describeError(error) === 'HISTORY_STALE') {
+        await openSession(conversationId);
+        return;
+      }
+      fail(error);
     }
-  }, [bridge, fail, patch, stateRef, subscription, presentation]);
+  }, [bridge, fail, patch, stateRef, subscription, presentation, openSession]);
 }

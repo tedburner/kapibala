@@ -1,5 +1,5 @@
 import { REMOTE_LIMITS } from '@kiturone/kapibala-protocol/remote';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PairingCoordinator } from '../src/main/remote/pairing.js';
 
 function random(): Uint8Array {
@@ -28,7 +28,7 @@ describe('PairingCoordinator', () => {
     expect(pairing.current()?.expiresAt).toBe(time.now() + REMOTE_LIMITS.invitationTtlMs);
   });
 
-  it('正确邀请码进入待确认并立即消费邀请', () => {
+  it('待确认只占用邀请，授权写入成功后才消费', () => {
     const time = clock();
     const pairing = new PairingCoordinator(time.now, () => 'pair-1');
     const invitation = pairing.issue();
@@ -38,9 +38,18 @@ describe('PairingCoordinator', () => {
       invitationCode: invitation.code,
       known: false,
     });
-    expect(decision).toEqual({ kind: 'pending_confirmation', pairingId: 'pair-1' });
-    expect(pairing.current()).toBeUndefined();
+    expect(decision).toMatchObject({ kind: 'pending_confirmation', pairingId: 'pair-1' });
+    expect(pairing.current()).toBe(invitation);
     expect(pairing.waiting()?.deviceName).toBe('Phone');
+    expect(() =>
+      pairing.approve('pair-1', () => {
+        throw new Error('write');
+      }),
+    ).toThrow('write');
+    expect(pairing.current()).toBe(invitation);
+    pairing.approve('pair-1', () => expect(pairing.current()).toBe(invitation));
+    expect(pairing.current()).toBeUndefined();
+    expect(pairing.waiting()).toBeUndefined();
   });
 
   it('错误邀请码与已消费邀请码返回同一原因码', () => {
@@ -62,7 +71,7 @@ describe('PairingCoordinator', () => {
       invitationCode: invitation.code,
       known: false,
     });
-    // 邀请已在进入待确认时作废，同一张邀请不能换来第二次配对。
+    pairing.approve('pair-1', () => {});
     expect(
       pairing.decide({
         deviceKey: 'd'.repeat(64),
@@ -95,15 +104,43 @@ describe('PairingCoordinator', () => {
       invitationCode: invitation.code,
       known: false,
     });
-    const second = pairing.issue();
     expect(
       pairing.decide({
         deviceKey: 'g'.repeat(64),
         deviceName: 'Second',
-        invitationCode: second.code,
+        invitationCode: invitation.code,
         known: false,
       }),
     ).toEqual({ kind: 'rejected', reasonCode: 'PAIRING_BUSY' });
+  });
+
+  it('无人读取状态时也会按时结算，迟到的确认不能批准下一次重试', async () => {
+    vi.useFakeTimers();
+    try {
+      const pairing = new PairingCoordinator();
+      const invitation = pairing.issue();
+      const input = {
+        deviceKey: 'f'.repeat(64),
+        deviceName: 'phone',
+        invitationCode: invitation.code,
+        known: false,
+      };
+      const first = pairing.decide(input);
+      if (first.kind !== 'pending_confirmation') throw new Error('not pending');
+      await vi.advanceTimersByTimeAsync(REMOTE_LIMITS.pairingConfirmMs);
+      await expect(first.verdict).resolves.toEqual({
+        status: 'rejected',
+        reasonCode: 'PAIRING_TIMEOUT',
+      });
+      const second = pairing.decide(input);
+      if (second.kind !== 'pending_confirmation') throw new Error('not pending');
+      expect(() => pairing.approve(first.pairingId, () => {})).toThrow('PAIRING_NOT_FOUND');
+      expect(pairing.waiting()?.pairingId).toBe(second.pairingId);
+      pairing.cancel();
+      await expect(second.verdict).resolves.toMatchObject({ status: 'rejected' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('临近过期进入待确认不延长原邀请期限', () => {
@@ -139,6 +176,15 @@ describe('PairingCoordinator', () => {
     time.advance(REMOTE_LIMITS.pairingConfirmMs + 1);
     expect(pairing.waiting()).toBeUndefined();
     expect(pairing.settle('pair-1')).toBeUndefined();
+    expect(pairing.current()).toBe(invitation);
+    expect(
+      pairing.decide({
+        deviceKey: 'a'.repeat(64),
+        deviceName: 'phone',
+        invitationCode: invitation.code,
+        known: false,
+      }).kind,
+    ).toBe('pending_confirmation');
   });
 
   it('settle 只接受当前待确认标识，取出后槽位为空', () => {

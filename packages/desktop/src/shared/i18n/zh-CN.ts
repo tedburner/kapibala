@@ -586,6 +586,8 @@ export const ZH_CN_MESSAGES = {
   'remote.port': '监听端口',
   'remote.portDesc': '对端需用该端口接入本机；关闭共享后端口释放。',
   'remote.addresses': '可用地址',
+  'remote.lanUnavailable':
+    '当前没有可用的局域网监听地址。请连接局域网后重新开启共享，或配置 Tailscale WSS 地址。',
   'remote.notListening': '未监听',
   'remote.copy': '复制',
   'remote.copied': '已复制',

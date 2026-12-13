@@ -49,7 +49,7 @@ export interface HistoryPage {
  *   进程重启后密钥更换，旧游标一律失效，这与「换代后旧结果不可确认」的语义一致。
  */
 export class RemoteHistory {
-  private secret?: { key: Buffer; expiresAt: number };
+  private secret = randomBytes(32);
 
   constructor(private readonly workspaces: Workspaces) {}
 
@@ -225,7 +225,7 @@ export class RemoteHistory {
     const actual = Buffer.from(signature, 'base64url');
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
       throw new Error('HISTORY_STALE');
-    if (payload.expiresAt < Date.now()) throw new Error('HISTORY_STALE');
+    if (payload.expiresAt <= Date.now()) throw new Error('HISTORY_STALE');
     if (
       payload.workspaceId !== workspaceId ||
       payload.conversationId !== loaded.conversationId ||
@@ -237,15 +237,14 @@ export class RemoteHistory {
     return payload;
   }
 
-  /** 游标签名用的进程内密钥；到期后自动更换，旧游标随之失效。 */
+  /** 仅在服务换代时废弃整代游标。同一代内以各自的到期时间为准，重连仍能接着翻页。 */
+  invalidateCursors(): void {
+    this.secret.fill(0);
+    this.secret = randomBytes(32);
+  }
+
   private signature(body: string, deviceKey: string): Buffer {
-    if (!this.secret || this.secret.expiresAt < Date.now()) {
-      this.secret = {
-        key: randomBytes(32),
-        expiresAt: Date.now() + 10 * REMOTE_LIMITS.cursorTtlMs,
-      };
-    }
-    return createHmac('sha256', this.secret.key)
+    return createHmac('sha256', this.secret)
       .update(JSON.stringify([deviceKey, body]))
       .digest();
   }

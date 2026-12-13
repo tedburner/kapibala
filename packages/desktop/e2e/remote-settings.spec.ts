@@ -128,6 +128,10 @@ test('打开、刷新和关闭独立远程窗口均保留本机控制链路', as
     await remote.getByText('会话 31', { exact: true }).click();
     const composer = remote.getByRole('textbox', { name: '输入要发送到主机的内容…' });
     await expect(composer).toBeEnabled();
+    await remote.getByRole('button', { name: '加载更早消息' }).click();
+    await expect.poll(() => subscriptions.length).toBe(2);
+    await expect(remote.getByRole('button', { name: '加载更早消息' })).toHaveCount(0);
+    await expect(composer).toBeEnabled();
     await remote.getByLabel('模型', { exact: true }).click();
     await remote.getByText('测试模型', { exact: true }).last().click();
     await composer.fill('first');
@@ -139,12 +143,12 @@ test('打开、刷新和关闭独立远程窗口均保留本机控制链路', as
     await expect(composer).toHaveValue('');
     expect(sent[1]).not.toHaveProperty('modelId');
     await remote.getByRole('button', { name: '重新连接' }).click();
-    await expect.poll(() => subscriptions.length).toBe(2);
+    await expect.poll(() => subscriptions.length).toBe(3);
     await expect(composer).toBeEnabled();
     await composer.fill('again');
     await remote.getByRole('button', { name: '发送', exact: true }).click();
     await expect(composer).toHaveValue('');
-    expect(sent[2]).toMatchObject({ text: 'again', subscriptionId: subscriptions[1] });
+    expect(sent[2]).toMatchObject({ text: 'again', subscriptionId: subscriptions[2] });
     expect(subscriptions[1]).not.toBe(subscriptions[0]);
     await remote.reload();
     await expect(remote.locator('.kpbl-remote-root')).toBeVisible();
@@ -164,7 +168,11 @@ async function loopback(home: string) {
   const host = path.join(home, 'host');
   fs.mkdirSync(host, { recursive: true });
   const grants = new RemoteGrantStore(host);
-  grants.updateSharing({ workspaces: ['ws'], canSend: true });
+  grants.updateSharing({
+    workspaces: ['ws'],
+    canSend: true,
+    tailnetUrl: 'wss://host.example.ts.net/kapibala',
+  });
   grants.pairDevice({
     deviceKey: loadRemoteIdentity(home).deviceKey,
     deviceName: 'desktop',
@@ -207,9 +215,12 @@ async function loopback(home: string) {
             pendingMessages: [],
             order: [],
             notices: [],
-            truncated: false,
+            truncated: subscriptions.length === 1,
+            ...(subscriptions.length === 1 ? { historyCursor: 'stale' } : {}),
           };
         }
+        case 'session.history':
+          throw new Error('HISTORY_STALE');
         case 'message.send':
           sent.push(request.params);
           return { phase: 'idle' };
@@ -220,7 +231,6 @@ async function loopback(home: string) {
   };
   const service = new RemoteAccessService({
     homeDirectory: host,
-    listenHost: '127.0.0.1',
     listenPort: 0,
     link: link as unknown as RemoteServiceLink,
     grants,
