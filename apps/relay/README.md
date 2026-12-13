@@ -1,8 +1,8 @@
 # Kapibala Relay（自部署 Cloudflare Worker）
 
-Kapibala 的远程访问在直连不可达时可以走自部署 Relay。Relay 只按 `childId` 转发
+v0.1.11 提供自部署 Relay 服务端源码，桌面端和手机端尚未接入，直连失败时不会自动切换到 Relay。Relay 只按 `childId` 转发
 加密帧，不持有端点密钥、不解析 Noise 记录，也不提供任何默认托管地址：部署方自己
-创建 Worker、自己生成注册密钥。
+创建 Worker，分别生成主机注册密钥和访问端令牌。
 
 - 协议契约：`packages/protocol/src/relay/index.ts`（`@kiturone/kapibala-protocol/relay`）
 - 设计依据：`docs/design/022-v0.1.11-remote-access-design.md` §6.2
@@ -13,8 +13,8 @@ Kapibala 的远程访问在直连不可达时可以走自部署 Relay。Relay �
 | 路径 | 说明 |
 | --- | --- |
 | `GET /healthz` | 只返回 `{"status":"ok","version":1}`，供部署自检与协议版本核对。 |
-| `GET /v1/host/<routeId>` | 主机注册入口，必须带 `Upgrade: websocket`。 |
-| `GET /v1/connect/<routeId>` | 访问端接入入口，必须带 `Upgrade: websocket`。 |
+| `GET /v1/host/<routeId>` | 主机通过 WSS 建连，在首帧提交 `RELAY_TOKEN` 注册。 |
+| `GET /v1/connect/<routeId>` | 访问端通过 WSS 建连，在升级请求头提交 `Authorization: Bearer <访问令牌>`。 |
 
 `routeId` 是 16–64 位小写字母与数字。Durable Object 的实例键是它的 SHA-256 摘要，
 Worker 日志与错误响应里不会出现原文。非法路径与其他方法统一返回 404，避免用状态码
@@ -32,13 +32,12 @@ Worker 日志与错误响应里不会出现原文。非法路径与其他方法�
 2. 复制本目录并改 `wrangler.jsonc` 的 `name`（同一账号下服务名唯一，不改会覆盖已有 Relay）。
    首次部署前确认 `durable_objects` 与 `migrations` 里的 `Tunnel` 类名一致。
 
-3. 生成注册密钥并写入 secret（不要写进 `wrangler.jsonc`，也不要提交到仓库）：
+3. 在密码管理器里分别生成两个独立的随机值，建议每个使用 32 字节随机数的十六进制编码。进入 Relay 目录，按提示分别粘贴。已有部署可保留原来的注册密钥，只新增访问令牌。不要把凭据写入仓库、命令行参数或 Wrangler 配置。
 
    ```bash
-   # 32 字节随机密钥，只保存在部署方与授权主机之间
-   openssl rand -base64 32
    cd apps/relay
    npx wrangler secret put RELAY_TOKEN
+   npx wrangler secret put RELAY_ACCESS_TOKEN
    ```
 
 4. 部署并自检：
@@ -52,13 +51,14 @@ Worker 日志与错误响应里不会出现原文。非法路径与其他方法�
 5. 保存 Worker 地址和注册密钥供后续接入。v0.1.11 的桌面和手机尚未接入 Relay，Tailscale 入口不能填 Worker 地址。
    同一台主机同一时刻只保留一条注册连接，注册冲突时后来的连接被拒绝。
 
-## 注册密钥的分发边界
+## 两种凭据的分发与轮换
 
-- 只发给部署方授权的共享主机，用于 `/v1/host/<routeId>` 的首帧注册。
-- 访问端不需要它：安装包、邀请码、配对记录、日志与 QR 码里都不得出现。
-- 轮换方式：重新 `wrangler secret put RELAY_TOKEN`，已在线的注册连接保持有效，
-  断开后需用新密钥重新注册。
-- Worker 侧以常量时间比较密钥，密钥为空（未配置 secret）时拒绝一切注册。
+- **主机注册密钥** `RELAY_TOKEN` 只发给共享主机，由隧道校验首帧。访问端无需持有它。
+- **共享访问令牌** `RELAY_ACCESS_TOKEN` 由同一部署的所有访问端共用。使用 32–512 个字符，推荐十六进制或 Base64。只通过加密连接的请求头发送，禁止放入 URL。两个值相同会同时阻止新主机注册和访问端接入。
+- 访问端缺少令牌或令牌错误时返回 `401`，配置缺失或无效时返回 `503`。Worker 在分配隧道和握手名额前拒绝请求。`/healthz` 仍公开，只表示服务存活。
+- 访问令牌对该部署的全部路由有效。设备身份、首次配对确认及工作区授权仍由主机校验。两种凭据均不得放进安装包、配对邀请、二维码或日志。
+- 用对应的 `wrangler secret put` 命令轮换。新连接必须提交新值，已建立的连接不会逐帧复验。访问令牌泄露时需更新所有访问端，并断开相关现有连接。单独撤销设备授权仍在主机上操作。
+- **升级提醒** 已有部署应先配置访问令牌，再发布新版 Worker。只支持旧版无令牌接入的客户端将无法连接。回滚到未校验访问令牌的版本会移除这层保护。
 
 ## 路由 ID 的生成方式
 

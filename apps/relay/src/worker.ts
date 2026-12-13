@@ -6,6 +6,7 @@ import {
   deriveSourceKey,
   parseRelayPath,
 } from './core/route.js';
+import { checkRelayAccess } from './core/token.js';
 import { errorResponse, jsonResponse } from './core/wire.js';
 import { Tunnel } from './tunnel.js';
 
@@ -31,7 +32,7 @@ export default {
    * Relay 的全部对外入口。
    *
    * 前置约束：路由只接受 `/healthz`、`/v1/host/<routeId>` 与 `/v1/connect/<routeId>`；
-   * 后两者必须是 WebSocket 升级请求，且先过来源限流再转发给 Durable Object。
+   * 后两者必须通过加密连接升级。先校验访问令牌，再计入来源限流与隧道槽位。
    *
    * 失败边界：非法路径与其他方法统一返回 404，不区分「格式不对」与「路由不存在」，
    * 避免用状态码帮助探测；所有响应体都不含路由原文或环境细节。
@@ -45,9 +46,19 @@ export default {
     }
 
     const route = parseRelayPath(url.pathname);
-    if (!route || request.method !== 'GET') return errorResponse(404, 'NOT_FOUND');
+    if (!route || request.method !== 'GET' || url.search) return errorResponse(404, 'NOT_FOUND');
+    if (url.protocol !== 'https:' && url.protocol !== 'wss:')
+      return errorResponse(400, 'TLS_REQUIRED');
     if ((request.headers.get('upgrade') ?? '').toLowerCase() !== 'websocket') {
       return errorResponse(426, 'UPGRADE_REQUIRED');
+    }
+
+    const access = checkRelayAccess(route.kind, env, request.headers.get('authorization'));
+    if (access === 'unconfigured') return errorResponse(503, 'UNAVAILABLE');
+    if (access === 'unauthorized') {
+      const response = errorResponse(401, 'UNAUTHORIZED');
+      response.headers.set('www-authenticate', 'Bearer');
+      return response;
     }
 
     const routeKey = await deriveRouteKey(route.routeId);
@@ -68,10 +79,12 @@ export default {
     }
 
     const stub = env.TUNNEL.get(env.TUNNEL.idFromName(routeKey));
-    // 只把连接用途传给 Durable Object：路由原文不再往下传，实例本身已由摘要定位。
-    const headers = new Headers(request.headers);
-    headers.set(RELAY_KIND_HEADER, route.kind);
-    return await stub.fetch(new Request(request, { headers }));
+    // 隧道由摘要定位，只转发升级意图与服务端判定的角色，避免凭据和路由原文继续传播。
+    return stub.fetch(
+      new Request('https://tunnel.internal/', {
+        headers: { upgrade: 'websocket', [RELAY_KIND_HEADER]: route.kind },
+      }),
+    );
   },
 };
 

@@ -53,8 +53,9 @@ interface RelayDurableObjectNamespace {
   get(id: RelayDurableObjectId): RelayDurableObjectStub;
 }
 
-/** Worker 绑定：`TUNNEL` 是 Durable Object 命名空间，`RELAY_TOKEN` 是部署方生成的注册密钥。 */
+/** 旧部署可能只配置了主机注册密钥。访问令牌缺失时必须拒绝访问端升级。 */
 interface RelayEnv {
   readonly TUNNEL: RelayDurableObjectNamespace;
   readonly RELAY_TOKEN: string;
+  readonly RELAY_ACCESS_TOKEN?: string;
 }
