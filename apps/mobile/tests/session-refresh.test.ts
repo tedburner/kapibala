@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { prependHistory, restoreHistory, summaryRefresh } from '../src/session-refresh.js';
+import {
+  checkPendingOperation,
+  prependHistory,
+  restoreHistory,
+  summaryRefresh,
+} from '../src/session-refresh.js';
 import type { SnapshotView } from '../src/types.js';
 
 function messages(...ids: string[]) {
@@ -66,5 +71,49 @@ describe('手机连接级摘要与历史', () => {
     expect(restoreHistory(previous, { ...next, messages: messages('5') }).messages).toEqual(
       messages('5'),
     );
+  });
+});
+
+describe('断线后核对发送结果', () => {
+  it.each(['accepted', 'unknown'])('收到 %s 后停止查询旧标识', async (status) => {
+    const pending = new Map([['session', 'first']]);
+    expect(
+      await checkPendingOperation(
+        pending,
+        'session',
+        'first',
+        () => true,
+        async () => ({ status }),
+      ),
+    ).toBe(status);
+    expect(pending.size).toBe(0);
+  });
+  it('瞬时错误保留标识，撤销发送权限后不再反复查询', async () => {
+    const pending = new Map([['session', 'first']]);
+    const query = (code: string) =>
+      checkPendingOperation(
+        pending,
+        'session',
+        'first',
+        () => true,
+        async () => {
+          throw new Error(code);
+        },
+      );
+    await expect(query('HOST_UNAVAILABLE')).rejects.toThrow('HOST_UNAVAILABLE');
+    expect(pending.get('session')).toBe('first');
+    await expect(query('FORBIDDEN')).rejects.toThrow('FORBIDDEN');
+    expect(pending.size).toBe(0);
+  });
+  it('旧订阅和旧操作的迟到响应都不能撤下当前操作', async () => {
+    const pending = new Map([['session', 'second']]);
+    const query = async () => ({ status: 'accepted' });
+    expect(
+      await checkPendingOperation(pending, 'session', 'second', () => false, query),
+    ).toBeUndefined();
+    expect(
+      await checkPendingOperation(pending, 'session', 'first', () => true, query),
+    ).toBeUndefined();
+    expect(pending.get('session')).toBe('second');
   });
 });

@@ -11,7 +11,12 @@ import {
   View,
 } from 'react-native';
 import type { HostLink } from './link';
-import { prependHistory, restoreHistory, summaryRefresh } from './session-refresh';
+import {
+  checkPendingOperation,
+  prependHistory,
+  restoreHistory,
+  summaryRefresh,
+} from './session-refresh';
 import type {
   ApprovalView,
   MessageView,
@@ -66,6 +71,12 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   const [pages, setPages] = useState(1);
   const generation = useRef(0);
   const sending = useRef(false);
+  const replying = useRef<string | undefined>(undefined);
+  const checking = useRef<string | undefined>(undefined);
+  const [refreshState, setRefreshState] = useState<'ready' | 'refreshing' | 'stale'>('ready');
+  const draftRevision = useRef(0);
+  const pendingDraft = useRef<{ id: string; revision: number } | undefined>(undefined);
+
   const paging = useRef<string | undefined>(undefined);
   const listTicket = useRef(0);
   const workspaceRef = useRef<string | undefined>(undefined);
@@ -84,11 +95,15 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       generation.current++;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = undefined;
+      setRefreshState(refresh ? 'refreshing' : 'ready');
+      checking.current = undefined;
+      replying.current = undefined;
+      setBusy(false);
       if (!refresh) {
+        pendingDraft.current = undefined;
         setDraft('');
         setModelId('');
         setRunning(false);
-        setBusy(false);
       }
 
       const current = snapshotRef.current;
@@ -109,8 +124,10 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       if (!workspace) return;
       const released = detach(refresh);
       const ticket = generation.current;
-      setBusy(true);
-      setError(undefined);
+      if (!refresh) {
+        setBusy(true);
+        setError(undefined);
+      }
       try {
         await released;
         if (ticket !== generation.current) return;
@@ -129,20 +146,11 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           historyCursor?: string;
           truncated?: boolean;
         };
-        if (ticket !== generation.current) return;
-        const key = JSON.stringify([hostId, workspace, conversationId]);
-        const op = pending.get(key);
-        if (op) {
-          const result = (await link.request('operation.get', {
-            subscriptionId: raw.subscriptionId,
-            operationId: op,
-          })) as { status: string };
-          if (ticket !== generation.current) return;
-          if (result.status === 'accepted') {
-            pending.delete(key);
-            setDraft('');
-            setModelId('');
-          } else setError('上次发送结果未知，请核对会话后再发送。');
+        if (ticket !== generation.current) {
+          await link
+            .request('session.detach', { subscriptionId: raw.subscriptionId })
+            .catch(() => {});
+          return;
         }
         applySnapshot(
           restoreHistory(previous, {
@@ -157,14 +165,58 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           }),
         );
         setRunning(Boolean(raw.operation && raw.operation.phase !== 'idle'));
-      } catch (err) {
-        if (ticket === generation.current) {
-          setSnapshot(undefined);
-          setRunning(false);
-          setError(messageOf(err));
+        // 回执仅用于核对发送结果，权限收窄不能撤下已合法取得的只读快照。
+        const key = JSON.stringify([hostId, workspace, conversationId]);
+        const op = pending.get(key);
+        if (op) {
+          checking.current = raw.subscriptionId;
+          try {
+            const result = await checkPendingOperation(
+              pending,
+              key,
+              op,
+              () => ticket === generation.current,
+              () =>
+                link.request('operation.get', {
+                  subscriptionId: raw.subscriptionId,
+                  operationId: op,
+                }),
+            );
+            if (!result || ticket !== generation.current) return;
+            if (result === 'accepted') {
+              if (
+                pendingDraft.current?.id === op &&
+                pendingDraft.current.revision === draftRevision.current
+              ) {
+                setDraft('');
+                setModelId('');
+              }
+            } else setError('上次发送结果未知，请核对会话后再发送。');
+          } catch (err) {
+            if (ticket !== generation.current) return;
+            setError(messageOf(err));
+          } finally {
+            if (checking.current === raw.subscriptionId) checking.current = undefined;
+          }
         }
+      } catch (err) {
+        if (ticket !== generation.current) return;
+        const code = messageOf(err);
+        const transient =
+          refresh &&
+          !resetHistory &&
+          ['HOST_UNAVAILABLE', 'TRANSPORT_CLOSED', 'RATE_LIMITED', 'SUBSCRIPTION_UNKNOWN'].includes(
+            code,
+          );
+        if (!transient) setSnapshot(undefined);
+        setRefreshState(transient ? 'stale' : 'ready');
+        setRunning(false);
+        setError(code);
       } finally {
-        if (ticket === generation.current) setBusy(false);
+        if (ticket === generation.current) {
+          if (snapshotRef.current) setRefreshState('ready');
+          setBusy(false);
+        }
       }
     },
     [applySnapshot, detach, link, hostId],
@@ -280,8 +332,8 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       if (!current) return;
       if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;
       if (event.method === 'run.changed') {
-        const receipt = (event.params as { receipt?: { phase?: string } }).receipt;
-        setRunning(receipt?.phase !== 'idle');
+        const receipt = (event.params as { receipt?: { phase?: string } } | null)?.receipt;
+        if (receipt?.phase) setRunning(receipt.phase !== 'idle');
       }
       if (event.method === 'service.invalidated' || event.method === 'session.invalidated') {
         if (event.method === 'session.invalidated') {
@@ -295,7 +347,12 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastRefresh.current));
       if (refreshTimer.current) return;
       const refresh = () => {
-        if (sending.current || paging.current === current.subscriptionId) {
+        if (
+          sending.current ||
+          replying.current ||
+          checking.current ||
+          paging.current === current.subscriptionId
+        ) {
           refreshTimer.current = setTimeout(refresh, 250);
           return;
         }
@@ -319,7 +376,14 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   /** 游标只在当前订阅内翻页，失效时从主机重取首屏，不把旧分支历史拼进新分支。 */
   async function loadEarlier(): Promise<void> {
     const current = snapshotRef.current;
-    if (!current?.historyCursor || busy || paging.current === current.subscriptionId) return;
+    if (
+      !current?.historyCursor ||
+      blocked ||
+      replying.current ||
+      sending.current ||
+      paging.current === current.subscriptionId
+    )
+      return;
     const id = current.subscriptionId;
     paging.current = id;
     setBusy(true);
@@ -352,14 +416,22 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     }
   }
 
-  const canSend = Boolean(snapshot) && !busy && draft.trim().length > 0;
+  const blocked = busy || refreshState !== 'ready';
+  const canSend = Boolean(snapshot) && !blocked && draft.trim().length > 0;
 
   async function send(): Promise<void> {
     const current = snapshotRef.current;
     const workspace = workspaceRef.current;
-    if (!current || !workspace || !canSend || sending.current) return;
+    if (!current || !workspace || !canSend || sending.current || replying.current || paging.current)
+      return;
     const key = JSON.stringify([hostId, workspace, current.conversationId]);
-    const id = pending.get(key) ?? Crypto.randomUUID();
+    if (pending.has(key)) {
+      await openSession(current.conversationId, true);
+      return;
+    }
+    // 旧标识只用于查询，用户新提交的正文或模型必须有独立回执。
+    const id = Crypto.randomUUID();
+    pendingDraft.current = { id, revision: draftRevision.current };
     pending.set(key, id);
     sending.current = true;
     setBusy(true);
@@ -371,14 +443,17 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         text: draft.trim(),
         ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
       });
-      pending.delete(key);
+      if (pending.get(key) === id) pending.delete(key);
       if (snapshotRef.current !== current) return;
       setDraft('');
       setModelId('');
       setRunning(true);
     } catch (err) {
       const code = messageOf(err);
-      if (!['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code))
+      if (
+        pending.get(key) === id &&
+        !['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code)
+      )
         pending.delete(key);
       if (snapshotRef.current === current) setError(code);
     } finally {
@@ -389,7 +464,17 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   async function reply(approval: ApprovalView, choice: 'allow_once' | 'deny_once'): Promise<void> {
     const current = snapshotRef.current;
-    if (!current || busy) return;
+    if (
+      !current ||
+      blocked ||
+      replying.current ||
+      sending.current ||
+      paging.current ||
+      approval.expiresAt <= Date.now()
+    )
+      return;
+    replying.current = current.subscriptionId;
+    setBusy(true);
     try {
       await link.request('approval.reply', {
         subscriptionId: current.subscriptionId,
@@ -406,6 +491,11 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       setSnapshot(updated);
     } catch (err) {
       if (snapshotRef.current === current) setError(messageOf(err));
+    } finally {
+      if (replying.current === current.subscriptionId) {
+        replying.current = undefined;
+        setBusy(false);
+      }
     }
   }
 
@@ -456,13 +546,23 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
               <Text style={styles.headerAction}>关闭会话</Text>
             </Pressable>
           </View>
+          {refreshState === 'stale' ? (
+            <Pressable
+              onPress={() => {
+                setError(undefined);
+                void openSession(snapshot.conversationId, true);
+              }}
+            >
+              <Text style={styles.headerAction}>刷新失败，点此重新加载</Text>
+            </Pressable>
+          ) : null}
           <FlatList
             data={[...snapshot.messages]}
             maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
             ListHeaderComponent={
               snapshot.historyCursor ? (
                 <Pressable
-                  disabled={busy}
+                  disabled={blocked}
                   onPress={() => void loadEarlier()}
                   style={styles.threadHeader}
                 >
@@ -476,7 +576,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           />
           {snapshot.approvals.map((approval) => (
             <ApprovalCard
-              busy={busy}
+              busy={blocked}
               key={approval.approvalId}
               approval={approval}
               now={now}
@@ -538,8 +638,11 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         {[{ id: '', name: '跟随会话' }, ...models].map((model) => (
           <Pressable
             key={model.id || 'default'}
-            disabled={busy || !snapshot}
-            onPress={() => setModelId(model.id)}
+            disabled={blocked || !snapshot}
+            onPress={() => {
+              draftRevision.current++;
+              setModelId(model.id);
+            }}
             style={[styles.chip, modelId === model.id && styles.chipActive]}
           >
             <Text style={[styles.chipText, modelId === model.id && styles.chipTextActive]}>
@@ -553,7 +656,10 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         <TextInput
           style={styles.input}
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={(value) => {
+            draftRevision.current++;
+            setDraft(value);
+          }}
           placeholder={snapshot ? '输入内容，发送到主机…' : '先选择会话'}
           placeholderTextColor="#6f6f6f"
           editable={Boolean(snapshot) && !busy}
@@ -607,7 +713,9 @@ function ApprovalCard({
     <View style={styles.approval}>
       <Text style={styles.approvalTitle}>待审批 · {approval.toolName}</Text>
       <Text style={styles.approvalBody}>{approval.description}</Text>
-      {approval.remoteSettleable && remaining > 0 ? (
+      {remaining === 0 ? (
+        <Text style={styles.headerHint}>审批已过期</Text>
+      ) : approval.remoteSettleable ? (
         <View style={styles.approvalActions}>
           <Pressable
             disabled={busy}

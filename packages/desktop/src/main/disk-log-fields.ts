@@ -114,6 +114,7 @@ export const DISK_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'rows',
   // host.remote
   'deviceDigest',
+  'expiresInMs',
   'connectionDigest',
   'remoteMethod',
   'reasonCode',

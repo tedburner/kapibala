@@ -196,6 +196,7 @@ export function projectEvent(
           type,
           message: toRemoteMessage(c.message, redact),
           provisionalId: c.provisionalId,
+          ...(c.aliases ? { aliases: c.aliases } : {}),
         },
       };
     default:

@@ -151,6 +151,7 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
     setError('');
     try {
       setStatus(await withSettingsWatchdog(task(bridge), t('remote.timeout')));
+      if (key === 'endpoint') setEndpoint(undefined);
     } catch (err) {
       setError(t('remote.actionFailed', { message: describeError(err, t('remote.unknownError')) }));
     } finally {
@@ -171,7 +172,9 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
   }
 
   function applySharing(patch: RemoteSharingPatch): void {
-    void runAction('sharing', (bridge) => bridge.updateSharing(patch));
+    void runAction(patch.tailnetUrl !== undefined ? 'endpoint' : 'sharing', (bridge) =>
+      bridge.updateSharing(patch),
+    );
   }
 
   /** 复制并给出 2 秒可见反馈；剪贴板不可用时明确提示手动复制，而不是静默失败。 */

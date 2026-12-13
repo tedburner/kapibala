@@ -7,11 +7,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   RemoteApproval,
-  RemoteMessage,
   RemoteRunReceipt,
   RemoteSnapshot,
 } from '../../shared/remote-window.js';
 import { remoteWindowBridge } from './bridge.js';
+import { reconnectBackoff } from './reconnect.js';
 import {
   INITIAL_REMOTE_STATE,
   type RemoteClientState,
@@ -19,6 +19,7 @@ import {
   operationId,
   toPresentation,
 } from './remote-model.js';
+import { useRemoteHistory } from './useRemoteHistory.js';
 import { useRemoteLists } from './useRemoteLists.js';
 
 export type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './remote-model.js';
@@ -34,6 +35,9 @@ export function useRemoteClient() {
   stateRef.current = state;
   const generation = useRef(0);
   const lists = useRef(0);
+  const reconnect = useMemo(reconnectBackoff, []);
+  const sending = useRef(false);
+  const replying = useRef(new Set<string>());
   const pending = useRef(new Map<string, string>());
   const subscription = useRef<string | undefined>(undefined);
   const presentation = useRef<PresentationState | undefined>(undefined);
@@ -100,7 +104,12 @@ export function useRemoteClient() {
           workspaceId,
           conversationId,
         })) as RemoteSnapshot;
-        if (ticket !== generation.current) return;
+        if (ticket !== generation.current) {
+          await bridge
+            .call('session.detach', { subscriptionId: snapshot.subscriptionId })
+            .catch(() => {});
+          return;
+        }
         install(snapshot);
         const key = JSON.stringify([workspaceId, conversationId]);
         const op = pending.current.get(key);
@@ -111,13 +120,20 @@ export function useRemoteClient() {
             operationId: op,
           })) as { status: string };
           if (ticket !== generation.current) return;
+          if (pending.current.get(key) !== op) {
+            patch({ busy: false });
+            return;
+          }
+          pending.current.delete(key);
           if (result.status === 'accepted') {
-            pending.current.delete(key);
             patch({ confirmed: stateRef.current.confirmed + 1, busy: false });
           } else patch({ error: 'OPERATION_UNKNOWN', busy: false });
         }
       } catch (error) {
-        if (ticket === generation.current) fail(error);
+        if (ticket !== generation.current) return;
+        if (describeError(error) === 'FORBIDDEN')
+          pending.current.delete(JSON.stringify([workspaceId, conversationId]));
+        fail(error);
       }
     },
     [bridge, detach, fail, install, patch],
@@ -252,7 +268,7 @@ export function useRemoteClient() {
         case 'service.invalidated':
           reset();
           patch({ phase: 'connecting', busy: false });
-          bridge.reconnect();
+          reconnect.schedule(() => bridge.reconnect());
           return;
         case 'workspace.summaryChanged':
           if (mine) void refreshSessions();
@@ -268,6 +284,7 @@ export function useRemoteClient() {
     let phaseReceived = false;
     const offPhase = bridge.onPhase((phase, reason) => {
       phaseReceived = true;
+      if (phase === 'connected') reconnect.connected();
       reset();
       patch({ phase, reason });
       if (phase === 'connected') void bootstrap();
@@ -285,11 +302,15 @@ export function useRemoteClient() {
           phase: binding.phase,
           ...(binding.reason ? { reason: binding.reason } : {}),
         });
-        if (binding.phase === 'connected') void bootstrap();
+        if (binding.phase === 'connected') {
+          reconnect.connected();
+          void bootstrap();
+        }
       })
       .catch(fail);
     return () => {
       active = false;
+      reconnect.cancel();
       generation.current++;
       lists.current++;
       offEvent();
@@ -304,6 +325,7 @@ export function useRemoteClient() {
     openSession,
     patch,
     refreshSessions,
+    reconnect,
     reset,
   ]);
 
@@ -341,7 +363,13 @@ export function useRemoteClient() {
       const id = subscription.current;
       if (!bridge || !workspaceId || !conversationId || !id) return false;
       const key = JSON.stringify([workspaceId, conversationId]);
-      const op = pending.current.get(key) ?? operationId();
+      if (sending.current || stateRef.current.busy) return false;
+      if (pending.current.has(key)) {
+        await openSession(conversationId, workspaceId);
+        return false;
+      }
+      const op = operationId();
+      sending.current = true;
       pending.current.set(key, op);
       patch({ busy: true, error: undefined });
       try {
@@ -351,7 +379,7 @@ export function useRemoteClient() {
           text,
           ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
         })) as RemoteRunReceipt;
-        pending.current.delete(key);
+        if (pending.current.get(key) === op) pending.current.delete(key);
         if (subscription.current !== id) return false;
         patch({ busy: false, running: receipt.phase !== 'idle' });
         return true;
@@ -364,15 +392,18 @@ export function useRemoteClient() {
           pending.current.delete(key);
         if (subscription.current === id) fail(error);
         return false;
+      } finally {
+        sending.current = false;
       }
     },
-    [bridge, fail, patch],
+    [bridge, fail, patch, openSession],
   );
 
   const reply = useCallback(
     async (approval: RemoteApproval, choice: 'allow_once' | 'deny_once'): Promise<void> => {
       const id = subscription.current;
-      if (!bridge || !id) return;
+      if (!bridge || !id || replying.current.has(approval.approvalId)) return;
+      replying.current.add(approval.approvalId);
       try {
         await bridge.call('approval.reply', {
           subscriptionId: id,
@@ -382,47 +413,21 @@ export function useRemoteClient() {
         });
       } catch (error) {
         if (subscription.current === id) fail(error);
+      } finally {
+        replying.current.delete(approval.approvalId);
       }
     },
     [bridge, fail],
   );
 
-  /** 历史分页：把更早的消息前插到当前视图，游标随主机返回更新。 */
-  const loadEarlier = useCallback(async (): Promise<void> => {
-    const cursor = stateRef.current.historyCursor;
-    const id = subscription.current;
-    if (!bridge || !cursor || !id || !presentation.current) return;
-    patch({ busy: true, error: undefined });
-    try {
-      const page = (await bridge.call('session.history', {
-        subscriptionId: id,
-        cursor,
-      })) as { messages: RemoteMessage[]; nextCursor?: string };
-      const current = presentation.current;
-      if (subscription.current !== id || !current) return;
-      const known = new Set(current.order);
-      const fresh = page.messages.filter((message) => !known.has(message.id));
-      presentation.current = {
-        ...current,
-        messages: [...fresh, ...current.messages],
-        order: [...fresh.map((message) => message.id), ...current.order],
-      };
-      patch({
-        messages: selectMessages(presentation.current),
-        ...(page.nextCursor ? { historyCursor: page.nextCursor } : { historyCursor: undefined }),
-        truncated: Boolean(page.nextCursor),
-        busy: false,
-      });
-    } catch (error) {
-      if (subscription.current === id) fail(error);
-    }
-  }, [bridge, fail, patch]);
+  const loadEarlier = useRemoteHistory(bridge, stateRef, subscription, presentation, patch, fail);
 
   const retry = useCallback((): void => {
+    reconnect.cancel();
     reset();
     patch({ phase: 'connecting', error: undefined });
     bridge?.reconnect();
-  }, [bridge, patch, reset]);
+  }, [bridge, patch, reconnect, reset]);
 
   return {
     changePage: (page: number) => {

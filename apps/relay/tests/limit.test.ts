@@ -90,3 +90,11 @@ describe('按路由隔离', () => {
     expect(registry.size).toBeLessThanOrEqual(RELAY_RATE_MAX_ROUTES);
   });
 });
+
+it('路由表满后新路由从首次接入起连续计数', () => {
+  const registry = new RouteLimiterRegistry();
+  for (let i = 0; i < RELAY_RATE_MAX_ROUTES; i++) registry.check(String(i), 's', T0);
+  for (let i = 0; i < RELAY_RATE_MAX_ACCEPTS; i++)
+    expect(registry.check('new', 's', T0 + 1).allowed).toBe(true);
+  expect(registry.check('new', 's', T0 + 1).allowed).toBe(false);
+});

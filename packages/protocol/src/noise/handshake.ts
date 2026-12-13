@@ -84,7 +84,7 @@ export class NkHandshake {
       name.length >= KEY_LENGTH ? name : concat([name, new Uint8Array(KEY_LENGTH - name.length)]);
     this.chainingKey = this.handshakeHash;
     // 前言与预消息里的主机静态公钥依次进入握手哈希。
-    if (options.prologue?.length) this.mixHash(options.prologue);
+    this.mixHash(options.prologue ?? new Uint8Array(0));
     this.mixHash(this.hostStaticKey);
   }
 
@@ -161,6 +161,7 @@ export class NkHandshake {
 
   private fail(error: unknown): never {
     this.failed = true;
+    this.clearSecrets();
     if (error instanceof ProtocolError) throw error;
     // 第三方实现抛出的原始错误可能带有密钥相关信息，统一换成稳定错误码。
     throw new ProtocolError('NOISE_HANDSHAKE_FAILED');
@@ -169,10 +170,10 @@ export class NkHandshake {
   private nextKey(): Uint8Array {
     if (this.ephemeralKey) {
       if (this.ephemeralKey.length !== KEY_LENGTH) throw new ProtocolError('NOISE_INVALID_KEY');
-      return this.ephemeralKey;
+      return new Uint8Array(this.ephemeralKey);
     }
     if (!this.random) throw new ProtocolError('RANDOM_UNAVAILABLE');
-    return this.random.bytes(KEY_LENGTH);
+    return new Uint8Array(this.random.bytes(KEY_LENGTH));
   }
 
   private mixHash(data: Uint8Array): void {
@@ -182,6 +183,9 @@ export class NkHandshake {
   private mixKey(material: Uint8Array | null): void {
     if (material === null) throw new ProtocolError('NOISE_INVALID_DH');
     const okm = noiseHkdf(this.chainingKey, material, 2);
+    material.fill(0);
+    this.chainingKey.fill(0);
+    this.cipherKey?.fill(0);
     this.chainingKey = okm.subarray(0, KEY_LENGTH);
     this.cipherKey = okm.subarray(KEY_LENGTH);
     this.nonce = 0n;
@@ -207,9 +211,17 @@ export class NkHandshake {
     return plaintext;
   }
 
+  /** 只清零握手自有的临时材料，调用方的静态密钥和向量输入仍须可复用。 */
+  private clearSecrets(): void {
+    this.localEphemeral?.fill(0);
+    this.chainingKey.fill(0);
+    this.cipherKey?.fill(0);
+  }
+
   /** Split()：从链式密钥派生两把传输密钥，发起方用第一把发送，响应方用第二把发送。 */
   private split(): NkComplete {
     const [first, second] = splitKeys(this.chainingKey);
+    this.clearSecrets();
     return {
       handshakeHash: this.handshakeHash,
       hostStaticKey: this.hostStaticKey,

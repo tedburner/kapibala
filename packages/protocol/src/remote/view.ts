@@ -142,7 +142,7 @@ export const RemoteWorktreeSummary = z
     branch: z.string().max(512).optional(),
     baseRef: z.string().max(512).optional(),
   })
-  .passthrough();
+  .strict();
 
 export const RemoteDiffSummary = z
   .object({
@@ -150,7 +150,7 @@ export const RemoteDiffSummary = z
     removed: z.number().int().nonnegative().optional(),
     files: z.number().int().nonnegative().optional(),
   })
-  .passthrough();
+  .strict();
 
 /**
  * 一条远程运行的脱敏摘要；不含 Slot、Provider 或任何本地句柄。

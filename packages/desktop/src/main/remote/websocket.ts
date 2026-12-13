@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 
 /** 服务端已建立的 WebSocket 连接；只暴露远程访问需要的收发与关闭。 */
@@ -17,6 +17,8 @@ export interface WebSocketServerOptions {
   readonly host: string;
   readonly port: number;
   readonly path: string;
+  /** 启动失败由 Promise 返回，监听后的异常交由共享服务关闭入口。 */
+  readonly onError?: () => void;
   /** 连接建立后回调；抛错由本模块关闭该连接。 */
   readonly onConnection: (socket: WebSocketLike) => void;
 }
@@ -30,6 +32,7 @@ export interface WebSocketServerHandle {
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 /** 单帧上限：远程协议最长的完整帧是 64 KiB，这里留一倍余量。 */
 const MAX_FRAME = 128 * 1024;
+const CLOSE_GRACE_MS = 250;
 
 /**
  * 最小 RFC 6455 服务端：握手、二进制帧收发、ping/pong 与关闭。
@@ -46,7 +49,18 @@ export function startWebSocketServer(
     res.writeHead(426, { 'content-type': 'text/plain', connection: 'close' });
     res.end('upgrade required');
   });
-  server.on('upgrade', (request: IncomingMessage, socket: Duplex) => {
+  // 逻辑关闭可能早于 TCP 断开，未升级连接和升级失败的连接也要纳入关停期限。
+  const transports = new Set<Socket>();
+  let closing: Promise<void> | undefined;
+  server.on('connection', (socket) => {
+    transports.add(socket);
+    socket.once('close', () => transports.delete(socket));
+  });
+  server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (closing) {
+      socket.destroy();
+      return;
+    }
     const url = (request.url ?? '').split('?')[0];
     if (request.method !== 'GET' || url !== options.path) {
       socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
@@ -73,6 +87,7 @@ export function startWebSocketServer(
     connection.onClose(() => sockets.delete(connection));
     try {
       options.onConnection(connection);
+      if (head.length) socket.unshift(head);
     } catch {
       connection.close('CONNECTION_REJECTED');
     }
@@ -81,12 +96,27 @@ export function startWebSocketServer(
     server.once('error', reject);
     server.listen(options.port, options.host, () => {
       server.off('error', reject);
+      server.on('error', () => {
+        if (!closing) options.onError?.();
+      });
       const address = server.address() as AddressInfo | null;
       resolve({
         port: address?.port ?? options.port,
-        close: async () => {
+        close: () => {
+          if (closing) return closing;
+          closing = new Promise<void>((done) => {
+            const timer = setTimeout(() => {
+              for (const socket of transports) socket.destroy();
+            }, CLOSE_GRACE_MS);
+            timer.unref();
+            server.close(() => {
+              clearTimeout(timer);
+              done();
+            });
+            server.closeAllConnections();
+          });
           for (const socket of [...sockets]) socket.close('SERVER_CLOSED');
-          await new Promise<void>((done) => server.close(() => done()));
+          return closing;
         },
       });
     });
@@ -131,6 +161,9 @@ class WebSocketConnection implements WebSocketLike {
     this.socket.write(encodeFrame(0x8, payload));
     this.finish(reason);
     this.socket.end();
+    const timer = setTimeout(() => this.socket.destroy(), CLOSE_GRACE_MS);
+    timer.unref();
+    this.socket.once('close', () => clearTimeout(timer));
   }
 
   private finish(reason: string): void {
@@ -204,7 +237,7 @@ class WebSocketConnection implements WebSocketLike {
       case 0x0:
       case 0x2:
         this.fragmentBytes += frame.payload.length;
-        if (this.fragmentBytes > MAX_FRAME) {
+        if (this.fragmentBytes > MAX_FRAME || this.fragments.length >= 256) {
           this.close('FRAME_TOO_LARGE');
           return;
         }

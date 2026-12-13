@@ -51,6 +51,7 @@ import {
   RESULTS,
   type RunReceipt,
 } from '../shared/contracts.js';
+import { isRemoteAudit } from '../shared/remote-audit.js';
 import type { Lane } from '../shared/transport.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
@@ -1437,14 +1438,16 @@ export class DesktopHost {
       }
       case 'diagnostics.recordMainEvent': {
         const p = this.validatedParams(method, params);
-        await this.observability.logger.record({
+        const input = {
           level: p.level,
-          domain: 'desktop.main',
-          process: 'main',
+          process: 'main' as const,
           event: p.event,
           sessionId: p.sessionId ?? 'desktop-main',
           fields: p.fields ?? {},
-        });
+        };
+        if (isRemoteAudit(p.event))
+          await this.observability.logger.recordAudit({ ...input, domain: 'host.remote' });
+        else await this.observability.logger.record({ ...input, domain: 'desktop.main' });
         return {};
       }
       case 'diagnostics.reportClientError': {

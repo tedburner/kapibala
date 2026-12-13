@@ -5,7 +5,12 @@ import {
   initiateChannel,
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
-import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
+import {
+  InboundQueue,
+  REMOTE_LIMITS,
+  RemotePeer,
+  type RemoteWire,
+} from '@kiturone/kapibala-protocol/remote';
 import { isRemoteUrl } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
@@ -62,7 +67,7 @@ interface SocketConstructor {
 export class HostLink {
   private socket?: SocketLike;
   private peer?: RemotePeer;
-  private readonly inbound = new InboundQueue();
+  private readonly inbound = new InboundQueue(() => this.fail('PAYLOAD_TOO_LARGE'));
   private phase: LinkPhase = 'connecting';
   private reason: string | undefined;
   private finished = false;
@@ -210,55 +215,6 @@ export class HostLink {
       // 同上：关闭幂等。
     }
     this.options.onPhase('failed', reason);
-  }
-}
-
-/** 握手前读取的单帧队列；握手结束后同一条队列转交给 peer，首个事件不会被丢掉。 */
-class InboundQueue {
-  private readonly frames: Uint8Array[] = [];
-  private listener?: (frame: Uint8Array) => void;
-  private waiter?: {
-    resolve: (frame: Uint8Array) => void;
-    reject: (error: Error) => void;
-  };
-  private closed?: string;
-
-  push(frame: Uint8Array): void {
-    if (this.listener) {
-      this.listener(frame);
-      return;
-    }
-    const waiting = this.waiter;
-    if (waiting) {
-      this.waiter = undefined;
-      waiting.resolve(frame);
-      return;
-    }
-    this.frames.push(frame);
-  }
-
-  receive(): Promise<Uint8Array> {
-    const ready = this.frames.shift();
-    if (ready) return Promise.resolve(ready);
-    if (this.closed) return Promise.reject(new Error(this.closed));
-    return new Promise<Uint8Array>((resolve, reject) => {
-      this.waiter = { resolve, reject };
-    });
-  }
-
-  listen(listener: (frame: Uint8Array) => void): () => void {
-    this.listener = listener;
-    for (const frame of this.frames.splice(0)) listener(frame);
-    return () => {
-      if (this.listener === listener) this.listener = undefined;
-    };
-  }
-
-  close(reason: string): void {
-    this.closed = reason;
-    const waiting = this.waiter;
-    this.waiter = undefined;
-    waiting?.reject(new Error(reason));
   }
 }
 

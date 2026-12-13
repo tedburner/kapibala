@@ -1,6 +1,7 @@
 /** 远程应用协议入口：信封与分片、方法契约、展示投影与连接驱动。 */
 import { REMOTE_LIMITS } from './limits.js';
 
+export { InboundQueue } from './inbound-queue.js';
 export { isPrivateIpv4, isRemoteUrl, isTailnetUrl, pairingAddress } from './address.js';
 export const REMOTE_CONTRACT_VERSION = 1;
 export { REMOTE_LIMITS, REMOTE_ERROR_CODES, type RemoteErrorCode } from './limits.js';

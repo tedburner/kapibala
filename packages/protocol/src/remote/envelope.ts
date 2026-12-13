@@ -15,15 +15,17 @@ import { REMOTE_ERROR_CODES, REMOTE_LIMITS } from './limits.js';
  * 分片与重组只在这一层出现，方法处理器拿到的永远是完整对象。
  */
 const frameId = z.uuid();
+// 协商到最小 1 KiB 记录时，4 MiB 快照仍可按最坏转义开销完整拆分。
+const MAX_PARTS = 16_384;
 
 /** 一片逻辑消息；`index` 从 0 起严格连续。 */
 export const RemoteFrame = z
   .object({
     frameId,
     index: z.number().int().nonnegative(),
-    count: z.number().int().positive(),
+    count: z.number().int().positive().max(MAX_PARTS),
     totalBytes: z.number().int().positive(),
-    data: z.string(),
+    data: z.string().min(1),
   })
   .strict();
 export type RemoteFrame = z.infer<typeof RemoteFrame>;
@@ -51,6 +53,7 @@ export function splitFrames(
     let end = Math.min(index + limit, bytes.length);
     while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
     if (end === index) throw new Error('PAYLOAD_TOO_LARGE');
+    if (parts.length >= MAX_PARTS) throw new Error('PAYLOAD_TOO_LARGE');
     parts.push(decoder.decode(bytes.subarray(index, end)));
     index = end;
   }
@@ -75,7 +78,12 @@ export class FrameAssembler {
 
   /** 推入一片；返回组装完成的对象，尚未收齐时返回 undefined。 */
   push(raw: unknown): unknown | undefined {
-    const frame = RemoteFrame.parse(raw);
+    const parsed = RemoteFrame.safeParse(raw);
+    if (!parsed.success || parsed.data.count > parsed.data.totalBytes) {
+      this.reset();
+      throw new Error('INVALID_REQUEST');
+    }
+    const frame = parsed.data;
     if (frame.totalBytes > this.maxBytes) {
       this.reset();
       throw new Error('PAYLOAD_TOO_LARGE');

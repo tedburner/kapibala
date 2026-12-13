@@ -59,6 +59,14 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
   const { t } = useI18n();
   const [list, setList] = useState<RemoteHostList>({ hosts: [] });
   const [link, setLink] = useState('');
+  const [pairing, setPairing] = useState<{ hostId: string; input: string }>();
+  useEffect(() => {
+    if (!pairing) return;
+    const host = list.hosts.find((item) => item.hostId === pairing.hostId);
+    if (host?.phase === 'connected' && !host.provisional)
+      setLink((current) => (current === pairing.input ? '' : current));
+    if (!host || host.phase === 'connected' || host.phase === 'failed') setPairing(undefined);
+  }, [list, pairing]);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<string>();
 
@@ -87,7 +95,10 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
     setPending(key);
     setError('');
     try {
-      setList(await withSettingsWatchdog(task(bridge), t('remote.timeout')));
+      const result = await withSettingsWatchdog(task(bridge), t('remote.timeout'));
+      setList(result);
+      const candidate = result.hosts.find((host) => host.provisional);
+      if (key === 'pair' && candidate) setPairing({ hostId: candidate.hostId, input: link });
     } catch (err) {
       const message = err instanceof Error ? err.message : t('remote.unknownError');
       setError(translatePairingError(message, t));
@@ -99,7 +110,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
   function pair(): void {
     const value = link.trim();
     if (!value) return;
-    void run('pair', (bridge) => bridge.pairHost(value)).then(() => setLink(''));
+    void run('pair', (bridge) => bridge.pairHost(value));
   }
 
   return (
@@ -120,7 +131,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
               variant="solid"
               size="sm"
               loading={pending === 'pair'}
-              disabled={link.trim().length === 0}
+              disabled={!!pairing || !!pending || link.trim().length === 0}
               onClick={pair}
             >
               {t('remote.hostsPair')}
@@ -171,6 +182,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
               <span className="kpbl-row-title-line">
                 <Button
                   variant="solid"
+                  disabled={host.provisional}
                   size="xs"
                   onClick={() =>
                     void run(`open:${host.hostId}`, (bridge) => bridge.openWindow(host.hostId))
@@ -180,6 +192,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
                 </Button>
                 <Button
                   variant="outline"
+                  disabled={host.provisional}
                   size="xs"
                   loading={pending === `retry:${host.hostId}`}
                   onClick={() =>

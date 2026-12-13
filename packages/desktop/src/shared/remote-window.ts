@@ -35,6 +35,8 @@ export interface RemoteHostSummary {
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
   /** 是否已有远程窗口绑定这台主机。 */
+  /** 配对候选只用于显示进度，尚不能作为已保存主机打开。 */
+  readonly provisional?: boolean;
   readonly windowOpen: boolean;
 }
 

@@ -68,3 +68,27 @@ export function restoreHistory(
     messages: prependHistory(previous.messages.slice(0, anchor), next.messages),
   };
 }
+
+/**
+ * 仅核对尚未结算的发送，不重发正文。权限撤销或结果未知时结束查询，
+ * 瞬时失败保留标识，旧订阅的迟到响应不能清掉新发送的回执。
+ */
+export async function checkPendingOperation(
+  pending: Map<string, string>,
+  key: string,
+  operationId: string,
+  isCurrent: () => boolean,
+  query: () => Promise<unknown>,
+) {
+  const matches = () => isCurrent() && pending.get(key) === operationId;
+  try {
+    const result = (await query()) as { status: string };
+    if (!matches()) return;
+    pending.delete(key);
+    return result.status === 'accepted' ? 'accepted' : 'unknown';
+  } catch (err) {
+    if (!matches()) return;
+    if (err instanceof Error && err.message === 'FORBIDDEN') pending.delete(key);
+    throw err;
+  }
+}

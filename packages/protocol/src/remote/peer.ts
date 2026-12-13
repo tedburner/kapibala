@@ -74,7 +74,10 @@ export class RemotePeer {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
     this.randomId = options.randomId ?? FALLBACK_ID;
     this.assembler = new FrameAssembler(options.maxMessageBytes ?? REMOTE_LIMITS.snapshotBytes);
-    this.unsubscribe = wire.onRecord((bytes) => this.receive(bytes));
+    // 订阅时可能同步交付握手缓存，首帧失败也要能安全退订。
+    const unsubscribe = wire.onRecord((bytes) => this.receive(bytes));
+    this.unsubscribe = unsubscribe;
+    if (this.closed) unsubscribe();
   }
 
   get hostStaticKey(): Uint8Array {
@@ -190,7 +193,7 @@ export class RemotePeer {
   private shutdown(reason: string): void {
     if (this.closed) return;
     this.closed = true;
-    this.unsubscribe();
+    this.unsubscribe?.();
     this.assembler.reset();
     for (const [id, waiting] of this.pending) {
       this.pending.delete(id);

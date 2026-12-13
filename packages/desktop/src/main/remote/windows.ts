@@ -56,6 +56,7 @@ interface WindowSession {
 
 interface LinkRuntime {
   readonly client: RemoteHostClient;
+  candidate?: PairedHost;
   phase: RemoteLinkPhase;
   reason?: string;
 }
@@ -116,12 +117,15 @@ export class RemoteWindowManager {
 
   /** 设置页读取的出站主机列表：配对记录 + 当前连接阶段。 */
   summaries(): RemoteHostSummary[] {
-    return this.deps.hosts.list().map((host) => {
+    const hosts = new Map(this.deps.hosts.list().map((host) => [host.hostId, host]));
+    for (const [id, runtime] of this.links) if (runtime.candidate) hosts.set(id, runtime.candidate);
+    return [...hosts.values()].map((host) => {
       const runtime = this.links.get(host.hostId);
       const phase = runtime?.phase ?? 'idle';
       return {
         hostId: host.hostId,
         name: host.name,
+        ...(runtime?.candidate ? { provisional: true } : {}),
         url: host.url,
         fingerprint: deviceFingerprint(host.hostStaticKey),
         phase,
@@ -146,7 +150,7 @@ export class RemoteWindowManager {
     const existing = this.links.get(host.hostId);
     if (existing?.phase === 'failed') this.resetLink(host.hostId);
     const runtime = this.ensureLink(host);
-    void runtime.client.connect();
+    this.connect(runtime);
     return {
       hostId: host.hostId,
       hostName: host.name,
@@ -171,12 +175,15 @@ export class RemoteWindowManager {
    * 用一次性邀请码发起首次配对。
    * 前置约束：邀请码只用于这一次握手，不写入配对记录；阶段变化经事件回报，不在 IPC 上阻塞等待人工确认。
    */
-  pair(hostId: string, code: Uint8Array): void {
-    const host = this.deps.hosts.get(hostId);
-    if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
-    this.resetLink(hostId);
+  pair(host: PairedHost, code: Uint8Array): void {
+    for (const [id, link] of this.links) {
+      if (!link.candidate) continue;
+      if (link.phase !== 'failed') throw new Error('PAIRING_BUSY');
+      this.resetLink(id);
+    }
+    this.resetLink(host.hostId);
     const runtime = this.ensureLink(host, code);
-    void runtime.client.connect();
+    this.connect(runtime);
   }
 
   /** 重新建立一条已有配对记录的连接；失败原因通过阶段事件回报。 */
@@ -185,7 +192,7 @@ export class RemoteWindowManager {
     if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
     this.resetLink(hostId);
     const runtime = this.ensureLink(host);
-    void runtime.client.connect();
+    this.connect(runtime);
   }
 
   /** 主进程退出：关闭全部出站连接；窗口由入口统一销毁。 */
@@ -199,6 +206,7 @@ export class RemoteWindowManager {
     if (!session) return;
     this.windows.delete(webContentsId);
     session.port?.close();
+    session.port = undefined;
     session.subscriptions.clear();
     if (this.sessionOfHost(session.hostId)) return;
     const runtime = this.links.get(session.hostId);
@@ -219,7 +227,9 @@ export class RemoteWindowManager {
   private attachPort(session: WindowSession, sender: WebContents): void {
     const { port1, port2 } = new MessageChannelMain();
     port1.on('message', (event) => {
-      void this.dispatch(session, event.data, port1);
+      void this.dispatch(session, event.data, port1).catch(() => {
+        if (session.port === port1) port1.close();
+      });
     });
     port1.start();
     session.port?.close();
@@ -234,10 +244,15 @@ export class RemoteWindowManager {
     raw: unknown,
     port: MessagePortMain,
   ): Promise<void> {
+    if (session.port !== port || this.windows.get(session.webContentsId) !== session) return;
     if (typeof raw !== 'object' || raw === null) return;
     const request = raw as RemoteWindowRequest;
     if (request.kind === 'reconnect') {
-      this.reconnect(session.hostId);
+      try {
+        this.reconnect(session.hostId);
+      } catch (error) {
+        this.broadcastPhase(session.hostId, 'failed', errorCode(error));
+      }
       return;
     }
     if (request.kind !== 'call') return;
@@ -259,7 +274,8 @@ export class RemoteWindowManager {
       this.trackSubscription(session, method, params, result);
       port.postMessage({ kind: 'reply', id, result });
     } catch (error) {
-      port.postMessage({ kind: 'reply', id, error: errorCode(error) });
+      if (session.port === port && this.windows.get(session.webContentsId) === session)
+        port.postMessage({ kind: 'reply', id, error: errorCode(error) });
     }
   }
 
@@ -297,10 +313,7 @@ export class RemoteWindowManager {
     const existing = this.links.get(host.hostId);
     if (existing) return existing;
     const identity = this.deps.identity();
-    // 阶段回调需要在 client 构造完成后回写同一份 runtime，因此先建对象再挂 client。
-    const runtime: { phase: RemoteLinkPhase; reason?: string; client?: RemoteHostClient } = {
-      phase: 'idle',
-    };
+    // 构造期不启动握手，回调仅接受本次登记仍有效的连接。
     const client = new RemoteHostClient({
       url: host.url,
       hostStaticKey: host.hostStaticKey,
@@ -308,30 +321,61 @@ export class RemoteWindowManager {
       deviceName: this.deps.deviceName,
       ...(invitationCode ? { invitationCode } : {}),
       onPhase: (phase, reason) => {
-        if (phase !== 'connected') this.sessionOfHost(host.hostId)?.subscriptions.clear();
+        if (this.links.get(host.hostId) !== runtime) return;
+        if (phase === 'connected') {
+          if (runtime.candidate) {
+            this.deps.hosts.upsert({ ...runtime.candidate, lastSeenAt: Date.now() });
+            runtime.candidate = undefined;
+          } else this.deps.hosts.touch(host.hostId);
+        } else this.sessionOfHost(host.hostId)?.subscriptions.clear();
+        // 重配失败恢复已保存地址，避免失败的候选禁用原主机的打开和重连入口。
+        if (phase === 'failed' && runtime.candidate && this.deps.hosts.get(host.hostId))
+          runtime.candidate = undefined;
         runtime.phase = phase;
         runtime.reason = reason;
-        if (phase === 'connected') this.deps.hosts.touch(host.hostId);
         this.broadcastPhase(host.hostId, phase, reason);
         this.deps.notifyMain();
       },
       onEvent: (method, subscriptionId, params) =>
         this.broadcastEvent(host.hostId, method, subscriptionId, params),
     });
-    runtime.client = client;
-    const created = runtime as LinkRuntime;
-    this.links.set(host.hostId, created);
-    return created;
+    const runtime: LinkRuntime = {
+      client,
+      phase: 'idle',
+      ...(invitationCode ? { candidate: host } : {}),
+    };
+    this.links.set(host.hostId, runtime);
+    return runtime;
+  }
+
+  /** 连接成功回调可能因持久化失败而拒绝；关闭对应实例并向仍在使用它的窗口报告固定错误。 */
+  private connect(runtime: LinkRuntime): void {
+    void runtime.client.connect().catch((error) => {
+      runtime.client.close();
+      for (const [id, current] of this.links) {
+        if (current !== runtime) continue;
+        if (runtime.candidate && this.deps.hosts.get(id)) runtime.candidate = undefined;
+        runtime.phase = 'failed';
+        runtime.reason = errorCode(error);
+        this.broadcastPhase(id, runtime.phase, runtime.reason);
+        this.deps.notifyMain();
+        break;
+      }
+    });
   }
 
   private broadcastPhase(hostId: string, phase: RemoteLinkPhase, reason?: string): void {
     const session = this.sessionOfHost(hostId);
     if (!session?.port) return;
-    session.port.postMessage({
-      kind: 'phase',
-      phase,
-      ...(reason === undefined ? {} : { reason }),
-    });
+    try {
+      session.port.postMessage({
+        kind: 'phase',
+        phase,
+        ...(reason === undefined ? {} : { reason }),
+      });
+    } catch {
+      session.port = undefined;
+    }
   }
 
   /**

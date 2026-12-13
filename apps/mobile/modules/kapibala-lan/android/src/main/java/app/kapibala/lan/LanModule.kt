@@ -46,7 +46,10 @@ class LanModule : Module() {
   private inner class LanSocket(val id: String, uri: URI) :
     WebSocketClient(uri, Draft_6455(emptyList(), 1024 * 1024), null, 10000) {
     private fun emit(kind: String, data: String = "") {
-      if (active.get() === this) sendEvent("frame", mapOf("id" to id, "kind" to kind, "data" to data))
+      if (active.get() !== this) return
+      // 模块销毁可能与网络回调同时发生；桥接失效后不再保留无消费者的连接。
+      runCatching { sendEvent("frame", mapOf("id" to id, "kind" to kind, "data" to data)) }
+        .onFailure { if (active.compareAndSet(this, null)) close() }
     }
 
     override fun onOpen(handshake: ServerHandshake) {

@@ -160,7 +160,14 @@ export class Tunnel {
     const pair = this.pair();
     this.state.acceptWebSocket(pair[1]);
     this.clients.set(temporaryId, pair[1]);
-    writeClientAttachment(pair[1], temporaryId, 'handshake', this.now() + RELAY_HANDSHAKE_MS, 0);
+    writeClientAttachment(
+      pair[1],
+      temporaryId,
+      'handshake',
+      this.now() + RELAY_HANDSHAKE_MS,
+      0,
+      true,
+    );
     await this.scheduleAlarm();
     return { client: pair[0] };
   }
@@ -181,7 +188,7 @@ export class Tunnel {
   /** 连接关闭：主机离开则收尾全部子连接，访问端离开则只回收自己。 */
   async webSocketClose(socket: RelaySocket): Promise<void> {
     try {
-      this.ensureRestored();
+      this.ensureRestored(socket);
       this.forgetSocket(socket, RELAY_CLOSE_NORMAL, 'CLOSED');
       await this.settle();
     } catch {
@@ -263,7 +270,7 @@ export class Tunnel {
         this.onPhase(frame);
         return;
       case 'data':
-        this.onHostData(socket, frame);
+        this.onHostData(frame);
         return;
       case 'close':
         this.removeChild(frame.childId, frame.reason, 'host-closed');
@@ -291,7 +298,7 @@ export class Tunnel {
     if (frame.t === 'pong') return;
     if (frame.t === 'register' || frame.t === 'phase') {
       // 阶段与注册只由主机上报；访问端发了就是角色越界。
-      this.closeSocket(socket, RELAY_CLOSE_POLICY, 'ROLE');
+      this.forgetSocket(socket, RELAY_CLOSE_POLICY, 'ROLE');
       return;
     }
     const childId = this.bindChild(socket, role, frame.childId);
@@ -322,13 +329,14 @@ export class Tunnel {
     role: RelayClientAttachment,
     childId: string,
   ): string | null {
-    if (role.id === childId) return childId;
+    if (!role.temporary && role.id === childId) return childId;
     if (
+      !role.temporary ||
       role.p !== 'handshake' ||
       this.clients.has(childId) ||
       !renameSlot(this.slots, role.id, childId)
     ) {
-      this.closeSocket(socket, RELAY_CLOSE_POLICY, 'CHILD_ID');
+      this.forgetSocket(socket, RELAY_CLOSE_POLICY, 'CHILD_ID');
       return null;
     }
     this.clients.delete(role.id);
@@ -369,9 +377,9 @@ export class Tunnel {
     );
   }
 
-  private onHostData(host: RelaySocket, frame: DataFrame): void {
+  private onHostData(frame: DataFrame): void {
     if (frame.d !== 'h') {
-      this.closeSocket(host, RELAY_CLOSE_POLICY, 'DIRECTION');
+      this.dropHost(RELAY_CLOSE_POLICY, 'DIRECTION');
       return;
     }
     const socket = this.clients.get(frame.childId);
@@ -387,7 +395,7 @@ export class Tunnel {
 
   private onClientData(socket: RelaySocket, childId: string, frame: DataFrame): void {
     if (frame.d !== 'c') {
-      this.closeSocket(socket, RELAY_CLOSE_POLICY, 'DIRECTION');
+      this.forgetSocket(socket, RELAY_CLOSE_POLICY, 'DIRECTION');
       return;
     }
     const host = this.hostGeneration > 0 ? this.hostSocket : null;
@@ -424,7 +432,8 @@ export class Tunnel {
     reason: RelayCloseReason,
     mode: 'evict' | 'host-closed' | 'peer-gone',
   ): void {
-    const socket = this.clients.get(childId) ?? null;
+    const socket = this.clients.get(childId);
+    if (!socket) return;
     if (mode !== 'host-closed' && this.hostGeneration > 0) {
       this.send(this.hostSocket, { t: 'close', childId, reason });
     }
@@ -432,7 +441,7 @@ export class Tunnel {
     releaseSlot(this.slots, childId);
     dropLedgerChild(this.ledger, childId);
     this.clients.delete(childId);
-    if (socket) this.closeSocket(socket, RELAY_CLOSE_POLICY, reason);
+    this.closeSocket(socket, RELAY_CLOSE_POLICY, reason);
   }
 
   private dropHost(code: number, label: string): void {
@@ -455,7 +464,8 @@ export class Tunnel {
       this.closeSocket(socket, code, label);
       return;
     }
-    this.removeChild(role.id, 'CLIENT_GONE', 'peer-gone');
+    // 关闭回调可能迟于同 ID 的重新注册，只能回收仍由原套接字占用的槽。
+    if (this.clients.get(role.id) === socket) this.removeChild(role.id, 'CLIENT_GONE', 'peer-gone');
   }
 
   /** 代发到期确认：只给发送端，接收端不会收到自己的确认。 */
@@ -514,31 +524,55 @@ export class Tunnel {
   }
 
   /** 休眠唤醒后按 attachment 重建槽位、期限与角色；带在途标记的子连接直接关闭。 */
-  private ensureRestored(): void {
+  private ensureRestored(closing?: RelaySocket): void {
     if (this.restored) return;
     this.restored = true;
     this.alarmAt = null;
     const now = this.now();
-    const plan = planRestore(this.state.getWebSockets(), now, {
-      policy: RELAY_CLOSE_POLICY,
-      stateLost: RELAY_CLOSE_STATE_LOST,
-    });
-    for (const item of plan.discard) this.closeSocket(item.socket, item.code, item.label);
-    for (const child of plan.children) {
-      if (!occupySlot(this.slots, child.attachment.p, child.attachment.id)) {
-        this.closeSocket(child.socket, RELAY_CLOSE_POLICY, 'SLOT_EXHAUSTED');
+    // 关闭事件本身也可能唤醒实例，此时系统快照里可能已没有这条连接。
+    const sockets = this.state.getWebSockets();
+    const plan = planRestore(
+      sockets.filter((socket) => socket !== closing && socket.readyState === 1),
+      now,
+      {
+        policy: RELAY_CLOSE_POLICY,
+        stateLost: RELAY_CLOSE_STATE_LOST,
+      },
+    );
+    const [host] = plan.hosts;
+    if (host) {
+      this.hostSocket = host.socket;
+      this.hostGeneration = this.generationSeq = host.generation;
+      if (!host.generation && host.deadline <= now) this.dropHost(RELAY_CLOSE_POLICY, 'TIMEOUT');
+    }
+    // 先确定保留的连接，再通知主机丢弃的标识，避免误伤同名的有效订阅。
+    const discarded = new Set<string>();
+    if (closing) {
+      const role = decodeAttachment(closing.deserializeAttachment());
+      if (role?.r === 'client' && !role.temporary) discarded.add(role.id);
+    }
+    for (const item of plan.discard) {
+      const role = decodeAttachment(item.socket.deserializeAttachment());
+      if (role?.r === 'client' && !role.temporary) discarded.add(role.id);
+      this.closeSocket(item.socket, item.code, item.label);
+    }
+    for (const { socket, attachment } of plan.children) {
+      if (!this.hostGeneration) {
+        this.closeSocket(socket, RELAY_CLOSE_POLICY, 'HOST_GONE');
         continue;
       }
-      this.clients.set(child.attachment.id, child.socket);
+      if (!occupySlot(this.slots, attachment.p, attachment.id)) {
+        this.closeSocket(socket, RELAY_CLOSE_POLICY, 'SLOT_EXHAUSTED');
+        if (!attachment.temporary) discarded.add(attachment.id);
+        continue;
+      }
+      this.clients.set(attachment.id, socket);
     }
-    const [host] = plan.hosts;
-    if (!host) return;
-    this.hostSocket = host.socket;
-    this.hostGeneration = host.generation;
-    this.generationSeq = Math.max(this.generationSeq, host.generation);
-    if (host.generation === 0 && host.deadline > 0 && host.deadline <= now) {
-      this.dropHost(RELAY_CLOSE_POLICY, 'TIMEOUT');
-    }
+    if (this.hostGeneration)
+      for (const childId of discarded) {
+        if (!this.clients.has(childId))
+          this.send(this.hostSocket, { t: 'close', childId, reason: 'WORKER_RESTART' });
+      }
   }
 
   private syncInflight(childId: string): void {

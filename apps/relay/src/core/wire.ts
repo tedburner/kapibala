@@ -61,7 +61,10 @@ export function readRelayFrame(message: string | ArrayBuffer): FrameReadResult {
   if (typeof message !== 'string') {
     return { ok: false, closeCode: RELAY_CLOSE_UNSUPPORTED, label: 'TEXT_ONLY' };
   }
-  if (message.length > RELAY_MAX_FRAME) {
+  if (
+    message.length > RELAY_MAX_FRAME ||
+    new TextEncoder().encode(message).length > RELAY_MAX_FRAME
+  ) {
     return { ok: false, closeCode: RELAY_CLOSE_TOO_LARGE, label: 'FRAME_TOO_LARGE' };
   }
   let value: unknown;

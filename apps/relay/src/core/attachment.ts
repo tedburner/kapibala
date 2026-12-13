@@ -42,6 +42,8 @@ export interface RelayClientAttachment {
   readonly p: RelaySlotPhase;
   readonly e: number;
   readonly f: 0 | 1;
+  /** 只有新接入、尚未声明标识的连接允许换键。旧格式按已绑定处理。 */
+  readonly temporary?: true;
 }
 
 /** attachment 联合类型。 */
@@ -61,6 +63,7 @@ const ClientSchema = z
     id: z.string().min(1).max(128),
     p: z.enum(['handshake', 'pairing', 'authorized']),
     e: z.number().int().nonnegative(),
+    temporary: z.literal(true).optional(),
     f: z.union([z.literal(0), z.literal(1)]),
   })
   .strict();
@@ -133,8 +136,9 @@ export function writeClientAttachment(
   phase: RelaySlotPhase,
   deadline: number,
   inflight: 0 | 1,
+  temporary?: true,
 ): void {
   socket.serializeAttachment(
-    encodeAttachment({ r: 'client', id: childId, p: phase, e: deadline, f: inflight }),
+    encodeAttachment({ r: 'client', id: childId, p: phase, e: deadline, f: inflight, temporary }),
   );
 }

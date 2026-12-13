@@ -66,13 +66,7 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
         phase: state.operation.phase,
         ...(state.operation.result ? { result: state.operation.result } : {}),
       }
-    : slot?.run
-      ? {
-          id: slot.run.runId,
-          phase: slot.run.phase,
-          ...(slot.run.result ? { result: slot.run.result } : {}),
-        }
-      : undefined;
+    : undefined; // 运行准入可能早于展示操作；混入 runId 会让归约器拒绝真正的启动事件。
   const generation = input.generation;
   const snapshot: RemoteSnapshot = {
     hostInstanceId: generation.hostInstanceId,

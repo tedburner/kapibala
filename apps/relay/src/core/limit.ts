@@ -94,10 +94,12 @@ export class RouteLimiterRegistry {
     if (!entry) {
       entry = { limiter: new SourceRateLimiter(), touched: now };
       this.routes.set(routeKey, entry);
-      this.enforceCapacity(now);
     }
     entry.touched = now;
-    return entry.limiter.check(sourceKey, now);
+    const result = entry.limiter.check(sourceKey, now);
+    // 新路由先记下首个来源，否则清理空表会连同新路由一起丢弃。
+    this.enforceCapacity(now);
+    return result;
   }
 
   /** 当前登记的路由数量。 */

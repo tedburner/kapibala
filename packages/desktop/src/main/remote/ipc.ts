@@ -92,12 +92,12 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     if (typeof link !== 'string' || link.length > 2_048) throw new Error('INVALID_REQUEST');
     const invitation = parsePairingLink(link);
     const manager = deps.windows();
-    const host = deps.hosts().upsert({
+    const host = deps.hosts().prepare({
       name: invitation.name,
       url: invitation.url,
       hostStaticKey: invitation.hostStaticKey,
     });
-    manager.pair(host.hostId, invitation.code);
+    manager.pair(host, invitation.code);
     return deps.hostStatus();
   });
   ipcMain.handle('kpbl:remote.connect-host', (event, hostId: unknown) => {

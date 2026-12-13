@@ -79,7 +79,11 @@ export function decodeDeviceIntroduction(bytes: Uint8Array): DeviceIntroduction 
   const nameLength = bytes[1] ?? 0;
   const expected =
     2 + nameLength + INVITATION_CODE_LENGTH + DEVICE_KEY_LENGTH + DEVICE_PROOF_LENGTH;
-  if (bytes.length !== expected || bytes[0] !== REMOTE_PROTOCOL_VERSION)
+  if (
+    nameLength > MAX_DEVICE_NAME_BYTES ||
+    bytes.length !== expected ||
+    bytes[0] !== REMOTE_PROTOCOL_VERSION
+  )
     throw new ProtocolError('INVALID_HANDSHAKE_PAYLOAD');
   // 三段都复制出来：入参是接收缓冲的子视图，调用方复用缓冲时不能让身份材料跟着变。
   const codeStart = 2 + nameLength;
@@ -119,10 +123,14 @@ export function encodeAuthorizationResult(result: AuthorizationResult): Uint8Arr
 
 export function decodeAuthorizationResult(bytes: Uint8Array): AuthorizationResult {
   const length = bytes[2] ?? 0;
-  if (bytes.length !== 3 + length || bytes[0] !== REMOTE_PROTOCOL_VERSION)
+  if (
+    length > MAX_STATUS_TEXT_BYTES ||
+    bytes.length !== 3 + length ||
+    bytes[0] !== REMOTE_PROTOCOL_VERSION
+  )
     throw new ProtocolError('INVALID_HANDSHAKE_PAYLOAD');
   const text = fromUtf8(bytes.subarray(3));
-  if (bytes[1] === STATUS_BYTE.authorized) return { status: 'authorized' };
+  if (bytes[1] === STATUS_BYTE.authorized && length === 0) return { status: 'authorized' };
   if (bytes[1] === STATUS_BYTE.pairing_pending) {
     if (length === 0) throw new ProtocolError('INVALID_HANDSHAKE_PAYLOAD');
     return { status: 'pairing_pending', pairingId: text };

@@ -1,19 +1,11 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { isTailnetUrl } from '@kiturone/kapibala-protocol/remote';
 import type {
   RemoteDeviceGrant,
   RemoteGrantsSync,
   RemoteSharingSettings,
 } from '../../shared/remote-contracts.js';
+import { PrivateRemoteFile } from './private-file.js';
 
 /** 全局共享开关与能力上限；渲染层与主进程共用同一份结构定义。 */
 export type SharingSettings = RemoteSharingSettings;
@@ -52,7 +44,10 @@ export class RemoteGrantStore {
   private state: StoredGrants;
   private revisionCounter = 0;
 
-  constructor(private readonly homeDirectory: string) {
+  private readonly file: PrivateRemoteFile;
+
+  constructor(homeDirectory: string) {
+    this.file = new PrivateRemoteFile(join(homeDirectory, '.kapibala', 'remote', GRANTS_FILE));
     this.state = this.read();
   }
 
@@ -201,33 +196,32 @@ export class RemoteGrantStore {
   }
 
   private read(): StoredGrants {
-    const directory = dirname(this.file);
-    if (!existsSync(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const raw = this.file.read();
     const empty: StoredGrants = {
       version: 2,
       sharing: { enabled: false, workspaces: [], canSend: false, canApprove: false },
       devices: [],
     };
-    if (!existsSync(this.file)) return empty;
-    if (process.platform !== 'win32') {
-      const mode = statSync(this.file).mode & 0o777;
-      if (mode !== 0o600 && mode !== 0o400) {
-        try {
-          chmodSync(this.file, 0o600);
-        } catch {
-          throw new Error('REMOTE_STORAGE_UNAVAILABLE');
-        }
-      }
-    }
+    if (raw === undefined) return empty;
     try {
-      const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as StoredGrants;
+      const parsed = JSON.parse(raw) as StoredGrants;
       if (
         (parsed.version !== 1 && parsed.version !== 2) ||
         !parsed.sharing ||
         (parsed.sharing.tailnetUrl !== undefined &&
           (typeof parsed.sharing.tailnetUrl !== 'string' ||
             (parsed.sharing.tailnetUrl !== '' && !isTailnetUrl(parsed.sharing.tailnetUrl)))) ||
-        !Array.isArray(parsed.devices)
+        !Array.isArray(parsed.devices) ||
+        parsed.devices.some(
+          (device) =>
+            typeof device?.deviceKey !== 'string' ||
+            !/^[0-9a-f]{64}$/.test(device.deviceKey) ||
+            !Number.isSafeInteger(device.generation) ||
+            device.generation < 0 ||
+            typeof device.deviceName !== 'string' ||
+            !Array.isArray(device.workspaces) ||
+            device.workspaces.some((id) => typeof id !== 'string'),
+        )
       )
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return {
@@ -240,23 +234,15 @@ export class RemoteGrantStore {
           canSend: parsed.version === 2 && parsed.sharing.canSend === true,
           canApprove: parsed.version === 2 && parsed.sharing.canApprove === true,
         },
-        devices: parsed.devices
-          .filter(
-            (device) =>
-              typeof device?.deviceKey === 'string' &&
-              typeof device?.deviceName === 'string' &&
-              Array.isArray(device?.workspaces),
-          )
-          .map((device) => ({
-            ...device,
-            canSend: parsed.version === 2 && device.canSend === true,
-            canApprove: parsed.version === 2 && device.canApprove === true,
-            restrictSend:
-              device.restrictSend === true || (parsed.version === 1 && device.canSend !== true),
-            restrictApprove:
-              device.restrictApprove === true ||
-              (parsed.version === 1 && device.canApprove !== true),
-          })),
+        devices: parsed.devices.map((device) => ({
+          ...device,
+          canSend: parsed.version === 2 && device.canSend === true,
+          canApprove: parsed.version === 2 && device.canApprove === true,
+          restrictSend:
+            device.restrictSend === true || (parsed.version === 1 && device.canSend !== true),
+          restrictApprove:
+            device.restrictApprove === true || (parsed.version === 1 && device.canApprove !== true),
+        })),
       };
     } catch {
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');
@@ -266,18 +252,12 @@ export class RemoteGrantStore {
   /** 先提交磁盘再发布新授权。写失败保留可重试的设备列表，立即发布更高版本的关闭快照。 */
   private write(next: StoredGrants): void {
     this.revisionCounter++;
-    const temporary = `${this.file}.tmp`;
     try {
-      writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 });
-      renameSync(temporary, this.file);
+      this.file.replace(next);
       this.state = next;
     } catch {
       this.state = { ...this.state, sharing: { ...this.state.sharing, enabled: false } };
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     }
-  }
-
-  private get file(): string {
-    return join(this.homeDirectory, '.kapibala', 'remote', GRANTS_FILE);
   }
 }

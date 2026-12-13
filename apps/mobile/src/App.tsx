@@ -15,14 +15,7 @@ import {
 import { type RemoteEvent, SessionScreen } from './SessionScreen';
 import { HostLink, type LinkPhase } from './link';
 import { parsePairingLink } from './pairing';
-import {
-  type StoredHost,
-  loadDeviceSecret,
-  loadHosts,
-  removeHost,
-  saveHost,
-  touchHost,
-} from './storage';
+import { type StoredHost, loadDeviceSecret, loadHosts, removeHost, saveHost } from './storage';
 
 type Screen =
   | { kind: 'hosts' }
@@ -48,10 +41,13 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const listeners = useRef(new Set<(event: RemoteEvent) => void>());
   const attempt = useRef(0);
+  const connecting = useRef(false);
   const linkRef = useRef<HostLink | undefined>(undefined);
 
   useEffect(() => {
-    void loadHosts().then(setHosts);
+    void loadHosts()
+      .then(setHosts)
+      .catch(() => setError('HOST_STORAGE_INVALID'));
   }, []);
 
   const subscribe = useCallback((listener: (event: RemoteEvent) => void) => {
@@ -64,6 +60,8 @@ export function App() {
   /** 关闭当前连接；离开会话或切到后台都走这一条路径。 */
   const closeLink = useCallback(() => {
     attempt.current++;
+    connecting.current = false;
+    setBusy(false);
     linkRef.current?.close();
     linkRef.current = undefined;
     setLink(undefined);
@@ -72,13 +70,13 @@ export function App() {
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
-      if (next === 'active' || (!linkRef.current && !busy)) return;
+      if (next !== 'background' || (!linkRef.current && !connecting.current)) return;
       closeLink();
       setScreen({ kind: 'hosts' });
       setError('APP_BACKGROUND');
     });
     return () => subscription.remove();
-  }, [closeLink, busy]);
+  }, [closeLink]);
 
   /**
    * 连接一台主机。
@@ -86,11 +84,12 @@ export function App() {
    */
   const connect = useCallback(
     async (host: StoredHost, invitationCode?: Uint8Array) => {
-      closeLink();
+      if (connecting.current || linkRef.current) return;
+      connecting.current = true;
+      const ticket = ++attempt.current;
       setBusy(true);
       setError(undefined);
       try {
-        const ticket = attempt.current;
         const deviceSecretKey = await loadDeviceSecret();
         if (ticket !== attempt.current) return;
         const next = new HostLink({
@@ -117,16 +116,26 @@ export function App() {
         await next.connect();
         if (linkRef.current !== next) return;
         if (next.state.phase === 'connected') {
-          await touchHost(host.hostId);
-          if (linkRef.current !== next) return;
-          setScreen({ kind: 'session', host });
+          const connected = { ...host, lastSeenAt: Date.now() };
+          // 首次配对必须持久化；重连仅更新时间，写入失败不打断已认证的连接。
+          const updated = invitationCode
+            ? await saveHost(connected)
+            : await saveHost(connected).catch(() => undefined);
+          if (ticket !== attempt.current || linkRef.current !== next) return;
+          if (updated) setHosts(updated);
+          setScreen({ kind: 'session', host: connected });
         } else {
           setError(next.state.reason ?? 'HOST_UNAVAILABLE');
         }
       } catch (err) {
+        if (ticket !== attempt.current) return;
+        closeLink();
         setError(messageOf(err));
       } finally {
-        setBusy(false);
+        if (ticket === attempt.current) {
+          connecting.current = false;
+          setBusy(false);
+        }
       }
     },
     [closeLink],
@@ -135,8 +144,7 @@ export function App() {
   /** 首次配对：解析邀请链接，配对成功后立即写入本地记录。 */
   const pair = useCallback(
     async (invitation: string) => {
-      setBusy(true);
-      setError(undefined);
+      if (connecting.current || linkRef.current) return;
       try {
         const target = parsePairingLink(invitation);
         const host: StoredHost = {
@@ -148,11 +156,8 @@ export function App() {
           lastSeenAt: null,
         };
         await connect(host, target.invitationCode);
-        if (linkRef.current?.state.phase === 'connected') setHosts(await saveHost(host));
       } catch (err) {
         setError(messageOf(err));
-      } finally {
-        setBusy(false);
       }
     },
     [connect],
@@ -215,7 +220,12 @@ export function App() {
                 </Text>
               </Pressable>
               <Pressable
-                onPress={() => void removeHost(item.hostId).then(setHosts)}
+                disabled={busy}
+                onPress={() =>
+                  void removeHost(item.hostId)
+                    .then(setHosts)
+                    .catch(() => setError('HOST_STORAGE_INVALID'))
+                }
                 hitSlop={10}
                 style={styles.remove}
               >
@@ -225,7 +235,11 @@ export function App() {
           )}
         />
       )}
-      <Pressable style={styles.primary} onPress={() => setScreen({ kind: 'pair', invitation: '' })}>
+      <Pressable
+        disabled={busy}
+        style={styles.primary}
+        onPress={() => setScreen({ kind: 'pair', invitation: '' })}
+      >
         <Text style={styles.primaryText}>{busy ? '连接中…' : '扫描或粘贴邀请链接'}</Text>
       </Pressable>
       {busy ? <ActivityIndicator color="#8b8b8b" style={styles.spinner} /> : null}
@@ -250,6 +264,7 @@ function PairScreen({
   readonly onSubmit: (value: string) => void;
 }) {
   const [value, setValue] = useState(initial);
+  const scanned = useRef(false);
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -269,6 +284,8 @@ function PairScreen({
             style={StyleSheet.absoluteFill}
             barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
             onBarcodeScanned={({ data }) => {
+              if (scanned.current || busy) return;
+              scanned.current = true;
               setScanning(false);
               setValue(data);
               onSubmit(data);
@@ -294,9 +311,12 @@ function PairScreen({
       <View style={styles.row}>
         <Pressable
           style={styles.secondary}
-          onPress={() => {
-            if (permission?.granted) setScanning(true);
-            else void requestPermission();
+          disabled={busy}
+          onPress={async () => {
+            if (permission?.granted || (await requestPermission()).granted) {
+              scanned.current = false;
+              setScanning(true);
+            }
           }}
         >
           <Text style={styles.secondaryText}>扫码</Text>

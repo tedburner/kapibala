@@ -11,6 +11,7 @@ import {
 import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
 import type { RemoteConnectionBind, RemoteStatus } from '../../shared/remote-contracts.js';
 import type { PairedDevice, RemoteGrantStore, SharingSettings } from './grants.js';
+import { withTimeout } from './handshake-timeout.js';
 import { type RemoteIdentity, loadRemoteIdentity } from './identity.js';
 import { createStream } from './inbound-stream.js';
 import { buildPairingLink } from './pairing-link.js';
@@ -73,7 +74,13 @@ export class RemoteAccessService {
   private readonly inbound = new Set<WebSocketLike>();
   private unsubscribe?: () => void;
 
-  constructor(private readonly deps: RemoteAccessDeps) {}
+  private readonly audit: RemoteAccessDeps['audit'];
+  private readonly deps: Omit<RemoteAccessDeps, 'audit'>;
+
+  constructor({ audit, ...deps }: RemoteAccessDeps) {
+    this.audit = audit;
+    this.deps = deps;
+  }
 
   /** 订阅宿主链路状态；在服务装配阶段调用一次。 */
   start(): void {
@@ -157,6 +164,13 @@ export class RemoteAccessService {
         port: this.deps.listenPort,
         path: '/kapibala',
         onConnection: (socket) => void this.handleInbound(socket),
+        onError: () => {
+          if (epoch !== this.listenerEpoch) return;
+          void this.disable().then(
+            () => this.notifyStatus(),
+            () => this.notifyStatus(),
+          );
+        },
       });
       if (this.listenerEpoch !== epoch) {
         await server.close();
@@ -186,8 +200,8 @@ export class RemoteAccessService {
     for (const connection of [...this.connections.values()])
       connection.peer.close('REMOTE_DISABLED');
     this.connections.clear();
-    await this.stopServer();
-    await this.pushGrants();
+    // 先同步撤下监听；授权失效不等待对端完成 TCP 关闭。
+    await Promise.all([this.stopServer(), this.pushGrants()]);
     this.audit('remote.hosting_disabled', { status: 'disabled' });
     return this.status();
   }
@@ -384,17 +398,19 @@ export class RemoteAccessService {
             if (decision.kind === 'rejected')
               return { status: 'rejected', reasonCode: decision.reasonCode };
             pendingId = decision.pairingId;
-            this.notifyStatus();
             return { status: 'pairing_pending', pairingId: decision.pairingId };
           },
         }),
         REMOTE_LIMITS.handshakeMs,
+        'HANDSHAKE_TIMEOUT',
       );
       if (stream.closed) return;
       channel = result.channel;
       const deviceKey = sha256Hex(result.device.devicePublicKey);
       if (result.authorization.status === 'pairing_pending') {
-        const final = await this.awaitPairing(result.authorization.pairingId);
+        const verdict = this.awaitPairing(result.authorization.pairingId);
+        this.notifyStatus();
+        const final = await verdict;
         socket.send(sealAuthorizationResult(channel, final));
         if (final.status !== 'authorized') {
           socket.close('PAIRING_DENIED');
@@ -563,26 +579,6 @@ export class RemoteAccessService {
     } catch {
       // 渲染层未就绪时忽略；状态会在下次请求时重新读取。
     }
-  }
-
-  private audit(event: string, fields: Record<string, string | number>): void {
-    this.deps.audit(event, fields);
-  }
-}
-
-/** 给握手加一个总的截止时间；超时按失败关闭连接。 */
-async function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      task,
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('HANDSHAKE_TIMEOUT')), ms);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 

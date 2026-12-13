@@ -306,12 +306,16 @@ export function checkDesktop(artifacts = false): void {
       }
       inspect(tree);
     }
-    const preload = fs.readFileSync(path.join(desktop, 'out/preload/index.cjs'), 'utf8');
-    const requires = [...preload.matchAll(/require\(["']([^"']+)["']\)/g)].map((match) => match[1]);
-    insist(
-      requires.length > 0 && requires.every((name) => name === 'electron'),
-      'Sandbox Preload must bundle all dependencies except electron',
-    );
+    for (const entry of ['index.cjs', 'remote.cjs']) {
+      const preload = fs.readFileSync(path.join(desktop, 'out/preload', entry), 'utf8');
+      const requires = [...preload.matchAll(/require\(["']([^"']+)["']\)/g)].map(
+        (match) => match[1],
+      );
+      insist(
+        requires.length > 0 && requires.every((name) => name === 'electron'),
+        'Sandbox Preload must bundle all dependencies except electron',
+      );
+    }
     for (const file of [
       'out/main/icon.png',
       'out/main/index.js',

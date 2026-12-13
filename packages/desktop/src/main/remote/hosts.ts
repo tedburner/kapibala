@@ -1,14 +1,6 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
+import { PrivateRemoteFile } from './private-file.js';
 
 /** 访问端视角的一台已配对主机；只持有主机公钥，不保存任何主机侧私钥。 */
 export interface PairedHost {
@@ -51,7 +43,10 @@ const MAX_HOSTS = 16;
 export class RemoteHostStore {
   private state: StoredHosts;
 
-  constructor(private readonly homeDirectory: string) {
+  private readonly file: PrivateRemoteFile;
+
+  constructor(homeDirectory: string) {
+    this.file = new PrivateRemoteFile(join(homeDirectory, '.kapibala', 'remote', HOSTS_FILE));
     this.state = this.read();
   }
 
@@ -69,10 +64,10 @@ export class RemoteHostStore {
   }
 
   /**
-   * 写入一条配对记录；同一主机重复配对时更新名称与地址并保留原配对时间。
+   * 预检配对候选，暂不落盘；同一主机重复配对时更新名称与地址并保留原配对时间。
    * 失败边界：达到上限时抛 REMOTE_HOST_LIMIT，调用方在设置页提示先移除不再使用的主机。
    */
-  upsert(input: {
+  prepare(input: {
     name: string;
     url: string;
     hostStaticKey: Uint8Array;
@@ -82,21 +77,37 @@ export class RemoteHostStore {
     const hostId = sha256Hex(input.hostStaticKey);
     const existing = this.state.hosts.find((host) => host.hostId === hostId);
     if (!existing && this.state.hosts.length >= MAX_HOSTS) throw new Error('REMOTE_HOST_LIMIT');
-    const record: StoredHost = {
+    return {
       hostId,
       name: sanitizeName(input.name),
       url: input.url,
-      hostStaticKey: Buffer.from(input.hostStaticKey).toString('base64url'),
+      hostStaticKey: input.hostStaticKey,
       pairedAt: existing?.pairedAt ?? input.at ?? Date.now(),
       lastSeenAt: existing?.lastSeenAt ?? null,
     };
-    this.state = {
+  }
+
+  /** 仅在握手授权后写入；重配失败保留原地址，首次成功直接记录连接时间。 */
+  upsert(
+    input: Pick<PairedHost, 'name' | 'url' | 'hostStaticKey'> & {
+      at?: number;
+      lastSeenAt?: number;
+    },
+  ): PairedHost {
+    const host = this.prepare(input);
+    const { hostId } = host;
+    const existing = this.get(hostId);
+    const record: StoredHost = {
+      ...host,
+      hostStaticKey: Buffer.from(host.hostStaticKey).toString('base64url'),
+      lastSeenAt: input.lastSeenAt ?? host.lastSeenAt,
+    };
+    this.write({
       version: 1,
       hosts: existing
         ? this.state.hosts.map((host) => (host.hostId === hostId ? record : host))
         : [...this.state.hosts, record],
-    };
-    this.write();
+    });
     return this.decode(record);
   }
 
@@ -104,21 +115,19 @@ export class RemoteHostStore {
   touch(hostId: string, at = Date.now()): void {
     const existing = this.state.hosts.find((host) => host.hostId === hostId);
     if (!existing) return;
-    this.state = {
+    this.write({
       version: 1,
       hosts: this.state.hosts.map((host) =>
         host.hostId === hostId ? { ...host, lastSeenAt: at } : host,
       ),
-    };
-    this.write();
+    });
   }
 
   /** 删除一条配对记录；返回是否真的删掉了。 */
   remove(hostId: string): boolean {
     const next = this.state.hosts.filter((host) => host.hostId !== hostId);
     if (next.length === this.state.hosts.length) return false;
-    this.state = { version: 1, hosts: next };
-    this.write();
+    this.write({ version: 1, hosts: next });
     return true;
   }
 
@@ -134,21 +143,10 @@ export class RemoteHostStore {
   }
 
   private read(): StoredHosts {
-    const directory = dirname(this.file);
-    if (!existsSync(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
-    if (!existsSync(this.file)) return { version: 1, hosts: [] };
-    if (process.platform !== 'win32') {
-      const mode = statSync(this.file).mode & 0o777;
-      if (mode !== 0o600 && mode !== 0o400) {
-        try {
-          chmodSync(this.file, 0o600);
-        } catch {
-          throw new Error('REMOTE_STORAGE_UNAVAILABLE');
-        }
-      }
-    }
+    const raw = this.file.read();
+    if (raw === undefined) return { version: 1, hosts: [] };
     try {
-      const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as StoredHosts;
+      const parsed = JSON.parse(raw) as StoredHosts;
       if (parsed.version !== 1 || !Array.isArray(parsed.hosts))
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return {
@@ -167,14 +165,10 @@ export class RemoteHostStore {
     }
   }
 
-  private write(): void {
-    const temporary = `${this.file}.tmp`;
-    writeFileSync(temporary, JSON.stringify(this.state), { mode: 0o600 });
-    renameSync(temporary, this.file);
-  }
-
-  private get file(): string {
-    return join(this.homeDirectory, '.kapibala', 'remote', HOSTS_FILE);
+  /** 原子替换失败时保留旧视图，让用户可以安全重试。 */
+  private write(next: StoredHosts): void {
+    this.file.replace(next);
+    this.state = next;
   }
 }
 

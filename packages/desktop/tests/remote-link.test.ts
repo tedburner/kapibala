@@ -1,4 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,6 +9,7 @@ import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import { type RemoteIdentity, loadRemoteIdentity } from '../src/main/remote/identity.js';
 import type { RemoteServiceLink, RemoteServiceNotice } from '../src/main/remote/service-link.js';
 import { RemoteAccessService } from '../src/main/remote/service.js';
+import { startWebSocketServer } from '../src/main/remote/websocket.js';
 
 /** 宿主链路的替身：只实现远程服务真正调用的三个成员，并记录转发进来的请求。 */
 class FakeLink {
@@ -65,7 +68,7 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-function buildService(hostHome = home('host'), listenPort = 0) {
+function buildService(hostHome = home('host'), listenPort = 0, notify: () => void = () => {}) {
   const link = new FakeLink();
   const service = new RemoteAccessService({
     homeDirectory: hostHome,
@@ -75,7 +78,7 @@ function buildService(hostHome = home('host'), listenPort = 0) {
     grants: new RemoteGrantStore(hostHome),
     hostName: '测试主机',
     workspaces: () => [{ id: 'w1', name: '测试工作区' }],
-    notify: () => {},
+    notify,
     audit: () => {},
   });
   service.start();
@@ -145,7 +148,8 @@ describe('远程连接往返', () => {
         service.issueInvitation().invitation!.uri,
         { identity: { deviceKey, ...rest } },
       );
-      const temporary = join(hostHome, '.kapibala', 'remote', 'grants.json.tmp');
+      const file = join(hostHome, '.kapibala', 'remote', 'grants.json');
+      const backup = `${file}.saved`;
       try {
         const started = client.connect();
         service.approvePairing(
@@ -153,7 +157,8 @@ describe('远程连接往返', () => {
         );
         await started;
         await client.request('workspace.list', {});
-        mkdirSync(temporary);
+        renameSync(file, backup);
+        mkdirSync(file);
         const change = () =>
           operation === 'revoke'
             ? service.revoke(deviceKey)
@@ -172,8 +177,9 @@ describe('远程连接往返', () => {
           devices: [],
         });
         await waitFor(() => (client.state.phase === 'failed' ? true : undefined));
+        rmSync(file, { recursive: true });
+        renameSync(backup, file);
         expect(new RemoteGrantStore(hostHome).devices).toHaveLength(1);
-        rmSync(temporary, { recursive: true });
         await service.revoke(deviceKey);
         expect(new RemoteGrantStore(hostHome).devices).toHaveLength(0);
       } finally {
@@ -358,3 +364,79 @@ describe('远程连接往返', () => {
     }
   });
 });
+
+it('关闭共享不等待未升级连接，原端口可再次监听', async () => {
+  const { service, link } = await setup();
+  const port = service.status().port;
+  const socket = connect(port, '127.0.0.1');
+  socket.on('error', () => {});
+  try {
+    await once(socket, 'connect');
+    socket.write('GET /kapibala HTTP/1.1\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const stopped = service.disable();
+    expect(link.calls.at(-1)).toMatchObject({ kind: 'grants', sharingEnabled: false });
+    await stopped;
+    const other = buildService(home('second'), port);
+    try {
+      expect((await other.service.enable()).port).toBe(port);
+    } finally {
+      await other.service.stop();
+    }
+  } finally {
+    socket.destroy();
+    await service.stop();
+  }
+}, 5000);
+
+it('配对通知中同步批准也能结算当前连接', async () => {
+  const { service } = buildService(home('instant'), 0, () => {
+    const pending = service.status().pairing;
+    if (pending) service.approvePairing(pending.pairingId);
+  });
+  await service.enable();
+  const { client } = hostClient(service.status().port, service.issueInvitation().invitation!.uri, {
+    identity: loadRemoteIdentity(home('guest')),
+  });
+  try {
+    await client.connect();
+    expect(client.state.phase).toBe('connected');
+  } finally {
+    client.close();
+    await service.stop();
+  }
+});
+
+it('升级请求同包携带首帧时交付一次，半开连接不阻塞关停', async () => {
+  const frames: number[][] = [];
+  const server = await startWebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    path: '/kapibala',
+    onConnection: (socket) => socket.onBytes((bytes) => frames.push([...bytes])),
+  });
+  const socket = connect({ port: server.port, host: '127.0.0.1', allowHalfOpen: true });
+  socket.on('error', () => {});
+  try {
+    await once(socket, 'connect');
+    const headers = [
+      'GET /kapibala HTTP/1.1',
+      'Host: localhost',
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      '',
+      '',
+    ];
+    socket.write(
+      Buffer.concat([Buffer.from(headers.join('\r\n')), Buffer.from([0x82, 0x81, 1, 2, 3, 4, 43])]),
+    );
+    await waitFor(() => frames[0]);
+    await server.close();
+    expect(frames).toEqual([[42]]);
+  } finally {
+    socket.destroy();
+    await server.close();
+  }
+}, 5000);

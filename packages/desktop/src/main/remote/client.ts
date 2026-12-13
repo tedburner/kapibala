@@ -7,12 +7,14 @@ import {
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
 import {
+  InboundQueue,
   REMOTE_LIMITS,
   RemotePeer,
   type RemoteWire,
   isRemoteUrl,
 } from '@kiturone/kapibala-protocol/remote';
 import type { RemoteLinkPhase } from '../../shared/remote-window.js';
+import { withTimeout } from './handshake-timeout.js';
 
 /** 浏览器与 Node 共用的最小 WebSocket 形状；只声明本文件真正使用的成员。 */
 interface SocketLike {
@@ -62,7 +64,7 @@ export interface RemoteHostClientOptions {
 export class RemoteHostClient {
   private socket?: SocketLike;
   private peer?: RemotePeer;
-  private readonly inbound = new InboundQueue();
+  private readonly inbound = new InboundQueue(() => this.fail('PAYLOAD_TOO_LARGE'));
   private phase: RemoteLinkPhase = 'idle';
   private reason: string | undefined;
   private finished = false;
@@ -136,6 +138,7 @@ export class RemoteHostClient {
           ...(this.options.invitationCode ? { invitationCode: this.options.invitationCode } : {}),
         }),
         CONNECT_TIMEOUT_MS,
+        'HOST_UNAVAILABLE',
       );
       channel = result.channel;
       if (result.authorization.status === 'pairing_pending') {
@@ -143,6 +146,7 @@ export class RemoteHostClient {
         const final = await withTimeout(
           readAuthorizationResult(channel, stream),
           REMOTE_LIMITS.pairingConfirmMs + PAIRING_SLACK_MS,
+          'HOST_UNAVAILABLE',
         );
         if (final.status !== 'authorized') {
           this.fail(rejectionCode(final));
@@ -214,56 +218,6 @@ export class RemoteHostClient {
   }
 }
 
-/** 握手前读取的单帧队列；握手结束后同一条队列转交给 peer，避免首个事件被丢掉。 */
-class InboundQueue {
-  private readonly frames: Uint8Array[] = [];
-  private listener?: (frame: Uint8Array) => void;
-  private waiter?: {
-    resolve: (frame: Uint8Array) => void;
-    reject: (error: Error) => void;
-  };
-  private closed?: string;
-
-  push(frame: Uint8Array): void {
-    if (this.listener) {
-      this.listener(frame);
-      return;
-    }
-    const waiting = this.waiter;
-    if (waiting) {
-      this.waiter = undefined;
-      waiting.resolve(frame);
-      return;
-    }
-    this.frames.push(frame);
-  }
-
-  receive(): Promise<Uint8Array> {
-    const ready = this.frames.shift();
-    if (ready) return Promise.resolve(ready);
-    if (this.closed) return Promise.reject(new Error(this.closed));
-    return new Promise<Uint8Array>((resolve, reject) => {
-      this.waiter = { resolve, reject };
-    });
-  }
-
-  /** 转为记录订阅：先交付握手期间已经缓冲的帧，再持续转发。 */
-  listen(listener: (frame: Uint8Array) => void): () => void {
-    this.listener = listener;
-    for (const frame of this.frames.splice(0)) listener(frame);
-    return () => {
-      if (this.listener === listener) this.listener = undefined;
-    };
-  }
-
-  close(reason: string): void {
-    this.closed = reason;
-    const waiting = this.waiter;
-    this.waiter = undefined;
-    waiting?.reject(new Error(reason));
-  }
-}
-
 /**
  * 打开一条 WebSocket 并把后续二进制消息交给 `push`。
  * 前置约束：重连前复查持久化地址，避免旧版本保存的非规范主机名被重新使用。
@@ -311,19 +265,6 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
   });
   if (socket.readyState !== SOCKET_OPEN) throw new Error('HOST_UNAVAILABLE');
   return socket;
-}
-
-function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    task.finally(() => {
-      if (timer) clearTimeout(timer);
-    }),
-    new Promise<T>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('HOST_UNAVAILABLE')), ms);
-      timer.unref?.();
-    }),
-  ]);
 }
 
 /** 授权结果里的拒绝码；缺省按未授权处理，不把空字符串当成成功。 */

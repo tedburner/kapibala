@@ -1,9 +1,25 @@
 import { execFileSync } from 'node:child_process';
-import { linkSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { appendMainFallbackLog, queryLogsFromMainDisk } from '../src/main/main-logger.js';
+import { RemoteGrantStore } from '../src/main/remote/grants.js';
+import { RemoteHostStore } from '../src/main/remote/hosts.js';
 import { loadRemoteIdentity } from '../src/main/remote/identity.js';
+
+import { RemoteWindowManager } from '../src/main/remote/windows.js';
+
+vi.mock('electron', () => ({ MessageChannelMain: class {} }));
 
 const homes: string[] = [];
 function setup() {
@@ -57,3 +73,81 @@ it.runIf(process.platform === 'win32')(
   },
   20000,
 );
+
+it.skipIf(process.platform === 'win32')(
+  '授权和主机记录拒绝链接，原有固定临时文件不参与写入',
+  () => {
+    const { home, directory } = setup();
+    const sentinel = join(home, 'sentinel');
+    writeFileSync(sentinel, 'keep');
+    for (const name of ['hosts', 'grants']) {
+      const file = join(directory, `${name}.json`);
+      symlinkSync(sentinel, `${file}.tmp`);
+      if (name === 'hosts')
+        new RemoteHostStore(home).upsert({
+          name: 'test',
+          url: 'ws://test',
+          hostStaticKey: new Uint8Array(32),
+        });
+      else new RemoteGrantStore(home).updateSharing({ enabled: false });
+      expect(readFileSync(sentinel, 'utf8')).toBe('keep');
+      const read = () =>
+        name === 'hosts' ? new RemoteHostStore(home) : new RemoteGrantStore(home);
+      linkSync(file, `${file}.copy`);
+      expect(read).toThrow('REMOTE_STORAGE_UNAVAILABLE');
+      rmSync(file);
+      symlinkSync(sentinel, file);
+      expect(read).toThrow('REMOTE_STORAGE_UNAVAILABLE');
+    }
+  },
+);
+it('配对预检和落盘失败都不发布新主机', () => {
+  const { home, directory } = setup();
+  const hosts = new RemoteHostStore(home);
+  const host = hosts.prepare({ name: 'test', url: 'ws://test', hostStaticKey: new Uint8Array(32) });
+  expect(hosts.list()).toHaveLength(0);
+  mkdirSync(join(directory, 'hosts.json'));
+  expect(() => hosts.upsert({ ...host, lastSeenAt: Date.now() })).toThrow(
+    'REMOTE_STORAGE_UNAVAILABLE',
+  );
+  expect(hosts.list()).toHaveLength(0);
+});
+it('主进程离线安全事件写入审计分片，仅保留摘要与传输枚举', () => {
+  const { home } = setup();
+  const fields = { deviceDigest: 'a'.repeat(64), transport: 'lan' };
+  appendMainFallbackLog(home, {
+    level: 'info',
+    event: 'remote.device_paired',
+    fields: { ...fields, secret: 'ignored' },
+  });
+  expect(queryLogsFromMainDisk(home, { channel: 'audit' })).toMatchObject([
+    { event: 'remote.device_paired', domain: 'host.remote', fields },
+  ]);
+});
+
+it('重配失败后仍可使用已保存的主机，不会用候选地址覆盖原记录', async () => {
+  const { home, identity } = setup();
+  const hosts = new RemoteHostStore(home);
+  const saved = hosts.upsert({
+    name: '主机',
+    url: 'ws://10.0.0.1:47831/kapibala',
+    hostStaticKey: identity.staticPublicKey,
+  });
+  const manager = new RemoteWindowManager({
+    hosts,
+    identity: () => identity,
+    deviceName: 'test',
+    locale: () => 'zh-CN',
+    audit: () => {},
+    notifyMain: () => {},
+    createWindow: () => {
+      throw new Error('unexpected');
+    },
+  });
+  manager.pair({ ...saved, url: 'invalid' }, new Uint8Array(32));
+  expect(manager.summaries()[0]?.provisional).toBe(true);
+  await vi.waitFor(() => expect(manager.summaries()[0]?.phase).toBe('failed'));
+  expect(manager.summaries()[0]?.provisional).toBeUndefined();
+  expect(manager.summaries()[0]?.url).toBe(saved.url);
+  expect(new RemoteHostStore(home).get(saved.hostId)).toEqual(saved);
+}, 20000);

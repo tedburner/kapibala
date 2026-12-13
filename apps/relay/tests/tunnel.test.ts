@@ -227,5 +227,58 @@ describe('Tunnel 期限与休眠恢复', () => {
     });
     await send(revived, host.server, { t: 'ping', at: 1 });
     expect(client.server.closed?.reason).toBe('RESUME_REQUIRED');
+    expect(host.server.frames()).toContainEqual({
+      t: 'close',
+      childId: CHILD_A,
+      reason: 'WORKER_RESTART',
+    });
   });
+});
+
+it('握手阶段只允许首次绑定，迟到关闭不影响复用同一标识的新连接', async () => {
+  const ctx = setup();
+  const { runtime, tunnel } = ctx;
+  const host = await registerHost(ctx);
+  const old = await connect(tunnel, runtime, 'client');
+  const data = { t: 'data', childId: CHILD_A, d: 'c', payload: 'AA==' } as const;
+  await send(tunnel, old.server, data);
+  await send(tunnel, old.server, { ...data, childId: CHILD_B });
+  expect(old.server.closed?.code).toBe(1008);
+  expect(host.server.lastFrame()).toMatchObject({ t: 'close', childId: CHILD_A });
+  const fresh = await connect(tunnel, runtime, 'client');
+  await send(tunnel, fresh.server, data);
+  await tunnel.webSocketClose(old.server);
+  expect(fresh.server.closed).toBeNull();
+  expect(host.server.lastFrame()).toMatchObject(data);
+});
+it('违规主机让位无需等待异步关闭回调', async () => {
+  const ctx = setup();
+  const host = await registerHost(ctx);
+  await send(ctx.tunnel, host.server, { t: 'data', childId: CHILD_A, d: 'c', payload: 'AA==' });
+  expect(await ctx.tunnel.attach('host')).toHaveProperty('client');
+});
+
+it('休眠恢复没有在线主机时回收遗留连接', async () => {
+  const { runtime, tunnel } = setup();
+  const client = await connect(tunnel, runtime, 'client');
+  const revived = new Tunnel(runtime.state, createFakeEnv(TOKEN), {
+    now: () => runtime.clock.value,
+  });
+  await revived.alarm();
+  expect(client.server.closed?.reason).toBe('HOST_GONE');
+});
+
+it('关闭事件唤醒实例时，即使连接已不在快照中也通知主机', async () => {
+  const ctx = setup();
+  const { runtime, tunnel } = ctx;
+  const host = await registerHost(ctx);
+  const client = await connect(tunnel, runtime, 'client');
+  await send(tunnel, client.server, { t: 'data', childId: CHILD_A, d: 'c', payload: 'AA==' });
+  client.server.close();
+  runtime.sockets.splice(runtime.sockets.indexOf(client.server), 1);
+  const revived = new Tunnel(runtime.state, createFakeEnv(TOKEN), {
+    now: () => runtime.clock.value,
+  });
+  await revived.webSocketClose(client.server);
+  expect(host.server.lastFrame()).toMatchObject({ t: 'close', childId: CHILD_A });
 });

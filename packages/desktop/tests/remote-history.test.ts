@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CanonicalMessage } from '@kiturone/kapibala';
+import { createPresentation, reducePresentation } from '@kiturone/kapibala-host/view-model';
 import { REMOTE_LIMITS, RemoteMessage } from '@kiturone/kapibala-protocol/remote';
 import { describe, expect, it } from 'vitest';
 import { clampText } from '../src/agent-host/remote/display-text.js';
 import { RemoteHistory, projectCanonical } from '../src/agent-host/remote/history.js';
-import { toRemoteMessage } from '../src/agent-host/remote/projection.js';
+import { projectEvent, toRemoteMessage } from '../src/agent-host/remote/projection.js';
+import { type SnapshotInput, buildSnapshot } from '../src/agent-host/remote/snapshot.js';
 import { Workspaces } from '../src/agent-host/workspaces.js';
+import { toPresentation } from '../src/renderer/remote/remote-model.js';
 
 /** 分页只读取传入的已加载历史，不触碰工作区管理器。 */
 const workspaces = {} as unknown as Workspaces;
@@ -191,12 +194,73 @@ describe('RemoteHistory', () => {
   });
 
   it('多字节文本按 UTF-8 边界截断，保留完整字符并附带截断标记', () => {
-    const clamped = clampText('中文内容'.repeat(50), 30);
+    const clamped = clampText('中文内容'.repeat(50), 64);
     const [prefix] = clamped.split('\n');
-    expect(Buffer.byteLength(prefix ?? '', 'utf8')).toBeLessThanOrEqual(30);
+    expect(Buffer.byteLength(clamped)).toBeLessThanOrEqual(64);
+    expect(Buffer.byteLength(clampText('a'.repeat(65), 64))).toBe(64);
     // 30 字节正好是 10 个三字节汉字，截断不得出现半个字符或替换符。
     expect(prefix).toBe('中文内容中文内容中文');
     expect(clamped.includes('\uFFFD')).toBe(false);
     expect(clamped.endsWith('已截断）')).toBe(true);
   });
+});
+
+it('准入与展示启动之间附着，真实操作仍能启动、提交别名并结束', () => {
+  const identity = { conversationId: 'c1', branchId: 'main', viewEpoch: 1 };
+  const initial = createPresentation(identity);
+  const snapshot = buildSnapshot({
+    kernel: {
+      findSlot: () => ({
+        handle: { snapshot: () => initial },
+        run: { runId: 'run', phase: 'running' },
+      }),
+    } as unknown as SnapshotInput['kernel'],
+    history: new RemoteHistory(workspaces),
+    generation: { hostInstanceId: 'host', controlEpoch: 1 },
+    subscription: {
+      id: 'sub',
+      deviceKey: 'd',
+      workspaceId: 'w',
+      workspaceName: 'w',
+      conversationId: 'c1',
+      title: 'title',
+      sessionEpoch: 1,
+      seq: 0,
+      slotId: 'slot',
+      history: history(0),
+    },
+    approvals: () => [],
+    redact: (text) => text,
+  });
+  expect(snapshot.operation).toBeUndefined();
+  const base = { ...identity, operationId: 'op' };
+  const started = reducePresentation(
+    { ...toPresentation(snapshot), identity },
+    { ...base, sequence: 1, change: { type: 'operation_started' } },
+  );
+  const committed = projectEvent(
+    {
+      ...base,
+      sequence: 2,
+      change: {
+        type: 'message_committed',
+        aliases: { stable: 'streamed' },
+        message: {
+          id: 'm',
+          role: 'assistant',
+          state: 'completed',
+          persisted: true,
+          blocks: [{ id: 'stable', text: 'ok', kind: 'text', revision: 1, state: 'completed' }],
+        },
+      },
+    },
+    (s) => s,
+  );
+  expect(committed?.change).toMatchObject({ aliases: { stable: 'streamed' } });
+  const settled = reducePresentation(started, {
+    ...base,
+    sequence: 3,
+    change: { type: 'operation_settled', result: 'completed' },
+  });
+  expect(settled.operation).toEqual({ id: 'op', phase: 'idle', result: 'completed' });
 });

@@ -2014,7 +2014,7 @@
           "name": "VIEW_LOG_DOMAINS",
           "kind": "const",
           "declarations": [
-            "VIEW_LOG_DOMAINS: readonly [\"core.session\", \"core.model\", \"core.tool\", \"core.context\", \"core.skill\", \"core.agent\", \"core.media\", \"core.net\", \"core.process\", \"host.external\", \"host.worktree\", \"host.checkpoint\", \"host.watch\", \"host.mcp\", \"host.plugin\", \"host.permission\", \"host.hook\", \"host.terminal\", \"host.memory\", \"host.insights\", \"host.lsp\", \"host.acp-server\", \"desktop.main\", \"desktop.host\", \"desktop.renderer\"]"
+            "VIEW_LOG_DOMAINS: readonly [\"core.session\", \"core.model\", \"core.tool\", \"core.context\", \"core.skill\", \"core.agent\", \"core.media\", \"core.net\", \"core.process\", \"host.external\", \"host.worktree\", \"host.checkpoint\", \"host.watch\", \"host.mcp\", \"host.plugin\", \"host.permission\", \"host.hook\", \"host.terminal\", \"host.memory\", \"host.insights\", \"host.lsp\", \"host.acp-server\", \"host.remote\", \"desktop.main\", \"desktop.host\", \"desktop.renderer\"]"
           ]
         },
         {
