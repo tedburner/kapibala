@@ -29,6 +29,11 @@ export const ZH_CN_MESSAGES = {
   'rail.searchAria': '搜索或运行命令',
   'rail.openSettingsAria': '打开设置',
   'rail.settingsLabel': '设置',
+  'rail.hosts': '主机',
+  'rail.localHost': '本机',
+  'rail.currentWindow': '当前窗口',
+  'rail.addHost': '添加主机',
+  'rail.remoteSettings': '远程访问设置',
   'rail.insightsAria': '打开洞察大盘',
   'rail.insightsLabel': '洞察',
 
@@ -640,6 +645,17 @@ export const ZH_CN_MESSAGES = {
   'remote.revokeAria': '撤销设备 {name}',
 
   'remote.hostsSection': '连接其他电脑',
+  'remote.hostsLoadFailed': '无法读取主机列表，请重新打开。',
+  'remote.hostsClose': '关闭',
+  'remote.addConnection': '添加连接',
+  'remote.pasteLink': '粘贴配对链接',
+  'remote.pasteLinkHint': '连接另一台电脑，首次配对需要对方确认。',
+  'remote.inviteDevice': '邀请设备连接本机',
+  'remote.inviteDeviceHint': '生成二维码或邀请链接，在本机确认配对。',
+  'remote.back': '返回',
+  'remote.copyLink': '复制邀请链接',
+  'remote.hostsAddHint':
+    '在另一台电脑的「设置 → 远程访问」中生成邀请链接，粘贴到下方。首次配对需要在对方电脑上确认。',
   'remote.hostsDesc':
     '粘贴对方生成的邀请链接；首次连接需在对方电脑上确认配对。局域网地址限定为私网 IPv4。',
   'remote.hostsPlaceholder': 'kapibala://pair?...',

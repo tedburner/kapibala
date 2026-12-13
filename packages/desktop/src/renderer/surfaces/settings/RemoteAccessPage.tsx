@@ -1,4 +1,3 @@
-import { QRCodeSVG } from 'qrcode.react';
 import { useCallback, useEffect, useState } from 'react';
 import type { DesktopAPI, Workspace } from '../../../shared/contracts.js';
 import type { RemoteSharingPatch, RemoteStatus } from '../../../shared/remote-contracts.js';
@@ -15,6 +14,7 @@ import {
 } from '../../ui/index.js';
 import { RemoteDevicesSection } from './RemoteDevicesSection.js';
 import { RemoteHostsSection } from './RemoteHostsSection.js';
+import { RemoteInvitation } from './RemoteInvitation.js';
 import { RemotePairingBanner } from './RemotePairingBanner.js';
 import { RemoteSharingSection } from './RemoteSharingSection.js';
 import { copyTextSafe, withSettingsWatchdog } from './settings-helpers.js';
@@ -54,6 +54,8 @@ function remainingSeconds(expiresAt: number | undefined, now: number): number {
  * - 所有写操作都串行化：任一请求在途时其余控件禁用，避免并发补丁互相覆盖。
  */
 export interface RemoteAccessPageProps {
+  /** 底栏邀请弹窗沿用设置页的共享状态和确认流程，授权范围只读。 */
+  readonly inviteOnly?: boolean;
   readonly active?: boolean;
   readonly spaces?: readonly Workspace[];
 }
@@ -61,7 +63,11 @@ export interface RemoteAccessPageProps {
 /**
  * 壳内设置中心「远程访问」页面：共享开关、本机信息、邀请码、待确认配对、共享上限与已配对设备。
  */
-export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAccessPageProps) {
+export function RemoteAccessPage({
+  inviteOnly = false,
+  active = true,
+  spaces: propSpaces,
+}: RemoteAccessPageProps) {
   const { t } = useI18n();
   const storeSpaces = useWorkspaceStore((s) => s.spaces);
   const spaces: readonly Workspace[] = propSpaces ?? storeSpaces;
@@ -148,6 +154,7 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
     const bridge = resolveRemoteBridge();
     if (!bridge || pending) return;
     setPending(key);
+    if (key === 'invite') setCopied(undefined);
     setError('');
     try {
       setStatus(await withSettingsWatchdog(task(bridge), t('remote.timeout')));
@@ -188,14 +195,16 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
       setError(t('remote.copyFailed'));
       return;
     }
+    setError((current) => (current === t('remote.copyFailed') ? '' : current));
     setCopied(field);
     setTimeout(() => {
       setCopied((current) => (current === field ? undefined : current));
     }, 2_000);
   }
 
-  return (
-    <div className="kpbl-settings-stack">
+  // 两个入口共享同一套授权决策和错误处理。只在用户操作后开启监听或签发邀请。
+  const feedback = (
+    <>
       {error ? (
         <div role="alert" className="kpbl-settings-banner" data-tone="danger">
           <span>{error}</span>
@@ -221,7 +230,62 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
           onDecide={decidePairing}
         />
       ) : null}
+    </>
+  );
+  const shareControl = (
+    <Switch
+      checked={enabled}
+      disabled={!status || busy || (!enabled && tailnetUrl.trim() !== savedEndpoint)}
+      aria-label={t('remote.shareToggle')}
+      onCheckedChange={toggleSharing}
+    />
+  );
+  const invitationPanel = (
+    <RemoteInvitation
+      compact={inviteOnly}
+      enabled={enabled}
+      invitation={invitation}
+      inviteRemaining={inviteRemaining}
+      pending={pending}
+      copied={copied}
+      copyFailed={error === t('remote.copyFailed')}
+      onGenerate={() => void runAction('invite', (bridge) => bridge.invite())}
+      onCopy={copyValue}
+    />
+  );
 
+  if (inviteOnly) {
+    return (
+      <div className="kpbl-dialog-stack">
+        {feedback}
+        <div className="flex items-center justify-between">
+          <span className="kpbl-setting-row-title">{t('remote.shareToggle')}</span>
+          {shareControl}
+        </div>
+        <p className="kpbl-dialog-copy">
+          {enabled ? t('remote.inviteDesc') : t('remote.shareDesc')}
+        </p>
+        {sharing ? (
+          <div className="kpbl-row-title-line">
+            {sharing.workspaces.length === 0 ? (
+              <Badge tone="warning">{t('remote.workspaceEmpty')}</Badge>
+            ) : (
+              <Badge>{t('remote.deviceWorkspaces', { count: sharing.workspaces.length })}</Badge>
+            )}
+            <Badge>{t(sharing.canSend ? 'remote.deviceCanSend' : 'remote.deviceReadOnly')}</Badge>
+            <Badge>
+              {t(sharing.canApprove ? 'remote.deviceCanApprove' : 'remote.deviceCannotApprove')}
+            </Badge>
+          </div>
+        ) : null}
+        {enabled && !pairing ? invitationPanel : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="kpbl-settings-stack">
+      {feedback}
       <SettingSection title={t('remote.shareSection')} description={t('remote.shareDesc')}>
         <SettingRow
           title={
@@ -243,14 +307,7 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
                 ? t('remote.loading')
                 : undefined
           }
-          control={
-            <Switch
-              checked={enabled}
-              disabled={!status || busy || (!enabled && tailnetUrl.trim() !== savedEndpoint)}
-              aria-label={t('remote.shareToggle')}
-              onCheckedChange={toggleSharing}
-            />
-          }
+          control={shareControl}
         />
       </SettingSection>
 
@@ -325,83 +382,7 @@ export function RemoteAccessPage({ active = true, spaces: propSpaces }: RemoteAc
         />
       </SettingSection>
 
-      <SettingSection
-        title={t('remote.inviteSection')}
-        description={t('remote.inviteDesc')}
-        actions={
-          <Button
-            variant="solid"
-            size="sm"
-            leadingIcon="plus"
-            loading={pending === 'invite'}
-            disabled={!enabled || busy}
-            onClick={() => void runAction('invite', (bridge) => bridge.invite())}
-          >
-            {invitation ? t('remote.inviteRegenerate') : t('remote.inviteGenerate')}
-          </Button>
-        }
-      >
-        {invitation ? (
-          <>
-            {inviteRemaining > 0 ? (
-              <SettingRow
-                title={t('remote.scan')}
-                control={
-                  <QRCodeSVG
-                    value={invitation.uri}
-                    marginSize={4}
-                    size={224}
-                    level="M"
-                    aria-label={t('remote.scan')}
-                    role="img"
-                  />
-                }
-              />
-            ) : null}
-            <SettingRow
-              title={t('remote.inviteCode')}
-              description={
-                inviteRemaining > 0
-                  ? t('remote.inviteRemaining', { seconds: inviteRemaining })
-                  : t('remote.inviteExpired')
-              }
-              control={
-                <span className="kpbl-row-title-line">
-                  <code className="kpbl-dialog-mono-box">{invitation.code}</code>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    leadingIcon={copied === 'code' ? 'check' : 'copy'}
-                    onClick={() => void copyValue('code', invitation.code)}
-                  >
-                    {copied === 'code' ? t('remote.copied') : t('remote.copy')}
-                  </Button>
-                </span>
-              }
-            />
-            <SettingRow
-              align="start"
-              title={t('remote.inviteUri')}
-              description={<code className="kpbl-mono-inline">{invitation.uri}</code>}
-              control={
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  leadingIcon={copied === 'uri' ? 'check' : 'copy'}
-                  onClick={() => void copyValue('uri', invitation.uri)}
-                >
-                  {copied === 'uri' ? t('remote.copied') : t('remote.copy')}
-                </Button>
-              }
-            />
-          </>
-        ) : (
-          <SettingRow
-            title={t('remote.inviteGenerate')}
-            description={enabled ? t('remote.inviteDesc') : t('remote.inviteRequiresSharing')}
-          />
-        )}
-      </SettingSection>
+      {invitationPanel}
 
       <RemoteSharingSection
         spaces={spaces}

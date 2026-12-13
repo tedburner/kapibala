@@ -392,7 +392,7 @@ export function AppShell({
                   data-tooltip={`${t('header.toggleWorkbenchAria')}（${platform === 'darwin' ? '⌘J' : 'Ctrl+J'}）`}
                   data-tip-side="bottom"
                   data-tip-align="end"
-                  className="kpbl-launchpad-workbench-toggle kpbl-tip"
+                  className="kpbl-launchpad-workbench-toggle kpbl-no-drag kpbl-tip"
                   onClick={() => toggleWorkbench(launchpadWorkbenchKey)}
                 />
                 {leftStage}

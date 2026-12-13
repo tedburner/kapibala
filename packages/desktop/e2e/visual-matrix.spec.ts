@@ -89,6 +89,25 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     // UI 2.0 展开导航轨固定 248px（--kpbl-rail-width），搜索入口为 28px 纯图标按钮并与顶栏动作并排。
     expect(geometry.width).toBeCloseTo(248, 0);
     expect(geometry.triggerWidth).toBeCloseTo(28, 0);
+    const automation = inlineRail.getByRole('button', { name: '自动化与定时任务', exact: true });
+    await expect(automation).toHaveText('自动化');
+    await expect(automation.locator('svg')).toBeVisible();
+    const automationBox = (await automation.boundingBox())!;
+    const projects = inlineRail.getByText('工作区', { exact: true });
+    expect(automationBox.y + automationBox.height).toBeLessThanOrEqual(
+      (await projects.boundingBox())!.y,
+    );
+    // 可访问名称在文字被网格挤到零宽时仍然存在，需直接验证标题文字。
+    await expect(inlineRail.locator('.kpbl-space-toggle > span').first()).toBeVisible();
+    await inlineRail.getByRole('button', { name: '添加项目工作区' }).click();
+    const creation = page.getByRole('dialog', { name: '创建项目', exact: true });
+    const nameInput = creation.getByRole('textbox', { name: '项目名称' });
+    await nameInput.click();
+    await expect(nameInput).toBeFocused();
+    await page.keyboard.type('example');
+    await expect(nameInput).toHaveValue('example');
+    await creation.getByRole('button', { name: '取消' }).click();
+    await expect(creation).toBeHidden();
     await page.screenshot({
       path: path.join(artifacts, 'sidebar-light-1280.png'),
       animations: 'disabled',
@@ -103,12 +122,25 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 600));
     // 800px 落入 minimal 视口档：内联轨自动收起为 52px 图标轨，点击展开为覆盖抽屉。
     await expect(inlineRail).toHaveAttribute('data-collapsed', 'true');
+    await expect(automation).toHaveAttribute('data-tooltip', '自动化');
+    await automation.click();
+    await expect(automation).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('region', { name: '自动化与定时任务' })).toBeVisible();
+    await automation.click();
+    await expect(automation).toHaveAttribute('aria-pressed', 'false');
+    const hostButton = inlineRail.getByRole('button', { name: '主机', exact: true });
+    await hostButton.click();
+    await checkSurface(page.getByRole('region', { name: '主机', exact: true }), 'hosts-800');
+    await page.keyboard.press('Escape');
+    await expect(hostButton).toBeFocused();
     expect(
       await inlineRail.evaluate((element) => element.getBoundingClientRect().width),
     ).toBeCloseTo(52, 0);
     await inlineRail.getByRole('button', { name: '展开或收起侧栏' }).click();
     const drawerRail = page.locator('aside.kpbl-nav-rail[data-drawer="true"]');
     await expect(drawerRail).toBeVisible();
+    await expect(drawerRail.getByRole('button', { name: '主机', exact: true })).toBeVisible();
+    await expect(drawerRail.getByRole('button', { name: '自动化与定时任务' })).toHaveText('自动化');
     await expect(drawerRail.getByRole('button', { name: '新建对话', exact: true })).toBeVisible();
     await page.screenshot({
       path: path.join(artifacts, 'sidebar-expanded-800.png'),
@@ -149,7 +181,13 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       await page.getByRole('menuitem', { name: '新建项目' }).click();
       const dialog = page.getByRole('dialog', { name: '创建项目', exact: true });
       await checkSurface(dialog, `create-${width}-${height}`, 460);
+      // Playwright 的页面点击会绕过 Electron 原生拖拽命中测试，单独校验拖拽区下沿。
+      const titlebar = homeStage.locator('.kpbl-drag');
+      await expect(titlebar).toHaveCSS('-webkit-app-region', 'no-drag');
+      const dragBox = (await titlebar.boundingBox())!;
+      expect(dragBox.y + dragBox.height).toBeLessThanOrEqual((await dialog.boundingBox())!.y);
       await page.getByRole('button', { name: '关闭创建项目', exact: true }).click();
+      await expect(titlebar).toHaveCSS('-webkit-app-region', 'drag');
       const railWasCollapsed = await inlineRail.getAttribute('data-collapsed');
       await inlineRail.getByRole('button', { name: '打开设置', exact: true }).click();
       const settings = page.getByRole('region', { name: '设置中心', exact: true });

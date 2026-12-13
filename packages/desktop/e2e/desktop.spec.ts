@@ -386,9 +386,16 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await expect(inbox).toBeVisible();
     await expect(inbox.getByText('待审批').first()).toBeVisible();
     await page.reload();
-    await page.getByRole('button', { name: 'API 项目', exact: true }).click();
+    const projectToggle = page.getByRole('button', { name: 'API 项目', exact: true });
+    await expect(projectToggle.getByText('API 项目', { exact: true })).toBeVisible();
+    await projectToggle.click();
     expect(fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(false);
-    await page.getByRole('button', { name: 'write-proof-project', exact: true }).click();
+    await page
+      .locator('.kpbl-workspace-group')
+      .filter({ has: projectToggle })
+      .last()
+      .getByRole('button', { name: 'write-proof-project', exact: true })
+      .click();
     await expect(page.getByText('本地链路验证完成。', { exact: true })).toBeVisible();
     // 首个产物自动打开文件工作区文档；后续图片/Markdown/SVG 通过工具行 chip 或正文链接切换文档。
     await send('html-proof');

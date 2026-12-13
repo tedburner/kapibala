@@ -31,6 +31,11 @@ export const EN_MESSAGES = {
   'rail.searchAria': 'Search or Run Command',
   'rail.openSettingsAria': 'Open Settings',
   'rail.settingsLabel': 'Settings',
+  'rail.hosts': 'Hosts',
+  'rail.localHost': 'This computer',
+  'rail.currentWindow': 'Current window',
+  'rail.addHost': 'Add host',
+  'rail.remoteSettings': 'Remote access settings',
   'rail.insightsAria': 'Open Insights',
   'rail.insightsLabel': 'Insights',
 
@@ -667,6 +672,17 @@ export const EN_MESSAGES = {
   'remote.revokeAria': 'Revoke device {name}',
 
   'remote.hostsSection': 'Connect another computer',
+  'remote.hostsLoadFailed': 'Could not load hosts. Reopen to try again.',
+  'remote.hostsClose': 'Close',
+  'remote.addConnection': 'Add connection',
+  'remote.pasteLink': 'Paste pairing link',
+  'remote.pasteLinkHint': 'Connect to another computer using its invitation link.',
+  'remote.inviteDevice': 'Invite a device to this computer',
+  'remote.inviteDeviceHint': 'Share a QR code or link, then confirm pairing here.',
+  'remote.back': 'Back',
+  'remote.copyLink': 'Copy invitation link',
+  'remote.hostsAddHint':
+    'On the other computer, generate an invite link in Settings → Remote access. Paste it below, then confirm the first pairing on that computer.',
   'remote.hostsDesc':
     'Paste the invitation link from the other computer. The first connection must be confirmed there. LAN addresses are limited to private IPv4.',
   'remote.hostsPlaceholder': 'kapibala://pair?...',

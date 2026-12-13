@@ -6,7 +6,8 @@ import type {
   WorkspaceHistoryPage,
   WorkspaceSpace,
 } from '../../stores/index.js';
-import { BrandMark, IconButton, StatusDot } from '../../ui/index.js';
+import { BrandMark, Button, IconButton, StatusDot } from '../../ui/index.js';
+import { HostMenu } from './HostMenu.js';
 import { InboxSection } from './InboxSection.js';
 import { WorkspaceTree } from './WorkspaceTree.js';
 
@@ -94,9 +95,7 @@ export function NavigationRail({
   const hasRunning = inboxItems.some((item) => item.status === 'running');
 
   /**
-   * 左栏底部工具区按 Alma 式并排纯图标呈现：洞察与设置各占一个 28px 图标位，
-   * 常态不占文本宽度，悬停/键盘聚焦时才以气泡浮出中文名；
-   * 可访问名仍保留完整动作语义，供读屏器与 E2E 精确定位。
+   * 展开、收起和抽屉共用底栏，主机入口紧邻设置，键盘和鼠标均可读取按钮提示。
    */
   const railTools = (
     <>
@@ -111,19 +110,7 @@ export function NavigationRail({
         className="kpbl-tip"
         onClick={onOpenInsights}
       />
-      {onOpenAutomations ? (
-        <IconButton
-          size="sm"
-          icon="arrows-clockwise"
-          active={automationsActive}
-          aria-label={t('rail.automationsAria')}
-          title=""
-          data-tooltip={t('rail.automationsLabel')}
-          data-tip-side="top"
-          className="kpbl-tip"
-          onClick={onOpenAutomations}
-        />
-      ) : null}
+      <HostMenu />
       <IconButton
         size="sm"
         icon="gear"
@@ -175,6 +162,20 @@ export function NavigationRail({
             className="kpbl-tip"
             onClick={onOpenCommandPalette}
           />
+          {onOpenAutomations ? (
+            <IconButton
+              size="sm"
+              icon="alarm"
+              active={automationsActive}
+              aria-pressed={automationsActive}
+              aria-label={t('rail.automationsAria')}
+              title=""
+              data-tooltip={t('rail.automationsLabel')}
+              data-tip-side="bottom"
+              className="kpbl-tip"
+              onClick={onOpenAutomations}
+            />
+          ) : null}
           {inboxItems.length > 0 ? (
             <button
               type="button"
@@ -257,6 +258,19 @@ export function NavigationRail({
           />
         </span>
       </div>
+
+      {onOpenAutomations ? (
+        <Button
+          variant="ghost"
+          leadingIcon="alarm"
+          aria-pressed={automationsActive}
+          aria-label={t('rail.automationsAria')}
+          className="kpbl-rail-automations"
+          onClick={onOpenAutomations}
+        >
+          {t('rail.automationsLabel')}
+        </Button>
+      ) : null}
 
       <div className="kpbl-rail-scroll">
         <InboxSection

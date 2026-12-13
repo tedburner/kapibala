@@ -1,53 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { DesktopAPI } from '../../../shared/contracts.js';
-import type { TranslationKey } from '../../../shared/i18n/index.js';
-import type { RemoteHostList, RemoteHostSummary } from '../../../shared/remote-window.js';
 import { useI18n } from '../../i18n.js';
 import { Badge, Button, SettingRow, SettingSection, StatusDot, TextField } from '../../ui/index.js';
-import { withSettingsWatchdog } from './settings-helpers.js';
-
-type RemoteBridge = DesktopAPI['remote'];
-
-/**
- * 取出 preload 注入的远程桥接面。
- * 前置约束：旧版壳层可能没有远程桥接；这种情况返回 `undefined`，页面降级为只读提示。
- */
-function resolveBridge(): RemoteBridge | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return (window.kapibala as DesktopAPI | undefined)?.remote;
-}
-
-/** 阶段文案：与连接阶段一一对应，未知阶段按未连接处理。 */
-function phaseLabelKey(host: RemoteHostSummary): TranslationKey {
-  if (host.phase === 'connected') return 'remote.hostsConnected';
-  if (host.phase === 'connecting') return 'remote.hostsConnecting';
-  if (host.phase === 'pairing') return 'remote.hostsPairing';
-  if (host.phase === 'failed') return 'remote.hostsFailed';
-  return 'remote.hostsIdle';
-}
-
-/** 阶段圆点：只有已连接是成功态，失败是危险态，等待确认是警告态。 */
-function phaseStatus(host: RemoteHostSummary): 'success' | 'danger' | 'warning' | 'offline' {
-  if (host.phase === 'connected') return 'success';
-  if (host.phase === 'failed') return 'danger';
-  if (host.phase === 'pairing') return 'warning';
-  return 'offline';
-}
-
-/**
- * 把 IPC 失败翻成页面文案。
- * 前置约束：Electron 会在拒绝信息里包裹一层「Error invoking remote method …」，
- *   因此按固定码做子串匹配，而不是比较整段消息。
- */
-function translatePairingError(
-  message: string,
-  t: (key: TranslationKey, params?: Readonly<Record<string, string | number>>) => string,
-): string {
-  if (message.includes('PAIRING_LINK_UNSUPPORTED_HOST')) return t('remote.hostsLinkUnsupported');
-  if (message.includes('PAIRING_LINK_INVALID')) return t('remote.hostsLinkInvalid');
-  if (message.includes('REMOTE_HOST_LIMIT')) return t('remote.hostsLimit');
-  return message;
-}
+import { phaseLabelKey, phaseStatus, useRemoteHosts } from './useRemoteHosts.js';
 
 /**
  * 设置中心「连接其他电脑」：粘贴邀请、查看配对记录、打开远程窗口。
@@ -57,61 +10,8 @@ function translatePairingError(
  */
 export function RemoteHostsSection({ active = true }: { readonly active?: boolean }) {
   const { t } = useI18n();
-  const [list, setList] = useState<RemoteHostList>({ hosts: [] });
-  const [link, setLink] = useState('');
-  const [pairing, setPairing] = useState<{ hostId: string; input: string }>();
-  useEffect(() => {
-    if (!pairing) return;
-    const host = list.hosts.find((item) => item.hostId === pairing.hostId);
-    if (host?.phase === 'connected' && !host.provisional)
-      setLink((current) => (current === pairing.input ? '' : current));
-    if (!host || host.phase === 'connected' || host.phase === 'failed') setPairing(undefined);
-  }, [list, pairing]);
-  const [error, setError] = useState('');
-  const [pending, setPending] = useState<string>();
-
-  const refresh = useCallback(async (): Promise<void> => {
-    const bridge = resolveBridge();
-    if (!bridge) return;
-    try {
-      setList(await withSettingsWatchdog(bridge.hosts(), t('remote.timeout')));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('remote.unknownError'));
-    }
-  }, [t]);
-
-  useEffect(() => {
-    if (!active) return;
-    const bridge = resolveBridge();
-    if (!bridge) return;
-    void refresh();
-    return bridge.onHosts((next) => setList(next));
-  }, [active, refresh]);
-
-  /** 所有写操作串行执行；成功后用主进程返回的整份列表替换本地状态。 */
-  async function run(key: string, task: (bridge: RemoteBridge) => Promise<RemoteHostList>) {
-    const bridge = resolveBridge();
-    if (!bridge || pending) return;
-    setPending(key);
-    setError('');
-    try {
-      const result = await withSettingsWatchdog(task(bridge), t('remote.timeout'));
-      setList(result);
-      const candidate = result.hosts.find((host) => host.provisional);
-      if (key === 'pair' && candidate) setPairing({ hostId: candidate.hostId, input: link });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t('remote.unknownError');
-      setError(translatePairingError(message, t));
-    } finally {
-      setPending(undefined);
-    }
-  }
-
-  function pair(): void {
-    const value = link.trim();
-    if (!value) return;
-    void run('pair', (bridge) => bridge.pairHost(value));
-  }
+  const { list, link, setLink, pairingBusy, error, setError, pending, run, pair } =
+    useRemoteHosts(active);
 
   return (
     <SettingSection title={t('remote.hostsSection')} description={t('remote.hostsDesc')}>
@@ -131,7 +31,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
               variant="solid"
               size="sm"
               loading={pending === 'pair'}
-              disabled={!!pairing || !!pending || link.trim().length === 0}
+              disabled={pairingBusy || !!pending || link.trim().length === 0}
               onClick={pair}
             >
               {t('remote.hostsPair')}
