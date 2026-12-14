@@ -1,26 +1,53 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { translateDesktop } from '../../shared/i18n/index.js';
 import { Badge, Button, EmptyState, Select, StatusDot } from '../ui/index.js';
 import { RemoteComposer } from './RemoteComposer.js';
 import type { RemoteTranslate } from './RemoteThreadView.js';
 import { RemoteThreadView } from './RemoteThreadView.js';
-import { remoteWindowBridge } from './bridge.js';
+import { createEmbeddedRemoteBridge, remoteWindowBridge } from './bridge.js';
 import { useRemoteClient } from './useRemoteClient.js';
 
+export interface RemoteWindowAppProps {
+  /** 传入时以主窗口内嵌模式附着该主机；缺省时作为独立远程窗口运行。 */
+  readonly hostId?: string;
+  readonly platform?: 'darwin' | 'win32' | 'linux';
+  readonly onBackToLocal?: () => void;
+  readonly hostSwitcher?: ReactNode | ((hostName?: string) => ReactNode);
+  readonly railFooter?: ReactNode;
+}
+
 /**
- * 远程窗口根组件。
+ * 远程主机视图组件（同时服务于主窗口内嵌切换与独立远程窗口）。
  *
  * 前置约束：
- * - 只在本窗口专用 preload 注入桥接后渲染；主窗口不会走到这里；
- * - 语言取自主进程绑定时下发的解析结果，不读取本机设置存储；
- * - 数据全部来自绑定主机的投影，视图里没有任何本机会话、终端或工作台入口。
- *
- * 失败边界：连接失败、服务换代与订阅失效都只影响本窗口：页面保留可读原因并提供重连，
- *   绝不在未附着快照时允许发送。
+ * - 数据全部来自绑定主机的投影，视图里没有任何本机会话、终端或工作台入口；
+ * - 主窗口内嵌模式切回本机时仅释放端口与订阅，不关闭后台连接。
  */
-export function RemoteWindowApp() {
-  const client = useRemoteClient();
+export function RemoteWindowApp({
+  hostId,
+  platform,
+  onBackToLocal,
+  hostSwitcher,
+  railFooter,
+}: RemoteWindowAppProps = {}) {
+  const embedded = Boolean(hostId);
+  const embeddedBridge = useMemo(
+    () => (hostId ? createEmbeddedRemoteBridge(hostId) : undefined),
+    [hostId],
+  );
+  useEffect(() => {
+    return () => {
+      embeddedBridge?.close();
+    };
+  }, [embeddedBridge]);
+  const client = useRemoteClient(embeddedBridge);
   const { state } = client;
+  const resolvedPlatform =
+    platform ??
+    (typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin'
+      ? 'darwin'
+      : 'win32');
+  const isMac = resolvedPlatform === 'darwin';
   const locale = state.binding?.locale ?? 'zh-CN';
   const t = useMemo<RemoteTranslate>(
     () => (key, params) => translateDesktop(locale, key, params),
@@ -65,11 +92,32 @@ export function RemoteWindowApp() {
         ? t('remote.window.pairing')
         : undefined;
 
+  const transportLabel =
+    state.phase === 'connected' && state.binding?.transport
+      ? t(
+          state.binding.transport === 'relay'
+            ? 'remote.transportRelay'
+            : state.binding.transport === 'tailnet'
+              ? 'remote.transportTailnet'
+              : 'remote.transportLan',
+        )
+      : undefined;
+
   return (
     <div className="kpbl-app-shell kpbl-remote-root">
       <aside className="kpbl-nav-rail kpbl-remote-rail">
-        <div className="kpbl-rail-brand">
-          <span className="kpbl-rail-wordmark">{t('remote.window.title')}</span>
+        <div data-macos-inset={isMac ? 'true' : undefined} className="kpbl-rail-topbar kpbl-drag">
+          {hostSwitcher ? (
+            typeof hostSwitcher === 'function' ? (
+              hostSwitcher(state.binding?.hostName)
+            ) : (
+              hostSwitcher
+            )
+          ) : (
+            <span className="kpbl-rail-brand">
+              <span className="kpbl-rail-wordmark">{t('remote.window.title')}</span>
+            </span>
+          )}
         </div>
         <div className="kpbl-rail-scroll">
           <div className="kpbl-section-heading">{t('remote.window.workspace')}</div>
@@ -139,6 +187,7 @@ export function RemoteWindowApp() {
             </p>
           ) : null}
         </div>
+        {railFooter ? <div className="kpbl-rail-footer">{railFooter}</div> : null}
       </aside>
 
       <main className="kpbl-shell-main">
@@ -146,7 +195,9 @@ export function RemoteWindowApp() {
           <div className="kpbl-remote-header-title">
             <StatusDot status={statusDot} label={phaseLabel} />
             <strong>{state.binding?.hostName ?? t('remote.window.unknownHost')}</strong>
-            <span className="kpbl-remote-message-state">{phaseLabel}</span>
+            <span className="kpbl-remote-message-state">
+              {transportLabel ? `${phaseLabel} · ${transportLabel}` : phaseLabel}
+            </span>
           </div>
           <div className="kpbl-remote-header-actions">
             <Button
@@ -157,9 +208,15 @@ export function RemoteWindowApp() {
             >
               {t('remote.window.retry')}
             </Button>
-            <Button variant="ghost" size="xs" onClick={() => remoteWindowBridge()?.close()}>
-              {t('remote.window.close')}
-            </Button>
+            {embedded ? (
+              <Button variant="ghost" size="xs" onClick={onBackToLocal}>
+                {t('remote.switchToLocal')}
+              </Button>
+            ) : (
+              <Button variant="ghost" size="xs" onClick={() => remoteWindowBridge()?.close()}>
+                {t('remote.window.close')}
+              </Button>
+            )}
           </div>
         </header>
 

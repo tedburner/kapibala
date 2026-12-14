@@ -125,6 +125,14 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     deps.windows().open(requireHostId(hostId));
     return deps.hostStatus();
   });
+  ipcMain.handle('kpbl:remote.attach-host', (event, hostId: unknown) => {
+    guard(event);
+    return deps.windows().attachMain(event.sender, requireHostId(hostId));
+  });
+  ipcMain.handle('kpbl:remote.detach-host', (event) => {
+    guard(event);
+    deps.windows().detachMain(event.sender.id);
+  });
   // 远程窗口只允许绑定自身：来源必须是已登记窗口，且发送帧与创建时的入口 URL 一致。
   ipcMain.handle('kpbl:remote.window-binding', (event) => {
     const manager = deps.windows();

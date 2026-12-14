@@ -20,6 +20,9 @@ export type { RemoteApproval, RemoteMessage, RemoteNotice, RemoteRunReceipt, Rem
  */
 export type RemoteLinkPhase = 'idle' | 'connecting' | 'pairing' | 'connected' | 'failed';
 
+/** 出站当前生效的连接线路：直连局域网、Tailscale 或自部署 Relay。 */
+export type RemoteHostTransport = 'lan' | 'tailnet' | 'relay';
+
 /** 设置页「连接其他电脑」列表中的一台已配对主机。 */
 export interface RemoteHostSummary {
   /** 主机静态公钥的 SHA-256 十六进制；配对记录与窗口登记都以它为主键。 */
@@ -30,6 +33,10 @@ export interface RemoteHostSummary {
   /** 供人眼核对的主机公钥指纹。 */
   readonly fingerprint: string;
   readonly phase: RemoteLinkPhase;
+  /** 已连接时的实际传输路径；未连接或配对中为空。 */
+  readonly transport?: RemoteHostTransport;
+  /** 是否配置了备用或纯中继 Relay 路由，供离线时展示线路提示。 */
+  readonly hasRelay?: boolean;
   /** `failed` 时的固定错误码；其余阶段为空。 */
   readonly reason?: string;
   readonly pairedAt: number;
@@ -52,6 +59,7 @@ export interface RemoteWindowBinding {
   readonly url: string;
   readonly fingerprint: string;
   readonly phase: RemoteLinkPhase;
+  readonly transport?: RemoteHostTransport;
   readonly reason?: string;
   /** 解析后的界面语言；远程窗口不读取本机设置存储，避免两个进程各存一份偏好。 */
   readonly locale: ResolvedDesktopLocale;
@@ -107,6 +115,7 @@ export interface RemoteWindowEvent {
 export interface RemoteWindowPhase {
   readonly kind: 'phase';
   readonly phase: RemoteLinkPhase;
+  readonly transport?: RemoteHostTransport;
   readonly reason?: string;
 }
 

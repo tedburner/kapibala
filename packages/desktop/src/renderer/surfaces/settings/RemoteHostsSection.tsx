@@ -1,4 +1,5 @@
 import { useI18n } from '../../i18n.js';
+import { useShellStore } from '../../stores/index.js';
 import { Button, Icon, StatusDot, TextField } from '../../ui/index.js';
 import { phaseLabelKey, phaseStatus, useRemoteHosts } from './useRemoteHosts.js';
 
@@ -44,6 +45,17 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
                         label={t(phaseLabelKey(host))}
                         showLabel
                       />
+                      {host.transport ? (
+                        <span className="kpbl-remote-device-meta">
+                          {t(
+                            host.transport === 'relay'
+                              ? 'remote.transportRelay'
+                              : host.transport === 'tailnet'
+                                ? 'remote.transportTailnet'
+                                : 'remote.transportLan',
+                          )}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="kpbl-remote-device-meta">
                       <code className="kpbl-mono-inline">{host.url}</code>
@@ -62,9 +74,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
                     variant="outline"
                     disabled={host.provisional}
                     size="xs"
-                    onClick={() =>
-                      void run(`open:${host.hostId}`, (bridge) => bridge.openWindow(host.hostId))
-                    }
+                    onClick={() => useShellStore.getState().selectHost(host.hostId)}
                   >
                     {t('remote.hostsOpen')}
                   </Button>

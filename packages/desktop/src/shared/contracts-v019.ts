@@ -4,7 +4,13 @@ import type {
   RemoteSharingPatch,
   RemoteStatus,
 } from './remote-contracts.js';
-import type { RemoteHostList } from './remote-window.js';
+import type {
+  RemoteHostList,
+  RemoteLinkPhase,
+  RemoteWindowBinding,
+  RemoteWindowMessage,
+  RemoteWindowMethod,
+} from './remote-window.js';
 
 const empty = z.object({}).strict();
 
@@ -211,6 +217,18 @@ export interface V019DesktopApiExtension {
     forgetHost: (hostId: string) => Promise<RemoteHostList>;
     /** 打开该主机的远程窗口；已有窗口时只聚焦。 */
     openWindow: (hostId: string) => Promise<RemoteHostList>;
+    /** 在主窗口内切换到指定远端主机：主进程经专用 MessagePort 投递白名单通道，不暴露密钥。 */
+    attachHost?: (hostId: string) => Promise<RemoteWindowBinding>;
+    /** 切回本机视图：释放主窗口的远程端口与订阅，保持后台连接在线。 */
+    detachHost?: () => Promise<void>;
+    /** 主窗口内远程端口业务调用（由主进程白名单二次校验）。 */
+    callHost?: (method: RemoteWindowMethod, params: unknown) => Promise<unknown>;
+    /** 主窗口内请求重连当前已附着的远端主机。 */
+    reconnectHost?: () => void;
+    /** 订阅主窗口内远程端口事件；返回取消函数。 */
+    onHostEvent?: (listener: (message: RemoteWindowMessage) => void) => () => void;
+    /** 订阅主窗口内远程端口阶段变化；返回取消函数。 */
+    onHostPhase?: (listener: (phase: RemoteLinkPhase, reason?: string) => void) => () => void;
     /** 订阅出站主机状态变化；返回取消函数。 */
     onHosts: (listener: (list: RemoteHostList) => void) => () => void;
   };

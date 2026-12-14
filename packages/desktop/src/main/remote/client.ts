@@ -15,7 +15,7 @@ import {
   type RemoteWire,
   isRemoteUrl,
 } from '@kiturone/kapibala-protocol/remote';
-import type { RemoteLinkPhase } from '../../shared/remote-window.js';
+import type { RemoteHostTransport, RemoteLinkPhase } from '../../shared/remote-window.js';
 import { withTimeout } from './handshake-timeout.js';
 import { type ClientBinarySocket, openRelaySocket } from './relay-client.js';
 import type { RelaySocketFactory } from './relay-host.js';
@@ -78,6 +78,7 @@ export class RemoteHostClient {
   private reason: string | undefined;
   private finished = false;
   private viaRelay = false;
+  private activeTransport?: RemoteHostTransport;
   private connecting?: Promise<void>;
 
   constructor(private readonly options: RemoteHostClientOptions) {}
@@ -87,6 +88,11 @@ export class RemoteHostClient {
     return this.reason === undefined
       ? { phase: this.phase }
       : { phase: this.phase, reason: this.reason };
+  }
+
+  /** 已连接时的实际传输路径；未连接时返回 undefined。 */
+  get transport(): RemoteHostTransport | undefined {
+    return this.phase === 'connected' ? this.activeTransport : undefined;
   }
 
   /** 建立连接并完成握手；失败后必须新建实例才能重试，避免复用半条通道。 */
@@ -228,7 +234,9 @@ export class RemoteHostClient {
 
     if (hasDirect) {
       try {
-        return await openSocket(this.options.url, push);
+        const direct = await openSocket(this.options.url, push);
+        this.activeTransport = this.options.url.startsWith('wss:') ? 'tailnet' : 'lan';
+        return direct;
       } catch (error) {
         if (
           this.finished ||
@@ -242,6 +250,7 @@ export class RemoteHostClient {
 
     if (hasRelay) {
       this.viaRelay = true;
+      this.activeTransport = 'relay';
       return await openRelaySocket({
         relayUrl: this.options.relayUrl!,
         routeId: this.options.relayRouteId!,

@@ -11,10 +11,49 @@
 
   .kpbl-remote-rail .kpbl-rail-scroll {
     display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: 8px;
+    min-height: 0;
     padding: 8px 10px 16px;
     overflow-y: auto;
+  }
+
+  .kpbl-host-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    height: 28px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    padding: 0 9px;
+    background-color: var(--kpbl-bg-subtle);
+    color: var(--kpbl-ink-strong);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .kpbl-host-pill:hover {
+    background-color: var(--kpbl-bg-active);
+  }
+
+  .kpbl-host-item-body {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .kpbl-host-item-sub {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--kpbl-ink-subtle);
+    font-size: 11px;
   }
 
   .kpbl-remote-header {

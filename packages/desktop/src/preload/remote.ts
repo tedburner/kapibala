@@ -72,11 +72,6 @@ ipcRenderer.on('kpbl:remote.port', (event) => {
   for (const waiter of portWaiters.splice(0)) waiter(delivered);
 });
 
-/**
- * 发起一次远程业务调用。
- * 前置约束：方法名必须落在主进程白名单内；这里不做二次校验，避免两端白名单各写一份后漂移。
- * 失败边界：端口未交付或连接已失效都以 `SERVICE_INVALIDATED` 拒绝，调用方不需要区分是哪种断开。
- */
 async function call(method: string, params: unknown): Promise<unknown> {
   const channel = await whenPort();
   return await new Promise<unknown>((resolve, reject) => {
@@ -92,29 +87,24 @@ async function call(method: string, params: unknown): Promise<unknown> {
 }
 
 contextBridge.exposeInMainWorld('kpblRemote', {
-  /** 读取本窗口绑定的主机信息；同时触发主进程交付专用端口。 */
   binding: async (): Promise<RemoteWindowBinding> =>
     (await ipcRenderer.invoke('kpbl:remote.window-binding')) as RemoteWindowBinding,
   call,
-  /** 请求重新建立到主机的连接；阶段变化仍经 `onPhase` 回报。 */
   reconnect: (): void => {
     port?.postMessage({ kind: 'reconnect' });
   },
-  /** 订阅主机事件；返回取消函数。 */
   onEvent(listener: (message: RemoteWindowMessage) => void): () => void {
     eventListeners.add(listener);
     return () => {
       eventListeners.delete(listener);
     };
   },
-  /** 订阅连接阶段；返回取消函数。 */
   onPhase(listener: (phase: RemoteLinkPhase, reason?: string) => void): () => void {
     phaseListeners.add(listener);
     return () => {
       phaseListeners.delete(listener);
     };
   },
-  /** 关闭窗口；主进程在 `closed` 时释放连接与订阅。 */
   close: (): void => {
     window.close();
   },

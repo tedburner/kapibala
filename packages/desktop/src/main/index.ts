@@ -875,6 +875,7 @@ function ensureRemoteWindows(): RemoteWindowManager {
       }
     },
   });
+  remoteWindows.startAutoConnect();
   return remoteWindows;
 }
 
@@ -938,6 +939,16 @@ function createMainWindow(): void {
   const created = createWindow();
   window = created.win;
   expectedURL = created.expectedURL;
+  // 仅当存在已保存的配对记录时才在后台预热远程连接，首启与未使用远程功能的用户零开销。
+  if (fs.existsSync(path.join(homeDirectory, '.kapibala', 'remote', 'hosts.json'))) {
+    setTimeout(() => {
+      try {
+        ensureRemoteWindows();
+      } catch {
+        /* 远程存储不可用时不阻断主窗口。 */
+      }
+    }, 300).unref();
+  }
 }
 
 /** 菜单与托盘菜单统一按当前语言重建；动作只做转发，不在这里承载业务。 */

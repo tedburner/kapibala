@@ -125,6 +125,22 @@ describe('RemoteGrantStore', () => {
       );
   });
 
+  it('先配对后勾选共享工作区时，未单独限制的设备自动同步新增工作区', () => {
+    const grants = store();
+    grants.updateSharing({ enabled: true, workspaces: [] });
+    grants.pairDevice({ deviceKey: '1'.repeat(64), deviceName: 'Follow', workspaces: [] });
+    grants.pairDevice({ deviceKey: '2'.repeat(64), deviceName: 'Scoped', workspaces: [] });
+    grants.updateDevice('2'.repeat(64), { workspaces: ['only'] });
+
+    grants.updateSharing({ workspaces: ['ws1', 'ws2'] });
+    const snapshot = grants.snapshot();
+    expect(snapshot.devices.find((d) => d.deviceKey === '1'.repeat(64))?.workspaces).toEqual([
+      'ws1',
+      'ws2',
+    ]);
+    expect(snapshot.devices.find((d) => d.deviceKey === '2'.repeat(64))?.workspaces).toEqual([]);
+  });
+
   it('授权文件损坏时拒绝启用，而不是退化成全部放行', async () => {
     const { writeFileSync } = await import('node:fs');
     const directory = mkdtempSync(join(tmpdir(), 'kapibala-grants-'));

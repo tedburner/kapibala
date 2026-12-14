@@ -115,10 +115,18 @@ export class RemoteService {
     this.attaching.delete(connectionId);
   }
 
-  /** 授权收窄后只保留仍在授权名单内的连接；其余连接的订阅立即释放。 */
+  /** 授权收窄后只保留仍在授权名单内的连接；其余连接的订阅立即释放，存活连接刷新可见工作区。 */
   retainConnections(active: readonly string[]): void {
     const keep = new Set(active);
     for (const id of this.connections.keys()) if (!keep.has(id)) this.releaseConnection(id);
+    const revision = (this.summaryRevision.get('') ?? 0) + 1;
+    this.summaryRevision.set('', revision);
+    for (const connectionId of this.connections.keys()) {
+      this.emitTo(connectionId, REMOTE_EVENTS.workspaceSummaryChanged, null, {
+        workspaceId: '',
+        revision,
+      });
+    }
   }
 
   /** 服务换代：通知全部访问端重新认证并释放订阅。 */

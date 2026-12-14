@@ -28,6 +28,7 @@ export interface PairedDevice {
   readonly canApprove: boolean;
   readonly restrictSend?: boolean;
   readonly restrictApprove?: boolean;
+  readonly restrictWorkspaces?: boolean;
   readonly pairedAt: number;
   generation: number;
   lastSeenAt?: number;
@@ -139,6 +140,8 @@ export class RemoteGrantStore {
         );
       return {
         ...device,
+        // 未单独收窄工作区的设备跟随全局共享工作区，避免先配对后勾选工作区时永久为空。
+        workspaces: device.restrictWorkspaces ? device.workspaces : [...next.workspaces],
         canSend: next.canSend && !device.restrictSend,
         canApprove: next.canApprove && !device.restrictApprove,
         generation: device.generation + (reduced ? 1 : 0),
@@ -206,6 +209,7 @@ export class RemoteGrantStore {
       ...patch,
       ...(patch.canSend !== undefined ? { restrictSend: !patch.canSend } : {}),
       ...(patch.canApprove !== undefined ? { restrictApprove: !patch.canApprove } : {}),
+      ...(patch.workspaces !== undefined ? { restrictWorkspaces: true } : {}),
       workspaces: patch.workspaces ? [...new Set(patch.workspaces)] : device.workspaces,
       generation: device.generation + 1,
     };

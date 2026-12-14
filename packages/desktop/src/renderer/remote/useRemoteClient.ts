@@ -10,7 +10,7 @@ import type {
   RemoteRunReceipt,
   RemoteSnapshot,
 } from '../../shared/remote-window.js';
-import { remoteWindowBridge } from './bridge.js';
+import { type RemoteWindowBridge, remoteWindowBridge } from './bridge.js';
 import { reconnectBackoff } from './reconnect.js';
 import {
   INITIAL_REMOTE_STATE,
@@ -28,8 +28,8 @@ export type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './r
  * 每条连接只安装一个订阅。重连后须重新确认工作区并安装快照，旧链路的迟到响应不参与归约。
  * 身份校验与解密由主进程处理，视图复用宿主归约器，失败时保留待核对的操作标识。
  */
-export function useRemoteClient() {
-  const bridge = useMemo(remoteWindowBridge, []);
+export function useRemoteClient(customBridge?: RemoteWindowBridge) {
+  const bridge = useMemo(() => customBridge ?? remoteWindowBridge(), [customBridge]);
   const [state, setState] = useState<RemoteClientState>(INITIAL_REMOTE_STATE);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -246,11 +246,8 @@ export function useRemoteClient() {
         }
         case 'approval.closed': {
           if (message.subscriptionId !== current) return;
-          const approvalId = (message.params as { approvalId: string }).approvalId;
-          setState((prev) => ({
-            ...prev,
-            approvals: prev.approvals.filter((item) => item.approvalId !== approvalId),
-          }));
+          const id = (message.params as { approvalId: string }).approvalId;
+          setState((p) => ({ ...p, approvals: p.approvals.filter((a) => a.approvalId !== id) }));
           return;
         }
         case 'run.changed': {
@@ -270,9 +267,12 @@ export function useRemoteClient() {
           patch({ phase: 'connecting', busy: false });
           reconnect.schedule(() => bridge.reconnect());
           return;
-        case 'workspace.summaryChanged':
-          if (mine) void refreshSessions();
+        case 'workspace.summaryChanged': {
+          if (!mine) return;
+          const id = (message.params as { workspaceId?: string } | null)?.workspaceId;
+          void (!id || stateRef.current.workspaces.length === 0 ? bootstrap() : refreshSessions());
           return;
+        }
         case 'model.changed':
           if (mine && stateRef.current.workspaceId)
             void loadWorkspace(stateRef.current.workspaceId, stateRef.current.sessionPage);

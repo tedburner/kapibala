@@ -8,6 +8,7 @@ import { useSessionCallbacks } from './app/useSessionCallbacks.js';
 import { useWorkbenchController } from './app/useWorkbenchController.js';
 import { useI18n } from './i18n.js';
 import { formatStagedTurnHint } from './mode-labels.js';
+import { EmbeddedRemoteShell } from './remote/EmbeddedRemoteShell.js';
 import {
   buildDraftScopeKey,
   selectInboxItems,
@@ -270,7 +271,13 @@ export function App() {
         (i) => i.conversationId === rt.opened?.conversationId,
       )?.pinned,
   );
+  const activeHostId = useShellStore((s) => s.activeHostId);
+  const activeSurface = useShellStore((s) => s.activeSurface);
   const errorBannerText = rt.error || rt.facts.error;
+
+  if (activeHostId && activeSurface === 'workspace') {
+    return <EmbeddedRemoteShell hostId={activeHostId} platform={platform} />;
+  }
 
   return (
     <>
