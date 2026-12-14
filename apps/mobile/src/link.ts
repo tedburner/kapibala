@@ -190,7 +190,11 @@ export class HostLink {
           this.options.onEvent(method, subscriptionId, params),
         onClose: (reason) => this.fail(reason),
       },
-      { requestTimeoutMs: REQUEST_TIMEOUT_MS, randomId: () => Crypto.randomUUID() },
+      {
+        requestTimeoutMs: REQUEST_TIMEOUT_MS,
+        randomId: () => Crypto.randomUUID(),
+        heartbeat: true,
+      },
     );
     this.setPhase('connected');
   }

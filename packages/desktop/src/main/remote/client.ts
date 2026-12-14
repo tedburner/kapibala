@@ -210,7 +210,7 @@ export class RemoteHostClient {
         },
         onClose: (reason) => this.fail(reason),
       },
-      { requestTimeoutMs: REQUEST_TIMEOUT_MS },
+      { requestTimeoutMs: REQUEST_TIMEOUT_MS, heartbeat: true },
     );
     this.setPhase('connected');
   }

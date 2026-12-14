@@ -177,10 +177,20 @@ export const RemoteEvent = z
   .strict();
 export type RemoteEvent = z.infer<typeof RemoteEvent>;
 
+/** 端到端加密心跳探测：在 Noise 记录内传输，不经过未加密控制面。 */
+export const RemotePing = z.object({ kind: z.literal('ping'), at: z.number().finite() }).strict();
+export type RemotePing = z.infer<typeof RemotePing>;
+
+/** 端到端加密心跳应答：原样回传发送端时间戳，用于重置接收超时。 */
+export const RemotePong = z.object({ kind: z.literal('pong'), at: z.number().finite() }).strict();
+export type RemotePong = z.infer<typeof RemotePong>;
+
 /** 远程端点允许出现的全部逻辑消息。 */
 export const REMOTE_MESSAGE = z.discriminatedUnion('kind', [
   RemoteRequest,
   RemoteResponse,
   RemoteEvent,
+  RemotePing,
+  RemotePong,
 ]);
 export type RemoteMessage = z.infer<typeof REMOTE_MESSAGE>;

@@ -11,7 +11,7 @@ $path = $env:KPBL_ACL_TARGET
 $item = Get-Item -LiteralPath $path -Force
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$sids = @($user.Value, 'S-1-5-18', 'S-1-5-32-544')
+$sids = @($user.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique
 $type = [Security.Principal.SecurityIdentifier]
 $sections = [Security.AccessControl.AccessControlSections]
 $container = $item.PSIsContainer

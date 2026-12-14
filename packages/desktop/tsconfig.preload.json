@@ -2,10 +2,17 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "baseUrl": ".",
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "types": ["electron"],
-    "lib": ["ES2022", "DOM"]
+    "lib": ["ES2022", "DOM"],
+    "paths": {
+      "@kiturone/kapibala-protocol": ["../protocol/src/index.ts"],
+      "@kiturone/kapibala-protocol/noise": ["../protocol/src/noise/index.ts"],
+      "@kiturone/kapibala-protocol/remote": ["../protocol/src/remote/index.ts"],
+      "@kiturone/kapibala-protocol/relay": ["../protocol/src/relay/index.ts"]
+    }
   },
   "include": ["src/preload/**/*.ts", "src/shared/**/*.ts"]
 }

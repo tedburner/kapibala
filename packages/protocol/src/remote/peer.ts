@@ -30,6 +30,12 @@ export interface RemotePeerOptions {
   readonly requestTimeoutMs?: number;
   readonly randomId?: IdFactory;
   readonly maxMessageBytes?: number;
+  /** 开启端到端加密心跳：空闲 30s 发 ping，75s 无有效入站帧按 HEARTBEAT_TIMEOUT 关闭。 */
+  readonly heartbeat?: boolean;
+  /** 仅用于测试覆盖空闲发 ping 间隔（毫秒）；生产缺省取 REMOTE_LIMITS.heartbeatIdleMs。 */
+  readonly heartbeatIdleMs?: number;
+  /** 仅用于测试覆盖接收超时（毫秒）；生产缺省取 REMOTE_LIMITS.heartbeatTimeoutMs。 */
+  readonly heartbeatTimeoutMs?: number;
 }
 
 interface PendingRequest {
@@ -55,6 +61,11 @@ export class RemotePeer {
   private closed = false;
   private readonly requestTimeoutMs: number;
   private readonly randomId: IdFactory;
+  private readonly heartbeatEnabled: boolean;
+  private readonly heartbeatIdleMs: number;
+  private readonly heartbeatTimeoutMs: number;
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private timeoutTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly channel: SecureChannel,
@@ -73,11 +84,15 @@ export class RemotePeer {
   ) {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
     this.randomId = options.randomId ?? FALLBACK_ID;
+    this.heartbeatEnabled = options.heartbeat === true;
+    this.heartbeatIdleMs = options.heartbeatIdleMs ?? REMOTE_LIMITS.heartbeatIdleMs;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? REMOTE_LIMITS.heartbeatTimeoutMs;
     this.assembler = new FrameAssembler(options.maxMessageBytes ?? REMOTE_LIMITS.snapshotBytes);
     // 订阅时可能同步交付握手缓存，首帧失败也要能安全退订。
     const unsubscribe = wire.onRecord((bytes) => this.receive(bytes));
     this.unsubscribe = unsubscribe;
     if (this.closed) unsubscribe();
+    else this.resetHeartbeat();
   }
 
   get hostStaticKey(): Uint8Array {
@@ -93,7 +108,7 @@ export class RemotePeer {
         this.pending.delete(id);
         reject(new Error('HOST_UNAVAILABLE'));
       }, this.requestTimeoutMs);
-      if (typeof timer === 'object') timer.unref?.();
+      unrefTimer(timer);
       this.pending.set(id, { resolve, reject, timer });
     });
     try {
@@ -161,6 +176,16 @@ export class RemotePeer {
       this.shutdown('PROTOCOL_ERROR');
       return;
     }
+    this.resetHeartbeat();
+    if (parsed.kind === 'ping') {
+      try {
+        this.send({ kind: 'pong', at: parsed.at });
+      } catch {
+        this.shutdown('TRANSPORT_CLOSED');
+      }
+      return;
+    }
+    if (parsed.kind === 'pong') return;
     if (parsed.kind === 'response') {
       const waiting = this.pending.get(parsed.id);
       if (!waiting) return;
@@ -183,16 +208,56 @@ export class RemotePeer {
     try {
       if (!this.handlers.onRequest) throw new Error('UNSUPPORTED_METHOD');
       const result = await this.handlers.onRequest(method, params);
+      if (this.closed) return;
       this.send({ kind: 'response', id, ok: true, result });
     } catch (error) {
+      if (this.closed) return;
       const code = normalizeCode(error);
       this.send({ kind: 'response', id, ok: false, code, retryable: code === 'HOST_UNAVAILABLE' });
+    }
+  }
+
+  /** 收到任意合法解密消息后重置空闲探测与断线超时；仅前台访问端主动发 ping。 */
+  private resetHeartbeat(): void {
+    if (!this.heartbeatEnabled || this.closed) return;
+    this.clearHeartbeat();
+    this.armIdlePing();
+    this.timeoutTimer = setTimeout(() => {
+      this.shutdown('HEARTBEAT_TIMEOUT');
+    }, this.heartbeatTimeoutMs);
+    unrefTimer(this.timeoutTimer);
+  }
+
+  private armIdlePing(): void {
+    if (!this.heartbeatEnabled || this.closed) return;
+    this.idleTimer = setTimeout(() => {
+      if (this.closed) return;
+      try {
+        this.send({ kind: 'ping', at: Date.now() });
+      } catch {
+        this.shutdown('TRANSPORT_CLOSED');
+        return;
+      }
+      this.armIdlePing();
+    }, this.heartbeatIdleMs);
+    unrefTimer(this.idleTimer);
+  }
+
+  private clearHeartbeat(): void {
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    if (this.timeoutTimer !== undefined) {
+      clearTimeout(this.timeoutTimer);
+      this.timeoutTimer = undefined;
     }
   }
 
   private shutdown(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.clearHeartbeat();
     this.unsubscribe?.();
     this.assembler.reset();
     for (const [id, waiting] of this.pending) {
@@ -209,4 +274,11 @@ export class RemotePeer {
 export function normalizeCode(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
   return REMOTE_ERROR_CODES.some((code) => code === message) ? message : 'HOST_UNAVAILABLE';
+}
+
+/** 兼容 Node 与 DOM/Hermes 定时器返回值：仅当运行时返回带 unref 的句柄时调用。 */
+function unrefTimer(timer: unknown): void {
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
 }
