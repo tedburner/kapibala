@@ -1,5 +1,9 @@
 packages:
   - 'packages/*'
+  # 远程访问的应用（Relay Worker、移动端）：私有包，各有独立构建入口，不进入根构建与 npm 发布清单。
+  # 移动端单独排除：Expo / React Native 依赖体量与原生工程必须独立安装，纳入根工作区会让根门禁被迫解析它们。
+  - 'apps/relay'
+  - '!apps/mobile'
 allowBuilds:
   '@biomejs/biome': true
   esbuild: true

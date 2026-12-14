@@ -1,0 +1,21 @@
+{
+  "name": "@kiturone/kapibala-relay",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Kapibala 自部署 Cloudflare Relay Worker：只转发 v1 密文转发帧，不持有端点密钥",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "vitest run --root ../.. apps/relay/tests",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@kiturone/kapibala-protocol": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^3.0.7"
+  }
+}

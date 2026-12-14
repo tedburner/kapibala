@@ -131,6 +131,8 @@
     -webkit-app-region: drag;
   }
 
+  /* 原生拖拽命中先于 DOM，模态框打开时须停用背景标题栏的拖拽区。 */
+  :root:has(dialog:modal) .kpbl-drag,
   .kpbl-no-drag,
   .kpbl-drag button,
   .kpbl-drag input,

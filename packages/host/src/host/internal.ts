@@ -54,6 +54,8 @@ export {
   redactText,
   sanitizeDisplayText,
 } from './redaction.js';
+export { readTurnModelBinding, withTurnModelBinding } from './run-options.js';
+export type { TurnModelBinding } from './run-options.js';
 export { SessionPresentation, presentationScope } from './session-presentation.js';
 export {
   API_KEY_ENV_NONE,

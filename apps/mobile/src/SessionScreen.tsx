@@ -1,0 +1,848 @@
+import * as Crypto from 'expo-crypto';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import type { HostLink } from './link';
+import {
+  checkPendingOperation,
+  prependHistory,
+  restoreHistory,
+  summaryRefresh,
+} from './session-refresh';
+import type {
+  ApprovalView,
+  MessageView,
+  ModelView,
+  SessionSummaryView,
+  SnapshotView,
+  WorkspaceView,
+} from './types';
+import { toMessages } from './types';
+
+/** 增量到达后的重新附着节流；移动端只取权威快照，不自己合并宿主增量。 */
+const REFRESH_THROTTLE_MS = 1_500;
+
+export interface SessionScreenProps {
+  readonly link: HostLink;
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly subscribe: (listener: (message: RemoteEvent) => void) => () => void;
+  readonly onBack: () => void;
+}
+
+export interface RemoteEvent {
+  readonly method: string;
+  readonly subscriptionId: string | null;
+  readonly params: unknown;
+}
+
+// 只保留未确认的操作标识，跨连接按主机与会话查询，不持久化正文或自动重发。
+const pending = new Map<string, string>();
+
+/**
+ * 会话与消息视图。
+ * 前置约束：只在连接已认证后挂载；切换会话必须先释放旧订阅。
+ * 失败边界：任何调用失败都只显示一行错误，保留当前快照，不清空已读内容。
+ * 设计取舍：移动端不引入宿主展示归约器，改为按节流重新附着取权威快照——
+ *   少一份合并实现，代价是流式更新粒度较粗，但不会出现与主机不一致的中间状态。
+ */
+export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: SessionScreenProps) {
+  const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
+  const [workspaceId, setWorkspaceId] = useState<string>();
+  const [models, setModels] = useState<ModelView[]>([]);
+  const [modelRevision, setModelRevision] = useState('');
+  const [modelId, setModelId] = useState('');
+  const [sessions, setSessions] = useState<SessionSummaryView[]>([]);
+  const [snapshot, setSnapshot] = useState<SnapshotView>();
+  const [running, setRunning] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [now, setNow] = useState(Date.now());
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const generation = useRef(0);
+  const sending = useRef(false);
+  const replying = useRef<string | undefined>(undefined);
+  const checking = useRef<string | undefined>(undefined);
+  const [refreshState, setRefreshState] = useState<'ready' | 'refreshing' | 'stale'>('ready');
+  const draftRevision = useRef(0);
+  const pendingDraft = useRef<{ id: string; revision: number } | undefined>(undefined);
+
+  const paging = useRef<string | undefined>(undefined);
+  const listTicket = useRef(0);
+  const workspaceRef = useRef<string | undefined>(undefined);
+  const snapshotRef = useRef<SnapshotView | undefined>(undefined);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastRefresh = useRef(0);
+
+  const applySnapshot = useCallback((next: SnapshotView) => {
+    snapshotRef.current = next;
+    setSnapshot(next);
+    setRunning(false);
+  }, []);
+
+  const detach = useCallback(
+    async (refresh = false) => {
+      generation.current++;
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+      refreshTimer.current = undefined;
+      setRefreshState(refresh ? 'refreshing' : 'ready');
+      checking.current = undefined;
+      replying.current = undefined;
+      setBusy(false);
+      if (!refresh) {
+        pendingDraft.current = undefined;
+        setDraft('');
+        setModelId('');
+        setRunning(false);
+      }
+
+      const current = snapshotRef.current;
+      snapshotRef.current = undefined;
+      if (!refresh) setSnapshot(undefined);
+      if (current)
+        await link
+          .request('session.detach', { subscriptionId: current.subscriptionId })
+          .catch(() => {});
+    },
+    [link],
+  );
+
+  const openSession = useCallback(
+    async (conversationId: string, refresh = false, resetHistory = false) => {
+      const previous = refresh && !resetHistory ? snapshotRef.current : undefined;
+      const workspace = workspaceRef.current;
+      if (!workspace) return;
+      const released = detach(refresh);
+      const ticket = generation.current;
+      if (!refresh) {
+        setBusy(true);
+        setError(undefined);
+      }
+      try {
+        await released;
+        if (ticket !== generation.current) return;
+        const raw = (await link.request('session.attach', {
+          workspaceId: workspace,
+          conversationId,
+        })) as {
+          sessionEpoch: number;
+          subscriptionId: string;
+          conversationId: string;
+          title?: string;
+          messages?: unknown;
+          pendingMessages?: unknown;
+          operation?: { phase: string };
+          approvals?: ApprovalView[];
+          historyCursor?: string;
+          truncated?: boolean;
+        };
+        if (ticket !== generation.current) {
+          await link
+            .request('session.detach', { subscriptionId: raw.subscriptionId })
+            .catch(() => {});
+          return;
+        }
+        applySnapshot(
+          restoreHistory(previous, {
+            sessionEpoch: raw.sessionEpoch,
+            subscriptionId: raw.subscriptionId,
+            conversationId: raw.conversationId,
+            ...(raw.title ? { title: raw.title } : {}),
+            messages: [...toMessages(raw.messages), ...toMessages(raw.pendingMessages)],
+            approvals: raw.approvals ?? [],
+            ...(raw.historyCursor ? { historyCursor: raw.historyCursor } : {}),
+            truncated: raw.truncated ?? false,
+          }),
+        );
+        setRunning(Boolean(raw.operation && raw.operation.phase !== 'idle'));
+        // 回执仅用于核对发送结果，权限收窄不能撤下已合法取得的只读快照。
+        const key = JSON.stringify([hostId, workspace, conversationId]);
+        const op = pending.get(key);
+        if (op) {
+          checking.current = raw.subscriptionId;
+          try {
+            const result = await checkPendingOperation(
+              pending,
+              key,
+              op,
+              () => ticket === generation.current,
+              () =>
+                link.request('operation.get', {
+                  subscriptionId: raw.subscriptionId,
+                  operationId: op,
+                }),
+            );
+            if (!result || ticket !== generation.current) return;
+            if (result === 'accepted') {
+              if (
+                pendingDraft.current?.id === op &&
+                pendingDraft.current.revision === draftRevision.current
+              ) {
+                setDraft('');
+                setModelId('');
+              }
+            } else setError('上次发送结果未知，请核对会话后再发送。');
+          } catch (err) {
+            if (ticket !== generation.current) return;
+            setError(messageOf(err));
+          } finally {
+            if (checking.current === raw.subscriptionId) checking.current = undefined;
+          }
+        }
+      } catch (err) {
+        if (ticket !== generation.current) return;
+        const code = messageOf(err);
+        const transient =
+          refresh &&
+          !resetHistory &&
+          ['HOST_UNAVAILABLE', 'TRANSPORT_CLOSED', 'RATE_LIMITED', 'SUBSCRIPTION_UNKNOWN'].includes(
+            code,
+          );
+        if (!transient) setSnapshot(undefined);
+        setRefreshState(transient ? 'stale' : 'ready');
+        setRunning(false);
+        setError(code);
+      } finally {
+        if (ticket === generation.current) {
+          if (snapshotRef.current) setRefreshState('ready');
+          setBusy(false);
+        }
+      }
+    },
+    [applySnapshot, detach, link, hostId],
+  );
+
+  const loadWorkspace = useCallback(
+    async (id: string, requestedPage = 1) => {
+      const listing = ++listTicket.current;
+      const released = detach();
+      const ticket = generation.current;
+      setSessions([]);
+      setModels([]);
+      setModelRevision('');
+      setPage(requestedPage);
+      setPages(1);
+      workspaceRef.current = id;
+      setWorkspaceId(id);
+      setBusy(true);
+      setError(undefined);
+      try {
+        await released;
+        if (ticket !== generation.current) return;
+        const [catalog, list] = await Promise.all([
+          link.request('model.list', { workspaceId: id }) as Promise<{
+            models: ModelView[];
+            revision: string;
+          }>,
+          link.request('session.list', { workspaceId: id, page: requestedPage }) as Promise<{
+            items: SessionSummaryView[];
+            page: number;
+            pages: number;
+          }>,
+        ]);
+        if (ticket !== generation.current) return;
+        if (listing === listTicket.current) {
+          setPage(list.page);
+          setPages(list.pages);
+          setSessions(list.items);
+        }
+        setModels(catalog.models);
+        setModelRevision(catalog.revision);
+      } catch (err) {
+        if (ticket === generation.current) setError(messageOf(err));
+      } finally {
+        if (ticket === generation.current) setBusy(false);
+      }
+    },
+    [link, detach],
+  );
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const result = (await link.request('workspace.list', {})) as {
+          workspaces: WorkspaceView[];
+        };
+        if (!active) return;
+        setWorkspaces(result.workspaces);
+        const first = result.workspaces[0];
+        if (first) await loadWorkspace(first.id);
+      } catch (err) {
+        if (active) setError(messageOf(err));
+      }
+    })();
+    return () => {
+      active = false;
+      generation.current++;
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    };
+  }, [link, loadWorkspace]);
+
+  /** 摘要是连接级事件。首页未附着时也要更新审批数，后台刷新不触碰草稿和活动订阅。 */
+  useEffect(() => {
+    if (!workspaceId) return;
+    let active = true;
+    const refresh = summaryRefresh(async () => {
+      if (workspaceId !== workspaceRef.current) return;
+      const ticket = ++listTicket.current;
+      try {
+        const result = (await link.request('session.list', { workspaceId, page })) as {
+          items: SessionSummaryView[];
+          page: number;
+          pages: number;
+        };
+        if (!active || ticket !== listTicket.current) return;
+        setSessions(result.items);
+        setPage(result.page);
+        setPages(result.pages);
+      } catch {
+        // 后台刷新失败保留当前页，后续摘要会重试。
+      }
+    });
+    const off = subscribe((event) => {
+      if (
+        event.method === 'workspace.summaryChanged' &&
+        (event.params as { workspaceId?: string } | null)?.workspaceId === workspaceId
+      )
+        refresh.schedule();
+    });
+    return () => {
+      active = false;
+      refresh.dispose();
+      off();
+    };
+  }, [link, workspaceId, page, subscribe]);
+
+  /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.method === 'workspace.summaryChanged') return;
+      const current = snapshotRef.current;
+      if (!current) return;
+      if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;
+      if (event.method === 'run.changed') {
+        const receipt = (event.params as { receipt?: { phase?: string } } | null)?.receipt;
+        if (receipt?.phase) setRunning(receipt.phase !== 'idle');
+      }
+      if (event.method === 'service.invalidated' || event.method === 'session.invalidated') {
+        if (event.method === 'session.invalidated') {
+          void openSession(current.conversationId, true, true);
+          return;
+        }
+        void detach();
+        setError('SERVICE_INVALIDATED');
+        return;
+      }
+      const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - lastRefresh.current));
+      if (refreshTimer.current) return;
+      const refresh = () => {
+        if (
+          sending.current ||
+          replying.current ||
+          checking.current ||
+          paging.current === current.subscriptionId
+        ) {
+          refreshTimer.current = setTimeout(refresh, 250);
+          return;
+        }
+        refreshTimer.current = undefined;
+        lastRefresh.current = Date.now();
+        if (snapshotRef.current?.subscriptionId === current.subscriptionId)
+          void openSession(current.conversationId, true);
+      };
+      refreshTimer.current = setTimeout(refresh, wait);
+    });
+  }, [openSession, subscribe, detach]);
+
+  // 审批倒计时只在存在待审批时运行。
+  useEffect(() => {
+    if (!snapshot?.approvals.length) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [snapshot?.approvals.length]);
+
+  /** 游标只在当前订阅内翻页，失效时从主机重取首屏，不把旧分支历史拼进新分支。 */
+  async function loadEarlier(): Promise<void> {
+    const current = snapshotRef.current;
+    if (
+      !current?.historyCursor ||
+      blocked ||
+      replying.current ||
+      sending.current ||
+      paging.current === current.subscriptionId
+    )
+      return;
+    const id = current.subscriptionId;
+    paging.current = id;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = (await link.request('session.history', {
+        subscriptionId: id,
+        cursor: current.historyCursor,
+      })) as {
+        messages: unknown;
+        nextCursor?: string;
+      };
+      if (snapshotRef.current !== current) return;
+      const updated = {
+        ...current,
+        expanded: true,
+        messages: prependHistory(toMessages(result.messages), current.messages),
+        historyCursor: result.nextCursor,
+        truncated: Boolean(result.nextCursor),
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+    } catch (err) {
+      if (snapshotRef.current !== current) return;
+      if (messageOf(err) === 'HISTORY_STALE') await openSession(current.conversationId, true, true);
+      else setError(messageOf(err));
+    } finally {
+      if (paging.current === id) paging.current = undefined;
+      if (snapshotRef.current?.subscriptionId === id) setBusy(false);
+    }
+  }
+
+  const blocked = busy || refreshState !== 'ready';
+  const canSend = Boolean(snapshot) && !blocked && draft.trim().length > 0;
+
+  async function send(): Promise<void> {
+    const current = snapshotRef.current;
+    const workspace = workspaceRef.current;
+    if (!current || !workspace || !canSend || sending.current || replying.current || paging.current)
+      return;
+    const key = JSON.stringify([hostId, workspace, current.conversationId]);
+    if (pending.has(key)) {
+      await openSession(current.conversationId, true);
+      return;
+    }
+    // 旧标识只用于查询，用户新提交的正文或模型必须有独立回执。
+    const id = Crypto.randomUUID();
+    pendingDraft.current = { id, revision: draftRevision.current };
+    pending.set(key, id);
+    sending.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await link.request('message.send', {
+        subscriptionId: current.subscriptionId,
+        operationId: id,
+        text: draft.trim(),
+        ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
+      });
+      if (pending.get(key) === id) pending.delete(key);
+      if (snapshotRef.current !== current) return;
+      setDraft('');
+      setModelId('');
+      setRunning(true);
+    } catch (err) {
+      const code = messageOf(err);
+      if (
+        pending.get(key) === id &&
+        !['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code)
+      )
+        pending.delete(key);
+      if (snapshotRef.current === current) setError(code);
+    } finally {
+      sending.current = false;
+      if (snapshotRef.current === current) setBusy(false);
+    }
+  }
+
+  async function reply(approval: ApprovalView, choice: 'allow_once' | 'deny_once'): Promise<void> {
+    const current = snapshotRef.current;
+    if (
+      !current ||
+      blocked ||
+      replying.current ||
+      sending.current ||
+      paging.current ||
+      approval.expiresAt <= Date.now()
+    )
+      return;
+    replying.current = current.subscriptionId;
+    setBusy(true);
+    try {
+      await link.request('approval.reply', {
+        subscriptionId: current.subscriptionId,
+        approvalId: approval.approvalId,
+        runId: approval.runId,
+        choice,
+      });
+      if (snapshotRef.current !== current) return;
+      const updated = {
+        ...current,
+        approvals: current.approvals.filter((item) => item.approvalId !== approval.approvalId),
+      };
+      snapshotRef.current = updated;
+      setSnapshot(updated);
+    } catch (err) {
+      if (snapshotRef.current === current) setError(messageOf(err));
+    } finally {
+      if (replying.current === current.subscriptionId) {
+        replying.current = undefined;
+        setBusy(false);
+      }
+    }
+  }
+
+  const workspaceChoices = useMemo(
+    () => workspaces.map((workspace) => ({ ...workspace, active: workspace.id === workspaceId })),
+    [workspaceId, workspaces],
+  );
+
+  return (
+    <View style={styles.root}>
+      <View style={styles.header}>
+        <Pressable onPress={onBack} hitSlop={12}>
+          <Text style={styles.headerAction}>返回</Text>
+        </Pressable>
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          {hostName}
+        </Text>
+        {running ? <Text style={styles.running}>运行中</Text> : <Text style={styles.headerHint} />}
+      </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
+        {workspaceChoices.map((workspace) => (
+          <Pressable
+            key={workspace.id}
+            onPress={() => void loadWorkspace(workspace.id)}
+            style={[styles.chip, workspace.active && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, workspace.active && styles.chipTextActive]}>
+              {workspace.name}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      {error ? (
+        <Pressable onPress={() => setError(undefined)} style={styles.banner}>
+          <Text style={styles.bannerText}>{error}</Text>
+        </Pressable>
+      ) : null}
+
+      {snapshot ? (
+        <View style={styles.thread}>
+          <View style={styles.threadHeader}>
+            <Text style={styles.threadTitle} numberOfLines={1}>
+              {snapshot.title ?? snapshot.conversationId}
+            </Text>
+            <Pressable onPress={() => void detach()} hitSlop={12}>
+              <Text style={styles.headerAction}>关闭会话</Text>
+            </Pressable>
+          </View>
+          {refreshState === 'stale' ? (
+            <Pressable
+              onPress={() => {
+                setError(undefined);
+                void openSession(snapshot.conversationId, true);
+              }}
+            >
+              <Text style={styles.headerAction}>刷新失败，点此重新加载</Text>
+            </Pressable>
+          ) : null}
+          <FlatList
+            data={[...snapshot.messages]}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            ListHeaderComponent={
+              snapshot.historyCursor ? (
+                <Pressable
+                  disabled={blocked}
+                  onPress={() => void loadEarlier()}
+                  style={styles.threadHeader}
+                >
+                  <Text style={styles.headerAction}>加载更早的消息</Text>
+                </Pressable>
+              ) : null
+            }
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.threadList}
+            renderItem={({ item }) => <MessageBubble message={item} />}
+          />
+          {snapshot.approvals.map((approval) => (
+            <ApprovalCard
+              busy={blocked}
+              key={approval.approvalId}
+              approval={approval}
+              now={now}
+              onReply={reply}
+            />
+          ))}
+        </View>
+      ) : (
+        <FlatList
+          data={sessions}
+          ListFooterComponent={
+            workspaceId && pages > 1 ? (
+              <View style={styles.threadHeader}>
+                <Pressable
+                  disabled={busy || page <= 1}
+                  onPress={() => void loadWorkspace(workspaceId, page - 1)}
+                >
+                  <Text style={styles.headerAction}>上一页</Text>
+                </Pressable>
+                <Text style={styles.sessionMeta}>
+                  {page} / {pages}
+                </Text>
+                <Pressable
+                  disabled={busy || page >= pages}
+                  onPress={() => void loadWorkspace(workspaceId, page + 1)}
+                >
+                  <Text style={styles.headerAction}>下一页</Text>
+                </Pressable>
+              </View>
+            ) : null
+          }
+          keyExtractor={(item) => item.conversationId}
+          contentContainerStyle={styles.threadList}
+          ListEmptyComponent={
+            busy ? (
+              <ActivityIndicator color="#8b8b8b" />
+            ) : (
+              <Text style={styles.empty}>没有可访问的会话</Text>
+            )
+          }
+          renderItem={({ item }) => (
+            <Pressable
+              onPress={() => void openSession(item.conversationId)}
+              style={styles.sessionRow}
+            >
+              <Text style={styles.sessionTitle} numberOfLines={1}>
+                {item.title}
+              </Text>
+              {item.running ? <Text style={styles.sessionMeta}>运行中</Text> : null}
+              {item.approvalCount > 0 ? (
+                <Text style={styles.sessionMeta}>{item.approvalCount} 待审批</Text>
+              ) : null}
+            </Pressable>
+          )}
+        />
+      )}
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips}>
+        {[{ id: '', name: '跟随会话' }, ...models].map((model) => (
+          <Pressable
+            key={model.id || 'default'}
+            disabled={blocked || !snapshot}
+            onPress={() => {
+              draftRevision.current++;
+              setModelId(model.id);
+            }}
+            style={[styles.chip, modelId === model.id && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, modelId === model.id && styles.chipTextActive]}>
+              {model.name}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      <View style={styles.composer}>
+        <TextInput
+          style={styles.input}
+          value={draft}
+          onChangeText={(value) => {
+            draftRevision.current++;
+            setDraft(value);
+          }}
+          placeholder={snapshot ? '输入内容，发送到主机…' : '先选择会话'}
+          placeholderTextColor="#6f6f6f"
+          editable={Boolean(snapshot) && !busy}
+          multiline
+        />
+        <Pressable
+          onPress={() => void send()}
+          disabled={!canSend}
+          style={[styles.send, !canSend && styles.sendDisabled]}
+        >
+          <Text style={styles.sendText}>{busy ? '…' : '发送'}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function MessageBubble({ message }: { readonly message: MessageView }) {
+  const mine = message.role === 'user';
+  return (
+    <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleHost]}>
+      <Text style={styles.bubbleRole}>{mine ? '你' : '主机'}</Text>
+      {message.blocks.map((block) =>
+        block.kind === 'tool' ? (
+          <Text key={block.id} style={styles.toolLine}>
+            {block.toolVerb ?? '工具'} · {block.toolName ?? ''}
+          </Text>
+        ) : (
+          <Text key={block.id} style={styles.bubbleText}>
+            {block.text}
+          </Text>
+        ),
+      )}
+    </View>
+  );
+}
+
+function ApprovalCard({
+  busy,
+  approval,
+  now,
+  onReply,
+}: {
+  readonly busy: boolean;
+  readonly approval: ApprovalView;
+  readonly now: number;
+  readonly onReply: (approval: ApprovalView, choice: 'allow_once' | 'deny_once') => void;
+}) {
+  const remaining = Math.max(0, Math.ceil((approval.expiresAt - now) / 1_000));
+  return (
+    <View style={styles.approval}>
+      <Text style={styles.approvalTitle}>待审批 · {approval.toolName}</Text>
+      <Text style={styles.approvalBody}>{approval.description}</Text>
+      {remaining === 0 ? (
+        <Text style={styles.headerHint}>审批已过期</Text>
+      ) : approval.remoteSettleable ? (
+        <View style={styles.approvalActions}>
+          <Pressable
+            disabled={busy}
+            style={styles.allow}
+            onPress={() => onReply(approval, 'allow_once')}
+          >
+            <Text style={styles.sendText}>允许一次</Text>
+          </Pressable>
+          <Pressable
+            disabled={busy}
+            style={styles.deny}
+            onPress={() => onReply(approval, 'deny_once')}
+          >
+            <Text style={styles.headerAction}>拒绝</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Text style={styles.headerHint}>只能在主机本机处理（{remaining} 秒后过期）</Text>
+      )}
+    </View>
+  );
+}
+
+/** 固定错误码原样展示，其余异常统一收敛，避免把底层措辞暴露给用户。 */
+function messageOf(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Z][A-Z0-9_]{0,63}$/.test(message) ? message : 'REMOTE_FAILED';
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#121212' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#2a2a2a',
+  },
+  headerAction: { color: '#7fb2ff', fontSize: 14 },
+  headerTitle: { flex: 1, color: '#f2f2f2', fontSize: 16, fontWeight: '600' },
+  headerHint: { color: '#8b8b8b', fontSize: 12 },
+  running: { color: '#e6b450', fontSize: 12 },
+  chips: { flexGrow: 0, paddingHorizontal: 12, paddingVertical: 8 },
+  chip: {
+    marginRight: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#1e1e1e',
+  },
+  chipActive: { backgroundColor: '#2f4d7a' },
+  chipText: { color: '#b9b9b9', fontSize: 13 },
+  chipTextActive: { color: '#ffffff' },
+  banner: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#3a1f1f',
+  },
+  bannerText: { color: '#ffb4b4', fontSize: 13 },
+  thread: { flex: 1 },
+  threadHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingBottom: 6,
+  },
+  threadTitle: { flex: 1, color: '#dcdcdc', fontSize: 14, fontWeight: '600' },
+  threadList: { paddingHorizontal: 16, paddingBottom: 12, gap: 10 },
+  empty: { color: '#8b8b8b', textAlign: 'center', marginTop: 32 },
+  sessionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#242424',
+  },
+  sessionTitle: { flex: 1, color: '#e6e6e6', fontSize: 15 },
+  sessionMeta: { color: '#8b8b8b', fontSize: 12 },
+  bubble: { borderRadius: 12, padding: 12, gap: 6 },
+  bubbleMine: { backgroundColor: '#1f2a3a' },
+  bubbleHost: { backgroundColor: '#1b1b1b' },
+  bubbleRole: { color: '#8b8b8b', fontSize: 11 },
+  bubbleText: { color: '#eaeaea', fontSize: 14, lineHeight: 20 },
+  toolLine: { color: '#9aa7b8', fontSize: 12 },
+  approval: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: 12,
+    gap: 6,
+    backgroundColor: '#2e2718',
+  },
+  approvalTitle: { color: '#e6b450', fontSize: 13, fontWeight: '600' },
+  approvalBody: { color: '#e8e2d4', fontSize: 13 },
+  approvalActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  allow: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, backgroundColor: '#2f4d7a' },
+  deny: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, backgroundColor: '#262626' },
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    padding: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#2a2a2a',
+  },
+  input: {
+    flex: 1,
+    maxHeight: 120,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#1e1e1e',
+    color: '#f2f2f2',
+  },
+  send: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#2f4d7a',
+  },
+  sendDisabled: { opacity: 0.4 },
+  sendText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
+});

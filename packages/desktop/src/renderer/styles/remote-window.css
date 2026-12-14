@@ -1,0 +1,216 @@
+/* 远程窗口：独立主机视图的布局与会话流排版。
+ * 全部消费 --kpbl-* 语义令牌；只在本文件定义远程窗口专属类名，不改动既有壳层结构。 */
+@layer workbench {
+  .kpbl-remote-root {
+    background-color: var(--kpbl-bg-canvas);
+  }
+
+  .kpbl-remote-rail {
+    gap: 0;
+  }
+
+  .kpbl-remote-rail .kpbl-rail-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 16px;
+    overflow-y: auto;
+  }
+
+  .kpbl-remote-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: var(--kpbl-header-height);
+    padding: 0 14px;
+    border-bottom: 1px solid var(--kpbl-line-subtle);
+    background-color: var(--kpbl-bg-surface);
+  }
+
+  .kpbl-remote-header-title {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kpbl-remote-header-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .kpbl-remote-session-header {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--kpbl-line-subtle);
+  }
+
+  .kpbl-remote-session-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .kpbl-remote-session {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border: 0;
+    border-radius: var(--kpbl-r-sm);
+    padding: 6px 8px;
+    background: transparent;
+    color: var(--kpbl-ink-default);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .kpbl-remote-session:hover {
+    background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-remote-session[data-active="true"] {
+    background-color: var(--kpbl-bg-active);
+    color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-remote-session-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+
+  .kpbl-remote-session-meta {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .kpbl-remote-empty-hint {
+    margin: 0;
+    padding: 4px 8px;
+    color: var(--kpbl-ink-subtle);
+    font-size: 12px;
+  }
+
+  .kpbl-remote-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 20px 8px;
+  }
+
+  .kpbl-remote-thread {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 880px;
+    margin: 0 auto;
+  }
+
+  .kpbl-remote-thread-more {
+    display: flex;
+    justify-content: center;
+  }
+
+  .kpbl-remote-message {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-radius: var(--kpbl-r-md);
+    padding: 10px 12px;
+    background-color: var(--kpbl-bg-surface);
+    box-shadow: var(--kpbl-shadow-card);
+  }
+
+  .kpbl-remote-message[data-role="user"] {
+    background-color: var(--kpbl-bg-subtle);
+    box-shadow: none;
+  }
+
+  .kpbl-remote-message-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kpbl-remote-message-state {
+    color: var(--kpbl-ink-subtle);
+    font-size: 12px;
+  }
+
+  .kpbl-remote-tool {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .kpbl-remote-thinking {
+    font-size: 12px;
+    color: var(--kpbl-ink-subtle);
+  }
+
+  .kpbl-remote-approval {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--kpbl-line-strong);
+    border-radius: var(--kpbl-r-md);
+    padding: 12px;
+    background-color: var(--kpbl-status-warning-soft);
+  }
+
+  .kpbl-remote-approval-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kpbl-remote-approval-body {
+    margin: 0;
+    color: var(--kpbl-ink-default);
+    font-size: 13px;
+    white-space: pre-wrap;
+  }
+
+  .kpbl-remote-approval-actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .kpbl-remote-composer {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 6px;
+    border-top: 1px solid var(--kpbl-line-subtle);
+    padding: 10px 20px 14px;
+    background-color: var(--kpbl-bg-surface);
+  }
+
+  .kpbl-remote-composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kpbl-remote-composer-actions > :last-child {
+    margin-left: auto;
+  }
+}

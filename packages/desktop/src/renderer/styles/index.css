@@ -19,6 +19,7 @@
 @import "./settings-rules.css";
 @import "./settings-model-picker.css";
 @import "./diagnostics.css";
+@import "./remote-window.css";
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 @source '../../node_modules/streamdown/dist';

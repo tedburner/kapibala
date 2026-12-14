@@ -1,4 +1,5 @@
 import {
+  AlarmIcon,
   ArchiveIcon,
   ArrowBendDownLeftIcon,
   ArrowClockwiseIcon,
@@ -18,6 +19,7 @@ import {
   CheckIcon,
   CircleIcon,
   CircleNotchIcon,
+  ClipboardTextIcon,
   CodeIcon,
   CommandIcon,
   CopyIcon,
@@ -37,6 +39,7 @@ import {
   GitDiffIcon,
   GlobeIcon,
   HandIcon,
+  HardDrivesIcon,
   type IconWeight,
   ImageSquareIcon,
   InfoIcon,
@@ -58,6 +61,7 @@ import {
   PulseIcon,
   PushPinIcon,
   PushPinSlashIcon,
+  QrCodeIcon,
   ShieldCheckIcon,
   ShieldWarningIcon,
   ShuffleIcon,
@@ -82,6 +86,7 @@ import {
  * 统一经语义键名索引以收束包体积并锁定一致的线条权重与无障碍隐藏策略。
  */
 export const ICON_REGISTRY = {
+  alarm: AlarmIcon,
   archive: ArchiveIcon,
   'arrow-bend-down-left': ArrowBendDownLeftIcon,
   'arrow-clockwise': ArrowClockwiseIcon,
@@ -103,6 +108,8 @@ export const ICON_REGISTRY = {
   'circle-notch': CircleNotchIcon,
   code: CodeIcon,
   command: CommandIcon,
+  'clipboard-text': ClipboardTextIcon,
+  'qr-code': QrCodeIcon,
   copy: CopyIcon,
   cpu: CpuIcon,
   desktop: DesktopIcon,
@@ -120,6 +127,7 @@ export const ICON_REGISTRY = {
   'git-diff': GitDiffIcon,
   globe: GlobeIcon,
   hand: HandIcon,
+  'hard-drives': HardDrivesIcon,
   image: ImageSquareIcon,
   info: InfoIcon,
   lightbulb: LightbulbIcon,

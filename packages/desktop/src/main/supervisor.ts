@@ -1,4 +1,9 @@
-import { MessageChannelMain, type UtilityProcess, utilityProcess } from 'electron';
+import {
+  MessageChannelMain,
+  type MessagePortMain,
+  type UtilityProcess,
+  utilityProcess,
+} from 'electron';
 import type { Notification } from '../shared/contracts.js';
 import { RpcEndpoint } from '../shared/rpc.js';
 import type { ControlIdentity } from '../shared/transport.js';
@@ -37,6 +42,8 @@ export class HostSupervisor {
   private exited = false;
   private cleanupFailure?: (error: Error) => void;
   private control?: ControlIdentity;
+  /** 远程专用端口的主进程端；由远程服务接管，失联与退出时随控制连接一起关闭。 */
+  private remotePort?: MessagePortMain;
   constructor(
     private readonly guard: HostGuard,
     private readonly hostInstanceId: string,
@@ -85,6 +92,7 @@ export class HostSupervisor {
       this.child!.once('exit', (code) => {
         this.exited = true;
         this.rpc?.peer.close('HOST_UNAVAILABLE');
+        this.closeRemotePort();
         for (const waiter of this.waiters.values()) {
           clearTimeout(waiter.timer);
           waiter.reject(new Error('HOST_UNAVAILABLE'));
@@ -130,13 +138,18 @@ export class HostSupervisor {
     void this.exitPromise.catch(() => {});
     await ready;
   }
-  /** 每个 Renderer 控制代次独立建端口，旧连接清理完成后调用方才可重新连接。 */
+  /**
+   * 每个 Renderer 控制代次独立建端口，旧连接清理完成后调用方才可重新连接。
+   * 同一次 attach 按固定顺序向 Host 交付两个端口：本地控制端口与远程专用端口；两者共用同一个 Host 实例与服务代际。
+   * 失败边界：握手失败时两个端口一并关闭，远程端口不留给调用方。
+   */
   async attach(
     controlEpoch: number,
     onEvent: (event: Notification) => Promise<void>,
-  ): Promise<RpcEndpoint> {
+  ): Promise<{ rpc: RpcEndpoint; remotePort: MessagePortMain }> {
     if (!this.child || this.cleaned || this.exited) throw new Error('HOST_UNAVAILABLE');
     const { port1, port2 } = new MessageChannelMain();
+    const { port1: remoteMain, port2: remoteHost } = new MessageChannelMain();
     this.control = { hostInstanceId: this.hostInstanceId, controlEpoch };
     const rpc = new RpcEndpoint(
       this.control,
@@ -155,23 +168,28 @@ export class HostSupervisor {
       },
     );
     this.rpc = rpc;
+    this.remotePort = remoteMain;
     port1.on('message', (event) => {
       void rpc.peer.receive(event.data);
     });
     port1.on('close', () => rpc.peer.close());
     port1.start();
     const connected = this.wait(`host.connected:${controlEpoch}`, HOST_HANDSHAKE_TIMEOUT_MS);
+    // 端口顺序是 Host 入口的隐式契约：先本地控制端口，后远程专用端口。
     this.child.postMessage({ kind: 'attach', ...this.control, homeDirectory: this.homeDirectory }, [
       port2,
+      remoteHost,
     ]);
     try {
       await connected;
-      return rpc;
+      return { rpc, remotePort: remoteMain };
     } catch (error) {
       if (this.control?.controlEpoch === controlEpoch) this.control = undefined;
       if (this.rpc === rpc) this.rpc = undefined;
+      this.remotePort = undefined;
       rpc.peer.close('HOST_UNAVAILABLE', false);
       port1.close();
+      remoteMain.close();
       throw error;
     }
   }
@@ -187,7 +205,14 @@ export class HostSupervisor {
     } finally {
       this.rpc?.peer.close();
       this.rpc = undefined;
+      this.closeRemotePort();
     }
+  }
+  /** 远程端口只关闭主进程一端；对端的关闭帧与清理由 Host 侧远程端点自行收口。 */
+  closeRemotePort(): void {
+    const port = this.remotePort;
+    this.remotePort = undefined;
+    port?.close();
   }
   /** 退出和重连共享在途清理，只有 Host 确认清理且正常退出才兑现成功。 */
   shutdown(): Promise<void> {

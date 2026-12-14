@@ -1,0 +1,19 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.kapibala.lan'
+version = '1.0.0'
+
+android {
+  namespace "app.kapibala.lan"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+}

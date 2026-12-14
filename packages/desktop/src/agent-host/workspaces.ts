@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SessionManager, resolveSessionProject } from '@kiturone/kapibala';
 import { isProjectTrusted, loadSettings, trustProject } from '@kiturone/kapibala-host/host';
 import { LIMITS, ProjectNameSchema, type Workspace } from '../shared/contracts.js';
 
-/** Host 的空间登记簿；页面只能使用随机 ID，路径仅来自 Main 原生选择或固定默认位置。 */
+/** Host 的空间登记簿；页面只能使用不透明 ID，路径仅来自 Main 原生选择或固定默认位置。 */
 export class Workspaces {
   private readonly records = new Map<string, Workspace>();
   readonly home: string;
@@ -63,7 +63,10 @@ export class Workspaces {
   get(id: string, requireTrust = false): Workspace {
     const workspace = this.records.get(id);
     if (!workspace) throw new Error('WORKSPACE_NOT_FOUND');
-    if (!same(fs.realpathSync.native(workspace.root), workspace.root))
+    if (
+      !same(fs.realpathSync.native(workspace.root), workspace.root) ||
+      workspaceId(workspace.root) !== id
+    )
       throw new Error('PATH_IDENTITY_CHANGED');
     if (workspace.kind === 'default') {
       const base = path.join(this.home, '.kapibala');
@@ -111,6 +114,25 @@ export class Workspaces {
       maxReadBytes: LIMITS.history,
     });
   }
+  /**
+   * 已登记工作区的只读投影，按显示名与 ID 稳定排序。
+   * 前置约束：只返回仍可通过物理根校验的条目；路径被替换或失效的工作区直接跳过，而不是让整表失败。
+   * 设计取舍：不在这里做信任过滤——信任是准入条件而不是可见性条件，调用方按用途自行要求。
+   */
+  list(): Workspace[] {
+    const items: Workspace[] = [];
+    for (const id of this.records.keys()) {
+      try {
+        items.push(this.get(id));
+      } catch {
+        /* 单个工作区失效不影响其余条目。 */
+      }
+    }
+    return items.sort(
+      (a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || (a.id < b.id ? -1 : 1),
+    );
+  }
+
   /** 按物理根目录反查已登记的工作区 ID（供外部会话通知精准归属侧栏分组）。 */
   findIdByRoot(root: string): string | undefined {
     let actual = root;
@@ -130,7 +152,7 @@ export class Workspaces {
     const known = [...this.records.values()].find((item) => same(item.root, root));
     if (known) return this.get(known.id);
     const workspace: Workspace = {
-      id: randomUUID(),
+      id: workspaceId(root),
       kind,
       root,
       name: kind === 'default' ? '默认空间' : path.basename(root),
@@ -143,4 +165,26 @@ export class Workspaces {
 }
 function same(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** 仅对已解析的物理目录生成稳定标识；路径被替换或移动后要求重新授权，绝不传输原路径。 */
+function workspaceId(root: string): string {
+  const stat = fs.statSync(root, { bigint: true });
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([
+        process.platform === 'win32' ? root.toLowerCase() : root,
+        String(stat.dev),
+        String(stat.ino),
+        String(stat.birthtimeNs),
+      ]),
+    )
+    .digest('hex');
+  return [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    `8${digest.slice(13, 16)}`,
+    `a${digest.slice(17, 20)}`,
+    digest.slice(20, 32),
+  ].join('-');
 }

@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopAPI, Method, Notification, Output, Params } from '../shared/contracts.js';
+import type { RemoteSharingPatch, RemoteStatus } from '../shared/remote-contracts.js';
+import type { RemoteHostList } from '../shared/remote-window.js';
 import { RpcEndpoint } from '../shared/rpc.js';
 
 const bootstrapTheme: unknown = ipcRenderer.sendSync('kpbl:bootstrap-theme');
@@ -346,6 +348,48 @@ const api: DesktopAPI = {
     status: (params) => call('mcp.oauthStatus', params),
     login: (params) => call('mcp.oauthLogin', params),
     logout: (params) => call('mcp.oauthLogout', params),
+  },
+  /** 远程访问：全部走固定 IPC 通道，页面不接触监听地址、端口或密钥。 */
+  remote: {
+    status: async () => (await ipcRenderer.invoke('kpbl:remote.status')) as RemoteStatus,
+    enable: async () => (await ipcRenderer.invoke('kpbl:remote.enable')) as RemoteStatus,
+    disable: async () => (await ipcRenderer.invoke('kpbl:remote.disable')) as RemoteStatus,
+    invite: async () => (await ipcRenderer.invoke('kpbl:remote.invite')) as RemoteStatus,
+    approvePairing: async (pairingId: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.approve-pairing', pairingId)) as RemoteStatus,
+    denyPairing: async (pairingId: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.deny-pairing', pairingId)) as RemoteStatus,
+    revoke: async (deviceKey: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.revoke', deviceKey)) as RemoteStatus,
+    updateSharing: async (patch: RemoteSharingPatch) =>
+      (await ipcRenderer.invoke('kpbl:remote.update-sharing', patch)) as RemoteStatus,
+    onStatus(listener: (status: RemoteStatus) => void) {
+      const handler = (_event: unknown, status: unknown): void => {
+        listener(status as RemoteStatus);
+      };
+      ipcRenderer.on('kpbl:remote.status', handler);
+      return () => {
+        ipcRenderer.removeListener('kpbl:remote.status', handler);
+      };
+    },
+    hosts: async () => (await ipcRenderer.invoke('kpbl:remote.hosts')) as RemoteHostList,
+    pairHost: async (link: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.pair-host', link)) as RemoteHostList,
+    connectHost: async (hostId: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.connect-host', hostId)) as RemoteHostList,
+    forgetHost: async (hostId: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.forget-host', hostId)) as RemoteHostList,
+    openWindow: async (hostId: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.open-window', hostId)) as RemoteHostList,
+    onHosts(listener: (list: RemoteHostList) => void) {
+      const handler = (_event: unknown, list: unknown): void => {
+        listener(list as RemoteHostList);
+      };
+      ipcRenderer.on('kpbl:remote.hosts', handler);
+      return () => {
+        ipcRenderer.removeListener('kpbl:remote.hosts', handler);
+      };
+    },
   },
   onEvent(listener) {
     if (listeners.size >= 16) throw new Error('Subscriber limit');

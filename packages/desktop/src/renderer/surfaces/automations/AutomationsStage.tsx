@@ -159,7 +159,7 @@ export function AutomationsStage({
     >
       <header className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <Icon name="arrows-clockwise" size={18} />
+          <Icon name="alarm" size={18} />
           <h1 className="text-base font-semibold">{t('automations.title')}</h1>
           <Badge tone="neutral">{tasks.length}</Badge>
         </div>
@@ -195,7 +195,7 @@ export function AutomationsStage({
         <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto pr-1">
           {tasks.length === 0 ? (
             <EmptyState
-              icon="arrows-clockwise"
+              icon="alarm"
               title={t('automations.emptyTitle')}
               description={t('automations.emptyDesc')}
             />

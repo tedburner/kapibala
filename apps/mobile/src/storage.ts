@@ -1,0 +1,135 @@
+import * as Crypto from 'expo-crypto';
+import * as SecureStore from 'expo-secure-store';
+import { base64UrlDecode, base64UrlEncode } from './pairing';
+
+/** 一台已配对主机；只保存连接参数与显示名，不保存任何主机侧私钥。 */
+export interface StoredHost {
+  readonly hostId: string;
+  readonly name: string;
+  readonly url: string;
+  readonly hostStaticKey: string;
+  readonly pairedAt: number;
+  readonly lastSeenAt: number | null;
+}
+
+const HOSTS_KEY = 'kapibala.hosts.v1';
+const LEGACY_DEVICE_KEY = 'kapibala.device.v1';
+const DEVICE_KEY = 'kapibala.device.v2';
+
+const HOST_INDEX = 'kapibala.hosts.v2';
+const hostKey = (id: string) => `${HOST_INDEX}.${id}`;
+let initializing: Promise<Uint8Array> | undefined;
+
+/** 首次并发访问共用一次初始化，结束后释放私钥引用；失败允许重试。 */
+export function loadDeviceSecret(): Promise<Uint8Array> {
+  initializing ??= readDeviceSecret().finally(() => {
+    initializing = undefined;
+  });
+  return initializing;
+}
+
+/**
+ * iOS 更新同名条目只改值，必须换键才能应用仅本机策略。
+ * 维护原有配对身份，确认新条目可读后才删除旧条目，中断后可继续迁移。
+ */
+async function readDeviceSecret(): Promise<Uint8Array> {
+  const current = await SecureStore.getItemAsync(DEVICE_KEY);
+  const legacy = await SecureStore.getItemAsync(LEGACY_DEVICE_KEY);
+  const stored = current ?? legacy;
+  const bytes =
+    stored === null ? Crypto.getRandomValues(new Uint8Array(32)) : base64UrlDecode(stored);
+  if (bytes.length !== 32) throw new Error('DEVICE_STORAGE_INVALID');
+  if (current === null) {
+    const encoded = base64UrlEncode(bytes);
+    await SecureStore.setItemAsync(DEVICE_KEY, encoded, {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+    if ((await SecureStore.getItemAsync(DEVICE_KEY)) !== encoded)
+      throw new Error('DEVICE_STORAGE_INVALID');
+  }
+  if (legacy !== null) await SecureStore.deleteItemAsync(LEGACY_DEVICE_KEY);
+  return bytes;
+}
+
+/** 串行更新索引和主机记录；旧格式只在所有记录写入后切换，异常时旧列表仍然可读。 */
+let writes: Promise<void> = Promise.resolve();
+function serialize<T>(task: () => Promise<T>): Promise<T> {
+  const next = writes.then(task);
+  writes = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
+/** 主机分键存放，索引只保留标识。读失败时拒绝覆盖旧数据，避免瞬时故障被当成空列表。 */
+async function readHosts(): Promise<StoredHost[]> {
+  const index = await SecureStore.getItemAsync(HOST_INDEX);
+  if (index !== null) {
+    const ids: unknown = JSON.parse(index);
+    if (
+      !Array.isArray(ids) ||
+      !ids.every((id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id))
+    )
+      throw new Error('HOST_STORAGE_INVALID');
+    return Promise.all(
+      ids.map(async (id) => {
+        const raw = await SecureStore.getItemAsync(hostKey(id));
+        const host: unknown = raw && JSON.parse(raw);
+        if (!isStoredHost(host) || host.hostId !== id) throw new Error('HOST_STORAGE_INVALID');
+        return host;
+      }),
+    );
+  }
+  const raw = await SecureStore.getItemAsync(HOSTS_KEY);
+  if (!raw) return [];
+  const hosts: unknown = JSON.parse(raw);
+  if (!Array.isArray(hosts) || !hosts.every(isStoredHost)) throw new Error('HOST_STORAGE_INVALID');
+  for (const host of hosts)
+    await SecureStore.setItemAsync(hostKey(host.hostId), JSON.stringify(host));
+  await writeIndex(hosts);
+  await SecureStore.deleteItemAsync(HOSTS_KEY).catch(() => {});
+  return hosts;
+}
+
+function writeIndex(hosts: StoredHost[]) {
+  return SecureStore.setItemAsync(HOST_INDEX, JSON.stringify(hosts.map((host) => host.hostId)));
+}
+
+/** 与更新共用串行队列，避免首次格式迁移与配对同时覆盖索引。 */
+export function loadHosts(): Promise<StoredHost[]> {
+  return serialize(readHosts);
+}
+
+/** 配对完成才登记新主机，先提交记录再发布索引；重连只更新单条记录。 */
+export function saveHost(next: StoredHost): Promise<StoredHost[]> {
+  return serialize(async () => {
+    const hosts = await readHosts();
+    await SecureStore.setItemAsync(hostKey(next.hostId), JSON.stringify(next));
+    if (hosts.some((host) => host.hostId === next.hostId))
+      return hosts.map((host) => (host.hostId === next.hostId ? next : host));
+    const merged = [next, ...hosts];
+    await writeIndex(merged);
+    return merged;
+  });
+}
+
+/** 先从索引移除，清理单条记录失败也不会重新显示已经移除的主机。 */
+export function removeHost(hostId: string): Promise<StoredHost[]> {
+  return serialize(async () => {
+    const hosts = (await readHosts()).filter((host) => host.hostId !== hostId);
+    await writeIndex(hosts);
+    await SecureStore.deleteItemAsync(hostKey(hostId)).catch(() => {});
+    return hosts;
+  });
+}
+
+function isStoredHost(value: unknown): value is StoredHost {
+  const host = value as StoredHost;
+  return (
+    typeof host?.hostId === 'string' &&
+    /^[0-9a-f]{64}$/.test(host.hostId) &&
+    typeof host.url === 'string' &&
+    typeof host.hostStaticKey === 'string'
+  );
+}

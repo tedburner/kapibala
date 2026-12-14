@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isRemoteAudit } from '../shared/remote-audit.js';
+import { DISK_SAFE_FIELDS } from './disk-log-fields.js';
 
 /** 主进程降级日志单文件最大字节阈值（10 MiB），与 Core `JsonlFileSink` 轮转口径保持同源。 */
 const MAX_SHARD_BYTES = 10 * 1024 * 1024;
@@ -19,125 +21,9 @@ const MAIN_SAFE_KEYS: ReadonlySet<string> = new Set([
   'count',
   'durationMs',
   'hostDigest',
-]);
-
-/**
- * 离线磁盘日志解析白名单（与 Core `SAFE_FIELDS_BY_DOMAIN` 保持同构，不引入 `@kiturone/*` 依赖），
- * 防止任意外部篡改或未脱敏字段通过主进程离线诊断导出包泄漏。
- */
-const DISK_SAFE_FIELDS: ReadonlySet<string> = new Set([
-  // common
-  'mode',
-  'sessionMode',
-  'status',
-  'phase',
-  'errorCode',
-  'category',
-  'retryPolicy',
-  'reason',
-  'durationMs',
-  'attempt',
-  'step',
-  'maxRetries',
-  'delayMs',
-  'count',
-  'source',
-  'caller',
-  'invocationId',
-  'messageId',
-  'persistence',
-  'processId',
-  'pid',
-  'signal',
-  'exitCode',
-  'epoch',
-  // core.model
-  'modelId',
-  'modelRole',
-  'provider',
-  'providerCode',
-  'providerType',
-  'transportCode',
-  'httpStatus',
-  'promptTokens',
-  'completionTokens',
-  'totalTokens',
-  'cachedPromptTokens',
-  'cacheCreationTokens',
-  'costMicros',
-  'currency',
-  'throughputTokPerSec',
-  // core.tool
-  'toolName',
-  'shell',
-  'executableDigest',
-  'cwdDigest',
-  'pathDigest',
-  'commandDigest',
-  'commandPreview',
-  'commandLength',
-  'argumentCount',
-  'executionFingerprint',
-  'outputBytes',
-  'outputTruncated',
-  'outputFileTruncated',
-  'reclaimed',
-  'offset',
-  'startLine',
-  'endLine',
-  // core.skill
-  'skillName',
-  'skillNames',
-  'skillScope',
-  'contentDigest',
-  'renderedDigest',
-  'resourceDigest',
-  // core.media
-  'blobSha256',
-  'mediaType',
-  'byteLength',
-  // core.net
-  'redirectCount',
-  'hostDigest',
-  // core.process
-  'handleId',
-  // host.external
-  'harnessId',
-  'driverKind',
-  // host.worktree
-  'worktreeId',
-  'branch',
-  // host.checkpoint
-  'checkpointOrdinal',
-  'probeMs',
-  // host.watch
-  'watchId',
-  'watchKind',
-  'cooldownMs',
-  // host.mcp
-  'mcpServer',
-  'server',
-  'promptName',
+  'deviceDigest',
   'transport',
-  // host.permission
-  'decision',
-  'decisionSource',
-  'ruleSource',
-  'approvalChoice',
-  'ruleId',
-  'ruleScope',
-  'maxClass',
-  // host.hook
-  'hookEvent',
-  'hookSource',
-  // host.terminal
-  'ptyBackend',
-  'cols',
-  'rows',
-  // desktop
-  'errorName',
-  'componentStackDigest',
-  'surface',
+  'expiresInMs',
 ]);
 
 const SENSITIVE_VALUE_RE =
@@ -228,6 +114,10 @@ export function sanitizeMainFields(
   if (!fields) return out;
   for (const [key, raw] of Object.entries(fields)) {
     if (!MAIN_SAFE_KEYS.has(key) || raw === undefined) continue;
+    if (key === 'deviceDigest' && (typeof raw !== 'string' || !/^[0-9a-f]{64}$/.test(raw)))
+      continue;
+    if (key === 'transport' && raw !== 'lan' && raw !== 'direct' && raw !== 'relay') continue;
+    if (key === 'expiresInMs' && typeof raw !== 'number') continue;
     const clean = sanitizeScalar(raw);
     if (clean !== undefined) out[key] = clean;
   }
@@ -245,8 +135,13 @@ function formatUtcDate(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-function resolveWritableShard(logsDir: string, dateTag: string, incomingBytes: number): string {
-  const prefix = `operation-${dateTag}-`;
+function resolveWritableShard(
+  logsDir: string,
+  dateTag: string,
+  incomingBytes: number,
+  channel: MainDiskLogEvent['channel'],
+): string {
+  const prefix = `${channel}-${dateTag}-`;
   let maxIndex = 1;
   try {
     for (const entry of fs.readdirSync(logsDir)) {
@@ -276,14 +171,15 @@ function resolveWritableShard(logsDir: string, dateTag: string, incomingBytes: n
  */
 export function appendMainFallbackLog(homeDir: string, entry: MainFallbackLogInput): void {
   try {
-    const logsDir = path.join(homeDir, '.kapibala', 'logs');
+    const audit = isRemoteAudit(entry.event);
+    const logsDir = path.join(homeDir, '.kapibala', audit ? 'audit' : 'logs');
     fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
     const record: MainDiskLogEvent = {
       schemaVersion: 1,
       timestamp: new Date().toISOString(),
       level: entry.level,
-      channel: 'operation',
-      domain: entry.domain ?? 'desktop.main',
+      channel: audit ? 'audit' : 'operation',
+      domain: audit ? 'host.remote' : (entry.domain ?? 'desktop.main'),
       process: entry.process ?? 'main',
       event: entry.event.replace(/[\r\n]+/g, ' ').slice(0, 120),
       sessionId: (entry.sessionId || 'desktop-main').slice(0, 128),
@@ -294,8 +190,9 @@ export function appendMainFallbackLog(homeDir: string, entry: MainFallbackLogInp
       logsDir,
       formatUtcDate(),
       Buffer.byteLength(serialized, 'utf8'),
+      record.channel,
     );
-    fs.appendFileSync(shard, serialized, { encoding: 'utf8', mode: 0o600 });
+    fs.appendFileSync(shard, serialized, { encoding: 'utf8', mode: 0o600, flush: audit });
   } catch {
     // 主进程兜底日志绝不向外抛出异常。
   }

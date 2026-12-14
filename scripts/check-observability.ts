@@ -273,6 +273,10 @@ export function checkObservability(options: CheckObservabilityOptions = {}): voi
           memory: [
             path.join(repositoryRoot, 'packages/desktop/src/agent-host/resource-service.ts'),
           ],
+          remote: [
+            path.join(repositoryRoot, 'packages/desktop/src/main/remote'),
+            path.join(repositoryRoot, 'packages/desktop/src/agent-host/remote'),
+          ],
         }
       : {});
   const manifest = options.manifest ?? HOST_SUBSYSTEM_LOG_MANIFEST;

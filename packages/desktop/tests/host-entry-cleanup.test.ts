@@ -14,6 +14,12 @@ it('utility Host 清理首次失败后，显式退出可重试未完成清理', 
     start: () => {},
     close: () => {},
   });
+  // 同一次 attach 固定交付两个端口：先本地控制端口，后远程专用端口。
+  const remotePort = Object.assign(new EventEmitter(), {
+    postMessage: () => {},
+    start: () => {},
+    close: () => {},
+  });
   const disconnect = vi
     .spyOn(DesktopHost.prototype, 'disconnect')
     .mockRejectedValueOnce(new Error('cleanup-failed'))
@@ -23,7 +29,7 @@ it('utility Host 清理首次失败后，显式退出可重试未完成清理', 
     await import('../src/agent-host/index.js');
     parent.emit('message', {
       data: { kind: 'attach', hostInstanceId: 'host', controlEpoch: 1, homeDirectory: home },
-      ports: [port],
+      ports: [port, remotePort],
     });
     parent.emit('message', { data: { kind: 'detach', controlEpoch: 1 }, ports: [] });
     await vi.waitFor(() =>

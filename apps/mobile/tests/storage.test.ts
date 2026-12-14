@@ -1,0 +1,69 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { loadDeviceSecret, loadHosts, removeHost, saveHost } from '../src/storage';
+
+const { items, put } = vi.hoisted(() => {
+  const items = new Map<string, string>();
+  return {
+    items,
+    put: vi.fn(async (key: string, value: string) => {
+      items.set(key, value);
+    }),
+  };
+});
+vi.mock('expo-crypto', () => ({
+  getRandomValues: (bytes: Uint8Array) => crypto.getRandomValues(bytes),
+}));
+vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
+  getItemAsync: async (key: string) => items.get(key) ?? null,
+  setItemAsync: put,
+  deleteItemAsync: async (key: string) => items.delete(key),
+}));
+vi.mock('@kiturone/kapibala-protocol/remote', () => ({}));
+beforeEach(() => {
+  items.clear();
+  put.mockClear();
+});
+
+it('首次并发初始化只生成一个设备身份，写入失败后可以重新初始化', async () => {
+  put.mockRejectedValueOnce(new Error('unavailable'));
+  await expect(loadDeviceSecret()).rejects.toThrow('unavailable');
+  const [a, b] = await Promise.all([loadDeviceSecret(), loadDeviceSecret()]);
+  expect(a).toEqual(b);
+  expect(put).toHaveBeenCalledTimes(2);
+  expect(put).toHaveBeenLastCalledWith('kapibala.device.v2', expect.any(String), {
+    keychainAccessible: 6,
+  });
+  expect(await loadDeviceSecret()).toEqual(a);
+});
+
+it('迁移设备身份使用新条目，写入失败保留旧密钥，重试后仍是同一身份', async () => {
+  const original = 'A'.repeat(43);
+  items.set('kapibala.device.v1', original);
+  put.mockResolvedValueOnce(undefined);
+  await expect(loadDeviceSecret()).rejects.toThrow('DEVICE_STORAGE_INVALID');
+  expect(items.get('kapibala.device.v1')).toBe(original);
+  expect(await loadDeviceSecret()).toEqual(new Uint8Array(32));
+  expect(items.get('kapibala.device.v2')).toBe(original);
+  expect(items.has('kapibala.device.v1')).toBe(false);
+});
+
+it('旧主机列表在索引提交后才迁移完成，并发新增和移除不互相覆盖', async () => {
+  const host = {
+    name: 'one',
+    hostId: 'a'.repeat(64),
+    url: 'ws://10.0.0.1:47831/kapibala',
+    hostStaticKey: 'key',
+    pairedAt: 1,
+    lastSeenAt: 2,
+  };
+  items.set('kapibala.hosts.v1', JSON.stringify([host]));
+  put.mockRejectedValueOnce(new Error('write'));
+  await expect(loadHosts()).rejects.toThrow('write');
+  expect(items.has('kapibala.hosts.v1')).toBe(true);
+  expect(await loadHosts()).toEqual([host]);
+  expect(items.has('kapibala.hosts.v1')).toBe(false);
+  const added = { ...host, hostId: 'b'.repeat(64) };
+  await Promise.all([saveHost(added), removeHost(host.hostId)]);
+  expect(await loadHosts()).toEqual([added]);
+});

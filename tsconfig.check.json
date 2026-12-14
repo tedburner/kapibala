@@ -18,18 +18,26 @@
       "@kiturone/kapibala-host/protocol": ["./packages/host/src/protocol/index.ts"],
       "@kiturone/kapibala-host/view-model": ["./packages/host/src/view-model/index.ts"],
       "@kiturone/kapibala-host/client": ["./packages/host/src/client/index.ts"],
-      "@kiturone/kapibala-host/transport": ["./packages/host/src/transport/index.ts"]
+      "@kiturone/kapibala-host/transport": ["./packages/host/src/transport/index.ts"],
+      "@kiturone/kapibala-protocol": ["./packages/protocol/src/index.ts"],
+      "@kiturone/kapibala-protocol/noise": ["./packages/protocol/src/noise/index.ts"],
+      "@kiturone/kapibala-protocol/remote": ["./packages/protocol/src/remote/index.ts"],
+      "@kiturone/kapibala-protocol/relay": ["./packages/protocol/src/relay/index.ts"]
     }
   },
   "include": [
     "packages/core/src/**/*",
     "packages/core/tests/**/*",
+    "packages/protocol/src/**/*",
+    "packages/protocol/tests/**/*",
     "packages/mcp/src/**/*",
     "packages/mcp/tests/**/*",
     "packages/cli/src/**/*",
     "packages/host/src/**/*",
     "packages/host/tests/**/*",
     "packages/cli/tests/**/*",
+    "apps/relay/src/**/*",
+    "apps/relay/tests/**/*",
     "examples/**/*",
     "scripts/**/*"
   ]
