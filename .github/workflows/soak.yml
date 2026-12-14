@@ -1,10 +1,8 @@
-# 长时趋势观察入口：nightly 100 轮 + 手动 release 1000 轮，结果只归档证据、不进发布门禁。
+# 长时趋势观察入口：手动触发 nightly 100 轮 / release 1000 轮，结果只归档证据、不进发布门禁。
 # PR 必跑的 10 轮确定性冒烟在 verify.yml 的 soak-pr 作业内，与发布路径共用。
 name: Soak
 
 on:
-  schedule:
-    - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
       tier:
@@ -24,7 +22,7 @@ permissions:
 
 jobs:
   soak:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier != 'collect-baseline')
+    if: inputs.tier != 'collect-baseline'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
