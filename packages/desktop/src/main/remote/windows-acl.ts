@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 // 使用固定的系统脚本和 SID，避免本地化账户名、路径转义和 PowerShell 配置文件影响权限判定。
 // 目录先收紧再创建密钥，已有文件单独切断继承；仅处理本机用户或系统管理主体持有的对象。
+// 幂等：先只读复核，已达标直接返回；确需写入时只提交 DACL 段，绝不触碰 SACL——
+// 非提权进程没有 SeSecurityPrivilege，Set-Acl 会连同 SACL 一起提交，对已保护的对象必然失败。
 const protect = String.raw`
 $ErrorActionPreference = 'Stop'
 $path = $env:KPBL_ACL_TARGET
@@ -11,30 +13,61 @@ if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $sids = @($user.Value, 'S-1-5-18', 'S-1-5-32-544')
 $type = [Security.Principal.SecurityIdentifier]
-$acl = Get-Acl -LiteralPath $path
-if ($acl.GetOwner($type).Value -notin $sids) { throw 'owner' }
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($ace in $acl.GetAccessRules($true, $false, $type)) {
-  $acl.RemoveAccessRuleSpecific($ace)
+$sections = [Security.AccessControl.AccessControlSections]
+$container = $item.PSIsContainer
+$info = if ($container) { New-Object System.IO.DirectoryInfo $path } else { New-Object System.IO.FileInfo $path }
+if ($info.GetAccessControl($sections::Owner).GetOwner($type).Value -notin $sids) { throw 'owner' }
+$flags = if ($container) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+
+function Test-Hardened {
+  param($acl, [bool] $container)
+  if (!$acl.AreAccessRulesProtected) { return $false }
+  $rules = @($acl.GetAccessRules($true, $true, $type))
+  if ($rules.Count -ne $sids.Count) { return $false }
+  $expected = if ($container) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+  foreach ($rule in $rules) {
+    if ($rule.IsInherited) { return $false }
+    if ($rule.AccessControlType -ne 'Allow') { return $false }
+    if ($rule.IdentityReference.Value -notin $sids) { return $false }
+    if ($rule.FileSystemRights -ne 'FullControl') { return $false }
+    if ($rule.InheritanceFlags.ToString() -ne $expected) { return $false }
+    if ($rule.PropagationFlags -ne 'None') { return $false }
+  }
+  foreach ($sid in $sids) {
+    if (@($rules | Where-Object { $_.IdentityReference.Value -eq $sid }).Count -ne 1) { return $false }
+  }
+  return $true
 }
-$flags = if ($item.PSIsContainer) { 'ContainerInherit, ObjectInherit' } else { 'None' }
-foreach ($sid in $sids) {
-  $account = [Security.Principal.SecurityIdentifier]::new($sid)
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', $flags, 'None', 'Allow'))
+
+$acl = $info.GetAccessControl($sections::Access)
+if (!(Test-Hardened $acl $container)) {
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($ace in @($acl.GetAccessRules($true, $false, $type))) { $acl.RemoveAccessRuleSpecific($ace) }
+  foreach ($sid in $sids) {
+    $account = [Security.Principal.SecurityIdentifier]::new($sid)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', $flags, 'None', 'Allow'))
+  }
+  $info.SetAccessControl($acl)
+  if (!(Test-Hardened ($info.GetAccessControl($sections::Access)) $container)) { throw 'access' }
 }
-Set-Acl -LiteralPath $path -AclObject $acl
-$check = Get-Acl -LiteralPath $path
-if (!$check.AreAccessRulesProtected -or $check.GetOwner($type).Value -notin $sids) { throw 'inheritance' }
-$rules = $check.GetAccessRules($true, $true, $type)
-foreach ($rule in $rules) {
-  if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -notin $sids) { throw 'access' }
-}
-if ($user.Value -notin @($rules | ForEach-Object { $_.IdentityReference.Value })) { throw 'user' }
 [Console]::Write('OK')
 `;
 
-/** 仅在 Windows 按需初始化身份时执行。路径作为数据传递，失败、超时或无法复核时统一拒绝读取密钥。 */
+/** 本进程内已确认加固的目标；Windows 路径大小写不敏感，按小写归一。 */
+const verified = new Set<string>();
+
+/**
+ * 仅在 Windows 按需初始化身份时执行。
+ * 前置约束：目标必须是已存在的普通目录或文件，且所有者属于本机用户 / SYSTEM / Administrators；
+ *   加固结果按路径缓存在进程内，同一目标只启动一次 PowerShell。
+ * 失败边界：脚本报错、超时或写入后复核不一致一律抛 REMOTE_STORAGE_UNAVAILABLE，调用方据此关闭远程功能。
+ * 设计取舍：复核与写入分成两步——已达标时不再写 ACL。已受保护的 DACL 再写一次会连同 SACL 一起提交，
+ *   非提权进程缺少 SeSecurityPrivilege 必然失败，于是「第二次启动就再也读不到密钥」；
+ *   而写 SACL 本身对隔离目标没有收益，收紧 DACL 已足够。
+ */
 export function protectWindowsIdentity(target: string): void {
+  const key = target.toLowerCase();
+  if (verified.has(key)) return;
   const root = process.env.SystemRoot;
   if (!root) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
   const result = spawnSync(
@@ -53,4 +86,5 @@ export function protectWindowsIdentity(target: string): void {
     },
   );
   if (result.status !== 0 || result.stdout !== 'OK') throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  verified.add(key);
 }
