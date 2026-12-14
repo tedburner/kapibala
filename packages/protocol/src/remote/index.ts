@@ -2,7 +2,15 @@
 import { REMOTE_LIMITS } from './limits.js';
 
 export { InboundQueue } from './inbound-queue.js';
-export { isPrivateIpv4, isRemoteUrl, isTailnetUrl, pairingAddress } from './address.js';
+export {
+  isPrivateIpv4,
+  isRelayRouteId,
+  isRelayUrl,
+  isRemoteUrl,
+  isTailnetUrl,
+  normalizeRelayUrl,
+  pairingAddress,
+} from './address.js';
 export const REMOTE_CONTRACT_VERSION = 1;
 export { REMOTE_LIMITS, REMOTE_ERROR_CODES, type RemoteErrorCode } from './limits.js';
 export {
@@ -46,7 +54,7 @@ export {
   WorkspaceListResult,
   WorkspaceSummaryChangedEvent,
 } from './methods.js';
-export { REMOTE_EVENTS, type RemoteEventName } from './events.js';
+export { REMOTE_EVENTS, RelayRouteEvent, type RemoteEventName } from './events.js';
 export {
   type IdFactory,
   RemotePeer,

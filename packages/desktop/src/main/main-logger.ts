@@ -14,6 +14,7 @@ const MAIN_SAFE_KEYS: ReadonlySet<string> = new Set([
   'signal',
   'status',
   'reason',
+  'reasonCode',
   'errorCode',
   'errorName',
   'pid',

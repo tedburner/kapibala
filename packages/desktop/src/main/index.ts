@@ -27,7 +27,7 @@ import {
 } from '../shared/contracts.js';
 import { resolveDesktopLocale } from '../shared/i18n/index.js';
 import { HTML_PREVIEW_LIMIT } from '../shared/preview.js';
-import type { RemoteStatus } from '../shared/remote-contracts.js';
+import type { RemoteSharingPatch, RemoteStatus } from '../shared/remote-contracts.js';
 import type { RemoteHostSummary } from '../shared/remote-window.js';
 import { RpcEndpoint, safeError } from '../shared/rpc.js';
 import {
@@ -64,7 +64,7 @@ import {
   resolveLocalImagePath,
 } from './preview-file.js';
 import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './preview-protocol.js';
-import { RemoteGrantStore, type SharingSettings } from './remote/grants.js';
+import { RemoteGrantStore } from './remote/grants.js';
 import { RemoteHostStore } from './remote/hosts.js';
 import { loadRemoteIdentity } from './remote/identity.js';
 import { registerRemoteIpc } from './remote/ipc.js';
@@ -883,18 +883,19 @@ function ensureRemoteWindows(): RemoteWindowManager {
  * 前置约束：只接受已知字段，工作区集合按上限截断拒绝超长输入。
  * 失败边界：任何字段类型不符都整体拒绝，不做「部分生效」——半份设置会让权限状态难以解释。
  */
-function parseSharingPatch(input: unknown): Partial<SharingSettings> {
+function parseSharingPatch(input: unknown): RemoteSharingPatch {
   if (typeof input !== 'object' || input === null) throw new Error('INVALID_REQUEST');
   const raw = input as Record<string, unknown>;
-  const patch: Partial<SharingSettings> = {};
-  for (const key of ['enabled', 'canSend', 'canApprove'] as const) {
+  const patch: RemoteSharingPatch = {};
+  for (const key of ['enabled', 'canSend', 'canApprove', 'resetRelayRoute'] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== 'boolean') throw new Error('INVALID_REQUEST');
     patch[key] = raw[key] as boolean;
   }
-  if (raw.tailnetUrl !== undefined) {
-    if (typeof raw.tailnetUrl !== 'string') throw new Error('INVALID_REQUEST');
-    patch.tailnetUrl = raw.tailnetUrl.trim();
+  for (const key of ['tailnetUrl', 'relayUrl', 'relayToken'] as const) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== 'string' || raw[key].length > 512) throw new Error('INVALID_REQUEST');
+    patch[key] = raw[key].trim();
   }
   if (raw.workspaces !== undefined) {
     if (!Array.isArray(raw.workspaces) || raw.workspaces.length > 32)

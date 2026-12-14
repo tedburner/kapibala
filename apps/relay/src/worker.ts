@@ -32,7 +32,8 @@ export default {
    * Relay 的全部对外入口。
    *
    * 前置约束：路由只接受 `/healthz`、`/v1/host/<routeId>` 与 `/v1/connect/<routeId>`；
-   * 后两者必须通过加密连接升级。先校验访问令牌，再计入来源限流与隧道槽位。
+   * 后两者必须通过加密连接升级。先确认部署方已配置主机注册密钥，再计入来源限流与
+   * 隧道槽位；访问端不需要任何令牌，授权由端点 Noise 与主机设备授权完成。
    *
    * 失败边界：非法路径与其他方法统一返回 404，不区分「格式不对」与「路由不存在」，
    * 避免用状态码帮助探测；所有响应体都不含路由原文或环境细节。
@@ -53,13 +54,8 @@ export default {
       return errorResponse(426, 'UPGRADE_REQUIRED');
     }
 
-    const access = checkRelayAccess(route.kind, env, request.headers.get('authorization'));
+    const access = checkRelayAccess(env);
     if (access === 'unconfigured') return errorResponse(503, 'UNAVAILABLE');
-    if (access === 'unauthorized') {
-      const response = errorResponse(401, 'UNAUTHORIZED');
-      response.headers.set('www-authenticate', 'Bearer');
-      return response;
-    }
 
     const routeKey = await deriveRouteKey(route.routeId);
     const sourceKey = await deriveSourceKey(request.headers.get('cf-connecting-ip') ?? '');

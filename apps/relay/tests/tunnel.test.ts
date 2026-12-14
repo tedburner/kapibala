@@ -22,6 +22,7 @@ type Setup = ReturnType<typeof setup>;
 async function registerHost({ runtime, tunnel }: Setup) {
   const host = await connect(tunnel, runtime, 'host');
   await send(tunnel, host.server, { t: 'register', v: 1, routeId: ROUTE_ID, token: TOKEN });
+  expect(host.server.lastFrame()).toEqual({ t: 'registered', v: 1 });
   return host;
 }
 
@@ -55,6 +56,7 @@ describe('Tunnel 转发主流程', () => {
     const rejected = await connect(tunnel, runtime, 'host');
     await send(tunnel, rejected.server, { t: 'register', v: 1, routeId: ROUTE_ID, token: 'wrong' });
     expect(rejected.server.closed?.code).toBe(1008);
+    expect(rejected.server.frames()).toEqual([]);
 
     const host = await registerHost(context);
     const child = await connect(tunnel, runtime, 'client');

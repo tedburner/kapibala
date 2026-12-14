@@ -263,6 +263,9 @@ export class Tunnel {
       return;
     }
     switch (frame.t) {
+      case 'registered':
+        this.forgetSocket(socket, RELAY_CLOSE_POLICY, 'ROLE');
+        return;
       case 'register':
         this.onRegister(socket, frame);
         return;
@@ -296,7 +299,7 @@ export class Tunnel {
       return;
     }
     if (frame.t === 'pong') return;
-    if (frame.t === 'register' || frame.t === 'phase') {
+    if (frame.t === 'registered' || frame.t === 'register' || frame.t === 'phase') {
       // 阶段与注册只由主机上报；访问端发了就是角色越界。
       this.forgetSocket(socket, RELAY_CLOSE_POLICY, 'ROLE');
       return;
@@ -356,6 +359,7 @@ export class Tunnel {
     this.generationSeq += 1;
     this.hostGeneration = this.generationSeq;
     writeHostAttachment(this.hostSocket, this.hostGeneration, 0);
+    this.send(socket, { t: 'registered', v: 1 });
   }
 
   private onPhase(frame: PhaseFrame): void {

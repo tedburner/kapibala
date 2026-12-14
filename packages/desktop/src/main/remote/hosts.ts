@@ -2,13 +2,17 @@ import { join } from 'node:path';
 import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
 import { PrivateRemoteFile } from './private-file.js';
 
-/** 访问端视角的一台已配对主机；只持有主机公钥，不保存任何主机侧私钥。 */
+/** 访问端视角的一台已配对主机；只持有主机公钥，不保存任何主机侧私钥或 Relay 令牌。 */
 export interface PairedHost {
   /** 主机静态公钥的 SHA-256 十六进制；作为配对记录、窗口与连接登记的主键。 */
   readonly hostId: string;
   readonly name: string;
-  /** 配对时写入的连接地址（`ws://私网地址:端口` 或 `wss://主机名`）。 */
+  /** 配对时写入的连接地址（`ws://私网地址:端口`、`wss://主机名` 或 Relay 基础地址）。 */
   readonly url: string;
+  /** 可选的自部署 Relay 基础地址，用于直连失败时自动回退或纯中继连接。 */
+  readonly relayUrl?: string;
+  /** 可选的自部署 Relay 路由标识。 */
+  readonly relayRouteId?: string;
   readonly hostStaticKey: Uint8Array;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -18,6 +22,8 @@ interface StoredHost {
   readonly hostId: string;
   readonly name: string;
   readonly url: string;
+  readonly relayUrl?: string;
+  readonly relayRouteId?: string;
   readonly hostStaticKey: string;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -70,6 +76,8 @@ export class RemoteHostStore {
   prepare(input: {
     name: string;
     url: string;
+    relayUrl?: string;
+    relayRouteId?: string;
     hostStaticKey: Uint8Array;
     at?: number;
   }): PairedHost {
@@ -81,6 +89,9 @@ export class RemoteHostStore {
       hostId,
       name: sanitizeName(input.name),
       url: input.url,
+      ...(input.relayUrl && input.relayRouteId
+        ? { relayUrl: input.relayUrl, relayRouteId: input.relayRouteId }
+        : {}),
       hostStaticKey: input.hostStaticKey,
       pairedAt: existing?.pairedAt ?? input.at ?? Date.now(),
       lastSeenAt: existing?.lastSeenAt ?? null,
@@ -89,7 +100,7 @@ export class RemoteHostStore {
 
   /** 仅在握手授权后写入；重配失败保留原地址，首次成功直接记录连接时间。 */
   upsert(
-    input: Pick<PairedHost, 'name' | 'url' | 'hostStaticKey'> & {
+    input: Pick<PairedHost, 'name' | 'url' | 'relayUrl' | 'relayRouteId' | 'hostStaticKey'> & {
       at?: number;
       lastSeenAt?: number;
     },
@@ -136,6 +147,9 @@ export class RemoteHostStore {
       hostId: host.hostId,
       name: host.name,
       url: host.url,
+      ...(host.relayUrl && host.relayRouteId
+        ? { relayUrl: host.relayUrl, relayRouteId: host.relayRouteId }
+        : {}),
       hostStaticKey: new Uint8Array(Buffer.from(host.hostStaticKey, 'base64url')),
       pairedAt: host.pairedAt,
       lastSeenAt: host.lastSeenAt,

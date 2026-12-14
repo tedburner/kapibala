@@ -1,11 +1,20 @@
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { isTailnetUrl } from '@kiturone/kapibala-protocol/remote';
+import {
+  type RelayRouteEvent,
+  isRelayRouteId,
+  isRelayUrl,
+  isTailnetUrl,
+  normalizeRelayUrl,
+} from '@kiturone/kapibala-protocol/remote';
 import type {
   RemoteDeviceGrant,
   RemoteGrantsSync,
+  RemoteSharingPatch,
   RemoteSharingSettings,
 } from '../../shared/remote-contracts.js';
 import { PrivateRemoteFile } from './private-file.js';
+import { RemoteRelaySecretStore } from './relay-secrets.js';
 
 /** 全局共享开关与能力上限；渲染层与主进程共用同一份结构定义。 */
 export type SharingSettings = RemoteSharingSettings;
@@ -26,6 +35,7 @@ export interface PairedDevice {
 
 interface StoredGrants {
   readonly version: 1 | 2;
+  readonly relayCredentialId?: string;
   readonly sharing: SharingSettings;
   readonly devices: PairedDevice[];
 }
@@ -45,10 +55,23 @@ export class RemoteGrantStore {
   private revisionCounter = 0;
 
   private readonly file: PrivateRemoteFile;
+  private readonly secrets: RemoteRelaySecretStore;
 
   constructor(homeDirectory: string) {
     this.file = new PrivateRemoteFile(join(homeDirectory, '.kapibala', 'remote', GRANTS_FILE));
     this.state = this.read();
+    this.secrets = new RemoteRelaySecretStore(homeDirectory);
+  }
+
+  /** 只供主进程建隧道使用，令牌和引用均不进入共享快照。 */
+  relayToken(): string | undefined {
+    return this.secrets.token(this.state.relayCredentialId, this.state.sharing.relayUrl);
+  }
+
+  /** 邀请与直连同步使用同一份备用路由，缺少同源凭据时显式撤销旧路径。 */
+  relayRoute(): RelayRouteEvent {
+    const { relayUrl, relayRouteId } = this.state.sharing;
+    return relayUrl && relayRouteId && this.relayToken() ? { relayUrl, relayRouteId } : null;
   }
 
   /** 当前共享设置副本。 */
@@ -72,12 +95,38 @@ export class RemoteGrantStore {
   }
 
   /** 更新共享开关与能力上限；显式关闭会同时让所有连接失效。 */
-  updateSharing(patch: Partial<SharingSettings>): SharingSettings {
+  updateSharing(patch: RemoteSharingPatch): SharingSettings {
     if (patch.tailnetUrl && !isTailnetUrl(patch.tailnetUrl)) throw new Error('INVALID_REQUEST');
+    let nextRelayUrl = this.state.sharing.relayUrl;
+    if (patch.relayUrl !== undefined) {
+      if (patch.relayUrl === '') {
+        nextRelayUrl = undefined;
+      } else {
+        const normalized = normalizeRelayUrl(patch.relayUrl);
+        if (!normalized) throw new Error('INVALID_RELAY_URL');
+        nextRelayUrl = normalized;
+      }
+    }
+    const changedOrigin = nextRelayUrl !== this.state.sharing.relayUrl;
+    const token = patch.relayToken?.trim();
+    if (changedOrigin && nextRelayUrl && !token) throw new Error('RELAY_TOKEN_REQUIRED');
+    if (token && !nextRelayUrl) throw new Error('INVALID_RELAY_URL');
+    let nextRelayRouteId = this.state.sharing.relayRouteId;
+    if (!nextRelayUrl) nextRelayRouteId = undefined;
+    else if (changedOrigin || patch.resetRelayRoute || !nextRelayRouteId)
+      nextRelayRouteId = randomBytes(16).toString('hex');
+    const nextTailnetUrl =
+      patch.tailnetUrl === undefined
+        ? this.state.sharing.tailnetUrl
+        : patch.tailnetUrl || undefined;
     const next: SharingSettings = {
-      ...this.state.sharing,
-      ...patch,
+      enabled: patch.enabled ?? this.state.sharing.enabled,
+      canSend: patch.canSend ?? this.state.sharing.canSend,
+      canApprove: patch.canApprove ?? this.state.sharing.canApprove,
       workspaces: patch.workspaces ? [...new Set(patch.workspaces)] : this.state.sharing.workspaces,
+      ...(nextTailnetUrl ? { tailnetUrl: nextTailnetUrl } : {}),
+      ...(nextRelayUrl ? { relayUrl: nextRelayUrl } : {}),
+      ...(nextRelayRouteId ? { relayRouteId: nextRelayRouteId } : {}),
     };
     const previous = this.state.sharing;
     const devices = this.state.devices.map((device) => {
@@ -95,7 +144,11 @@ export class RemoteGrantStore {
         generation: device.generation + (reduced ? 1 : 0),
       };
     });
-    this.write({ ...this.state, sharing: next, devices });
+    const commit = (relayCredentialId?: string) =>
+      this.write({ ...this.state, sharing: next, devices, relayCredentialId });
+    if (changedOrigin || token !== undefined) {
+      this.secrets.replace(this.state.relayCredentialId, nextRelayUrl, token ?? '', commit);
+    } else commit(this.state.relayCredentialId);
     return this.sharing;
   }
 
@@ -211,6 +264,13 @@ export class RemoteGrantStore {
         (parsed.sharing.tailnetUrl !== undefined &&
           (typeof parsed.sharing.tailnetUrl !== 'string' ||
             (parsed.sharing.tailnetUrl !== '' && !isTailnetUrl(parsed.sharing.tailnetUrl)))) ||
+        (parsed.sharing.relayUrl !== undefined &&
+          (typeof parsed.sharing.relayUrl !== 'string' ||
+            (parsed.sharing.relayUrl !== '' && !isRelayUrl(parsed.sharing.relayUrl)))) ||
+        (parsed.sharing.relayRouteId !== undefined &&
+          (typeof parsed.sharing.relayRouteId !== 'string' ||
+            (parsed.sharing.relayRouteId !== '' &&
+              !isRelayRouteId(parsed.sharing.relayRouteId)))) ||
         !Array.isArray(parsed.devices) ||
         parsed.devices.some(
           (device) =>
@@ -226,8 +286,13 @@ export class RemoteGrantStore {
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return {
         version: 2,
+        relayCredentialId: parsed.relayCredentialId,
         sharing: {
           ...(parsed.sharing.tailnetUrl ? { tailnetUrl: parsed.sharing.tailnetUrl } : {}),
+          ...(parsed.sharing.relayUrl
+            ? { relayUrl: normalizeRelayUrl(parsed.sharing.relayUrl)! }
+            : {}),
+          ...(parsed.sharing.relayRouteId ? { relayRouteId: parsed.sharing.relayRouteId } : {}),
           enabled: parsed.sharing.enabled === true,
           workspaces: Array.isArray(parsed.sharing.workspaces) ? parsed.sharing.workspaces : [],
           // 旧格式无法区分默认开启与用户显式同意，升级后要求分别授权。

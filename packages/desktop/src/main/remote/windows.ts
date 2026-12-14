@@ -316,10 +316,33 @@ export class RemoteWindowManager {
     // 构造期不启动握手，回调仅接受本次登记仍有效的连接。
     const client = new RemoteHostClient({
       url: host.url,
+      ...(host.relayUrl && host.relayRouteId
+        ? {
+            relayUrl: host.relayUrl,
+            relayRouteId: host.relayRouteId,
+          }
+        : {}),
       hostStaticKey: host.hostStaticKey,
       deviceSecretKey: identity.deviceSecretKey,
       deviceName: this.deps.deviceName,
       ...(invitationCode ? { invitationCode } : {}),
+      onRelayRoute: (route) => {
+        if (this.links.get(host.hostId) !== runtime) return;
+        const current = runtime.candidate ?? this.deps.hosts.get(host.hostId);
+        if (
+          !current ||
+          (current.relayUrl === route?.relayUrl && current.relayRouteId === route?.relayRouteId)
+        )
+          return;
+        const updated = {
+          ...current,
+          relayUrl: route?.relayUrl,
+          relayRouteId: route?.relayRouteId,
+        };
+        // 握手队列可能在 connected 回调前同步交付首个事件，候选仍须等认证成功才落盘。
+        if (runtime.candidate) runtime.candidate = updated;
+        else this.deps.hosts.upsert({ ...updated, lastSeenAt: current.lastSeenAt ?? undefined });
+      },
       onPhase: (phase, reason) => {
         if (this.links.get(host.hostId) !== runtime) return;
         if (phase === 'connected') {

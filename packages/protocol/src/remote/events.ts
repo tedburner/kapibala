@@ -1,3 +1,17 @@
+import { z } from 'zod';
+import { isRelayRouteId, isRelayUrl } from './address.js';
+
+/** 认证后的直连通道可更新备用路由，空值撤销旧路径，未知字段或不完整地址一律拒绝。 */
+export const RelayRouteEvent = z
+  .object({
+    relayUrl: z.string().refine(isRelayUrl),
+    relayRouteId: z.string().refine(isRelayRouteId),
+  })
+  .strict()
+  .nullable();
+/** 仅用于访问端主进程持久化，不向会话窗口转发。 */
+export type RelayRouteEvent = z.infer<typeof RelayRouteEvent>;
+
 /**
  * 主机推送的事件方法名。
  * 前置约束：事件只由主机发出，访问端不得用同名方法反向请求；业务请求一律走 `REMOTE_METHODS`。
@@ -5,6 +19,8 @@
  * 两者在协议层用同一套 `emit` 承载，由名字区分归属，避免为「有没有订阅」再发明一种帧。
  */
 export const REMOTE_EVENTS = Object.freeze({
+  /** 直连授权后的备用中继路由。 */
+  relayRoute: 'relay.route',
   /** 会话展示增量；订阅级，带 `sessionEpoch` 与单调水位。 */
   sessionEvent: 'session.event',
   /** 一条新的待审批；订阅级。 */

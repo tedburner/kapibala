@@ -702,6 +702,41 @@ export const EN_MESSAGES = {
   'remote.hostsLinkInvalid': 'Invalid invitation link. Copy the full link again.',
   'remote.hostsLinkUnsupported': 'Use a private LAN IPv4 address or a Tailscale WSS address.',
   'remote.hostsLimit': 'Pairing limit reached (16 hosts). Remove an unused host first.',
+  'remote.pairCardTitle': 'Pair devices',
+  'remote.pairStep1': 'Enable remote access and generate a single-use invite',
+  'remote.pairStep2': 'Scan with your phone, or paste the invite link on another computer',
+  'remote.pairStepHint':
+    'The QR code carries a single-use secret. Show it only to your own devices.',
+  'remote.pairOffHint':
+    'This machine only listens and issues invites while remote access is on. Sharing stays off after restart.',
+  'remote.advancedSection': 'Advanced',
+  'remote.relayTitle': 'Relay connection',
+  'remote.relayDesc':
+    'Configure your self-hosted Cloudflare Worker relay URL and host registration token. Guests stay zero-config: scan or paste an invite and connect without any relay token. The token never enters invite links.',
+  'remote.relayUrlLabel': 'Relay URL',
+  'remote.relayUrlPlaceholder': 'https://kapibala-relay.your-account.workers.dev',
+  'remote.relayTokenLabel': 'Host registration token (RELAY_TOKEN)',
+  'remote.relayTokenRequired':
+    'Enter the new server’s registration token when changing relay addresses.',
+  'remote.relaySecretSavedPlaceholder': 'Leave blank to reuse only for the same relay',
+  'remote.relaySecretPlaceholder': 'Paste the token configured on your Worker',
+  'remote.relayRouteLabel': 'Route ID',
+  'remote.relayResetRoute': 'Reset route',
+  'remote.relaySave': 'Save relay settings',
+  'remote.relayProbe': 'Test connection',
+  'remote.relayProbeOk': 'Relay healthy (protocol v{version})',
+  'remote.relayProbeFailed': 'Probe failed: {error}',
+  'remote.relayStateConnected': 'Relay connected',
+  'remote.relayStateConnecting': 'Relay connecting',
+  'remote.relayStateConfigured': 'Configured',
+  'remote.relayStateError': 'Relay error',
+  'remote.relayErrInvalidUrl': 'Invalid relay URL. Enter your Worker https:// or wss:// origin.',
+  'remote.relayErrDisableFirst':
+    'Turn off remote access before changing the relay URL, host token, or route ID.',
+  'remote.hostsSecurityHint':
+    'Saved hosts stay on this machine and can be removed anytime. First-time pairing requires approval on the remote host.',
+  'remote.endpointSummaryLan': 'LAN direct',
+  'remote.endpointSummaryTailnet': 'Tailscale · {url}',
 
   'remote.window.title': 'Remote host',
   'remote.window.unknownHost': 'Unknown host',

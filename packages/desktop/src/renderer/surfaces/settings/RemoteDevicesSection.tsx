@@ -1,11 +1,11 @@
 import { formatActivityTimestamp } from '../../../shared/i18n/index.js';
 import type { RemoteDeviceSummary } from '../../../shared/remote-contracts.js';
 import { useI18n } from '../../i18n.js';
-import { Badge, Button, EmptyState, SettingRow, SettingSection } from '../../ui/index.js';
+import { Button, Icon } from '../../ui/index.js';
 
 /**
  * `RemoteDevicesSection` 入参契约：
- * - `devices` 是主进程给出的授权快照，页面不做本地过滤或排序，保证与宿主判定一致；
+ * - `devices` 是主进程给出的授权快照，组件不做本地过滤或排序，保证与宿主判定一致；
  * - `pending` 仅在值等于 `revoke:<deviceKey>` 时点亮对应行的撤销加载态，避免全局忙碌误伤可读性；
  * - `onRevoke` 由父级串行执行，本组件只负责呈现与触发，不持有撤销结果。
  */
@@ -17,8 +17,9 @@ export interface RemoteDevicesSectionProps {
 }
 
 /**
- * 已配对设备列表：设备名、指纹前缀、最后活跃时间、能力胶囊与撤销入口。
- * 失败边界：`lastSeenAt` 为 null 表示该设备自配对后从未连接，此时展示「尚未连接过」而不是伪造时间。
+ * 嵌入主配对卡片底部的已配对设备紧凑列表：
+ * 展示设备名、紧凑能力摘要、最后活跃时间与单图标撤销入口，避免独立空态卡片占据过多纵向空间。
+ * 失败边界：`lastSeenAt` 为 null 表示该设备自配对后从未连接，此时展示「尚未连接过」而非伪造时间。
  */
 export function RemoteDevicesSection({
   devices,
@@ -36,64 +37,58 @@ export function RemoteDevicesSection({
       : t('remote.deviceNeverSeen');
   }
 
+  if (devices.length === 0) {
+    return (
+      <div className="kpbl-remote-divider-section kpbl-remote-quiet-empty">
+        {t('remote.devicesEmpty')}
+      </div>
+    );
+  }
+
   return (
-    <SettingSection title={t('remote.devicesSection')} description={t('remote.devicesDesc')}>
-      {devices.length === 0 ? (
-        <EmptyState
-          icon="globe"
-          title={t('remote.devicesEmpty')}
-          description={t('remote.devicesDesc')}
-        />
-      ) : (
-        devices.map((device) => (
-          <SettingRow
-            key={device.deviceKey}
-            align="start"
-            title={
-              <span className="kpbl-row-title-line">
-                <span>{device.deviceName}</span>
-                <Badge outline className="kpbl-tabular">
-                  {t('remote.deviceWorkspaces', { count: device.workspaces.length })}
-                </Badge>
-                <Badge tone={device.canSend ? 'info' : 'neutral'}>
+    <div
+      className="kpbl-remote-divider-section kpbl-remote-device-list"
+      aria-label={t('remote.devicesSection')}
+    >
+      {devices.map((device) => (
+        <div key={device.deviceKey} className="kpbl-remote-device-row">
+          <div className="kpbl-remote-device-main">
+            <Icon name="desktop" size={15} />
+            <div className="kpbl-remote-device-info">
+              <span className="kpbl-setting-row-title">{device.deviceName}</span>
+              <span className="kpbl-remote-device-meta">
+                <span>{t('remote.deviceWorkspaces', { count: device.workspaces.length })}</span>
+                <span aria-hidden="true">·</span>
+                <span>
                   {device.canSend ? t('remote.deviceCanSend') : t('remote.deviceReadOnly')}
-                </Badge>
-                <Badge tone={device.canApprove ? 'success' : 'neutral'}>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
                   {device.canApprove
                     ? t('remote.deviceCanApprove')
                     : t('remote.deviceCannotApprove')}
-                </Badge>
-              </span>
-            }
-            description={
-              <span className="kpbl-row-subline">
-                <code className="kpbl-mono-inline">{device.deviceKey.slice(0, 16)}</code>
-                <span aria-hidden="true">·</span>
-                <span>{describeLastSeen(device.lastSeenAt)}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {t('remote.devicePairedAt', {
-                    time: formatActivityTimestamp(device.pairedAt, '24h', locale),
-                  })}
                 </span>
+                <span aria-hidden="true">·</span>
+                <code className="kpbl-mono-inline">{device.deviceKey.slice(0, 12)}</code>
               </span>
-            }
-            control={
-              <Button
-                variant="outline"
-                size="xs"
-                leadingIcon="trash"
-                loading={pending === `revoke:${device.deviceKey}`}
-                disabled={busy}
-                aria-label={t('remote.revokeAria', { name: device.deviceName })}
-                onClick={() => onRevoke(device.deviceKey)}
-              >
-                {t('remote.revoke')}
-              </Button>
-            }
-          />
-        ))
-      )}
-    </SettingSection>
+            </div>
+          </div>
+
+          <div className="kpbl-remote-device-actions">
+            <span className="kpbl-remote-device-meta">{describeLastSeen(device.lastSeenAt)}</span>
+            <Button
+              variant="ghost"
+              size="xs"
+              leadingIcon="trash"
+              loading={pending === `revoke:${device.deviceKey}`}
+              disabled={busy}
+              aria-label={t('remote.revokeAria', { name: device.deviceName })}
+              title={t('remote.revoke')}
+              onClick={() => onRevoke(device.deviceKey)}
+            />
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

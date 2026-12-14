@@ -3,21 +3,32 @@ import {
   type AuthorizationResult,
   RecordParser,
   type SecureChannel,
-  deviceFingerprint,
   respondChannel,
   sealAuthorizationResult,
   sha256Hex,
 } from '@kiturone/kapibala-protocol/noise';
-import { REMOTE_LIMITS, RemotePeer, type RemoteWire } from '@kiturone/kapibala-protocol/remote';
-import type { RemoteConnectionBind, RemoteStatus } from '../../shared/remote-contracts.js';
-import { preferredListenHost, privateIpv4Addresses } from './addresses.js';
-import type { PairedDevice, RemoteGrantStore, SharingSettings } from './grants.js';
+import {
+  REMOTE_EVENTS,
+  REMOTE_LIMITS,
+  RemotePeer,
+  type RemoteWire,
+} from '@kiturone/kapibala-protocol/remote';
+import type {
+  RemoteConnectionBind,
+  RemoteRelayState,
+  RemoteSharingPatch,
+  RemoteStatus,
+  RemoteTransport,
+} from '../../shared/remote-contracts.js';
+import { privateIpv4Addresses } from './addresses.js';
+import type { PairedDevice, RemoteGrantStore } from './grants.js';
 import { withTimeout } from './handshake-timeout.js';
 import { type RemoteIdentity, loadRemoteIdentity } from './identity.js';
 import { createStream } from './inbound-stream.js';
-import { buildPairingLink } from './pairing-link.js';
-import { type Invitation, PairingCoordinator } from './pairing.js';
+import { PairingCoordinator } from './pairing.js';
+import { RelayHostTunnel, type RelaySocketFactory, type RelayVirtualSocket } from './relay-host.js';
 import type { RemoteServiceLink, RemoteServiceNotice } from './service-link.js';
+import { projectRemoteStatus, resolveServiceListenHost } from './service-status.js';
 import {
   type WebSocketLike,
   type WebSocketServerHandle,
@@ -30,6 +41,7 @@ export interface RemoteAccessDeps {
   readonly listenPort: number;
   readonly link: RemoteServiceLink;
   readonly grants: RemoteGrantStore;
+  readonly relaySocketFactory?: RelaySocketFactory;
   /** 本机在邀请链接里公布的主机名，只用于访问端窗口标题与列表。 */
   readonly hostName: string;
   readonly workspaces: () => Array<{ id: string; name: string }>;
@@ -48,8 +60,6 @@ interface HostedConnection {
   readonly grantGeneration: number;
 }
 
-const DEFAULT_PORT = 47831;
-
 /**
  * 桌面远程访问服务：设备身份、邀请与配对、局域网监听、连接登记与事件转发。
  * 前置约束：只有共享开启且宿主链路就绪时才监听端口；每条入站连接都必须先完成 Noise 握手与设备授权。
@@ -61,6 +71,9 @@ export class RemoteAccessService {
   private identity?: RemoteIdentity;
   private pairing = new PairingCoordinator();
   private server?: WebSocketServerHandle;
+  private relayTunnel?: RelayHostTunnel;
+  private relayState: RemoteRelayState = 'disabled';
+  private relayError?: string;
   private listenerEpoch = 0;
   private starting?: Promise<RemoteStatus>;
   private readonly connections = new Map<string, HostedConnection>();
@@ -96,47 +109,27 @@ export class RemoteAccessService {
   /** 渲染层读取的状态快照。 */
   status(): RemoteStatus {
     this.identity ??= this.loadIdentityOrUndefined();
-    const invitation = this.pairing.current();
-    const waiting = this.pairing.waiting();
-    return {
-      enabled: !!this.server && this.deps.grants.enabled,
-      port: this.server?.port ?? this.deps.listenPort ?? DEFAULT_PORT,
-      addresses: this.server
-        ? [this.deps.grants.sharing.tailnetUrl || `${this.server.host}:${this.server.port}`]
-        : [],
-      fingerprint: this.identity ? deviceFingerprint(this.identity.staticPublicKey) : '',
+    return projectRemoteStatus({
+      server: this.server,
+      listenPort: this.deps.listenPort,
+      hostName: this.deps.hostName,
+      identity: this.identity,
       sharing: this.deps.grants.sharing,
-      devices: this.deps.grants.devices.map((device) => ({
-        deviceKey: device.deviceKey,
-        deviceName: device.deviceName,
-        workspaces: [...device.workspaces],
-        canSend: this.deps.grants.sharing.canSend && device.canSend,
-        canApprove: this.deps.grants.sharing.canApprove && device.canApprove,
-        pairedAt: device.pairedAt,
-        lastSeenAt: device.lastSeenAt ?? null,
-      })),
-      invitation: invitation
-        ? {
-            code: Buffer.from(invitation.code).toString('base64url'),
-            expiresAt: invitation.expiresAt,
-            uri: this.invitationUri(invitation),
-          }
-        : null,
-      pairing: waiting
-        ? {
-            pairingId: waiting.pairingId,
-            deviceName: waiting.deviceName,
-            fingerprint: formatDigest(waiting.deviceKey),
-            expiresAt: waiting.expiresAt,
-          }
-        : null,
+      devices: this.deps.grants.devices,
+      hasRelayToken: Boolean(this.deps.grants.relayToken()),
+      hasActiveRelay: Boolean(this.deps.grants.relayRoute()),
+      invitation: this.pairing.current(),
+      waiting: this.pairing.waiting(),
       connections: this.connections.size,
-    };
+      relayState: this.relayState,
+      relayError: this.relayError,
+    });
   }
 
   /** 开启共享并启动监听；已开启时返回当前状态。 */
   async enable(): Promise<RemoteStatus> {
     if (this.starting) return this.starting;
+    if (this.server && this.deps.grants.enabled) return this.status();
     const task = this.startListener(this.listenerEpoch);
     this.starting = task;
     try {
@@ -152,11 +145,16 @@ export class RemoteAccessService {
     const identity = this.ensureIdentity();
     if (!this.deps.link.generation) throw new Error('HOST_UNAVAILABLE');
     if (!this.server) {
+      const listenHost = resolveServiceListenHost(
+        this.deps.grants.sharing.tailnetUrl,
+        Boolean(this.deps.grants.relayRoute()),
+      );
       const server = await startWebSocketServer({
-        host: this.deps.grants.sharing.tailnetUrl ? '127.0.0.1' : preferredListenHost(),
+        host: listenHost,
         port: this.deps.listenPort,
         path: '/kapibala',
-        onConnection: (socket) => void this.handleInbound(socket),
+        onConnection: (socket) =>
+          void this.handleInbound(socket, this.deps.grants.sharing.tailnetUrl ? 'direct' : 'lan'),
         onError: () => {
           if (epoch !== this.listenerEpoch) return;
           void this.disable().then(
@@ -176,6 +174,7 @@ export class RemoteAccessService {
         this.persist(() => this.deps.grants.updateSharing({ enabled: true }));
       if (!(await this.pushGrants())) throw new Error('HOST_UNAVAILABLE');
       if (this.listenerEpoch !== epoch) throw new Error('REMOTE_DISABLED');
+      this.startRelayTunnel(epoch);
     } catch (error) {
       if (this.listenerEpoch !== epoch) throw error;
       this.persist(() => this.deps.grants.updateSharing({ enabled: false }));
@@ -203,8 +202,10 @@ export class RemoteAccessService {
   issueInvitation(): RemoteStatus {
     const identity = this.ensureIdentity();
     if (!this.server || !this.deps.grants.enabled) throw new Error('REMOTE_DISABLED');
+    const hasRelay = Boolean(this.deps.grants.relayRoute());
     if (
       !this.deps.grants.sharing.tailnetUrl &&
+      !hasRelay &&
       !privateIpv4Addresses().includes(this.server.host)
     ) {
       this.pairing.cancel('INVITATION_INVALID');
@@ -261,12 +262,18 @@ export class RemoteAccessService {
     return this.status();
   }
 
-  /** 更新共享设置（工作区集合与能力开关）；收窄时同步让旧连接失效。 */
-  async updateSharing(patch: Partial<SharingSettings>): Promise<RemoteStatus> {
-    if (patch.tailnetUrl !== undefined && (this.server || this.starting))
-      throw new Error('REMOTE_DISABLE_FIRST');
+  /** 更新共享设置（工作区集合、能力开关与端点/中继配置）；收窄时同步让旧连接失效。 */
+  async updateSharing(patch: RemoteSharingPatch): Promise<RemoteStatus> {
+    const endpointTouched =
+      patch.tailnetUrl !== undefined ||
+      patch.relayUrl !== undefined ||
+      patch.relayToken !== undefined ||
+      patch.resetRelayRoute === true;
+    if (endpointTouched && (this.server || this.starting)) throw new Error('REMOTE_DISABLE_FIRST');
     const { enabled, ...settings } = patch;
-    this.persist(() => this.deps.grants.updateSharing(settings));
+    if (Object.keys(settings).length > 0) {
+      this.persist(() => this.deps.grants.updateSharing(settings));
+    }
     this.audit('remote.sharing_updated', {
       status: 'updated',
       count: this.deps.grants.sharing.workspaces.length,
@@ -333,10 +340,47 @@ export class RemoteAccessService {
   private async stopServer(): Promise<void> {
     this.listenerEpoch++;
     this.starting = undefined;
+    this.stopRelayTunnel();
     this.disconnect();
     const server = this.server;
     this.server = undefined;
     if (server) await server.close();
+  }
+
+  private startRelayTunnel(epoch: number): void {
+    this.stopRelayTunnel();
+    const { relayUrl, relayRouteId } = this.deps.grants.sharing;
+    const token = this.deps.grants.relayToken();
+    if (!relayUrl || !relayRouteId || !token) return;
+    const tunnel = new RelayHostTunnel({
+      relayUrl,
+      routeId: relayRouteId,
+      token,
+      socketFactory: this.deps.relaySocketFactory,
+      onConnection: (socket) => void this.handleInbound(socket, 'relay'),
+      onState: (state, error) => {
+        if (this.listenerEpoch !== epoch) return;
+        this.relayState = state;
+        this.relayError = error;
+        if (state === 'connected' || state === 'error')
+          this.audit('remote.relay_state', {
+            status: state,
+            transport: 'relay',
+            ...(error ? { reasonCode: error } : {}),
+          });
+        this.notifyStatus();
+      },
+    });
+    this.relayTunnel = tunnel;
+    tunnel.start();
+  }
+
+  private stopRelayTunnel(): void {
+    const tunnel = this.relayTunnel;
+    this.relayTunnel = undefined;
+    this.relayState = 'disabled';
+    this.relayError = undefined;
+    tunnel?.close();
   }
 
   private ensureIdentity(): RemoteIdentity {
@@ -353,7 +397,10 @@ export class RemoteAccessService {
   }
 
   /** 入站连接：容量判定 → Noise 应答 → 配对/授权 → 绑定 → 请求转发。 */
-  private async handleInbound(socket: WebSocketLike): Promise<void> {
+  private async handleInbound(
+    socket: WebSocketLike | RelayVirtualSocket,
+    transport: RemoteTransport,
+  ): Promise<void> {
     if (!this.deps.grants.enabled || !this.deps.link.generation) {
       socket.close('HOST_UNAVAILABLE');
       return;
@@ -407,6 +454,7 @@ export class RemoteAccessService {
       const deviceKey = sha256Hex(result.device.devicePublicKey);
       if (result.authorization.status === 'pairing_pending') {
         if (!verdict) throw new Error('PAIRING_NOT_FOUND');
+        if ('setPhase' in socket) socket.setPhase('pairing');
         this.notifyStatus();
         const final = await verdict;
         if (stream.closed) return;
@@ -427,7 +475,15 @@ export class RemoteAccessService {
         return;
       }
       if (!(await this.pushGrants()) || stream.closed) return;
-      await this.serveAuthorized(socket, channel, device, result.device.deviceName, stream);
+      if ('setPhase' in socket) socket.setPhase('authorized');
+      await this.serveAuthorized(
+        socket,
+        channel,
+        device,
+        result.device.deviceName,
+        stream,
+        transport,
+      );
     } catch {
       socket.close('HANDSHAKE_FAILED');
     }
@@ -440,6 +496,7 @@ export class RemoteAccessService {
     device: PairedDevice,
     deviceName: string,
     stream: ReturnType<typeof createStream>,
+    transport: RemoteTransport,
   ): Promise<void> {
     const connectionId = randomUUID();
     const bind: RemoteConnectionBind = {
@@ -447,7 +504,7 @@ export class RemoteAccessService {
       connectionId,
       deviceKey: device.deviceKey,
       deviceName: deviceName || device.deviceName,
-      transport: this.deps.grants.sharing.tailnetUrl ? 'direct' : 'lan',
+      transport,
     };
     const bound = await this.deps.link.call(bind).catch(() => undefined);
     if (!bound || (bound as { status?: string }).status !== 'authorized') {
@@ -506,6 +563,9 @@ export class RemoteAccessService {
       grantGeneration: device.generation,
     });
     this.notifyStatus();
+    // 只在已绑定的直连加密通道中更新备用地址，不经过业务端口或中继控制帧。
+    if (transport !== 'relay')
+      peer.emit(REMOTE_EVENTS.relayRoute, null, null, this.deps.grants.relayRoute());
     stream.handoff(
       (bytes) => {
         let records: Uint8Array[];
@@ -526,26 +586,6 @@ export class RemoteAccessService {
     });
   }
 
-  /**
-   * 邀请 URI：含主机地址、一次性凭据、主机静态公钥与显示名。
-   * 设计取舍：公钥必须随邀请分发——NK 握手只认事先持有的主机公钥，
-   *   只给指纹会让访问端无法在首次连接时验证对端，只能退回「先连上再说」的不安全路径。
-   */
-  private invitationUri(invitation: Invitation): string {
-    if (!this.server) throw new Error('REMOTE_DISABLED');
-    const { host, port } = this.server;
-    const identity = this.ensureIdentity();
-    return buildPairingLink({
-      host,
-      tailnetUrl: this.deps.grants.sharing.tailnetUrl,
-      port,
-      code: invitation.code,
-      hostStaticKey: identity.staticPublicKey,
-      fingerprint: deviceFingerprint(identity.staticPublicKey),
-      name: this.deps.hostName,
-    });
-  }
-
   private notifyStatus(): void {
     try {
       this.deps.notify(this.status());
@@ -553,10 +593,4 @@ export class RemoteAccessService {
       // 渲染层未就绪时忽略；状态会在下次请求时重新读取。
     }
   }
-}
-
-/** 设备指纹摘要：大写十六进制每 4 位一组，供本机用户与访问端人工比对。 */
-function formatDigest(hex: string): string {
-  const upper = hex.slice(0, 32).toUpperCase();
-  return upper.match(/.{1,4}/g)?.join(' ') ?? upper;
 }

@@ -116,6 +116,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'remote.invitation_issued',
       'remote.pairing_denied',
       'remote.sharing_updated',
+      'remote.relay_state',
       'remote.connection_authorized',
       'remote.connection_pairing',
       'remote.connection_rejected',

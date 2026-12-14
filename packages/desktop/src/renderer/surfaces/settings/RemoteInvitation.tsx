@@ -1,7 +1,7 @@
 import { QRCodeSVG } from 'qrcode.react';
 import type { RemoteStatus } from '../../../shared/remote-contracts.js';
 import { useI18n } from '../../i18n.js';
-import { Button, SettingRow, SettingSection, TextField } from '../../ui/index.js';
+import { Badge, Button, Icon, TextField } from '../../ui/index.js';
 
 interface RemoteInvitationProps {
   readonly compact: boolean;
@@ -16,8 +16,10 @@ interface RemoteInvitationProps {
 }
 
 /**
- * 两种布局都只展示主进程已签发的邀请，过期后停止显示二维码。
- * 底栏默认隐藏完整链接，仅在剪贴板写入失败时提供手动复制。
+ * 远程配对二维码与邀请操作区：
+ * - `compact` 模式服务底栏快捷弹窗，仅展示二维码、倒计时与一键复制；
+ * - 设置页主卡采用左二维码 + 右两步引导布局，过期后停止展示二维码并就地给出重新生成入口，
+ *   避免把完整长链接平铺在主视区造成视觉噪音（完整链接仍可在「高级」区核对）。
  */
 export function RemoteInvitation({
   compact,
@@ -32,11 +34,13 @@ export function RemoteInvitation({
 }: RemoteInvitationProps) {
   const { t } = useI18n();
   const busy = Boolean(pending);
+  const activeInvite = Boolean(invitation && inviteRemaining > 0);
+
   const inviteAction = (
     <Button
-      variant={compact && inviteRemaining > 0 ? 'ghost' : 'solid'}
+      variant={compact && activeInvite ? 'ghost' : 'solid'}
       size="sm"
-      leadingIcon="plus"
+      leadingIcon={invitation ? 'arrows-clockwise' : 'plus'}
       loading={pending === 'invite'}
       disabled={!enabled || busy}
       onClick={onGenerate}
@@ -44,12 +48,13 @@ export function RemoteInvitation({
       {invitation ? t('remote.inviteRegenerate') : t('remote.inviteGenerate')}
     </Button>
   );
+
   const inviteQr =
-    invitation && inviteRemaining > 0 ? (
+    invitation && activeInvite ? (
       <QRCodeSVG
         value={invitation.uri}
-        marginSize={4}
-        size={compact ? 184 : 224}
+        marginSize={compact ? 4 : 3}
+        size={compact ? 184 : 172}
         level="M"
         aria-label={t('remote.scan')}
         role="img"
@@ -83,58 +88,84 @@ export function RemoteInvitation({
       </>
     );
   }
+
   return (
-    <SettingSection
-      title={t('remote.inviteSection')}
-      description={t('remote.inviteDesc')}
-      actions={inviteAction}
-    >
-      {invitation ? (
-        <>
-          {inviteRemaining > 0 ? <SettingRow title={t('remote.scan')} control={inviteQr} /> : null}
-          <SettingRow
-            title={t('remote.inviteCode')}
-            description={
-              inviteRemaining > 0
-                ? t('remote.inviteRemaining', { seconds: inviteRemaining })
-                : t('remote.inviteExpired')
-            }
-            control={
-              <span className="kpbl-row-title-line">
-                <code className="kpbl-dialog-mono-box">{invitation.code}</code>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  leadingIcon={copied === 'code' ? 'check' : 'copy'}
-                  onClick={() => void onCopy('code', invitation.code)}
-                >
-                  {copied === 'code' ? t('remote.copied') : t('remote.copy')}
-                </Button>
-              </span>
-            }
-          />
-          <SettingRow
-            align="start"
-            title={t('remote.inviteUri')}
-            description={<code className="kpbl-mono-inline">{invitation.uri}</code>}
-            control={
+    <div className="kpbl-remote-pair-body">
+      <div className="kpbl-remote-qr-frame" data-ready={Boolean(inviteQr)}>
+        {inviteQr ? (
+          inviteQr
+        ) : (
+          <>
+            <Icon name="qr-code" size={32} />
+            <span className="kpbl-remote-step-desc">
+              {invitation ? t('remote.inviteExpired') : t('remote.inviteDesc')}
+            </span>
+            {inviteAction}
+          </>
+        )}
+      </div>
+
+      <div className="kpbl-remote-pair-guide">
+        <ol className="kpbl-remote-steps">
+          <li className="kpbl-remote-step">
+            <span className="kpbl-remote-step-num" aria-hidden="true">
+              1
+            </span>
+            <div className="kpbl-remote-step-copy">
+              <span className="kpbl-remote-step-title">{t('remote.pairStep1')}</span>
+              <p className="kpbl-remote-step-desc">{t('remote.inviteDesc')}</p>
+            </div>
+          </li>
+          <li className="kpbl-remote-step">
+            <span className="kpbl-remote-step-num" aria-hidden="true">
+              2
+            </span>
+            <div className="kpbl-remote-step-copy">
+              <span className="kpbl-remote-step-title">{t('remote.pairStep2')}</span>
+              <p className="kpbl-remote-step-desc">{t('remote.pairStepHint')}</p>
+            </div>
+          </li>
+        </ol>
+
+        {invitation && activeInvite ? (
+          <div className="kpbl-remote-invite-bar">
+            <Badge tone="info" className="kpbl-tabular">
+              {t('remote.inviteRemaining', { seconds: inviteRemaining })}
+            </Badge>
+            <span className="kpbl-remote-code-pill">
+              <code>{invitation.code}</code>
               <Button
                 variant="ghost"
                 size="xs"
-                leadingIcon={copied === 'uri' ? 'check' : 'copy'}
-                onClick={() => void onCopy('uri', invitation.uri)}
+                leadingIcon={copied === 'code' ? 'check' : 'copy'}
+                aria-label={`${t('remote.copy')} ${t('remote.inviteCode')}`}
+                onClick={() => void onCopy('code', invitation.code)}
               >
-                {copied === 'uri' ? t('remote.copied') : t('remote.copy')}
+                {copied === 'code' ? t('remote.copied') : t('remote.copy')}
               </Button>
-            }
-          />
-        </>
-      ) : (
-        <SettingRow
-          title={t('remote.inviteGenerate')}
-          description={enabled ? t('remote.inviteDesc') : t('remote.inviteRequiresSharing')}
-        />
-      )}
-    </SettingSection>
+            </span>
+            <Button
+              variant="outline"
+              size="xs"
+              leadingIcon={copied === 'uri' ? 'check' : 'copy'}
+              disabled={busy}
+              onClick={() => void onCopy('uri', invitation.uri)}
+            >
+              {copied === 'uri' ? t('remote.copied') : t('remote.copyLink')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              leadingIcon="arrows-clockwise"
+              loading={pending === 'invite'}
+              disabled={!enabled || busy}
+              onClick={onGenerate}
+            >
+              {t('remote.inviteRegenerate')}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }

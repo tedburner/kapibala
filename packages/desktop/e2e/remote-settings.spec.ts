@@ -118,6 +118,7 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await expect(linkInput).toHaveValue(/8\.8\.8\.8/);
     expect(fs.existsSync(path.join(home, '.kapibala', 'remote', 'hosts.json'))).toBe(false);
 
+    await page.getByText('高级', { exact: true }).click();
     const address = page.getByRole('textbox', { name: 'Tailscale WSS 地址' });
     await address.fill('wss://host.example.ts.net/kapibala');
     await page.getByRole('button', { name: '保存地址' }).click();

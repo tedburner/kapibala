@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import type { RemoteSharingPatch, RemoteStatus } from './remote-contracts.js';
+import type {
+  RemoteRelayProbeResult,
+  RemoteSharingPatch,
+  RemoteStatus,
+} from './remote-contracts.js';
 import type { RemoteHostList } from './remote-window.js';
 
 const empty = z.object({}).strict();
@@ -195,6 +199,8 @@ export interface V019DesktopApiExtension {
     denyPairing: (pairingId: string) => Promise<RemoteStatus>;
     revoke: (deviceKey: string) => Promise<RemoteStatus>;
     updateSharing: (patch: RemoteSharingPatch) => Promise<RemoteStatus>;
+    /** 检测自部署 Relay `GET /healthz` 存活与协议版本，不发送任何凭据。 */
+    probeRelay: (url: string) => Promise<RemoteRelayProbeResult>;
     /** 订阅主进程推送的状态变化（配对请求、连接数、共享开关）；返回取消函数。 */
     onStatus: (listener: (status: RemoteStatus) => void) => () => void;
     /** 已配对主机列表（访问端视角）：配对记录 + 当前连接阶段。 */

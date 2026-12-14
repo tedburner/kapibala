@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopAPI, Method, Notification, Output, Params } from '../shared/contracts.js';
-import type { RemoteSharingPatch, RemoteStatus } from '../shared/remote-contracts.js';
+import type {
+  RemoteRelayProbeResult,
+  RemoteSharingPatch,
+  RemoteStatus,
+} from '../shared/remote-contracts.js';
 import type { RemoteHostList } from '../shared/remote-window.js';
 import { RpcEndpoint } from '../shared/rpc.js';
 
@@ -363,6 +367,8 @@ const api: DesktopAPI = {
       (await ipcRenderer.invoke('kpbl:remote.revoke', deviceKey)) as RemoteStatus,
     updateSharing: async (patch: RemoteSharingPatch) =>
       (await ipcRenderer.invoke('kpbl:remote.update-sharing', patch)) as RemoteStatus,
+    probeRelay: async (url: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.probe-relay', url)) as RemoteRelayProbeResult,
     onStatus(listener: (status: RemoteStatus) => void) {
       const handler = (_event: unknown, status: unknown): void => {
         listener(status as RemoteStatus);
