@@ -9,7 +9,9 @@ import type { WorkspaceSpace } from '../../stores/index.js';
 import {
   ActionMenu,
   type ActionMenuEntry,
+  Badge,
   Button,
+  Icon,
   IconButton,
   type IconName,
   TextField,
@@ -123,6 +125,10 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
   return (
     <div className="kpbl-omni-toolbar">
       <div className="kpbl-omni-controls">
+        <Badge tone="neutral">
+          <Icon name="desktop" size={12} />
+          <span>{t('rail.localHost')}</span>
+        </Badge>
         {spaceItems.length > 0 ? (
           <BarMenu
             label={t('composer.spaceMenuLabel')}

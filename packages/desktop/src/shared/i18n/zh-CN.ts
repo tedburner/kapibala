@@ -673,6 +673,7 @@ export const ZH_CN_MESSAGES = {
   'remote.transportTailnet': '经由 Tailscale',
   'remote.transportRelay': '经由 Relay',
   'remote.switchToLocal': '返回本机',
+  'remote.composerHost': '远端 · {name}',
   'remote.hostsLastSeen': '最近连接 {time}',
   'remote.hostsNeverConnected': '尚未连接成功过',
   'remote.hostsReason': '原因：{reason}',

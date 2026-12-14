@@ -253,6 +253,13 @@ export function RemoteWindowApp({
             </div>
             <RemoteComposer
               key={JSON.stringify([state.workspaceId, state.conversationId, state.confirmed])}
+              hostLabel={
+                state.binding?.hostName
+                  ? transportLabel
+                    ? `${t('remote.composerHost', { name: state.binding.hostName })} · ${transportLabel}`
+                    : t('remote.composerHost', { name: state.binding.hostName })
+                  : undefined
+              }
               models={state.models}
               defaultModelId={state.defaultModelId}
               disabled={!attached}

@@ -1,9 +1,10 @@
 import { type KeyboardEvent, useMemo, useState } from 'react';
-import { Button, Select, TextArea } from '../ui/index.js';
+import { Badge, Button, Icon, Select, TextArea } from '../ui/index.js';
 import type { RemoteTranslate } from './RemoteThreadView.js';
 import type { RemoteModelEntry } from './useRemoteClient.js';
 
 export interface RemoteComposerProps {
+  readonly hostLabel?: string;
   readonly models: readonly RemoteModelEntry[];
   readonly defaultModelId?: string;
   readonly disabled: boolean;
@@ -20,6 +21,7 @@ export interface RemoteComposerProps {
  *   远程首版只承诺「续发文字」这一条写路径。
  */
 export function RemoteComposer({
+  hostLabel,
   models,
   defaultModelId,
   disabled,
@@ -69,6 +71,12 @@ export function RemoteComposer({
         onKeyDown={onKeyDown}
       />
       <div className="kpbl-remote-composer-actions">
+        {hostLabel ? (
+          <Badge tone="info">
+            <Icon name="hard-drives" size={12} />
+            <span>{hostLabel}</span>
+          </Badge>
+        ) : null}
         <Select
           aria-label={t('remote.window.model')}
           size="xs"

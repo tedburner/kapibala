@@ -700,6 +700,7 @@ export const EN_MESSAGES = {
   'remote.transportTailnet': 'Via Tailscale',
   'remote.transportRelay': 'Via Relay',
   'remote.switchToLocal': 'Back to this computer',
+  'remote.composerHost': 'Remote · {name}',
   'remote.hostsLastSeen': 'Last connected {time}',
   'remote.hostsNeverConnected': 'Never connected successfully',
   'remote.hostsReason': 'Reason: {reason}',
