@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { translateDesktop } from '../../shared/i18n/index.js';
-import { Badge, Button, EmptyState, Select, StatusDot } from '../ui/index.js';
+import { InboxSection, WorkspaceTree } from '../surfaces/shell/index.js';
+import { Badge, Button, EmptyState, StatusDot } from '../ui/index.js';
 import { RemoteComposer } from './RemoteComposer.js';
 import type { RemoteTranslate } from './RemoteThreadView.js';
 import { RemoteThreadView } from './RemoteThreadView.js';
 import { createEmbeddedRemoteBridge, remoteWindowBridge } from './bridge.js';
+import { projectRemoteSidebar, remoteSessionKey } from './remote-model.js';
 import { useRemoteClient } from './useRemoteClient.js';
 
 export interface RemoteWindowAppProps {
@@ -107,6 +109,15 @@ export function RemoteWindowApp({
         )
       : undefined;
 
+  const sidebar = useMemo(
+    () => projectRemoteSidebar(state.workspaces, state.sessionsByWorkspace),
+    [state.workspaces, state.sessionsByWorkspace],
+  );
+  const activeSessionKey =
+    state.workspaceId && state.conversationId
+      ? remoteSessionKey(state.workspaceId, state.conversationId)
+      : null;
+
   return (
     <div className="kpbl-app-shell kpbl-remote-root">
       <aside className="kpbl-nav-rail kpbl-remote-rail">
@@ -124,72 +135,30 @@ export function RemoteWindowApp({
           )}
         </div>
         <div className="kpbl-rail-scroll">
-          <div className="kpbl-section-heading">{t('remote.window.workspace')}</div>
-          {state.workspaces.length === 0 ? (
+          <InboxSection
+            items={sidebar.inboxItems}
+            activeSessionKey={activeSessionKey}
+            onSelectSession={(sessionKey, workspaceId) => {
+              const conversationId = sessionKey.slice(workspaceId.length + 1);
+              if (conversationId) void client.selectSession(conversationId, workspaceId);
+            }}
+          />
+          {sidebar.spaces.length === 0 ? (
             <p className="kpbl-remote-empty-hint">{t('remote.window.noWorkspace')}</p>
           ) : (
-            <Select
-              aria-label={t('remote.window.workspace')}
-              size="sm"
-              value={state.workspaceId}
-              options={state.workspaces.map((workspace) => ({
-                value: workspace.id,
-                label: workspace.name,
-              }))}
-              onValueChange={(value) => client.selectWorkspace(value)}
+            <WorkspaceTree
+              spaces={sidebar.spaces}
+              hierarchies={sidebar.hierarchies}
+              historiesByWorkspace={sidebar.historiesByWorkspace}
+              activeWorkspaceId={state.workspaceId}
+              activeSessionKey={activeSessionKey}
+              expandedWorkspaces={state.expandedWorkspaces}
+              onToggleWorkspace={client.toggleWorkspace}
+              onSelectWorkspace={(space) => client.toggleWorkspace(space.id)}
+              onSelectSession={(node) => void client.selectSession(node.id, node.workspaceId)}
+              onPageChange={(space, page) => client.changeWorkspacePage(space.id, page)}
             />
           )}
-          <div className="kpbl-section-heading">{t('remote.window.sessions')}</div>
-          {state.sessions.length === 0 ? (
-            <p className="kpbl-remote-empty-hint">{t('remote.window.noSessions')}</p>
-          ) : (
-            <ul className="kpbl-remote-session-list">
-              {state.sessions.map((session) => (
-                <li key={session.conversationId}>
-                  <button
-                    type="button"
-                    className="kpbl-tree-row kpbl-remote-session"
-                    data-active={session.conversationId === state.conversationId}
-                    onClick={() => client.selectSession(session.conversationId)}
-                  >
-                    <span className="kpbl-remote-session-title">{session.title}</span>
-                    <span className="kpbl-remote-session-meta">
-                      {session.running ? (
-                        <StatusDot status="running" label={t('remote.window.running')} />
-                      ) : null}
-                      {session.approvalCount > 0 ? (
-                        <Badge tone="warning">{session.approvalCount}</Badge>
-                      ) : null}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {state.sessionPages > 1 ? (
-            <p className="kpbl-remote-empty-hint">
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={state.loading || state.sessionPage <= 1}
-                onClick={() => client.changePage(state.sessionPage - 1)}
-              >
-                {t('rail.prevPage')}
-              </Button>
-              {t('remote.window.sessionPage', {
-                page: state.sessionPage,
-                pages: state.sessionPages,
-              })}
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={state.loading || state.sessionPage >= state.sessionPages}
-                onClick={() => client.changePage(state.sessionPage + 1)}
-              >
-                {t('rail.nextPage')}
-              </Button>
-            </p>
-          ) : null}
         </div>
         {railFooter ? <div className="kpbl-rail-footer">{railFooter}</div> : null}
       </aside>

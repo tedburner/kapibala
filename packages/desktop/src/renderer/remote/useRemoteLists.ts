@@ -1,6 +1,11 @@
 import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import type { RemoteWindowBridge } from './bridge.js';
-import type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './remote-model.js';
+import type {
+  RemoteClientState,
+  RemoteModelEntry,
+  RemoteSessionItem,
+  RemoteWorkspaceSessions,
+} from './remote-model.js';
 
 /** 同一主机的目录/摘要/模型通知合并窗口（毫秒），与远程设计文档 §5.1 一致。 */
 export const REMOTE_NOTIFICATION_COALESCE_MS = 250;
@@ -82,6 +87,7 @@ export function useRemoteLists(
   bridge: RemoteWindowBridge | undefined,
   lists: RefObject<number>,
   stateRef: RefObject<RemoteClientState>,
+  setState: (updater: (prev: RemoteClientState) => RemoteClientState) => void,
   patch: (next: Partial<RemoteClientState>) => void,
   fail: (error: unknown) => void,
   {
@@ -96,55 +102,68 @@ export function useRemoteLists(
     openSession: (conversationId: string, workspaceId: string) => Promise<void>;
   },
 ) {
-  /** 读取一个工作区的模型目录与会话首页。 */
-  const loadWorkspace = useCallback(
-    async (workspaceId: string, page = 1): Promise<void> => {
-      if (!bridge) return;
-      const ticket = ++lists.current;
-      patch({ workspaceId, loading: true, error: undefined });
-      try {
-        const [catalog, sessions] = await Promise.all([
-          bridge.call('model.list', { workspaceId }) as Promise<{
-            models: RemoteModelEntry[];
-            revision: string;
-            defaultModelId?: string;
-          }>,
-          bridge.call('session.list', { workspaceId, page }) as Promise<{
-            items: RemoteSessionItem[];
-            page: number;
-            pages: number;
-            total: number;
-          }>,
-        ]);
-        if (ticket !== lists.current) return;
-        patch({
-          models: catalog.models,
-          modelRevision: catalog.revision,
-          defaultModelId: catalog.defaultModelId,
-          sessions: sessions.items,
-          sessionPage: sessions.page,
-          sessionPages: sessions.pages,
-          sessionTotal: sessions.total,
-          loading: false,
-        });
-      } catch (error) {
-        if (ticket === lists.current) fail(error);
-      }
+  const workspaceTickets = useRef(new Map<string, number>());
+
+  const updateSessions = useCallback(
+    (
+      updater: (
+        prev: Readonly<Record<string, RemoteWorkspaceSessions>>,
+      ) => Readonly<Record<string, RemoteWorkspaceSessions>>,
+    ) => {
+      setState((prev) => ({ ...prev, sessionsByWorkspace: updater(prev.sessionsByWorkspace) }));
     },
-    [bridge, fail, patch, lists],
+    [setState],
   );
 
-  /** 仅刷新当前工作区的模型目录，不中断会话订阅也不影响已输入草稿。 */
+  /** 读取单个工作区的会话分页并写入按工作区隔离的缓存；旧连接或旧序号响应会被丢弃。 */
+  const loadWorkspaceSessions = useCallback(
+    async (workspaceId: string, page = 1, reportError = false): Promise<void> => {
+      if (!bridge) return;
+      const epoch = lists.current;
+      const ticket = (workspaceTickets.current.get(workspaceId) ?? 0) + 1;
+      workspaceTickets.current.set(workspaceId, ticket);
+      try {
+        const sessions = (await bridge.call('session.list', { workspaceId, page })) as {
+          items: RemoteSessionItem[];
+          page: number;
+          pages: number;
+          total: number;
+        };
+        if (epoch !== lists.current || workspaceTickets.current.get(workspaceId) !== ticket) return;
+        updateSessions((prev) => ({
+          ...prev,
+          [workspaceId]: {
+            items: sessions.items,
+            page: sessions.page,
+            pages: sessions.pages,
+            total: sessions.total,
+          },
+        }));
+      } catch (error) {
+        if (
+          reportError &&
+          epoch === lists.current &&
+          workspaceTickets.current.get(workspaceId) === ticket
+        ) {
+          fail(error);
+        }
+      }
+    },
+    [bridge, fail, lists, updateSessions],
+  );
+
+  /** 仅刷新指定工作区的模型目录，不中断会话订阅也不影响已输入草稿。 */
   const refreshModels = useCallback(
     async (workspaceId = stateRef.current.workspaceId): Promise<void> => {
       if (!bridge || !workspaceId) return;
+      const epoch = lists.current;
       try {
         const catalog = (await bridge.call('model.list', { workspaceId })) as {
           models: RemoteModelEntry[];
           revision: string;
           defaultModelId?: string;
         };
-        if (stateRef.current.workspaceId !== workspaceId) return;
+        if (epoch !== lists.current || stateRef.current.workspaceId !== workspaceId) return;
         patch({
           models: catalog.models,
           modelRevision: catalog.revision,
@@ -154,29 +173,22 @@ export function useRemoteLists(
         // 目录刷新失败保留原错误提示，等待用户重试或下次切换工作区。
       }
     },
-    [bridge, patch, stateRef],
+    [bridge, lists, patch, stateRef],
   );
 
-  const refreshSessions = useCallback(async (): Promise<void> => {
-    const { workspaceId, sessionPage } = stateRef.current;
-    if (!bridge || !workspaceId || stateRef.current.loading) return;
-    const ticket = ++lists.current;
-    try {
-      const sessions = (await bridge.call('session.list', {
-        workspaceId,
-        page: sessionPage,
-      })) as { items: RemoteSessionItem[]; page: number; pages: number; total: number };
-      if (ticket !== lists.current) return;
-      patch({
-        sessions: sessions.items,
-        sessionPage: sessions.page,
-        sessionPages: sessions.pages,
-        sessionTotal: sessions.total,
-      });
-    } catch {
-      // 列表刷新失败不覆盖当前会话视图；下一次阶段或摘要事件会再试。
-    }
-  }, [bridge, patch, lists, stateRef]);
+  /** 并行刷新全部已授工作区当前页的会话列表，保持多工作区展开态实时更新。 */
+  const refreshAllSessions = useCallback(
+    async (
+      workspaces: ReadonlyArray<{ readonly id: string }> = stateRef.current.workspaces,
+    ): Promise<void> => {
+      if (!bridge || workspaces.length === 0) return;
+      const cached = stateRef.current.sessionsByWorkspace;
+      await Promise.allSettled(
+        workspaces.map((ws) => loadWorkspaceSessions(ws.id, cached[ws.id]?.page ?? 1)),
+      );
+    },
+    [bridge, loadWorkspaceSessions, stateRef],
+  );
 
   /** 目录变更与重新连接分开处理；已选工作区仍可用时保持会话订阅与在途回执。 */
   const bootstrap = useCallback(
@@ -188,16 +200,24 @@ export function useRemoteLists(
           workspaces: Array<{ id: string; name: string }>;
         };
         if (ticket !== directory.current) return;
-        const { workspaceId: current, conversationId, sessionPage, workspaces } = stateRef.current;
-        const workspaceId =
-          current && result.workspaces.some((item) => item.id === current)
-            ? current
-            : result.workspaces[0]?.id;
+        const validIds = new Set(result.workspaces.map((item) => item.id));
+        const { workspaceId: current, conversationId, workspaces } = stateRef.current;
+        const workspaceId = current && validIds.has(current) ? current : result.workspaces[0]?.id;
+
+        updateSessions((prev) => {
+          const next: Record<string, RemoteWorkspaceSessions> = {};
+          for (const [id, value] of Object.entries(prev)) {
+            if (validIds.has(id)) next[id] = value;
+          }
+          return next;
+        });
+
         if (refresh && current && current === workspaceId && workspaces.length > 0) {
           patch({ workspaces: result.workspaces });
-          if (refreshCurrentSessions) await refreshSessions();
+          if (refreshCurrentSessions) await refreshAllSessions(result.workspaces);
           return;
         }
+
         const selection = ++generation.current;
         if (current && current !== workspaceId) {
           lists.current++;
@@ -206,7 +226,6 @@ export function useRemoteLists(
             attached: false,
             loading: false,
             busy: false,
-            sessions: [],
             models: [],
             approvals: [],
             messages: [],
@@ -215,9 +234,14 @@ export function useRemoteLists(
         }
         const resume = workspaceId && workspaceId === current ? conversationId : undefined;
         patch({ workspaces: result.workspaces, workspaceId, conversationId: resume });
-        if (workspaceId) {
-          await loadWorkspace(workspaceId, resume ? sessionPage : 1);
-          if (resume && selection === generation.current) await openSession(resume, workspaceId);
+        if (result.workspaces.length > 0) {
+          await Promise.all([
+            refreshAllSessions(result.workspaces),
+            workspaceId ? refreshModels(workspaceId) : Promise.resolve(),
+          ]);
+          if (workspaceId && resume && selection === generation.current) {
+            await openSession(resume, workspaceId);
+          }
         }
       } catch (error) {
         if (ticket === directory.current) fail(error);
@@ -227,14 +251,15 @@ export function useRemoteLists(
       bridge,
       detach,
       fail,
-      loadWorkspace,
       openSession,
       patch,
-      refreshSessions,
+      refreshAllSessions,
+      refreshModels,
       directory,
       generation,
       lists,
       stateRef,
+      updateSessions,
     ],
   );
 
@@ -246,7 +271,7 @@ export function useRemoteLists(
     if (mask.workspaces) {
       tasks.push(bootstrap(true, mask.sessions));
     } else if (mask.sessions) {
-      tasks.push(refreshSessions());
+      tasks.push(refreshAllSessions());
     }
     if (mask.models && stateRef.current.workspaceId) {
       tasks.push(refreshModels(stateRef.current.workspaceId));
@@ -269,10 +294,29 @@ export function useRemoteLists(
     coalescerRef.current?.cancel();
   }, []);
 
+  /** 折叠或展开远程工作区，交互语义与本机 `WorkspaceStore.toggleWorkspaceExpanded` 一致。 */
+  const toggleWorkspace = useCallback(
+    (workspaceId: string): void => {
+      const current = stateRef.current;
+      const nextOpen = !(
+        current.expandedWorkspaces[workspaceId] ?? workspaceId === current.workspaceId
+      );
+      setState((prev) => ({
+        ...prev,
+        expandedWorkspaces: { ...prev.expandedWorkspaces, [workspaceId]: nextOpen },
+      }));
+      if (nextOpen && !current.sessionsByWorkspace[workspaceId]) {
+        void loadWorkspaceSessions(workspaceId, 1, true);
+      }
+    },
+    [loadWorkspaceSessions, setState, stateRef],
+  );
+
   return {
-    loadWorkspace,
+    loadWorkspaceSessions,
     refreshModels,
-    refreshSessions,
+    refreshAllSessions,
+    toggleWorkspace,
     bootstrap,
     scheduleRefresh,
     cancelScheduledRefresh,

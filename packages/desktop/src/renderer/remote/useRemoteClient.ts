@@ -83,12 +83,25 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     await bridge.call('session.detach', { subscriptionId: id }).catch(() => {});
   }, [bridge]);
 
-  /** 附着会话：先释放旧订阅，再取回原子快照。 */
+  /** 附着会话：先释放旧订阅，再取回原子快照；跨工作区点选时同步切换活跃工作区并保持展开。 */
   const openSession = useCallback(
     async (conversationId: string, workspaceId = stateRef.current.workspaceId): Promise<void> => {
       if (!bridge || !workspaceId) return;
       const ticket = ++generation.current;
-      patch({
+      const switchedWorkspace = workspaceId !== stateRef.current.workspaceId;
+      // 同步更新 ref，避免并发触发的 `refreshModels(workspaceId)` 在 React 提交前误判为过时工作区。
+      if (switchedWorkspace) {
+        stateRef.current = { ...stateRef.current, workspaceId };
+      }
+      setState((prev) => ({
+        ...prev,
+        workspaceId,
+        expandedWorkspaces: prev.expandedWorkspaces[workspaceId]
+          ? prev.expandedWorkspaces
+          : { ...prev.expandedWorkspaces, [workspaceId]: true },
+        ...(switchedWorkspace
+          ? { models: [], modelRevision: undefined, defaultModelId: undefined }
+          : {}),
         conversationId,
         loading: true,
         attached: false,
@@ -97,7 +110,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
         title: undefined,
         busy: false,
         error: undefined,
-      });
+      }));
       try {
         await detach();
         if (ticket !== generation.current) return;
@@ -140,13 +153,19 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     [bridge, detach, fail, install, patch, pending],
   );
 
-  const { loadWorkspace, refreshModels, bootstrap, scheduleRefresh, cancelScheduledRefresh } =
-    useRemoteLists(bridge, lists, stateRef, patch, fail, {
-      directory,
-      generation,
-      detach,
-      openSession,
-    });
+  const {
+    loadWorkspaceSessions,
+    refreshModels,
+    toggleWorkspace,
+    bootstrap,
+    scheduleRefresh,
+    cancelScheduledRefresh,
+  } = useRemoteLists(bridge, lists, stateRef, setState, patch, fail, {
+    directory,
+    generation,
+    detach,
+    openSession,
+  });
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
@@ -162,7 +181,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
       busy: false,
       approvals: [],
       messages: [],
-      sessions: [],
+      sessionsByWorkspace: {},
       workspaces: [],
       models: [],
       running: false,
@@ -244,7 +263,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
         case 'workspace.summaryChanged': {
           if (!mine) return;
           const id = (message.params as { workspaceId?: string } | null)?.workspaceId;
-          if (!id || !stateRef.current.workspaceId || id === stateRef.current.workspaceId) {
+          if (!id || stateRef.current.workspaces.some((ws) => ws.id === id)) {
             scheduleRefresh('summary');
           }
           return;
@@ -307,25 +326,17 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     scheduleRefresh,
   ]);
 
-  const selectWorkspace = useCallback(
-    (workspaceId: string): void => {
-      generation.current++;
-      void detach();
-      patch({
-        attached: false,
-        busy: false,
-        sessions: [],
-        models: [],
-        sessionPage: 1,
-        sessionPages: 1,
-        conversationId: undefined,
-        messages: [],
-        approvals: [],
-        title: undefined,
-      });
-      void loadWorkspace(workspaceId);
+  /** 点选远程会话：跨工作区时同步拉取目标工作区模型目录，不清空其它工作区缓存。 */
+  const selectSession = useCallback(
+    async (conversationId: string, workspaceId = stateRef.current.workspaceId): Promise<void> => {
+      if (!workspaceId) return;
+      const switched = workspaceId !== stateRef.current.workspaceId;
+      await Promise.all([
+        openSession(conversationId, workspaceId),
+        switched ? refreshModels(workspaceId) : Promise.resolve(),
+      ]);
     },
-    [detach, loadWorkspace, patch],
+    [openSession, refreshModels],
   );
 
   const send = useCallback(
@@ -412,12 +423,12 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
   }, [bridge, patch, reconnect, reset]);
 
   return {
-    changePage: (page: number) => {
-      if (state.workspaceId) void loadWorkspace(state.workspaceId, page);
+    changeWorkspacePage: (workspaceId: string, page: number) => {
+      void loadWorkspaceSessions(workspaceId, page, true);
     },
     state,
-    selectWorkspace,
-    selectSession: openSession,
+    toggleWorkspace,
+    selectSession,
     send,
     reply,
     loadEarlier,

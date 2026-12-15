@@ -9,16 +9,6 @@
     gap: 0;
   }
 
-  .kpbl-remote-rail .kpbl-rail-scroll {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    gap: 8px;
-    min-height: 0;
-    padding: 8px 10px 16px;
-    overflow-y: auto;
-  }
-
   .kpbl-host-pill {
     display: inline-flex;
     align-items: center;
@@ -92,52 +82,12 @@
     border-bottom: 1px solid var(--kpbl-line-subtle);
   }
 
-  .kpbl-remote-session-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .kpbl-remote-session {
-    display: flex;
-    width: 100%;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    border: 0;
-    border-radius: var(--kpbl-r-sm);
-    padding: 6px 8px;
-    background: transparent;
-    color: var(--kpbl-ink-default);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .kpbl-remote-session:hover {
-    background-color: var(--kpbl-bg-subtle);
-  }
-
-  .kpbl-remote-session[data-active="true"] {
-    background-color: var(--kpbl-bg-active);
-    color: var(--kpbl-ink-strong);
-  }
-
   .kpbl-remote-session-title {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 13px;
-  }
-
-  .kpbl-remote-session-meta {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: 6px;
   }
 
   .kpbl-remote-empty-hint {

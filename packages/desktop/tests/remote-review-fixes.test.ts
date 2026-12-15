@@ -34,6 +34,7 @@ import type { Workspaces } from '../src/agent-host/workspaces.js';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import { RemoteHostStore } from '../src/main/remote/hosts.js';
 import { startWebSocketServer } from '../src/main/remote/websocket.js';
+import { projectRemoteSidebar, remoteSessionKey } from '../src/renderer/remote/remote-model.js';
 import { RemoteRefreshCoalescer } from '../src/renderer/remote/useRemoteLists.js';
 import { LIMITS } from '../src/shared/contracts.js';
 import { RemoteGrantsSync, type RemoteHostEvent } from '../src/shared/remote-contracts.js';
@@ -572,5 +573,69 @@ describe('P2-7: 配对双方展示统一的设备短指纹格式', () => {
     expect(shortDeviceFingerprint(hostDigest)).toBe(shortDeviceFingerprint(clientFull));
     expect(formatShortFingerprint(hostDigest)).toBe(shortDeviceFingerprint(clientFull));
     expect(shortDeviceFingerprint(clientFull)).toMatch(/^[0-9A-F]{4}(?: [0-9A-F]{4}){3}$/);
+  });
+});
+
+describe('远程侧栏复用本机 WorkspaceTree / InboxSection 投影', () => {
+  it('按工作区投影层级树、分页快照与按优先级排序的活跃收件箱', () => {
+    const projected = projectRemoteSidebar(
+      [
+        { id: 'ws-a', name: '默认空间' },
+        { id: 'ws-b', name: 'kapibala' },
+      ],
+      {
+        'ws-a': {
+          page: 1,
+          pages: 2,
+          total: 25,
+          items: [
+            {
+              conversationId: 'c1',
+              title: '运行中的任务',
+              lastActivityAt: 200,
+              messageCount: 4,
+              pinned: false,
+              running: true,
+              approvalCount: 0,
+            },
+          ],
+        },
+        'ws-b': {
+          page: 1,
+          pages: 1,
+          total: 1,
+          items: [
+            {
+              conversationId: 'c1',
+              title: '待审批任务',
+              lastActivityAt: 100,
+              messageCount: 2,
+              pinned: true,
+              running: true,
+              approvalCount: 2,
+            },
+          ],
+        },
+      },
+    );
+
+    expect(projected.spaces.map((s) => s.name)).toEqual(['默认空间', 'kapibala']);
+    expect(projected.historiesByWorkspace['ws-a']?.pages).toBe(2);
+    expect(projected.hierarchies['ws-a']?.rootNodes[0]?.sessionKey).toBe(
+      remoteSessionKey('ws-a', 'c1'),
+    );
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.sessionKey).toBe(
+      remoteSessionKey('ws-b', 'c1'),
+    );
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canRename).toBe(false);
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canArchive).toBe(false);
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canPin).toBe(false);
+    // 待审批优先于运行中，即使时间戳更早。
+    expect(projected.inboxItems.map((item) => item.sessionKey)).toEqual([
+      remoteSessionKey('ws-b', 'c1'),
+      remoteSessionKey('ws-a', 'c1'),
+    ]);
+    expect(projected.inboxItems[0]?.badgeLabel).toBe('待审批 2');
+    expect(projected.inboxItems[1]?.badgeLabel).toBe('运行中');
   });
 });

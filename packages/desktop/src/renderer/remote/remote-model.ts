@@ -11,6 +11,13 @@ import type {
   RemoteSnapshot,
   RemoteWindowBinding,
 } from '../../shared/remote-window.js';
+import type {
+  InboxItem,
+  WorkspaceHierarchyNode,
+  WorkspaceHierarchyView,
+  WorkspaceHistoryPage,
+  WorkspaceSpace,
+} from '../stores/workspace-store-types.js';
 
 /** 模型目录条目：与协议 `model.list` 结果同形的渲染层收窄视图。 */
 export interface RemoteModelEntry {
@@ -32,6 +39,14 @@ export interface RemoteSessionItem {
   readonly approvalCount: number;
 }
 
+/** 单个远程工作区的会话分页快照，供侧栏复用 `WorkspaceTree` 展开多个工作区。 */
+export interface RemoteWorkspaceSessions {
+  readonly items: RemoteSessionItem[];
+  readonly page: number;
+  readonly pages: number;
+  readonly total: number;
+}
+
 /** 远程窗口的全部可变状态；写入只发生在 hook 内，组件按只读方式消费。 */
 export interface RemoteClientState {
   binding?: RemoteWindowBinding;
@@ -43,10 +58,10 @@ export interface RemoteClientState {
   models: RemoteModelEntry[];
   modelRevision?: string;
   defaultModelId?: string;
-  sessions: RemoteSessionItem[];
-  sessionPage: number;
-  sessionPages: number;
-  sessionTotal: number;
+  /** 按工作区缓存的会话分页，支撑侧栏同时展开多个工作区并独立翻页。 */
+  sessionsByWorkspace: Readonly<Record<string, RemoteWorkspaceSessions>>;
+  /** 各工作区折叠/展开状态；未记录的工作区默认仅展开当前活跃工作区。 */
+  expandedWorkspaces: Readonly<Record<string, boolean>>;
   conversationId?: string;
   title?: string;
   messages: readonly ViewMessage[];
@@ -84,10 +99,8 @@ export const INITIAL_REMOTE_STATE: RemoteClientState = {
   phase: 'connecting',
   workspaces: [],
   models: [],
-  sessions: [],
-  sessionPage: 1,
-  sessionPages: 1,
-  sessionTotal: 0,
+  sessionsByWorkspace: {},
+  expandedWorkspaces: {},
   messages: [],
   approvals: [],
   running: false,
@@ -97,6 +110,116 @@ export const INITIAL_REMOTE_STATE: RemoteClientState = {
   attached: false,
   confirmed: 0,
 };
+
+/** 构造远程会话在侧栏树与收件箱中使用的唯一键，确保跨工作区会话不会碰撞。 */
+export function remoteSessionKey(workspaceId: string, conversationId: string): string {
+  return `${workspaceId}:${conversationId}`;
+}
+
+/**
+ * 将远程工作区与按工作区缓存的会话分页投影为本机 `WorkspaceTree` / `InboxSection` 消费的视图模型。
+ *
+ * 设计取舍：
+ * - 直接复用本机侧栏组件，不维护第二套远程工作区/会话树 UI；
+ * - 远程会话暂不开放本地重命名、置顶、归档等写操作，相关能力标记统一置 `false`。
+ */
+export function projectRemoteSidebar(
+  workspaces: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  sessionsByWorkspace: Readonly<Record<string, RemoteWorkspaceSessions>>,
+): {
+  readonly spaces: WorkspaceSpace[];
+  readonly hierarchies: Record<string, WorkspaceHierarchyView>;
+  readonly historiesByWorkspace: Record<string, WorkspaceHistoryPage>;
+  readonly inboxItems: InboxItem[];
+} {
+  const spaces: WorkspaceSpace[] = [];
+  const hierarchies: Record<string, WorkspaceHierarchyView> = {};
+  const historiesByWorkspace: Record<string, WorkspaceHistoryPage> = {};
+  const inboxItems: InboxItem[] = [];
+
+  for (const ws of workspaces) {
+    spaces.push({
+      id: ws.id,
+      kind: 'project',
+      name: ws.name,
+      root: ws.name,
+      trusted: true,
+      trustToken: '',
+    });
+
+    const pageData = sessionsByWorkspace[ws.id];
+    const items = pageData?.items ?? [];
+    const rootNodes: WorkspaceHierarchyNode[] = items.map((session) => {
+      const sessionKey = remoteSessionKey(ws.id, session.conversationId);
+      const hasApproval = session.approvalCount > 0;
+      const liveStatus = hasApproval
+        ? ('waiting_approval' as const)
+        : session.running
+          ? ('running' as const)
+          : undefined;
+      const statusText = hasApproval
+        ? session.approvalCount > 1
+          ? `待审批 ${session.approvalCount}`
+          : '待审批'
+        : session.running
+          ? '运行中'
+          : undefined;
+
+      if (liveStatus && statusText) {
+        inboxItems.push({
+          sessionKey,
+          workspaceId: ws.id,
+          workspaceName: ws.name,
+          title: session.title,
+          status: liveStatus,
+          badgeLabel: statusText,
+          approvalCount: session.approvalCount,
+          updatedAt: session.lastActivityAt,
+        });
+      }
+
+      return {
+        sessionKey,
+        kind: 'native',
+        workspaceId: ws.id,
+        id: session.conversationId,
+        title: session.title,
+        pinned: session.pinned,
+        lastActivityAt: session.lastActivityAt,
+        ...(liveStatus ? { liveStatus } : {}),
+        ...(statusText ? { statusText } : {}),
+        canArchive: false,
+        canRename: false,
+        canPin: false,
+        children: [],
+      };
+    });
+
+    hierarchies[ws.id] = {
+      workspaceId: ws.id,
+      rootNodes,
+      temporaryNodes: [],
+      showTemporaryGroup: false,
+    };
+
+    if (pageData) {
+      historiesByWorkspace[ws.id] = {
+        items: [],
+        page: pageData.page,
+        pages: pageData.pages,
+        total: pageData.total,
+      };
+    }
+  }
+
+  inboxItems.sort((a, b) => {
+    const rank = (status: InboxItem['status']) => (status === 'waiting_approval' ? 0 : 1);
+    const diff = rank(a.status) - rank(b.status);
+    return diff !== 0 ? diff : b.updatedAt - a.updatedAt;
+  });
+
+  return { spaces, hierarchies, historiesByWorkspace, inboxItems };
+}
 
 /** 生成一次发送的幂等键；渲染进程不一定有 `crypto.randomUUID`，逐段兜底到随机字节。 */
 export function operationId(): string {
