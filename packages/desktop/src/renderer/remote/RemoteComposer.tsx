@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useMemo, useState } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Icon, Select, TextArea } from '../ui/index.js';
 import type { RemoteTranslate } from './RemoteThreadView.js';
 import type { RemoteModelEntry } from './useRemoteClient.js';
@@ -31,6 +31,9 @@ export function RemoteComposer({
 }: RemoteComposerProps) {
   const [draft, setDraft] = useState('');
   const [modelId, setModelId] = useState<string>('');
+  useEffect(() => {
+    if (modelId && !models.some((item) => item.id === modelId)) setModelId('');
+  }, [modelId, models]);
   const options = useMemo(
     () => [
       { value: '', label: t('remote.window.followSession') },

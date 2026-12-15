@@ -336,7 +336,7 @@ export class DesktopHost {
       history: new RemoteHistory(this.workspaces),
       generation: () => this.remoteEndpoint?.generation ?? { hostInstanceId: '', controlEpoch: 0 },
       logger: this.observability.forDomain('host.remote', 'desktop-remote'),
-      emit: (event) => this.remoteEndpoint?.emit(event),
+      emit: (event, lane) => this.remoteEndpoint?.emit(event, lane) ?? Promise.resolve(false),
     });
     this.remoteService.register(this.remoteMethods);
   }

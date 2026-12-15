@@ -1,3 +1,4 @@
+import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
 import { isRelayRouteId, isRelayUrl, pairingAddress } from '@kiturone/kapibala-protocol/remote';
 /** 邀请码与主机公钥的固定长度；与协议层的常量保持一致，多一个字节都拒绝。 */
 const SECRET_BYTES = 32;
@@ -43,16 +44,18 @@ export function parsePairingLink(raw: string): PairingInvitation {
     url.searchParams.has('wss') || url.searchParams.has('host') || url.searchParams.has('port');
   if (!hasDirect && !relay) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
   const address = hasDirect ? pairingAddress(url.searchParams) : relay!.relayUrl;
-  const key = decodeSecret(url.searchParams.get('key'), 'PAIRING_LINK_INVALID');
-  const code = decodeSecret(url.searchParams.get('code'), 'PAIRING_LINK_INVALID');
-  const name = sanitizeName(url.searchParams.get('name'));
+  const key = decodeSecret(singleParam(url.searchParams, 'key', true), 'PAIRING_LINK_INVALID');
+  const code = decodeSecret(singleParam(url.searchParams, 'code', true), 'PAIRING_LINK_INVALID');
+  const name = sanitizeName(singleParam(url.searchParams, 'name', false));
+  singleParam(url.searchParams, 'fp', false);
   return {
     name,
     url: address,
     ...(relay ? relay : {}),
     hostStaticKey: key,
     code,
-    fingerprint: (url.searchParams.get('fp') ?? '').slice(0, 64),
+    // 指纹始终由主机静态公钥派生，防止恶意链接注入伪造的 `fp` 误导人眼核对。
+    fingerprint: deviceFingerprint(key),
   };
 }
 
@@ -99,6 +102,13 @@ function parseRelayParams(
   if (!isRelayUrl(relayUrl)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
   if (!isRelayRouteId(relayRouteId)) throw new Error('PAIRING_LINK_INVALID');
   return { relayUrl, relayRouteId };
+}
+
+function singleParam(params: URLSearchParams, name: string, required: boolean): string | null {
+  const values = params.getAll(name);
+  if (values.length > 1) throw new Error('PAIRING_LINK_INVALID');
+  if (required && values.length !== 1) throw new Error('PAIRING_LINK_INVALID');
+  return values[0] ?? null;
 }
 
 function decodeSecret(value: string | null, code: string): Uint8Array {

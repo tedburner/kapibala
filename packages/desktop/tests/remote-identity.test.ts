@@ -86,7 +86,7 @@ it.skipIf(process.platform === 'win32')(
       if (name === 'hosts')
         new RemoteHostStore(home).upsert({
           name: 'test',
-          url: 'ws://test',
+          url: 'ws://10.0.0.1:47831/kapibala',
           hostStaticKey: new Uint8Array(32),
         });
       else new RemoteGrantStore(home).updateSharing({ enabled: false });
@@ -104,7 +104,11 @@ it.skipIf(process.platform === 'win32')(
 it('配对预检和落盘失败都不发布新主机', () => {
   const { home, directory } = setup();
   const hosts = new RemoteHostStore(home);
-  const host = hosts.prepare({ name: 'test', url: 'ws://test', hostStaticKey: new Uint8Array(32) });
+  const host = hosts.prepare({
+    name: 'test',
+    url: 'ws://10.0.0.1:47831/kapibala',
+    hostStaticKey: new Uint8Array(32),
+  });
   expect(hosts.list()).toHaveLength(0);
   mkdirSync(join(directory, 'hosts.json'));
   expect(() => hosts.upsert({ ...host, lastSeenAt: Date.now() })).toThrow(

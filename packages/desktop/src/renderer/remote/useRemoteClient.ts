@@ -1,9 +1,4 @@
-import {
-  type PresentationEvent,
-  type PresentationState,
-  reducePresentation,
-  selectMessages,
-} from '@kiturone/kapibala-host/view-model';
+import { type PresentationState, selectMessages } from '@kiturone/kapibala-host/view-model';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   RemoteApproval,
@@ -18,6 +13,7 @@ import {
   describeError,
   operationId,
   pendingOperations,
+  reduceRemoteEvent,
   toPresentation,
 } from './remote-model.js';
 import { useRemoteHistory } from './useRemoteHistory.js';
@@ -144,17 +140,17 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     [bridge, detach, fail, install, patch, pending],
   );
 
-  const { loadWorkspace, refreshSessions, bootstrap } = useRemoteLists(
-    bridge,
-    lists,
-    stateRef,
-    patch,
-    fail,
-    { directory, generation, detach, openSession },
-  );
+  const { loadWorkspace, refreshModels, bootstrap, scheduleRefresh, cancelScheduledRefresh } =
+    useRemoteLists(bridge, lists, stateRef, patch, fail, {
+      directory,
+      generation,
+      detach,
+      openSession,
+    });
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
+    cancelScheduledRefresh();
     directory.current++;
     generation.current++;
     lists.current++;
@@ -174,42 +170,28 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
       title: undefined,
       error: undefined,
     });
-  }, [patch]);
+  }, [cancelScheduledRefresh, patch]);
 
-  /**
-   * 应用一条会话增量。
-   * 前置约束：只处理当前订阅的增量；视图身份在第一条增量到达时补齐，之后只接受同一分支与代际。
-   */
+  /** 应用一条会话增量；发现远程序列跳号时立即作废订阅并重新拉取权威快照。 */
   const applyEvent = useCallback(
     (params: unknown) => {
-      const payload = params as { event?: PresentationEvent };
-      const event = payload.event;
-      if (!event || typeof event !== 'object') return;
       const current = presentation.current;
       if (!current) return;
-      let base = current;
-      if (!base.identity.branchId) {
-        base = {
-          ...current,
-          identity: {
-            conversationId: event.conversationId,
-            branchId: event.branchId,
-            viewEpoch: event.viewEpoch,
-          },
-        };
-        presentation.current = base;
-      } else if (base.identity.branchId !== event.branchId) {
+      const result = reduceRemoteEvent(current, params);
+      if (result.status === 'gap') {
+        subscription.current = undefined;
+        presentation.current = undefined;
+        if (stateRef.current.conversationId) void openSession(stateRef.current.conversationId);
         return;
       }
-      const next = reducePresentation(base, event);
-      if (next === base) return;
-      presentation.current = next;
+      if (result.status !== 'updated') return;
+      presentation.current = result.state;
       patch({
-        messages: selectMessages(next),
-        ...(next.operation ? { running: next.operation.phase !== 'idle' } : {}),
+        messages: selectMessages(result.state),
+        ...(result.state.operation ? { running: result.state.operation.phase !== 'idle' } : {}),
       });
     },
-    [patch],
+    [openSession, patch],
   );
 
   /** 订阅主机事件与阶段变化；卸载时全部退订。 */
@@ -257,17 +239,18 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
           reconnect.schedule(() => bridge.reconnect());
           return;
         case 'workspace.listChanged':
-          if (mine) void bootstrap(true);
+          if (mine) scheduleRefresh('workspaces');
           return;
         case 'workspace.summaryChanged': {
           if (!mine) return;
           const id = (message.params as { workspaceId?: string } | null)?.workspaceId;
-          if (id && id === stateRef.current.workspaceId) void refreshSessions();
+          if (!id || !stateRef.current.workspaceId || id === stateRef.current.workspaceId) {
+            scheduleRefresh('summary');
+          }
           return;
         }
         case 'model.changed':
-          if (mine && stateRef.current.workspaceId)
-            void loadWorkspace(stateRef.current.workspaceId, stateRef.current.sessionPage);
+          if (mine && stateRef.current.workspaceId) scheduleRefresh('models');
           return;
         default:
           return;
@@ -304,6 +287,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     return () => {
       active = false;
       reconnect.cancel();
+      cancelScheduledRefresh();
       directory.current++;
       generation.current++;
       lists.current++;
@@ -314,13 +298,13 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     applyEvent,
     bootstrap,
     bridge,
+    cancelScheduledRefresh,
     fail,
-    loadWorkspace,
     openSession,
     patch,
-    refreshSessions,
     reconnect,
     reset,
+    scheduleRefresh,
   ]);
 
   const selectWorkspace = useCallback(
@@ -371,20 +355,22 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
         patch({ busy: false, running: receipt.phase !== 'idle' });
         return true;
       } catch (error) {
+        const code = describeError(error);
         if (
           pending.get(key) === op &&
-          !['SERVICE_INVALIDATED', 'HOST_UNAVAILABLE', 'TRANSPORT_CLOSED'].includes(
-            describeError(error),
-          )
+          !['SERVICE_INVALIDATED', 'HOST_UNAVAILABLE', 'TRANSPORT_CLOSED'].includes(code)
         )
           pending.delete(key);
+        if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {
+          void refreshModels(workspaceId);
+        }
         if (subscription.current === id) fail(error);
         return false;
       } finally {
         sending.current = false;
       }
     },
-    [bridge, fail, patch, openSession, pending],
+    [bridge, fail, patch, openSession, pending, refreshModels],
   );
 
   const reply = useCallback(

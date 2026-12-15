@@ -222,6 +222,27 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     [applySnapshot, detach, link, hostId],
   );
 
+  /** 仅刷新当前工作区的模型目录，清理已失效的模型选择，保留草稿供用户确认后重发。 */
+  const refreshModels = useCallback(
+    async (id: string) => {
+      try {
+        const catalog = (await link.request('model.list', { workspaceId: id })) as {
+          models: ModelView[];
+          revision: string;
+        };
+        if (workspaceRef.current !== id) return;
+        setModels(catalog.models);
+        setModelRevision(catalog.revision);
+        setModelId((current) =>
+          current && !catalog.models.some((item) => item.id === current) ? '' : current,
+        );
+      } catch {
+        // 刷新失败保留原错误提示，等待用户重试。
+      }
+    },
+    [link],
+  );
+
   const loadWorkspace = useCallback(
     async (id: string, requestedPage = 1) => {
       const listing = ++listTicket.current;
@@ -347,6 +368,10 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
   useEffect(() => {
     return subscribe((event) => {
+      if (event.method === 'model.changed') {
+        if (workspaceRef.current) void refreshModels(workspaceRef.current);
+        return;
+      }
       if (event.method === 'workspace.summaryChanged' || event.method === 'workspace.listChanged')
         return;
       const current = snapshotRef.current;
@@ -384,7 +409,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       };
       refreshTimer.current = setTimeout(refresh, wait);
     });
-  }, [openSession, subscribe, detach]);
+  }, [openSession, subscribe, detach, refreshModels]);
 
   // 审批倒计时只在存在待审批时运行。
   useEffect(() => {
@@ -476,6 +501,9 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         !['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code)
       )
         pending.delete(key);
+      if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {
+        void refreshModels(workspace);
+      }
       if (snapshotRef.current === current) setError(code);
     } finally {
       sending.current = false;

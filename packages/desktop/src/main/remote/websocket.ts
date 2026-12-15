@@ -133,6 +133,7 @@ class WebSocketConnection implements WebSocketLike {
   private buffer: Buffer = Buffer.alloc(0);
   private fragments: Buffer[] = [];
   private fragmentBytes = 0;
+  private expectingContinuation = false;
   private closed = false;
   private readonly bytesListeners: ((bytes: Uint8Array) => void)[] = [];
   private readonly closeListeners: ((reason: string) => void)[] = [];
@@ -254,13 +255,25 @@ class WebSocketConnection implements WebSocketLike {
     switch (frame.opcode) {
       case 0x0:
       case 0x2:
+        if (frame.opcode === 0x0 && !this.expectingContinuation) {
+          this.close('PROTOCOL_ERROR');
+          return;
+        }
+        if (frame.opcode === 0x2 && this.expectingContinuation) {
+          this.close('PROTOCOL_ERROR');
+          return;
+        }
         this.fragmentBytes += frame.payload.length;
         if (this.fragmentBytes > MAX_FRAME || this.fragments.length >= 256) {
           this.close('FRAME_TOO_LARGE');
           return;
         }
         this.fragments.push(frame.payload);
-        if (!frame.final) return;
+        if (!frame.final) {
+          this.expectingContinuation = true;
+          return;
+        }
+        this.expectingContinuation = false;
         {
           const message = Buffer.concat(this.fragments);
           this.fragments = [];

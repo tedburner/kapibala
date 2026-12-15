@@ -50,6 +50,8 @@ export interface RemoteHostSummary {
 /** 设置页读取的出站主机列表；整份替换，不做增量补丁。 */
 export interface RemoteHostList {
   readonly hosts: RemoteHostSummary[];
+  /** 本机访问端 Ed25519 设备公钥指纹；等待主机确认配对时与主机弹窗逐字核对。 */
+  readonly deviceFingerprint?: string;
 }
 
 /** 远程窗口启动时从主进程读取的绑定信息。 */
@@ -136,4 +138,16 @@ export interface ParsedPairingLink {
   readonly secure: boolean;
   readonly name: string;
   readonly fingerprint: string;
+}
+
+/**
+ * 供配对确认界面人工核对的短指纹：统一取前 16 位大写十六进制，每 4 位空格分组。
+ * 设计取舍：与协议层 `shortDeviceFingerprint` 保持同一格式，避免渲染层直接依赖协议加密模块。
+ */
+export function formatShortFingerprint(fingerprint: string): string {
+  const clean = fingerprint
+    .replace(/[^0-9a-fA-F]/g, '')
+    .slice(0, 16)
+    .toUpperCase();
+  return clean.match(/.{1,4}/g)?.join(' ') ?? clean;
 }

@@ -1,3 +1,4 @@
+import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
 import { pairingAddress } from '@kiturone/kapibala-protocol/remote';
 /** 移动端解析出的主机连接参数；与桌面邀请链接同构，但密钥与地址分别校验。 */
 export interface PairingTarget {
@@ -28,13 +29,25 @@ export function parsePairingLink(raw: string): PairingTarget {
   if (url.protocol !== 'kapibala:' || url.hostname !== 'pair')
     throw new Error('PAIRING_LINK_INVALID');
   const address = pairingAddress(url.searchParams);
+  const hostStaticKey = decodeSecret(singleParam(url.searchParams, 'key', true));
+  const invitationCode = decodeSecret(singleParam(url.searchParams, 'code', true));
+  const name = sanitizeName(singleParam(url.searchParams, 'name', false));
+  singleParam(url.searchParams, 'fp', false);
   return {
-    name: sanitizeName(url.searchParams.get('name')),
+    name,
     url: address,
-    hostStaticKey: decodeSecret(url.searchParams.get('key')),
-    invitationCode: decodeSecret(url.searchParams.get('code')),
-    fingerprint: (url.searchParams.get('fp') ?? '').slice(0, 64),
+    hostStaticKey,
+    invitationCode,
+    // 指纹始终由主机静态公钥派生，不信任链接里附带的 `fp` 展示参数。
+    fingerprint: deviceFingerprint(hostStaticKey),
   };
+}
+
+function singleParam(params: URLSearchParams, name: string, required: boolean): string | null {
+  const values = params.getAll(name);
+  if (values.length > 1) throw new Error('PAIRING_LINK_INVALID');
+  if (required && values.length !== 1) throw new Error('PAIRING_LINK_INVALID');
+  return values[0] ?? null;
 }
 
 function decodeSecret(value: string | null): Uint8Array {

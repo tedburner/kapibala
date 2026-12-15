@@ -154,7 +154,7 @@ export class RemoteAccessService {
         port: this.deps.listenPort,
         path: '/kapibala',
         onConnection: (socket) =>
-          void this.handleInbound(socket, this.deps.grants.sharing.tailnetUrl ? 'direct' : 'lan'),
+          void this.acceptInbound(socket, this.deps.grants.sharing.tailnetUrl ? 'direct' : 'lan'),
         onError: () => {
           if (epoch !== this.listenerEpoch) return;
           void this.disable().then(
@@ -359,7 +359,7 @@ export class RemoteAccessService {
       routeId: relayRouteId,
       token,
       socketFactory: this.deps.relaySocketFactory,
-      onConnection: (socket) => void this.handleInbound(socket, 'relay'),
+      onConnection: (socket) => void this.acceptInbound(socket, 'relay'),
       onState: (state, error) => {
         if (this.listenerEpoch !== epoch) return;
         this.relayState = state;
@@ -398,32 +398,30 @@ export class RemoteAccessService {
     }
   }
 
+  private acceptInbound(s: WebSocketLike | RelayVirtualSocket, t: RemoteTransport): void {
+    void this.handleInbound(s, t).catch(() => s.close('HANDSHAKE_FAILED'));
+  }
+
   /** 入站连接：容量判定 → Noise 应答 → 配对/授权 → 绑定 → 请求转发。 */
-  private async handleInbound(
-    socket: WebSocketLike | RelayVirtualSocket,
-    transport: RemoteTransport,
-  ): Promise<void> {
-    if (!this.deps.grants.enabled || !this.deps.link.generation) {
-      socket.close('HOST_UNAVAILABLE');
-      return;
-    }
-    if (this.inbound.size >= REMOTE_LIMITS.inboundConnections) {
-      socket.close('TOO_MANY_CONNECTIONS');
-      return;
-    }
-    const identity = this.ensureIdentity();
-    this.inbound.add(socket);
-    const stream = createStream(socket);
+  private async handleInbound(s: WebSocketLike | RelayVirtualSocket, t: RemoteTransport) {
+    const socket = s;
+    const transport = t;
+    if (!this.deps.grants.enabled || !this.deps.link.generation)
+      return socket.close('HOST_UNAVAILABLE');
+    if (this.inbound.size >= REMOTE_LIMITS.inboundConnections)
+      return socket.close('TOO_MANY_CONNECTIONS');
     let pendingId: string | undefined;
     let verdict: Promise<AuthorizationResult> | undefined;
-    socket.onClose(() => {
-      this.inbound.delete(socket);
-      if (pendingId && this.pairing.settle(pendingId, 'TRANSPORT_CLOSED')) {
-        this.notifyStatus();
-      }
-    });
     let channel: SecureChannel | undefined;
     try {
+      // 必须在任何可能抛错或挂起的步骤前同步注册字节与关闭监听，避免 Relay 路径首包丢失。
+      const stream = createStream(socket);
+      this.inbound.add(socket);
+      socket.onClose(() => {
+        this.inbound.delete(socket);
+        if (pendingId && this.pairing.settle(pendingId, 'TRANSPORT_CLOSED')) this.notifyStatus();
+      });
+      const identity = this.ensureIdentity();
       const result = await withTimeout(
         respondChannel(stream, {
           staticKey: identity.staticKey,
@@ -554,7 +552,7 @@ export class RemoteAccessService {
           this.notifyStatus();
         },
       },
-      { requestTimeoutMs: 30_000 },
+      { requestTimeoutMs: 30_000, heartbeat: true },
     );
     this.connections.set(connectionId, {
       connectionId,

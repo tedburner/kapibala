@@ -56,6 +56,7 @@ export interface DeviceIntroduction {
 export function encodeDeviceIntroduction(introduction: DeviceIntroduction): Uint8Array {
   const name = utf8(introduction.deviceName);
   if (
+    name.length === 0 ||
     name.length > MAX_DEVICE_NAME_BYTES ||
     introduction.invitationCode.length !== INVITATION_CODE_LENGTH ||
     introduction.devicePublicKey.length !== DEVICE_KEY_LENGTH ||
@@ -80,6 +81,7 @@ export function decodeDeviceIntroduction(bytes: Uint8Array): DeviceIntroduction 
   const expected =
     2 + nameLength + INVITATION_CODE_LENGTH + DEVICE_KEY_LENGTH + DEVICE_PROOF_LENGTH;
   if (
+    nameLength === 0 ||
     nameLength > MAX_DEVICE_NAME_BYTES ||
     bytes.length !== expected ||
     bytes[0] !== REMOTE_PROTOCOL_VERSION

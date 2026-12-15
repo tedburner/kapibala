@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { EventLogger } from '@kiturone/kapibala';
 import {
   ApprovalReplyParams,
   MessageSendParams,
@@ -18,40 +17,24 @@ import {
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
 import type { Notification } from '../../shared/contracts.js';
-import type { RemoteHostEvent, RemoteTransport } from '../../shared/remote-contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
-import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
+import type { Lane } from '../../shared/transport.js';
 import type { Slot } from '../session-kernel/types.js';
-import type { SettingsService } from '../settings-service.js';
-import type { Workspaces } from '../workspaces.js';
 import { modelCatalog, resolveTurnBinding } from './catalog.js';
-import { clampText, remoteText } from './display-text.js';
-import type { RemoteGrantStore } from './grants.js';
-import type { RemoteHistory } from './history.js';
+import { StreamingTextRedactor } from './display-text.js';
 import type { RemoteCallContext, RemoteMethodTable } from './host-endpoint.js';
-import { projectEvent, toRemoteReceipt } from './projection.js';
+import { toRemoteReceipt } from './projection.js';
 import { type ApprovalProjection, buildSnapshot, projectApproval } from './snapshot.js';
-import { type Subscription, operationScope } from './subscription.js';
+import {
+  type ConnectionRecord,
+  type RemoteServiceHost,
+  type Subscription,
+  ensureRemoteSlot,
+  operationScope,
+  projectSessionItem,
+  projectSubscriptionEvents,
+} from './subscription.js';
 
-/** 远程业务层用到的宿主服务；不持有 DesktopHost，避免反向依赖。 */
-export interface RemoteServiceHost {
-  readonly workspaces: Workspaces;
-  readonly settings: SettingsService;
-  readonly kernel: DesktopSessionKernel;
-  readonly grants: RemoteGrantStore;
-  readonly history: RemoteHistory;
-  /** 当前服务代际；由端点接入时提供，事件与快照都绑定它。 */
-  generation(): ControlIdentity;
-  readonly logger: EventLogger | undefined;
-  /** 向主进程推送连接级或订阅级事件。 */
-  emit(event: RemoteHostEvent): void;
-}
-
-/** 已授权连接的登记：连接级通知（工作区摘要）不依赖是否附着了会话。 */
-interface ConnectionRecord {
-  readonly deviceKey: string;
-  readonly transport: RemoteTransport;
-}
+export type { RemoteServiceHost } from './subscription.js';
 
 /**
  * agent-host 的远程业务实现：会话浏览、模型目录、历史分页、发送、回执与审批。
@@ -79,35 +62,22 @@ export class RemoteService {
 
   /** 把首版全部业务方法登记到远程白名单；重复登记会在宿主装配阶段直接失败。 */
   register(table: RemoteMethodTable): void {
-    table.register('workspace.list', (ctx) =>
-      this.scope(ctx, WorkspaceListParams, (_params, key) =>
-        this.host.grants.listWorkspaces(key, this.host.workspaces),
-      ),
+    const reg = <T, R>(
+      name: string,
+      schema: z.ZodType<T>,
+      fn: (ctx: RemoteCallContext, p: T, key: string) => R,
+    ) => table.register(name, (ctx) => this.scope(ctx, schema, (p, key) => fn(ctx, p, key)));
+    reg('workspace.list', WorkspaceListParams, (_c, _p, key) =>
+      this.host.grants.listWorkspaces(key, this.host.workspaces),
     );
-    table.register('model.list', (ctx) =>
-      this.scope(ctx, ModelListParams, (params, key) => this.listModels(params, key)),
-    );
-    table.register('session.list', (ctx) =>
-      this.scope(ctx, SessionListParams, (params, key) => this.listSessions(params, key)),
-    );
-    table.register('session.attach', (ctx) =>
-      this.scope(ctx, SessionAttachParams, (params, key) => this.attach(ctx, params, key)),
-    );
-    table.register('session.detach', (ctx) =>
-      this.scope(ctx, SessionDetachParams, (params) => this.detach(ctx, params)),
-    );
-    table.register('session.history', (ctx) =>
-      this.scope(ctx, SessionHistoryParams, (params) => this.history(ctx, params)),
-    );
-    table.register('message.send', (ctx) =>
-      this.scope(ctx, MessageSendParams, (params, key) => this.send(ctx, params, key)),
-    );
-    table.register('operation.get', (ctx) =>
-      this.scope(ctx, OperationGetParams, (params) => this.operation(ctx, params)),
-    );
-    table.register('approval.reply', (ctx) =>
-      this.scope(ctx, ApprovalReplyParams, (params, key) => this.reply(ctx, params, key)),
-    );
+    reg('model.list', ModelListParams, (_c, p, key) => this.listModels(p, key));
+    reg('session.list', SessionListParams, (_c, p, key) => this.listSessions(p, key));
+    reg('session.attach', SessionAttachParams, (c, p, key) => this.attach(c, p, key));
+    reg('session.detach', SessionDetachParams, (c, p) => this.detach(c, p));
+    reg('session.history', SessionHistoryParams, (c, p) => this.history(c, p));
+    reg('message.send', MessageSendParams, (c, p, key) => this.send(c, p, key));
+    reg('operation.get', OperationGetParams, (c, p) => this.operation(c, p));
+    reg('approval.reply', ApprovalReplyParams, (c, p, key) => this.reply(c, p, key));
   }
 
   /** 主进程关闭一条连接时释放它名下的订阅与登记。 */
@@ -228,18 +198,14 @@ export class RemoteService {
       .manager(params.workspaceId)
       .list(params.page ?? 1, { pageSize: REMOTE_LIMITS.sessionPage });
     this.requireWorkspace(deviceKey, params.workspaceId);
-    const items = page.items.map((item) => {
-      const slot = this.host.kernel.findSlot(params.workspaceId, item.conversationId);
-      return {
-        conversationId: item.conversationId,
-        title: clampText(remoteText(redact(item.title)) || item.conversationId.slice(0, 8), 512),
-        lastActivityAt: item.lastActivityAt,
-        messageCount: item.messageCount,
-        pinned: item.pinned === true,
-        running: Boolean(slot?.run && slot.run.phase !== 'idle'),
-        approvalCount: slot ? this.host.kernel.interactions.approvalsOf(slot).length : 0,
-      };
-    });
+    const items = page.items.map((item) =>
+      projectSessionItem(
+        item,
+        this.host.kernel.findSlot(params.workspaceId, item.conversationId),
+        this.host.kernel,
+        redact,
+      ),
+    );
     return { page: page.page, pages: page.pages, total: page.total, items };
   }
 
@@ -278,6 +244,7 @@ export class RemoteService {
       title: this.host.history.title(loaded.title, redact),
       sessionEpoch: this.epoch(key),
       seq: 0,
+      sourceSeq: 0,
       stopWatch: () => {},
     };
     this.subscriptions.set(subscription.id, subscription);
@@ -350,7 +317,7 @@ export class RemoteService {
       .digest('hex');
     const known = this.host.kernel.runs.findRemote(scope, digest);
     if (known) return toRemoteReceipt(known);
-    const slot = await this.ensureSlot(subscription);
+    const slot = await ensureRemoteSlot(this.host.kernel, subscription);
     this.requireSubscription(params.subscriptionId, context);
     if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const turnModelBinding = params.modelId
@@ -429,26 +396,6 @@ export class RemoteService {
     return { settled: true };
   }
 
-  /** 远程发送前按需打开槽位；已打开时直接复用。 */
-  private async ensureSlot(subscription: Subscription): Promise<Slot> {
-    const existing = this.host.kernel.findSlot(
-      subscription.workspaceId,
-      subscription.conversationId,
-    );
-    if (existing) return existing;
-    const opened = await this.host.kernel.open(
-      subscription.workspaceId,
-      subscription.conversationId,
-      undefined,
-      undefined,
-      'remote',
-    );
-    return this.host.kernel.slot({
-      workspaceId: opened.workspaceId,
-      sessionId: opened.sessionId,
-    });
-  }
-
   private requireSubscription(subscriptionId: string, context: RemoteCallContext): Subscription {
     const subscription = this.subscriptions.get(subscriptionId);
     if (
@@ -466,44 +413,86 @@ export class RemoteService {
 
   /** 槽位出现或释放时切换数据源；水位无法衔接时让订阅失效，要求客户端重新附着。 */
   private onSlotChanged(subscription: Subscription, slot: Slot | undefined): void {
-    if (this.subscriptions.get(subscription.id) !== subscription) return;
+    if (!this.ensureSubscriptionActive(subscription)) return;
     if (slot && subscription.slotId === slot.scope.sessionId) return;
     // 释放时即切换为新快照。若等下次发送触发重建才失效，会撤销正在使用的发送订阅。
-    if (!slot || slot.handle.snapshot().sequence < subscription.seq) {
-      this.emitTo(subscription.connectionId, REMOTE_EVENTS.sessionInvalidated, subscription.id, {
-        reason: 'SESSION_RESTARTED',
-      });
-      this.drop(subscription.id);
+    if (!slot || slot.handle.snapshot().sequence < subscription.sourceSeq) {
+      this.invalidateSubscription(subscription.id, 'SESSION_RESTARTED');
       return;
     }
     this.attachSlot(subscription, slot);
   }
 
-  /** 订阅槽位的展示增量；只在订阅仍存活时转发，序列必须严格大于已发布水位。 */
+  /** 订阅槽位的展示增量；跨片段脱敏、复核工作区信任，并在发送拥塞时经控制通道使订阅失效。 */
   private attachSlot(subscription: Subscription, slot: Slot): void {
     subscription.unsubscribeEvents?.();
+    subscription.streamRedactor?.clear();
     subscription.slotId = slot.scope.sessionId;
-    subscription.seq = Math.max(subscription.seq, slot.handle.snapshot().sequence);
+    subscription.sourceSeq = Math.max(subscription.sourceSeq, slot.handle.snapshot().sequence);
     const redact = this.host.settings.captureRedactor(subscription.workspaceId);
+    const streamRedactor = new StreamingTextRedactor(redact);
+    subscription.streamRedactor = streamRedactor;
     subscription.unsubscribeEvents = slot.handle.subscribeEvents((event) => {
-      if (this.subscriptions.get(subscription.id) !== subscription) return;
-      if (event.sequence <= subscription.seq) return;
+      if (!this.ensureSubscriptionActive(subscription)) return;
+      if (event.sequence <= subscription.sourceSeq) return;
+      subscription.sourceSeq = event.sequence;
       if (event.change.type === 'history_replaced') {
-        this.emitTo(subscription.connectionId, REMOTE_EVENTS.sessionInvalidated, subscription.id, {
-          reason: 'HISTORY_STALE',
-        });
-        this.drop(subscription.id);
+        this.invalidateSubscription(subscription.id, 'HISTORY_STALE');
         return;
       }
-      const projected = projectEvent(event, redact);
-      if (!projected) return;
-      subscription.seq = event.sequence;
-      this.emitTo(subscription.connectionId, REMOTE_EVENTS.sessionEvent, subscription.id, {
-        sessionEpoch: subscription.sessionEpoch,
-        seq: event.sequence,
-        event: projected,
-      });
+      for (const item of projectSubscriptionEvents(subscription, event, redact, streamRedactor)) {
+        if (this.subscriptions.get(subscription.id) !== subscription) return;
+        this.emitSubscriptionData(subscription, REMOTE_EVENTS.sessionEvent, {
+          sessionEpoch: subscription.sessionEpoch,
+          seq: item.seq,
+          event: item.projected,
+        });
+      }
     });
+  }
+
+  /** 校验订阅存活且工作区仍可共享；失信或物理根失效时立即终止订阅并阻断投递。 */
+  private ensureSubscriptionActive(subscription: Subscription): boolean {
+    if (this.subscriptions.get(subscription.id) !== subscription) return false;
+    if (
+      this.host.grants.allowsWorkspace(
+        subscription.deviceKey,
+        subscription.workspaceId,
+        this.host.workspaces,
+      )
+    )
+      return true;
+    this.invalidateSubscription(subscription.id, 'WORKSPACE_UNAVAILABLE');
+    return false;
+  }
+
+  /** 向单个订阅推送数据事件；数据窗口拥塞导致发送失败时，改由控制通道通知失效并回收订阅。 */
+  private emitSubscriptionData(
+    subscription: Subscription,
+    method: string,
+    params: Record<string, unknown>,
+  ): void {
+    const sent = this.emitTo(subscription.connectionId, method, subscription.id, params, 'data');
+    if (sent && typeof (sent as PromiseLike<unknown>).then === 'function') {
+      void (sent as Promise<boolean>).then((ok) => {
+        if (!ok && this.subscriptions.get(subscription.id) === subscription)
+          this.invalidateSubscription(subscription.id, 'OUTPUT_CONGESTED');
+      });
+    }
+  }
+
+  /** 经控制通道向客户端发送订阅失效通知并立即释放本地订阅状态。 */
+  private invalidateSubscription(subscriptionId: string, reason: string): void {
+    const subscription = this.subscriptions.get(subscriptionId);
+    if (!subscription) return;
+    this.drop(subscriptionId);
+    void this.emitTo(
+      subscription.connectionId,
+      REMOTE_EVENTS.sessionInvalidated,
+      subscription.id,
+      { reason },
+      'control',
+    );
   }
 
   private snapshot(subscription: Subscription, redact: (text: string) => string): RemoteSnapshot {
@@ -545,9 +534,10 @@ export class RemoteService {
     method: string,
     params: Record<string, unknown>,
   ): void {
-    for (const subscription of this.subscriptions.values()) {
+    for (const subscription of [...this.subscriptions.values()]) {
       if (subscription.workspaceId !== workspaceId || subscription.slotId !== sessionId) continue;
-      this.emitTo(subscription.connectionId, method, subscription.id, params);
+      if (!this.ensureSubscriptionActive(subscription)) continue;
+      this.emitSubscriptionData(subscription, method, params);
     }
   }
 
@@ -556,13 +546,17 @@ export class RemoteService {
     method: string,
     subscriptionId: string | null,
     params: Record<string, unknown>,
-  ): void {
-    this.host.emit({
-      kind: 'event',
-      connectionId,
-      method,
-      params: subscriptionId ? { ...params, subscriptionId } : params,
-    });
+    lane: Lane = 'data',
+  ): unknown {
+    return this.host.emit(
+      {
+        kind: 'event',
+        connectionId,
+        method,
+        params: subscriptionId ? { ...params, subscriptionId } : params,
+      },
+      lane,
+    );
   }
 
   private drop(subscriptionId: string): void {
@@ -571,6 +565,7 @@ export class RemoteService {
     this.subscriptions.delete(subscriptionId);
     if (this.byConnection.get(subscription.connectionId) === subscriptionId)
       this.byConnection.delete(subscription.connectionId);
+    subscription.streamRedactor?.clear();
     subscription.unsubscribeEvents?.();
     subscription.stopWatch();
   }

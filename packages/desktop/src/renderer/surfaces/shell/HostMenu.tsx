@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { RemoteHostSummary } from '../../../shared/remote-window.js';
+import { type RemoteHostSummary, formatShortFingerprint } from '../../../shared/remote-window.js';
 import { useI18n } from '../../i18n.js';
 import { useShellStore } from '../../stores/index.js';
 import {
@@ -174,7 +174,7 @@ function AddHostDialog({ onClose }: { onClose: () => void }) {
 function PairHostDialog({ onClose, back }: { onClose: () => void; back: React.ReactNode }) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
-  const { link, setLink, target, pairingBusy, pending, error, run, pair } = useRemoteHosts();
+  const { list, link, setLink, target, pairingBusy, pending, error, run, pair } = useRemoteHosts();
   const connected = target?.phase === 'connected' && !target.provisional;
   const waiting = !!pending || pairingBusy;
   return (
@@ -234,6 +234,14 @@ function PairHostDialog({ onClose, back }: { onClose: () => void; back: React.Re
             <StatusDot status={phaseStatus(target)} label={t(phaseLabelKey(target))} showLabel />
             {target.reason ? t('remote.hostsReason', { reason: target.reason }) : null}
           </output>
+        ) : null}
+        {target?.phase === 'pairing' && list.deviceFingerprint ? (
+          <div className="kpbl-row-subline">
+            <span>{t('remote.pairingFingerprint')}</span>
+            <code className="kpbl-mono-inline">
+              {formatShortFingerprint(list.deviceFingerprint)}
+            </code>
+          </div>
         ) : null}
         {error ? (
           <p role="alert" className="kpbl-field-error">

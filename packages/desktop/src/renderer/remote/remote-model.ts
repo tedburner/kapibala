@@ -1,4 +1,9 @@
-import type { PresentationState, ViewMessage } from '@kiturone/kapibala-host/view-model';
+import {
+  type PresentationEvent,
+  type PresentationState,
+  type ViewMessage,
+  reducePresentation,
+} from '@kiturone/kapibala-host/view-model';
 import type {
   RemoteApproval,
   RemoteHostTransport,
@@ -135,4 +140,32 @@ export function toPresentation(snapshot: RemoteSnapshot): PresentationState {
     ...(snapshot.todos ? { todos: snapshot.todos } : {}),
     ...(snapshot.retryStatus ? { retryStatus: snapshot.retryStatus } : {}),
   };
+}
+
+/**
+ * 校验远程序列连续性并归约一条会话增量；跳号时返回 `'gap'` 提示调用方重新拉取权威快照。
+ */
+export function reduceRemoteEvent(
+  current: PresentationState,
+  params: unknown,
+): { status: 'gap' } | { status: 'ignored' } | { status: 'updated'; state: PresentationState } {
+  const payload = params as { seq?: number; event?: PresentationEvent };
+  const event = payload.event;
+  if (!event || typeof event !== 'object') return { status: 'ignored' };
+  const seq = typeof payload.seq === 'number' ? payload.seq : event.sequence;
+  if (seq <= current.sequence) return { status: 'ignored' };
+  if (seq > current.sequence + 1) return { status: 'gap' };
+  const base = !current.identity.branchId
+    ? {
+        ...current,
+        identity: {
+          conversationId: event.conversationId,
+          branchId: event.branchId,
+          viewEpoch: event.viewEpoch,
+        },
+      }
+    : current;
+  if (base.identity.branchId !== event.branchId) return { status: 'ignored' };
+  const next = reducePresentation(base, event);
+  return next === base ? { status: 'ignored' } : { status: 'updated', state: next };
 }

@@ -66,7 +66,7 @@ import {
 import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './preview-protocol.js';
 import { RemoteGrantStore } from './remote/grants.js';
 import { RemoteHostStore } from './remote/hosts.js';
-import { loadRemoteIdentity } from './remote/identity.js';
+import { loadLocalDeviceFingerprint, loadRemoteIdentity } from './remote/identity.js';
 import { registerRemoteIpc } from './remote/ipc.js';
 import { RemoteServiceLink } from './remote/service-link.js';
 import { RemoteAccessService } from './remote/service.js';
@@ -838,9 +838,13 @@ function remoteStatus(): RemoteStatus {
   return ensureRemoteAccess().status();
 }
 
-/** 出站主机列表投影：配对记录 + 当前连接阶段，供设置页与远程窗口读取。 */
-function remoteHostStatus(): { hosts: RemoteHostSummary[] } {
-  return { hosts: ensureRemoteWindows().summaries() };
+/** 出站主机列表投影：配对记录 + 当前连接阶段 + 本机设备指纹。 */
+function remoteHostStatus(): { hosts: RemoteHostSummary[]; deviceFingerprint?: string } {
+  const deviceFingerprint = loadLocalDeviceFingerprint(homeDirectory);
+  return {
+    hosts: ensureRemoteWindows().summaries(),
+    ...(deviceFingerprint ? { deviceFingerprint } : {}),
+  };
 }
 
 /**

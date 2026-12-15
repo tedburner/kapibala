@@ -1,4 +1,4 @@
-import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
+import { deviceFingerprint, formatFingerprintDigest } from '@kiturone/kapibala-protocol/noise';
 import type { RemoteRelayState, RemoteStatus } from '../../shared/remote-contracts.js';
 import { preferredListenHost, privateIpv4Addresses } from './addresses.js';
 import { type PairedDevice, type SharingSettings, workspaceScope } from './grants.js';
@@ -78,7 +78,7 @@ export function projectRemoteStatus(input: RemoteStatusProjectionInput): RemoteS
       ? {
           pairingId: input.waiting.pairingId,
           deviceName: input.waiting.deviceName,
-          fingerprint: formatDigest(input.waiting.deviceKey),
+          fingerprint: formatFingerprintDigest(input.waiting.deviceKey),
           expiresAt: input.waiting.expiresAt,
         }
       : null,
@@ -120,10 +120,4 @@ export function resolveServiceListenHost(
     if (hasActiveRelay) return '127.0.0.1';
     throw error;
   }
-}
-
-/** 设备指纹摘要：大写十六进制每 4 位一组，供本机用户与访问端人工比对。 */
-function formatDigest(hex: string): string {
-  const upper = hex.slice(0, 32).toUpperCase();
-  return upper.match(/.{1,4}/g)?.join(' ') ?? upper;
 }

@@ -9,7 +9,7 @@ import {
 import { isRelayRouteId, isRelayUrl } from '@kiturone/kapibala-protocol/remote';
 import type { RelaySocketFactory, RelayTransportSocket } from './relay-host.js';
 
-import { MAX_RELAY_CHUNK_BYTES } from './relay-window.js';
+import { RelaySendWindow } from './relay-window.js';
 
 const CONNECT_TIMEOUT_MS = 10_000;
 const SOCKET_OPEN = 1;
@@ -81,12 +81,17 @@ export async function openRelaySocket(
   const emitClose = (reason?: string): void => {
     if (closed) return;
     closed = true;
+    sendWindow.close();
     if (ackTimer) {
       clearTimeout(ackTimer);
       ackTimer = undefined;
     }
     for (const listener of [...closeListeners]) listener({ reason });
   };
+
+  const sendWindow = new RelaySendWindow((payload) =>
+    sendFrame({ t: 'data', childId, d: 'c', payload }),
+  );
 
   socket.addEventListener('message', (event) => {
     if (closed) return;
@@ -123,6 +128,9 @@ export async function openRelaySocket(
             // 已关闭时忽略。
           }
         }
+        return;
+      case 'credit':
+        if (frame.data.childId === childId) sendWindow.ack(frame.data.bytes, frame.data.frames);
         return;
       case 'ping':
         sendFrame({ t: 'pong', at: frame.data.at });
@@ -176,19 +184,20 @@ export async function openRelaySocket(
   return {
     send(frame: Uint8Array) {
       if (closed || socket.readyState !== SOCKET_OPEN) return;
-      for (let offset = 0; offset < frame.length; offset += MAX_RELAY_CHUNK_BYTES) {
-        const chunk = frame.subarray(offset, offset + MAX_RELAY_CHUNK_BYTES);
-        sendFrame({
-          t: 'data',
-          childId,
-          d: 'c',
-          payload: Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('base64'),
-        });
+      if (!sendWindow.send(frame)) {
+        sendFrame({ t: 'close', childId, reason: 'BACKPRESSURE' });
+        emitClose('BACKPRESSURE');
+        try {
+          socket.close(1000, 'BACKPRESSURE');
+        } catch {
+          // 已关闭时忽略。
+        }
       }
     },
     close(_code?: number, reason?: string) {
       if (closed) return;
       flushCredit();
+      sendWindow.close();
       sendFrame({ t: 'close', childId, reason: 'CLIENT_GONE' });
       closed = true;
       try {

@@ -7,11 +7,11 @@ import {
   isTailnetUrl,
   normalizeRelayUrl,
 } from '@kiturone/kapibala-protocol/remote';
-import type {
-  RemoteDeviceGrant,
+import {
+  type RemoteDeviceGrant,
   RemoteGrantsSync,
-  RemoteSharingPatch,
-  RemoteSharingSettings,
+  type RemoteSharingPatch,
+  type RemoteSharingSettings,
 } from '../../shared/remote-contracts.js';
 import { PrivateRemoteFile } from './private-file.js';
 import { RemoteRelaySecretStore } from './relay-secrets.js';
@@ -42,6 +42,8 @@ interface StoredGrants {
 }
 
 const GRANTS_FILE = 'grants.json';
+/** 持久授权与 IPC 快照共用同一设备上限，避免写入成功但同步失败。 */
+const MAX_PAIRED_DEVICES = 64;
 
 /** 授权快照与设备摘要共用交集规则，全选也不能覆盖单独收窄的设备权限。 */
 export function workspaceScope(sharing: SharingSettings, device: PairedDevice) {
@@ -175,21 +177,24 @@ export class RemoteGrantStore {
     deviceName: string;
     workspaces: string[];
   }): PairedDevice {
+    const deviceName = input.deviceName.trim();
+    if (!deviceName) throw new Error('INVALID_REQUEST');
     const existing = this.device(input.deviceKey);
     if (existing) {
       const next: PairedDevice = {
         ...existing,
-        deviceName: input.deviceName,
+        deviceName,
         workspaces: [...new Set(input.workspaces)],
         generation: existing.generation + 1,
       };
       this.replace(next);
       return next;
     }
+    if (this.state.devices.length >= MAX_PAIRED_DEVICES) throw new Error('DEVICE_LIMIT_REACHED');
     // 未单独收窄的设备跟随全局开关，配对本身不授予任何新能力。
     const device: PairedDevice = {
       deviceKey: input.deviceKey,
-      deviceName: input.deviceName,
+      deviceName,
       workspaces: [...new Set(input.workspaces)],
       canSend: this.state.sharing.canSend,
       canApprove: this.state.sharing.canApprove,
@@ -240,8 +245,16 @@ export class RemoteGrantStore {
 
   /** 派生 agent-host 需要的授权快照；工作区与能力都按全局上限收窄。 */
   snapshot(): RemoteGrantsSync {
-    const sharing = this.state.sharing;
-    const devices: RemoteDeviceGrant[] = this.state.devices.map((device) => ({
+    return this.snapshotFor(this.state, this.revisionCounter);
+  }
+
+  private snapshotFor(
+    state: StoredGrants,
+    revision: number,
+    forceEnabled = false,
+  ): RemoteGrantsSync {
+    const sharing = state.sharing;
+    const devices: RemoteDeviceGrant[] = state.devices.map((device) => ({
       deviceKey: device.deviceKey,
       deviceName: device.deviceName,
       grantGeneration: device.generation,
@@ -251,9 +264,9 @@ export class RemoteGrantStore {
     }));
     return {
       kind: 'grants',
-      revision: this.revisionCounter,
-      sharingEnabled: sharing.enabled,
-      devices: sharing.enabled ? devices : [],
+      revision,
+      sharingEnabled: forceEnabled || sharing.enabled,
+      devices: forceEnabled || sharing.enabled ? devices : [],
     };
   }
 
@@ -296,6 +309,7 @@ export class RemoteGrantStore {
             (parsed.sharing.relayRouteId !== '' &&
               !isRelayRouteId(parsed.sharing.relayRouteId)))) ||
         !Array.isArray(parsed.devices) ||
+        parsed.devices.length > MAX_PAIRED_DEVICES ||
         parsed.devices.some(
           (device) =>
             typeof device?.deviceKey !== 'string' ||
@@ -303,6 +317,8 @@ export class RemoteGrantStore {
             !Number.isSafeInteger(device.generation) ||
             device.generation < 0 ||
             typeof device.deviceName !== 'string' ||
+            device.deviceName.length === 0 ||
+            device.deviceName.length > 120 ||
             !Array.isArray(device.workspaces) ||
             device.workspaces.some((id) => typeof id !== 'string'),
         )
@@ -339,8 +355,15 @@ export class RemoteGrantStore {
     }
   }
 
-  /** 先提交磁盘再发布新授权。写失败保留可重试的设备列表，立即发布更高版本的关闭快照。 */
+  /**
+   * 先校验完整候选授权快照，再提交磁盘并发布新授权。
+   * 失败边界：候选快照不满足 IPC 契约时在写盘前拒绝，不推进修订号也不影响现有连接；
+   *   磁盘写入失败时保留可重试的设备列表，立即发布更高版本的关闭快照。
+   */
   private write(next: StoredGrants): void {
+    if (next.devices.length > MAX_PAIRED_DEVICES) throw new Error('DEVICE_LIMIT_REACHED');
+    const candidate = this.snapshotFor(next, this.revisionCounter + 1, true);
+    if (!RemoteGrantsSync.safeParse(candidate).success) throw new Error('INVALID_REQUEST');
     this.revisionCounter++;
     try {
       this.file.replace(next);

@@ -10,6 +10,11 @@ export class Workspaces {
   private readonly records = new Map<string, Workspace>();
   /** 文件夹选择器会预登记物理根，取消创建的候选目录不得进入远程授权。 */
   private readonly candidates = new Set<string>();
+  /** 全局配置文件的轻量元数据缓存，避免高频流式事件逐片同步读盘解析。 */
+  private trustCache?: {
+    signature: string;
+    settings: ReturnType<typeof loadSettings>['settings'];
+  };
   readonly home: string;
   constructor(
     home: string,
@@ -48,8 +53,10 @@ export class Workspaces {
     // 持久化失败（如配置锁遗留）时退回既有的确认流程，不阻断默认空间可用。
     try {
       const settings = loadSettings({ homeDir: this.home, includeProject: false }).settings;
-      if (!isProjectTrusted(settings, current))
+      if (!isProjectTrusted(settings, current)) {
         trustProject(settings, current, { homeDir: this.home });
+        this.trustCache = undefined;
+      }
     } catch {
       /* 信任持久化失败保留用户确认流程。 */
     }
@@ -80,10 +87,7 @@ export class Workspaces {
       if (!same(fs.realpathSync.native(expected), expected) || !same(expected, workspace.root))
         throw new Error('PATH_IDENTITY_CHANGED');
     }
-    workspace.trusted = isProjectTrusted(
-      loadSettings({ homeDir: this.home, includeProject: false }).settings,
-      workspace.root,
-    );
+    workspace.trusted = isProjectTrusted(this.globalSettings(), workspace.root);
     if (requireTrust && !workspace.trusted) throw new Error('TRUST_REQUIRED');
     return { ...workspace };
   }
@@ -94,6 +98,7 @@ export class Workspaces {
     if (!accept) return workspace;
     const settings = loadSettings({ homeDir: this.home, includeProject: false }).settings;
     trustProject(settings, workspace.root, { homeDir: this.home });
+    this.trustCache = undefined;
     const confirmed = this.get(id);
     if (!this.candidates.has(id)) this.onWorkspaceChanged?.(id);
     return confirmed;
@@ -122,6 +127,22 @@ export class Workspaces {
     } catch {
       return false;
     }
+  }
+
+  /** 按全局配置文件元数据缓存读取信任列表；文件变更、替换或删除时立即重新解析。 */
+  private globalSettings(): ReturnType<typeof loadSettings>['settings'] {
+    const file = path.join(this.home, '.kapibala', 'settings.json');
+    let signature = 'missing';
+    try {
+      const stat = fs.statSync(file);
+      signature = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+    } catch {
+      signature = 'missing';
+    }
+    if (this.trustCache?.signature === signature) return this.trustCache.settings;
+    const settings = loadSettings({ homeDir: this.home, includeProject: false }).settings;
+    this.trustCache = { signature, settings };
+    return settings;
   }
   /** 列表与父子会话统一 exact 桶，不在恢复历史时提升工作区根。 */
   manager(id: string): SessionManager {
