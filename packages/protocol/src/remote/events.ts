@@ -23,6 +23,8 @@ export const REMOTE_EVENTS = Object.freeze({
   relayRoute: 'relay.route',
   /** 会话展示增量；订阅级，带 `sessionEpoch` 与单调水位。 */
   sessionEvent: 'session.event',
+  /** 外部代理（ACP/CLI）会话快照更新；订阅级。 */
+  externalSnapshotChanged: 'external.snapshotChanged',
   /** 一条新的待审批；订阅级。 */
   approvalRequested: 'approval.requested',
   /** 审批已结算或过期；订阅级。 */

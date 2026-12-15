@@ -300,6 +300,7 @@ export class DesktopHost {
     this.external.subscribeList((workspaceRoot) => {
       if (this.kernel.dead) return;
       const wsId = workspaceRoot ? this.workspaces.findIdByRoot(workspaceRoot) : undefined;
+      if (wsId) this.remoteService?.workspaceSummaryChanged(wsId);
       void this.notify(
         {
           type: 'external.listChanged',
@@ -334,6 +335,45 @@ export class DesktopHost {
       kernel: this.kernel,
       grants: this.remoteGrants,
       history: new RemoteHistory(this.workspaces),
+      external: this.external,
+      renameSession: (workspaceId, conversationId, title) =>
+        this.renameConversation(workspaceId, conversationId, title),
+      pinSession: (workspaceId, conversationId, pinned) =>
+        this.pinConversation(workspaceId, conversationId, pinned),
+      deleteSession: (workspaceId, conversationId) =>
+        this.mutateSession(workspaceId, conversationId, 'session.delete'),
+      archiveSession: (workspaceId, conversationId) =>
+        this.mutateSession(workspaceId, conversationId, 'session.archive'),
+      listFiles: (workspaceId, query) => this.listFiles(workspaceId, query),
+      readFile: (workspaceId, targetPath) => this.readFile(workspaceId, targetPath),
+      stageBlob: async (base64, name) =>
+        this.toImageAttachmentDto(
+          await this.blobStore.stageBase64(base64, { ...(name ? { name } : {}) }),
+        ) as unknown as Record<string, unknown>,
+      stageWorkspaceFile: async (workspaceId, relativePath) =>
+        (await this.dispatch('media.stageWorkspaceFile', {
+          workspaceId,
+          relativePath,
+        })) as Record<string, unknown>,
+      referenceCandidates: (workspaceId, limit) =>
+        this.dispatch('reference.candidates', { workspaceId, ...(limit ? { limit } : {}) }),
+      referenceSearch: (workspaceId, query, limit) =>
+        this.dispatch('reference.search', { workspaceId, query, ...(limit ? { limit } : {}) }),
+      listCheckpoints: (p) =>
+        this.listCheckpointsRpc({
+          workspaceId: p.workspaceId,
+          ...(p.conversationId ? { conversationId: p.conversationId } : {}),
+          ...(p.externalSessionId ? { externalSessionId: p.externalSessionId } : {}),
+        }),
+      diffCheckpoints: async (p) =>
+        (await this.diffCheckpointsRpc({
+          workspaceId: p.workspaceId,
+          ...(p.conversationId ? { conversationId: p.conversationId } : {}),
+          ...(p.externalSessionId ? { externalSessionId: p.externalSessionId } : {}),
+          ...(p.checkpointId ? { checkpointId: p.checkpointId } : {}),
+          ...(p.fromCheckpointId ? { fromCheckpointId: p.fromCheckpointId } : {}),
+          ...(p.toCheckpointId ? { toCheckpointId: p.toCheckpointId } : {}),
+        })) as unknown as { readonly patch?: string; readonly [key: string]: unknown },
       generation: () => this.remoteEndpoint?.generation ?? { hostInstanceId: '', controlEpoch: 0 },
       logger: this.observability.forDomain('host.remote', 'desktop-remote'),
       emit: (event, lane) => this.remoteEndpoint?.emit(event, lane) ?? Promise.resolve(false),

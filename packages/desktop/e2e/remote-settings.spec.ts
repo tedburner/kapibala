@@ -219,14 +219,17 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
     await expect(panel).toBeHidden();
     await page.getByRole('button', { name: '下一页' }).click();
     await page.getByText('会话 31', { exact: true }).click();
-    const composer = page.getByRole('textbox', { name: '输入要发送到主机的内容…' });
+    const composer = page.getByRole('textbox', { name: '发送消息' });
     await expect(composer).toBeEnabled();
     await page.getByRole('button', { name: '加载更早消息' }).click();
     await expect.poll(() => subscriptions.length).toBe(2);
     await expect(page.getByRole('button', { name: '加载更早消息' })).toHaveCount(0);
     await expect(composer).toBeEnabled();
-    await page.getByLabel('模型', { exact: true }).click();
-    await page.getByText('测试模型', { exact: true }).last().click();
+    await page.getByRole('button', { name: /当前会话模型|新对话模型或代理/ }).click();
+    await page
+      .getByRole('listbox', { name: '可用模型列表' })
+      .getByText('测试模型', { exact: true })
+      .click();
     await composer.fill('first');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(composer).toHaveValue('');
@@ -234,7 +237,7 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
     await composer.fill('next');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(composer).toHaveValue('');
-    expect(sent[1]).not.toHaveProperty('modelId');
+    expect(sent[1]).toMatchObject({ text: 'next', modelId: 'test' });
     await page.getByRole('button', { name: '重新连接' }).click();
     await expect.poll(() => subscriptions.length).toBe(3);
     await expect(composer).toBeEnabled();

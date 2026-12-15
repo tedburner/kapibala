@@ -1,12 +1,17 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { translateDesktop } from '../../shared/i18n/index.js';
 import { InboxSection, WorkspaceTree } from '../surfaces/shell/index.js';
-import { Badge, Button, EmptyState, StatusDot } from '../ui/index.js';
-import { RemoteComposer } from './RemoteComposer.js';
+import { Badge, Button, EmptyState, IconButton, StatusDot, TextField } from '../ui/index.js';
+import { RemoteComposerDock } from './RemoteComposerDock.js';
 import type { RemoteTranslate } from './RemoteThreadView.js';
 import { RemoteThreadView } from './RemoteThreadView.js';
+import { RemoteWorkbenchDrawer } from './RemoteWorkbenchDrawer.js';
 import { createEmbeddedRemoteBridge, remoteWindowBridge } from './bridge.js';
-import { projectRemoteSidebar, remoteSessionKey } from './remote-model.js';
+import {
+  projectRemotePickerOptions,
+  projectRemoteSidebar,
+  remoteSessionKey,
+} from './remote-model.js';
 import { useRemoteClient } from './useRemoteClient.js';
 
 export interface RemoteWindowAppProps {
@@ -56,14 +61,20 @@ export function RemoteWindowApp({
     [locale],
   );
   const [now, setNow] = useState(() => Date.now());
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [renaming, setRenaming] = useState<{
+    workspaceId: string;
+    conversationId: string;
+    title: string;
+  } | null>(null);
 
   // 倒计时只在存在待审批时启动：没有审批就不需要每秒重绘整棵树。
   useEffect(() => {
-    if (state.approvals.length === 0) return;
+    if (state.approvals.length === 0 && state.externalApprovals.length === 0) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
-  }, [state.approvals.length]);
+  }, [state.approvals.length, state.externalApprovals.length]);
 
   const connected = state.phase === 'connected';
   const attached = state.attached && connected && !state.loading;
@@ -110,13 +121,57 @@ export function RemoteWindowApp({
       : undefined;
 
   const sidebar = useMemo(
-    () => projectRemoteSidebar(state.workspaces, state.sessionsByWorkspace),
-    [state.workspaces, state.sessionsByWorkspace],
+    () =>
+      projectRemoteSidebar(
+        state.workspaces,
+        state.sessionsByWorkspace,
+        state.externalSessionsByWorkspace,
+      ),
+    [state.workspaces, state.sessionsByWorkspace, state.externalSessionsByWorkspace],
+  );
+  const picker = useMemo(
+    () =>
+      projectRemotePickerOptions(
+        state.models,
+        state.providers,
+        state.harnesses,
+        state.externalSession && state.externalConfigOptions
+          ? {
+              harnessId: state.externalSession.harnessId,
+              configOptions: state.externalConfigOptions,
+            }
+          : undefined,
+      ),
+    [
+      state.models,
+      state.providers,
+      state.harnesses,
+      state.externalSession,
+      state.externalConfigOptions,
+    ],
+  );
+  const effectiveModelId = state.selectedModelId ?? state.defaultModelId;
+  const selectedModel = useMemo(
+    () => picker.models.find((m) => m.id === effectiveModelId),
+    [picker.models, effectiveModelId],
   );
   const activeSessionKey =
     state.workspaceId && state.conversationId
-      ? remoteSessionKey(state.workspaceId, state.conversationId)
-      : null;
+      ? remoteSessionKey(state.workspaceId, state.conversationId, 'native')
+      : state.workspaceId && state.externalSessionId
+        ? remoteSessionKey(state.workspaceId, state.externalSessionId, 'external')
+        : null;
+  const hasOpenSession = Boolean(state.conversationId || state.externalSessionId);
+  const isDraft = state.draftMode || (!hasOpenSession && connected && state.workspaces.length > 0);
+  const externalReadonly =
+    state.activeSessionKind === 'external' &&
+    Boolean(state.externalSession) &&
+    !state.externalSession?.canContinue;
+  const composerDisabled = isDraft
+    ? !connected || state.workspaces.length === 0 || state.busy
+    : !attached || state.busy || externalReadonly;
+  const activeWorkspaceName =
+    state.workspaces.find((ws) => ws.id === state.workspaceId)?.name ?? '';
 
   return (
     <div className="kpbl-app-shell kpbl-remote-root">
@@ -133,14 +188,29 @@ export function RemoteWindowApp({
               <span className="kpbl-rail-wordmark">{t('remote.window.title')}</span>
             </span>
           )}
+          <span className="kpbl-rail-actions">
+            <IconButton
+              size="sm"
+              icon="plus"
+              aria-label={t('rail.newChat')}
+              disabled={!connected || state.workspaces.length === 0}
+              title={t('rail.newChat')}
+              onClick={() => client.startNewSession()}
+            />
+          </span>
         </div>
         <div className="kpbl-rail-scroll">
           <InboxSection
             items={sidebar.inboxItems}
             activeSessionKey={activeSessionKey}
             onSelectSession={(sessionKey, workspaceId) => {
-              const conversationId = sessionKey.slice(workspaceId.length + 1);
-              if (conversationId) void client.selectSession(conversationId, workspaceId);
+              if (sessionKey.startsWith('ext:')) {
+                const sessionId = sessionKey.slice(`ext:${workspaceId}:`.length);
+                if (sessionId) void client.selectExternalSession(sessionId, workspaceId);
+              } else {
+                const conversationId = sessionKey.slice(workspaceId.length + 1);
+                if (conversationId) void client.selectSession(conversationId, workspaceId);
+              }
             }}
           />
           {sidebar.spaces.length === 0 ? (
@@ -155,7 +225,28 @@ export function RemoteWindowApp({
               expandedWorkspaces={state.expandedWorkspaces}
               onToggleWorkspace={client.toggleWorkspace}
               onSelectWorkspace={(space) => client.toggleWorkspace(space.id)}
-              onSelectSession={(node) => void client.selectSession(node.id, node.workspaceId)}
+              onNewInWorkspace={(space) => client.startNewSession(space.id)}
+              onSelectSession={(node) => {
+                if (node.kind === 'external') {
+                  void client.selectExternalSession(node.id, node.workspaceId);
+                } else {
+                  void client.selectSession(node.id, node.workspaceId);
+                }
+              }}
+              onRenameSession={(node) =>
+                setRenaming({
+                  workspaceId: node.workspaceId,
+                  conversationId: node.id,
+                  title: node.title,
+                })
+              }
+              onTogglePinSession={(node) =>
+                void client.pinSession(node.workspaceId, node.id, !node.pinned)
+              }
+              onArchiveSession={(node) => void client.archiveSession(node.workspaceId, node.id)}
+              onDeleteSession={(node) =>
+                void client.deleteSession(node.workspaceId, node.id, node.kind)
+              }
               onPageChange={(space, page) => client.changeWorkspacePage(space.id, page)}
             />
           )}
@@ -173,6 +264,15 @@ export function RemoteWindowApp({
             </span>
           </div>
           <div className="kpbl-remote-header-actions">
+            {connected && state.workspaceId ? (
+              <Button
+                variant={workbenchOpen ? 'solid' : 'ghost'}
+                size="xs"
+                onClick={() => setWorkbenchOpen((prev) => !prev)}
+              >
+                工作台
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="xs"
@@ -204,41 +304,118 @@ export function RemoteWindowApp({
           </div>
         ) : null}
 
-        {state.conversationId ? (
-          <>
-            <div className="kpbl-remote-session-header">
-              <span className="kpbl-remote-session-title">{state.title}</span>
-              {state.running ? <Badge tone="warning">{t('remote.window.running')}</Badge> : null}
-            </div>
-            <div className="kpbl-remote-scroll">
-              <RemoteThreadView
-                messages={state.messages}
-                approvals={state.approvals}
-                running={state.running}
-                truncated={state.truncated}
-                busy={state.busy || !attached}
-                now={now}
-                t={t}
-                onLoadEarlier={() => void client.loadEarlier()}
-                onReply={(approval, choice) => void client.reply(approval, choice)}
-                onReport={() => client.dismissError()}
-              />
-            </div>
-            <RemoteComposer
-              key={JSON.stringify([state.workspaceId, state.conversationId, state.confirmed])}
-              hostLabel={
-                state.binding?.hostName
-                  ? transportLabel
-                    ? `${t('remote.composerHost', { name: state.binding.hostName })} · ${transportLabel}`
-                    : t('remote.composerHost', { name: state.binding.hostName })
-                  : undefined
+        {renaming ? (
+          <div className="kpbl-remote-session-header">
+            <TextField
+              value={renaming.title}
+              aria-label={t('rail.rename')}
+              onValueChange={(value) =>
+                setRenaming((prev) => (prev ? { ...prev, title: value } : null))
               }
-              models={state.models}
-              defaultModelId={state.defaultModelId}
-              disabled={!attached}
-              busy={state.busy}
-              t={t}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && renaming.title.trim()) {
+                  void client.renameSession(
+                    renaming.workspaceId,
+                    renaming.conversationId,
+                    renaming.title.trim(),
+                  );
+                  setRenaming(null);
+                } else if (event.key === 'Escape') {
+                  setRenaming(null);
+                }
+              }}
+            />
+            <div className="kpbl-remote-header-actions">
+              <Button
+                size="xs"
+                variant="solid"
+                disabled={!renaming.title.trim()}
+                onClick={() => {
+                  void client.renameSession(
+                    renaming.workspaceId,
+                    renaming.conversationId,
+                    renaming.title.trim(),
+                  );
+                  setRenaming(null);
+                }}
+              >
+                {t('remote.relaySave')}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setRenaming(null)}>
+                {t('general.cancel')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {hasOpenSession || isDraft ? (
+          <>
+            {hasOpenSession ? (
+              <div className="kpbl-remote-session-header">
+                <span className="kpbl-remote-session-title">
+                  {state.title ?? activeWorkspaceName}
+                </span>
+                <span className="kpbl-remote-header-actions">
+                  {state.externalSession ? (
+                    <Badge tone="info">{state.externalSession.harnessName}</Badge>
+                  ) : null}
+                  {state.running ? (
+                    <Badge tone="warning">{t('remote.window.running')}</Badge>
+                  ) : null}
+                </span>
+              </div>
+            ) : null}
+            <div className="kpbl-remote-scroll">
+              {hasOpenSession ? (
+                <RemoteThreadView
+                  messages={state.messages}
+                  approvals={state.approvals}
+                  externalApprovals={state.externalApprovals}
+                  running={state.running}
+                  truncated={state.truncated}
+                  busy={state.busy || !attached}
+                  now={now}
+                  t={t}
+                  onLoadEarlier={() => void client.loadEarlier()}
+                  onReply={(approval, choice) => void client.reply(approval, choice)}
+                  onReplyExternal={(id, optId, cancel) =>
+                    void client.replyExternalApproval(id, optId, cancel)
+                  }
+                  onReport={() => client.dismissError()}
+                />
+              ) : (
+                <EmptyState
+                  title={activeWorkspaceName || t('remote.window.emptyTitle')}
+                  description={t('remote.window.composerPlaceholder')}
+                />
+              )}
+            </div>
+            <RemoteComposerDock
+              bridge={client.bridge}
+              activeSessionKey={activeSessionKey}
+              workspaceId={state.workspaceId ?? null}
+              spaces={sidebar.spaces}
+              hasOpenSession={hasOpenSession}
+              activeSessionKind={state.activeSessionKind}
+              running={state.running}
+              disabled={composerDisabled}
+              externalReadonly={externalReadonly}
+              readonlyLabel={t('remote.window.composerDisabled')}
+              models={picker.models}
+              providers={picker.providers}
+              harnesses={picker.harnesses}
+              selectedModel={selectedModel}
+              selectedHarness={state.selectedHarness}
+              permissionMode={state.permissionMode}
+              todos={state.todos}
+              retryStatus={state.retryStatus}
+              worktreeBranch={state.worktreeBranch}
+              onSelectModel={client.selectModel}
+              onSelectHarness={client.selectHarness}
+              onSelectWorkspace={(space) => client.startNewSession(space.id)}
+              onChangePermissionMode={(mode) => void client.setPermissionMode(mode)}
               onSend={client.send}
+              onCancel={() => void client.cancelRun()}
             />
           </>
         ) : (
@@ -248,6 +425,15 @@ export function RemoteWindowApp({
           />
         )}
       </main>
+      {workbenchOpen && connected && state.workspaceId ? (
+        <RemoteWorkbenchDrawer
+          bridge={client.bridge}
+          workspaceId={state.workspaceId}
+          conversationId={state.conversationId}
+          externalSessionId={state.externalSessionId}
+          onClose={() => setWorkbenchOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

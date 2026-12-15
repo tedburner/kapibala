@@ -1,5 +1,9 @@
 import type {
   RemoteApproval,
+  RemoteExternalApproval,
+  RemoteExternalSessionSummary,
+  RemoteExternalSnapshot,
+  RemoteHarnessEntry,
   RemoteMessage,
   RemoteNotice,
   RemoteRunReceipt,
@@ -12,7 +16,17 @@ import type { ResolvedDesktopLocale } from './i18n/index.js';
  * 设计取舍：这里只做类型重导出——运行期实例仍由主进程经加密通道取得，
  *   渲染层拿到的每一份数据都已在 agent-host 侧按白名单投影并脱敏。
  */
-export type { RemoteApproval, RemoteMessage, RemoteNotice, RemoteRunReceipt, RemoteSnapshot };
+export type {
+  RemoteApproval,
+  RemoteExternalApproval,
+  RemoteExternalSessionSummary,
+  RemoteExternalSnapshot,
+  RemoteHarnessEntry,
+  RemoteMessage,
+  RemoteNotice,
+  RemoteRunReceipt,
+  RemoteSnapshot,
+};
 
 /**
  * 出站连接阶段。
@@ -74,14 +88,39 @@ export interface RemoteWindowBinding {
  */
 export const REMOTE_WINDOW_METHODS = [
   'workspace.list',
+  'workspace.listFiles',
+  'workspace.readFile',
   'model.list',
+  'harness.list',
   'session.list',
+  'session.create',
   'session.attach',
   'session.detach',
   'session.history',
+  'session.rename',
+  'session.pin',
+  'session.archive',
+  'session.delete',
+  'session.setPermissionMode',
   'message.send',
+  'run.cancel',
   'operation.get',
   'approval.reply',
+  'media.stageBlob',
+  'media.stageWorkspaceFile',
+  'reference.candidates',
+  'reference.search',
+  'checkpoint.list',
+  'checkpoint.diff',
+  'external.list',
+  'external.open',
+  'external.attach',
+  'external.prompt',
+  'external.setConfig',
+  'external.approve',
+  'external.cancel',
+  'external.delete',
+  'external.quota',
 ] as const;
 export type RemoteWindowMethod = (typeof REMOTE_WINDOW_METHODS)[number];
 

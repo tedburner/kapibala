@@ -1,6 +1,6 @@
 import type { ViewMessage } from '@kiturone/kapibala-host/view-model';
 import type { TranslationKey } from '../../shared/i18n/index.js';
-import type { RemoteApproval } from '../../shared/remote-window.js';
+import type { RemoteApproval, RemoteExternalApproval } from '../../shared/remote-window.js';
 import { MessageMarkdown } from '../message-markdown.js';
 import { Badge, Button } from '../ui/index.js';
 
@@ -13,6 +13,7 @@ export type RemoteTranslate = (
 export interface RemoteThreadViewProps {
   readonly messages: readonly ViewMessage[];
   readonly approvals: readonly RemoteApproval[];
+  readonly externalApprovals?: readonly RemoteExternalApproval[];
   readonly running: boolean;
   readonly truncated: boolean;
   readonly busy: boolean;
@@ -20,11 +21,12 @@ export interface RemoteThreadViewProps {
   readonly t: RemoteTranslate;
   readonly onLoadEarlier: () => void;
   readonly onReply: (approval: RemoteApproval, choice: 'allow_once' | 'deny_once') => void;
+  readonly onReplyExternal?: (approvalId: string, optionId?: string, cancel?: boolean) => void;
   readonly onReport: (message: string) => void;
 }
 
 /**
- * 远程会话流：消息、工具块与待审批卡片。
+ * 远程会话流：消息、工具块与待审批卡片（同时支持原生审批与外部 ACP 代理多选项审批）。
  * 前置约束：正文只来自主机投影；本地图片、文件预览与工作台入口一律不提供——
  *   这些能力需要本机文件系统，远程窗口没有对应授权。
  * 失败边界：图片块只渲染占位说明，不发起任何本机读取。
@@ -32,6 +34,7 @@ export interface RemoteThreadViewProps {
 export function RemoteThreadView({
   messages,
   approvals,
+  externalApprovals = [],
   running,
   truncated,
   busy,
@@ -39,6 +42,7 @@ export function RemoteThreadView({
   t,
   onLoadEarlier,
   onReply,
+  onReplyExternal,
   onReport,
 }: RemoteThreadViewProps) {
   return (
@@ -82,23 +86,26 @@ export function RemoteThreadView({
                   {t('remote.window.imagePlaceholder')}
                 </p>
               );
+            if (block.skillName)
+              return (
+                <Badge key={block.id} tone="info">
+                  {block.skillName}
+                </Badge>
+              );
             if (block.kind === 'thinking')
               return (
                 <details key={block.id} className="kpbl-remote-thinking">
                   <summary>{t('remote.window.thinking')}</summary>
-                  <MessageMarkdown
-                    text={block.text}
-                    variant="compact"
-                    streaming={block.state === 'streaming'}
-                    report={onReport}
-                  />
+                  <p>{block.text}</p>
                 </details>
               );
             return (
               <MessageMarkdown
                 key={block.id}
                 text={block.text}
-                streaming={block.state === 'streaming' && running}
+                streaming={
+                  block.state === 'streaming' || (running && message.state === 'streaming')
+                }
                 report={onReport}
               />
             );
@@ -139,6 +146,45 @@ export function RemoteThreadView({
             ) : (
               <p className="kpbl-remote-message-state">{t('remote.window.approvalLocalOnly')}</p>
             )}
+          </section>
+        );
+      })}
+      {externalApprovals.map((approval) => {
+        const remaining = Math.max(0, Math.ceil((approval.expiresAt - now) / 1_000));
+        return (
+          <section key={approval.approvalId} className="kpbl-remote-approval" role="alert">
+            <header className="kpbl-remote-approval-head">
+              <Badge tone="warning">{t('remote.window.approvalTitle')}</Badge>
+              <span className="kpbl-mono-inline">{approval.toolTitle}</span>
+              <span className="kpbl-remote-message-state">
+                {t('remote.window.approvalExpires', { seconds: remaining })}
+              </span>
+            </header>
+            {approval.target ? <code className="kpbl-mono-inline">{approval.target}</code> : null}
+            {approval.warning ? (
+              <p className="kpbl-remote-approval-body">{approval.warning}</p>
+            ) : null}
+            <div className="kpbl-remote-approval-actions">
+              {approval.options.map((opt) => (
+                <Button
+                  key={opt.optionId}
+                  size="sm"
+                  variant={opt.kind.includes('reject') ? 'outline' : 'solid'}
+                  disabled={busy || remaining <= 0}
+                  onClick={() => onReplyExternal?.(approval.approvalId, opt.optionId)}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => onReplyExternal?.(approval.approvalId, undefined, true)}
+              >
+                {t('general.cancel')}
+              </Button>
+            </div>
           </section>
         );
       })}

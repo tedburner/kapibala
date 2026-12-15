@@ -2,6 +2,7 @@ import { type PresentationState, selectMessages } from '@kiturone/kapibala-host/
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   RemoteApproval,
+  RemoteExternalSnapshot,
   RemoteRunReceipt,
   RemoteSnapshot,
 } from '../../shared/remote-window.js';
@@ -11,13 +12,14 @@ import {
   INITIAL_REMOTE_STATE,
   type RemoteClientState,
   describeError,
-  operationId,
   pendingOperations,
   reduceRemoteEvent,
   toPresentation,
 } from './remote-model.js';
+import { useRemoteActions } from './useRemoteActions.js';
 import { useRemoteHistory } from './useRemoteHistory.js';
 import { useRemoteLists } from './useRemoteLists.js';
+import { useRemoteNativeTurn } from './useRemoteNativeTurn.js';
 
 export type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './remote-model.js';
 
@@ -33,8 +35,6 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
   const generation = useRef(0);
   const lists = useRef(0);
   const reconnect = useMemo(reconnectBackoff, []);
-  const sending = useRef(false);
-  const replying = useRef(new Set<string>());
   const pending = useMemo(
     () => (hostId ? pendingOperations(hostId) : new Map<string, string>()),
     [hostId],
@@ -64,6 +64,9 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
         conversationId: snapshot.conversationId,
         title: snapshot.title ?? snapshot.conversationId,
         messages: selectMessages(presentation.current),
+        todos: snapshot.todos,
+        retryStatus: snapshot.retryStatus,
+        worktreeBranch: snapshot.worktree?.branch,
         approvals: snapshot.approvals,
         running: snapshot.operation ? snapshot.operation.phase !== 'idle' : false,
         historyCursor: snapshot.historyCursor,
@@ -100,9 +103,16 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
           ? prev.expandedWorkspaces
           : { ...prev.expandedWorkspaces, [workspaceId]: true },
         ...(switchedWorkspace
-          ? { models: [], modelRevision: undefined, defaultModelId: undefined }
+          ? { models: [], providers: [], modelRevision: undefined, defaultModelId: undefined }
           : {}),
+        draftMode: false,
+        activeSessionKind: 'native',
         conversationId,
+        externalSessionId: undefined,
+        externalSession: undefined,
+        externalApprovals: [],
+        externalConfigOptions: undefined,
+        selectedHarness: undefined,
         loading: true,
         attached: false,
         approvals: [],
@@ -156,6 +166,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
   const {
     loadWorkspaceSessions,
     refreshModels,
+    refreshAllSessions,
     toggleWorkspace,
     bootstrap,
     scheduleRefresh,
@@ -166,6 +177,8 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     detach,
     openSession,
   });
+
+  const externalSnapHandlerRef = useRef<(snap: RemoteExternalSnapshot) => void>(() => {});
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
@@ -180,10 +193,14 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
       loading: false,
       busy: false,
       approvals: [],
+      externalApprovals: [],
       messages: [],
       sessionsByWorkspace: {},
+      externalSessionsByWorkspace: {},
       workspaces: [],
       models: [],
+      providers: [],
+      harnesses: [],
       running: false,
       historyCursor: undefined,
       title: undefined,
@@ -207,6 +224,8 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
       presentation.current = result.state;
       patch({
         messages: selectMessages(result.state),
+        todos: result.state.todos,
+        retryStatus: result.state.retryStatus,
         ...(result.state.operation ? { running: result.state.operation.phase !== 'idle' } : {}),
       });
     },
@@ -227,6 +246,11 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
       switch (message.method) {
         case 'session.event':
           if (message.subscriptionId === current) applyEvent(message.params);
+          return;
+        case 'external.snapshotChanged':
+          if (message.subscriptionId === current) {
+            externalSnapHandlerRef.current(message.params as RemoteExternalSnapshot);
+          }
           return;
         case 'approval.requested': {
           if (message.subscriptionId !== current) return;
@@ -339,71 +363,34 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     [openSession, refreshModels],
   );
 
-  const send = useCallback(
-    async (text: string, modelId?: string): Promise<boolean> => {
-      const { workspaceId, conversationId, modelRevision } = stateRef.current;
-      const id = subscription.current;
-      if (!bridge || !workspaceId || !conversationId || !id) return false;
-      const key = JSON.stringify([workspaceId, conversationId]);
-      if (sending.current || stateRef.current.busy) return false;
-      if (pending.has(key)) {
-        await openSession(conversationId, workspaceId);
-        return false;
-      }
-      const op = operationId();
-      sending.current = true;
-      pending.set(key, op);
-      patch({ busy: true, error: undefined });
-      try {
-        const receipt = (await bridge.call('message.send', {
-          subscriptionId: id,
-          operationId: op,
-          text,
-          ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
-        })) as RemoteRunReceipt;
-        if (pending.get(key) === op) pending.delete(key);
-        if (subscription.current !== id) return false;
-        patch({ busy: false, running: receipt.phase !== 'idle' });
-        return true;
-      } catch (error) {
-        const code = describeError(error);
-        if (
-          pending.get(key) === op &&
-          !['SERVICE_INVALIDATED', 'HOST_UNAVAILABLE', 'TRANSPORT_CLOSED'].includes(code)
-        )
-          pending.delete(key);
-        if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {
-          void refreshModels(workspaceId);
-        }
-        if (subscription.current === id) fail(error);
-        return false;
-      } finally {
-        sending.current = false;
-      }
-    },
-    [bridge, fail, patch, openSession, pending, refreshModels],
-  );
+  const nativeTurn = useRemoteNativeTurn({
+    bridge,
+    stateRef,
+    subscription,
+    pending,
+    patch,
+    fail,
+    detach,
+    openSession,
+    refreshModels,
+    refreshAllSessions,
+  });
 
-  const reply = useCallback(
-    async (approval: RemoteApproval, choice: 'allow_once' | 'deny_once'): Promise<void> => {
-      const id = subscription.current;
-      if (!bridge || !id || replying.current.has(approval.approvalId)) return;
-      replying.current.add(approval.approvalId);
-      try {
-        await bridge.call('approval.reply', {
-          subscriptionId: id,
-          approvalId: approval.approvalId,
-          runId: approval.runId,
-          choice,
-        });
-      } catch (error) {
-        if (subscription.current === id) fail(error);
-      } finally {
-        replying.current.delete(approval.approvalId);
-      }
-    },
-    [bridge, fail],
-  );
+  const actions = useRemoteActions({
+    bridge,
+    stateRef,
+    generation,
+    subscription,
+    setState,
+    patch,
+    fail,
+    detach,
+    openSession,
+    refreshModels,
+    refreshAllSessions,
+    sendNative: nativeTurn.send,
+  });
+  externalSnapHandlerRef.current = (snap) => actions.applyExternalSnapshot(snap);
 
   const loadEarlier = useRemoteHistory(
     bridge,
@@ -423,14 +410,26 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
   }, [bridge, patch, reconnect, reset]);
 
   return {
+    bridge,
     changeWorkspacePage: (workspaceId: string, page: number) => {
       void loadWorkspaceSessions(workspaceId, page, true);
     },
     state,
     toggleWorkspace,
     selectSession,
-    send,
-    reply,
+    selectExternalSession: actions.selectExternalSession,
+    startNewSession: actions.startNewSession,
+    selectModel: actions.selectModel,
+    selectHarness: actions.selectHarness,
+    send: actions.sendMessage,
+    cancelRun: actions.cancelRun,
+    reply: nativeTurn.reply,
+    replyExternalApproval: actions.replyExternalApproval,
+    renameSession: nativeTurn.renameSession,
+    pinSession: nativeTurn.pinSession,
+    archiveSession: nativeTurn.archiveSession,
+    deleteSession: nativeTurn.deleteSession,
+    setPermissionMode: nativeTurn.setPermissionMode,
     loadEarlier,
     retry,
     dismissError: () => patch({ error: undefined }),

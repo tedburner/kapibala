@@ -3,16 +3,13 @@ import {
   ApprovalReplyParams,
   MessageSendParams,
   ModelListParams,
-  OperationGetParams,
   REMOTE_EVENTS,
-  REMOTE_LIMITS,
   type RemoteApproval,
+  type RemoteImageAttachment,
   type RemoteRunReceipt,
   type RemoteSnapshot,
   SessionAttachParams,
   SessionDetachParams,
-  SessionHistoryParams,
-  SessionListParams,
   WorkspaceListParams,
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
@@ -21,7 +18,9 @@ import type { Lane } from '../../shared/transport.js';
 import type { Slot } from '../session-kernel/types.js';
 import { modelCatalog, resolveTurnBinding } from './catalog.js';
 import { StreamingTextRedactor } from './display-text.js';
+import { RemoteExternalCoordinator } from './external.js';
 import type { RemoteCallContext, RemoteMethodTable } from './host-endpoint.js';
+import { registerRemoteLifecycleMethods } from './lifecycle.js';
 import { toRemoteReceipt } from './projection.js';
 import { type ApprovalProjection, buildSnapshot, projectApproval } from './snapshot.js';
 import {
@@ -30,9 +29,9 @@ import {
   type Subscription,
   ensureRemoteSlot,
   operationScope,
-  projectSessionItem,
   projectSubscriptionEvents,
 } from './subscription.js';
+import { registerRemoteWorkbenchMethods } from './workbench.js';
 
 export type { RemoteServiceHost } from './subscription.js';
 
@@ -57,10 +56,20 @@ export class RemoteService {
   private readonly epochs = new Map<string, number>();
   private readonly lastHistoryEpoch = new Map<string, string>();
   private readonly attaching = new Map<string, symbol>();
+  private readonly external: RemoteExternalCoordinator;
 
-  constructor(private readonly host: RemoteServiceHost) {}
+  constructor(private readonly host: RemoteServiceHost) {
+    this.external = new RemoteExternalCoordinator(
+      host,
+      (connectionId) => {
+        const nativeSub = this.byConnection.get(connectionId);
+        if (nativeSub) this.drop(nativeSub);
+      },
+      (workspaceId) => this.bumpSummary(workspaceId),
+    );
+  }
 
-  /** 把首版全部业务方法登记到远程白名单；重复登记会在宿主装配阶段直接失败。 */
+  /** 把全部业务方法登记到远程白名单；重复登记会在宿主装配阶段直接失败。 */
   register(table: RemoteMethodTable): void {
     const reg = <T, R>(
       name: string,
@@ -71,19 +80,34 @@ export class RemoteService {
       this.host.grants.listWorkspaces(key, this.host.workspaces),
     );
     reg('model.list', ModelListParams, (_c, p, key) => this.listModels(p, key));
-    reg('session.list', SessionListParams, (_c, p, key) => this.listSessions(p, key));
     reg('session.attach', SessionAttachParams, (c, p, key) => this.attach(c, p, key));
     reg('session.detach', SessionDetachParams, (c, p) => this.detach(c, p));
-    reg('session.history', SessionHistoryParams, (c, p) => this.history(c, p));
     reg('message.send', MessageSendParams, (c, p, key) => this.send(c, p, key));
-    reg('operation.get', OperationGetParams, (c, p) => this.operation(c, p));
     reg('approval.reply', ApprovalReplyParams, (c, p, key) => this.reply(c, p, key));
+    const lc = {
+      host: this.host,
+      requireWorkspace: (key: string, wsId: string) => this.requireWorkspace(key, wsId),
+      requireSubscription: (id: string, ctx: RemoteCallContext) =>
+        this.requireSubscription(id, ctx),
+      invalidateConversation: (wsId: string, convId: string) => {
+        for (const [id, sub] of [...this.subscriptions]) {
+          if (sub.workspaceId === wsId && sub.conversationId === convId) {
+            this.invalidateSubscription(id, 'SESSION_DELETED');
+          }
+        }
+      },
+      bumpSummary: (wsId: string) => this.bumpSummary(wsId),
+    };
+    registerRemoteLifecycleMethods(reg, lc);
+    registerRemoteWorkbenchMethods(reg, lc);
+    this.external.register(reg);
   }
 
   /** 主进程关闭一条连接时释放它名下的订阅与登记。 */
   releaseConnection(connectionId: string): void {
     const subscriptionId = this.byConnection.get(connectionId);
     if (subscriptionId) this.drop(subscriptionId);
+    this.external.releaseConnection(connectionId);
     this.connections.delete(connectionId);
     this.attaching.delete(connectionId);
   }
@@ -121,6 +145,7 @@ export class RemoteService {
     for (const connectionId of this.connections.keys())
       this.emitTo(connectionId, REMOTE_EVENTS.serviceInvalidated, null, event);
     for (const subscription of [...this.subscriptions.values()]) this.drop(subscription.id);
+    this.external.clearAll();
     this.subscriptions.clear();
     this.byConnection.clear();
     this.connections.clear();
@@ -191,24 +216,6 @@ export class RemoteService {
     return modelCatalog(this.host.settings, params.workspaceId);
   }
 
-  private async listSessions(params: { workspaceId: string; page?: number }, deviceKey: string) {
-    this.requireWorkspace(deviceKey, params.workspaceId);
-    const redact = this.host.settings.captureRedactor(params.workspaceId);
-    const page = await this.host.workspaces
-      .manager(params.workspaceId)
-      .list(params.page ?? 1, { pageSize: REMOTE_LIMITS.sessionPage });
-    this.requireWorkspace(deviceKey, params.workspaceId);
-    const items = page.items.map((item) =>
-      projectSessionItem(
-        item,
-        this.host.kernel.findSlot(params.workspaceId, item.conversationId),
-        this.host.kernel,
-        redact,
-      ),
-    );
-    return { page: page.page, pages: page.pages, total: page.total, items };
-  }
-
   private async attach(
     context: RemoteCallContext,
     params: { workspaceId: string; conversationId: string },
@@ -217,6 +224,7 @@ export class RemoteService {
     this.requireWorkspace(deviceKey, params.workspaceId);
     const workspace = this.host.workspaces.get(params.workspaceId, true);
     const id = context.connection.connectionId;
+    this.external.releaseConnection(id);
     const ticket = Symbol();
     this.attaching.set(id, ticket);
     const old = this.byConnection.get(id);
@@ -268,33 +276,15 @@ export class RemoteService {
     context: RemoteCallContext,
     params: { subscriptionId: string },
   ): Record<string, never> {
+    if (this.external.detachIfOwned(params.subscriptionId, context)) return {};
     this.requireSubscription(params.subscriptionId, context);
     this.drop(params.subscriptionId);
     return {};
   }
 
-  private async history(
-    context: RemoteCallContext,
-    params: { subscriptionId: string; cursor: string },
-  ) {
-    const subscription = this.requireSubscription(params.subscriptionId, context);
-    const loaded = await this.host.history.load(
-      subscription.workspaceId,
-      subscription.conversationId,
-    );
-    const redact = this.host.settings.captureRedactor(subscription.workspaceId);
-    this.requireSubscription(params.subscriptionId, context);
-    const page = this.host.history.page(
-      subscription.workspaceId,
-      loaded,
-      redact,
-      params.cursor,
-      subscription.deviceKey,
-    );
-    return {
-      messages: page.messages,
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-    };
+  /** 通知授权设备某个工作区的会话列表摘要已变化（供外部会话变更转发）。 */
+  workspaceSummaryChanged(workspaceId: string): void {
+    this.bumpSummary(workspaceId);
   }
 
   private async send(
@@ -305,6 +295,7 @@ export class RemoteService {
       text: string;
       modelId?: string;
       modelRevision?: string;
+      attachments?: RemoteImageAttachment[];
     },
     deviceKey: string,
   ): Promise<RemoteRunReceipt> {
@@ -313,7 +304,14 @@ export class RemoteService {
     // 回执优先：同一操作在槽位回收后重放时仍返回原结果，而不是被当作新发送。
     const scope = operationScope(context, subscription, params.operationId);
     const digest = createHash('sha256')
-      .update(JSON.stringify([params.text, params.modelId, params.modelRevision]))
+      .update(
+        JSON.stringify([
+          params.text,
+          params.modelId,
+          params.modelRevision,
+          params.attachments?.map((a) => a.blobSha256),
+        ]),
+      )
       .digest('hex');
     const known = this.host.kernel.runs.findRemote(scope, digest);
     if (known) return toRemoteReceipt(known);
@@ -335,6 +333,9 @@ export class RemoteService {
         sessionId: slot.scope.sessionId,
         operationId: params.operationId,
         input: params.text,
+        ...(params.attachments && params.attachments.length > 0
+          ? { attachments: params.attachments }
+          : {}),
         ...(turnModelBinding ? { turnModelBinding } : {}),
       },
       undefined,
@@ -346,20 +347,6 @@ export class RemoteService {
       status: receipt.phase,
     });
     return toRemoteReceipt(receipt);
-  }
-
-  private operation(
-    context: RemoteCallContext,
-    params: { subscriptionId: string; operationId: string },
-  ) {
-    const sub = this.requireSubscription(params.subscriptionId, context);
-    if (!this.host.grants.allowsSend(sub.deviceKey)) throw new Error('FORBIDDEN');
-    const receipt = this.host.kernel.runs.findRemote(
-      operationScope(context, sub, params.operationId),
-    );
-    return receipt
-      ? { status: 'accepted' as const, receipt: toRemoteReceipt(receipt) }
-      : { status: 'unknown' as const };
   }
 
   private reply(

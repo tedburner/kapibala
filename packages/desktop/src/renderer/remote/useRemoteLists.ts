@@ -1,8 +1,13 @@
 import { type RefObject, useCallback, useEffect, useRef } from 'react';
+import type {
+  RemoteExternalSessionSummary,
+  RemoteHarnessEntry,
+} from '../../shared/remote-window.js';
 import type { RemoteWindowBridge } from './bridge.js';
 import type {
   RemoteClientState,
   RemoteModelEntry,
+  RemoteProviderEntry,
   RemoteSessionItem,
   RemoteWorkspaceSessions,
 } from './remote-model.js';
@@ -115,7 +120,21 @@ export function useRemoteLists(
     [setState],
   );
 
-  /** 读取单个工作区的会话分页并写入按工作区隔离的缓存；旧连接或旧序号响应会被丢弃。 */
+  const updateExternalSessions = useCallback(
+    (
+      updater: (
+        prev: Readonly<Record<string, readonly RemoteExternalSessionSummary[]>>,
+      ) => Readonly<Record<string, readonly RemoteExternalSessionSummary[]>>,
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        externalSessionsByWorkspace: updater(prev.externalSessionsByWorkspace),
+      }));
+    },
+    [setState],
+  );
+
+  /** 读取单个工作区的会话分页（及外部代理会话）并写入按工作区隔离的缓存。 */
   const loadWorkspaceSessions = useCallback(
     async (workspaceId: string, page = 1, reportError = false): Promise<void> => {
       if (!bridge) return;
@@ -123,12 +142,19 @@ export function useRemoteLists(
       const ticket = (workspaceTickets.current.get(workspaceId) ?? 0) + 1;
       workspaceTickets.current.set(workspaceId, ticket);
       try {
-        const sessions = (await bridge.call('session.list', { workspaceId, page })) as {
-          items: RemoteSessionItem[];
-          page: number;
-          pages: number;
-          total: number;
-        };
+        const [sessions, externalResult] = await Promise.all([
+          bridge.call('session.list', { workspaceId, page }) as Promise<{
+            items: RemoteSessionItem[];
+            page: number;
+            pages: number;
+            total: number;
+          }>,
+          (
+            bridge.call('external.list', { workspaceId }) as Promise<{
+              items: RemoteExternalSessionSummary[];
+            }>
+          ).catch(() => undefined),
+        ]);
         if (epoch !== lists.current || workspaceTickets.current.get(workspaceId) !== ticket) return;
         updateSessions((prev) => ({
           ...prev,
@@ -139,6 +165,9 @@ export function useRemoteLists(
             total: sessions.total,
           },
         }));
+        if (Array.isArray(externalResult?.items)) {
+          updateExternalSessions((prev) => ({ ...prev, [workspaceId]: externalResult.items }));
+        }
       } catch (error) {
         if (
           reportError &&
@@ -149,10 +178,25 @@ export function useRemoteLists(
         }
       }
     },
-    [bridge, fail, lists, updateSessions],
+    [bridge, fail, lists, updateExternalSessions, updateSessions],
   );
 
-  /** 仅刷新指定工作区的模型目录，不中断会话订阅也不影响已输入草稿。 */
+  /** 拉取主机已启用的外部代理目录；旧版本主机不支持时静默降级为空列表。 */
+  const refreshHarnesses = useCallback(async (): Promise<void> => {
+    if (!bridge) return;
+    const epoch = lists.current;
+    try {
+      const result = (await bridge.call('harness.list', {})) as {
+        harnesses?: RemoteHarnessEntry[];
+      };
+      if (epoch !== lists.current || !Array.isArray(result?.harnesses)) return;
+      patch({ harnesses: result.harnesses });
+    } catch {
+      // 旧主机未实现 harness.list 时降级为仅展示原生模型。
+    }
+  }, [bridge, lists, patch]);
+
+  /** 仅刷新指定工作区的模型与厂商目录，不中断会话订阅也不影响已输入草稿。 */
   const refreshModels = useCallback(
     async (workspaceId = stateRef.current.workspaceId): Promise<void> => {
       if (!bridge || !workspaceId) return;
@@ -160,12 +204,14 @@ export function useRemoteLists(
       try {
         const catalog = (await bridge.call('model.list', { workspaceId })) as {
           models: RemoteModelEntry[];
+          providers?: RemoteProviderEntry[];
           revision: string;
           defaultModelId?: string;
         };
         if (epoch !== lists.current || stateRef.current.workspaceId !== workspaceId) return;
         patch({
           models: catalog.models,
+          providers: catalog.providers ?? [],
           modelRevision: catalog.revision,
           defaultModelId: catalog.defaultModelId,
         });
@@ -211,6 +257,13 @@ export function useRemoteLists(
           }
           return next;
         });
+        updateExternalSessions((prev) => {
+          const next: Record<string, readonly RemoteExternalSessionSummary[]> = {};
+          for (const [id, value] of Object.entries(prev)) {
+            if (validIds.has(id)) next[id] = value;
+          }
+          return next;
+        });
 
         if (refresh && current && current === workspaceId && workspaces.length > 0) {
           patch({ workspaces: result.workspaces });
@@ -237,6 +290,7 @@ export function useRemoteLists(
         if (result.workspaces.length > 0) {
           await Promise.all([
             refreshAllSessions(result.workspaces),
+            refreshHarnesses(),
             workspaceId ? refreshModels(workspaceId) : Promise.resolve(),
           ]);
           if (workspaceId && resume && selection === generation.current) {
@@ -254,11 +308,13 @@ export function useRemoteLists(
       openSession,
       patch,
       refreshAllSessions,
+      refreshHarnesses,
       refreshModels,
       directory,
       generation,
       lists,
       stateRef,
+      updateExternalSessions,
       updateSessions,
     ],
   );

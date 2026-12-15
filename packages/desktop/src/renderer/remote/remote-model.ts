@@ -2,30 +2,55 @@ import {
   type PresentationEvent,
   type PresentationState,
   type ViewMessage,
+  type ViewRetryStatus,
+  type ViewTodoState,
   reducePresentation,
 } from '@kiturone/kapibala-host/view-model';
 import type {
   RemoteApproval,
+  RemoteExternalApproval,
+  RemoteExternalSessionSummary,
+  RemoteExternalSnapshot,
+  RemoteHarnessEntry,
   RemoteHostTransport,
   RemoteLinkPhase,
   RemoteSnapshot,
   RemoteWindowBinding,
 } from '../../shared/remote-window.js';
-import type {
-  InboxItem,
-  WorkspaceHierarchyNode,
-  WorkspaceHierarchyView,
-  WorkspaceHistoryPage,
-  WorkspaceSpace,
-} from '../stores/workspace-store-types.js';
+
+/** 选中的远程外部代理及其可选显式子模型、推理档位与运行模式（与本机 `SelectedExternalHarness` 同形）。 */
+export interface RemoteSelectedHarness {
+  readonly id: string;
+  readonly name: string;
+  readonly modelId?: string;
+  readonly modelName?: string;
+  readonly thoughtLevel?: string;
+  readonly thoughtLevelName?: string;
+  readonly modeId?: string;
+  readonly modeName?: string;
+}
+
+export {
+  projectRemotePickerOptions,
+  projectRemoteSidebar,
+  remoteSessionKey,
+} from './remote-projection.js';
 
 /** 模型目录条目：与协议 `model.list` 结果同形的渲染层收窄视图。 */
 export interface RemoteModelEntry {
   readonly id: string;
   readonly name: string;
+  readonly modelName?: string;
+  readonly providerKey?: string;
   readonly vendorName?: string;
   readonly supportsVision?: boolean;
   readonly supportsThinking?: boolean;
+}
+
+/** 厂商分组条目：与协议 `model.list.providers` 同形。 */
+export interface RemoteProviderEntry {
+  readonly key: string;
+  readonly name: string;
 }
 
 /** 远程窗口的会话条目；只保留列表渲染需要的字段，不复用本机会话树结构。 */
@@ -56,15 +81,35 @@ export interface RemoteClientState {
   workspaces: Array<{ id: string; name: string }>;
   workspaceId?: string;
   models: RemoteModelEntry[];
+  providers: RemoteProviderEntry[];
+  harnesses: RemoteHarnessEntry[];
   modelRevision?: string;
   defaultModelId?: string;
-  /** 按工作区缓存的会话分页，支撑侧栏同时展开多个工作区并独立翻页。 */
+  /** 用户在输入坞显式选中的原生模型；缺省时沿用主机默认或会话模型。 */
+  selectedModelId?: string;
+  /** 用户在输入坞显式选中的 ACP / CLI 外部代理配置。 */
+  selectedHarness?: RemoteSelectedHarness;
+  /** 按工作区缓存的原生会话分页，支撑侧栏同时展开多个工作区并独立翻页。 */
   sessionsByWorkspace: Readonly<Record<string, RemoteWorkspaceSessions>>;
+  /** 按工作区缓存的外部代理（ACP / CLI）会话列表。 */
+  externalSessionsByWorkspace: Readonly<Record<string, readonly RemoteExternalSessionSummary[]>>;
   /** 各工作区折叠/展开状态；未记录的工作区默认仅展开当前活跃工作区。 */
   expandedWorkspaces: Readonly<Record<string, boolean>>;
+  /** 当前是否处于新建对话草稿态（未落盘前可在输入坞自由切换原生模型与 ACP 代理）。 */
+  draftMode: boolean;
+  /** 当前打开的会话类型。 */
+  activeSessionKind: 'native' | 'external';
   conversationId?: string;
+  externalSessionId?: string;
+  externalSession?: RemoteExternalSessionSummary;
+  externalApprovals: RemoteExternalApproval[];
+  externalConfigOptions?: RemoteExternalSnapshot['configOptions'];
   title?: string;
   messages: readonly ViewMessage[];
+  todos?: ViewTodoState;
+  retryStatus?: ViewRetryStatus;
+  worktreeBranch?: string;
+  permissionMode: 'Approval' | 'Plan';
   approvals: RemoteApproval[];
   running: boolean;
   historyCursor?: string;
@@ -99,8 +144,15 @@ export const INITIAL_REMOTE_STATE: RemoteClientState = {
   phase: 'connecting',
   workspaces: [],
   models: [],
+  providers: [],
+  harnesses: [],
   sessionsByWorkspace: {},
+  externalSessionsByWorkspace: {},
   expandedWorkspaces: {},
+  draftMode: false,
+  activeSessionKind: 'native',
+  externalApprovals: [],
+  permissionMode: 'Approval',
   messages: [],
   approvals: [],
   running: false,
@@ -110,116 +162,6 @@ export const INITIAL_REMOTE_STATE: RemoteClientState = {
   attached: false,
   confirmed: 0,
 };
-
-/** 构造远程会话在侧栏树与收件箱中使用的唯一键，确保跨工作区会话不会碰撞。 */
-export function remoteSessionKey(workspaceId: string, conversationId: string): string {
-  return `${workspaceId}:${conversationId}`;
-}
-
-/**
- * 将远程工作区与按工作区缓存的会话分页投影为本机 `WorkspaceTree` / `InboxSection` 消费的视图模型。
- *
- * 设计取舍：
- * - 直接复用本机侧栏组件，不维护第二套远程工作区/会话树 UI；
- * - 远程会话暂不开放本地重命名、置顶、归档等写操作，相关能力标记统一置 `false`。
- */
-export function projectRemoteSidebar(
-  workspaces: ReadonlyArray<{ readonly id: string; readonly name: string }>,
-  sessionsByWorkspace: Readonly<Record<string, RemoteWorkspaceSessions>>,
-): {
-  readonly spaces: WorkspaceSpace[];
-  readonly hierarchies: Record<string, WorkspaceHierarchyView>;
-  readonly historiesByWorkspace: Record<string, WorkspaceHistoryPage>;
-  readonly inboxItems: InboxItem[];
-} {
-  const spaces: WorkspaceSpace[] = [];
-  const hierarchies: Record<string, WorkspaceHierarchyView> = {};
-  const historiesByWorkspace: Record<string, WorkspaceHistoryPage> = {};
-  const inboxItems: InboxItem[] = [];
-
-  for (const ws of workspaces) {
-    spaces.push({
-      id: ws.id,
-      kind: 'project',
-      name: ws.name,
-      root: ws.name,
-      trusted: true,
-      trustToken: '',
-    });
-
-    const pageData = sessionsByWorkspace[ws.id];
-    const items = pageData?.items ?? [];
-    const rootNodes: WorkspaceHierarchyNode[] = items.map((session) => {
-      const sessionKey = remoteSessionKey(ws.id, session.conversationId);
-      const hasApproval = session.approvalCount > 0;
-      const liveStatus = hasApproval
-        ? ('waiting_approval' as const)
-        : session.running
-          ? ('running' as const)
-          : undefined;
-      const statusText = hasApproval
-        ? session.approvalCount > 1
-          ? `待审批 ${session.approvalCount}`
-          : '待审批'
-        : session.running
-          ? '运行中'
-          : undefined;
-
-      if (liveStatus && statusText) {
-        inboxItems.push({
-          sessionKey,
-          workspaceId: ws.id,
-          workspaceName: ws.name,
-          title: session.title,
-          status: liveStatus,
-          badgeLabel: statusText,
-          approvalCount: session.approvalCount,
-          updatedAt: session.lastActivityAt,
-        });
-      }
-
-      return {
-        sessionKey,
-        kind: 'native',
-        workspaceId: ws.id,
-        id: session.conversationId,
-        title: session.title,
-        pinned: session.pinned,
-        lastActivityAt: session.lastActivityAt,
-        ...(liveStatus ? { liveStatus } : {}),
-        ...(statusText ? { statusText } : {}),
-        canArchive: false,
-        canRename: false,
-        canPin: false,
-        children: [],
-      };
-    });
-
-    hierarchies[ws.id] = {
-      workspaceId: ws.id,
-      rootNodes,
-      temporaryNodes: [],
-      showTemporaryGroup: false,
-    };
-
-    if (pageData) {
-      historiesByWorkspace[ws.id] = {
-        items: [],
-        page: pageData.page,
-        pages: pageData.pages,
-        total: pageData.total,
-      };
-    }
-  }
-
-  inboxItems.sort((a, b) => {
-    const rank = (status: InboxItem['status']) => (status === 'waiting_approval' ? 0 : 1);
-    const diff = rank(a.status) - rank(b.status);
-    return diff !== 0 ? diff : b.updatedAt - a.updatedAt;
-  });
-
-  return { spaces, hierarchies, historiesByWorkspace, inboxItems };
-}
 
 /** 生成一次发送的幂等键；渲染进程不一定有 `crypto.randomUUID`，逐段兜底到随机字节。 */
 export function operationId(): string {

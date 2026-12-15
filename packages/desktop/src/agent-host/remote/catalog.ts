@@ -57,16 +57,29 @@ export function modelCatalog(settings: SettingsService, workspaceId: string): Re
     .map((profile) => ({
       id: profile.id,
       name: profile.name,
+      ...(profile.modelName ? { modelName: profile.modelName } : {}),
+      ...(profile.providerKey ? { providerKey: profile.providerKey } : {}),
       ...(profile.vendorName ? { vendorName: profile.vendorName } : {}),
       ...(profile.supportsVision ? { supportsVision: true } : {}),
       ...(profile.supportsThinking ? { supportsThinking: true } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const usedProviders = new Set(
+    models.map((item) => item.providerKey).filter((key): key is string => Boolean(key)),
+  );
+  const providers = (read.providers ?? [])
+    .filter((provider) => usedProviders.has(provider.key))
+    .map((provider) => ({ key: provider.key, name: provider.name }));
   const defaultModelId = models.some((item) => item.id === read.defaultModel)
     ? read.defaultModel
     : undefined;
   const revision = createHash('sha256')
     .update(JSON.stringify({ defaultModelId: defaultModelId ?? null, models }))
     .digest('hex');
-  return { revision, ...(defaultModelId ? { defaultModelId } : {}), models };
+  return {
+    revision,
+    ...(defaultModelId ? { defaultModelId } : {}),
+    models,
+    ...(providers.length > 0 ? { providers } : {}),
+  };
 }

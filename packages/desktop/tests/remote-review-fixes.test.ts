@@ -34,7 +34,11 @@ import type { Workspaces } from '../src/agent-host/workspaces.js';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import { RemoteHostStore } from '../src/main/remote/hosts.js';
 import { startWebSocketServer } from '../src/main/remote/websocket.js';
-import { projectRemoteSidebar, remoteSessionKey } from '../src/renderer/remote/remote-model.js';
+import {
+  projectRemotePickerOptions,
+  projectRemoteSidebar,
+  remoteSessionKey,
+} from '../src/renderer/remote/remote-model.js';
 import { RemoteRefreshCoalescer } from '../src/renderer/remote/useRemoteLists.js';
 import { LIMITS } from '../src/shared/contracts.js';
 import { RemoteGrantsSync, type RemoteHostEvent } from '../src/shared/remote-contracts.js';
@@ -627,9 +631,9 @@ describe('远程侧栏复用本机 WorkspaceTree / InboxSection 投影', () => {
     expect(projected.hierarchies['ws-b']?.rootNodes[0]?.sessionKey).toBe(
       remoteSessionKey('ws-b', 'c1'),
     );
-    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canRename).toBe(false);
-    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canArchive).toBe(false);
-    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canPin).toBe(false);
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canRename).toBe(true);
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canArchive).toBe(true);
+    expect(projected.hierarchies['ws-b']?.rootNodes[0]?.canPin).toBe(true);
     // 待审批优先于运行中，即使时间戳更早。
     expect(projected.inboxItems.map((item) => item.sessionKey)).toEqual([
       remoteSessionKey('ws-b', 'c1'),
@@ -637,5 +641,80 @@ describe('远程侧栏复用本机 WorkspaceTree / InboxSection 投影', () => {
     ]);
     expect(projected.inboxItems[0]?.badgeLabel).toBe('待审批 2');
     expect(projected.inboxItems[1]?.badgeLabel).toBe('运行中');
+  });
+
+  it('混合投影原生与 ACP 外部代理会话，并按厂商分组生成选择器目录', () => {
+    const projected = projectRemoteSidebar(
+      [{ id: 'ws-a', name: 'kapibala' }],
+      {
+        'ws-a': {
+          page: 1,
+          pages: 1,
+          total: 1,
+          items: [
+            {
+              conversationId: 'n1',
+              title: '原生会话',
+              lastActivityAt: 100,
+              messageCount: 2,
+              pinned: false,
+              running: false,
+              approvalCount: 0,
+            },
+          ],
+        },
+      },
+      {
+        'ws-a': [
+          {
+            id: 'e1',
+            harnessId: 'claude-code',
+            harnessName: 'Claude Code',
+            transport: 'acp',
+            title: 'ACP 远端会话',
+            status: 'waiting_approval',
+            canContinue: true,
+            pendingApprovalCount: 1,
+            createdAt: 150,
+            updatedAt: 200,
+          },
+        ],
+      },
+    );
+
+    const nodes = projected.hierarchies['ws-a']?.rootNodes ?? [];
+    expect(nodes.map((n) => n.kind)).toEqual(['external', 'native']);
+    expect(nodes[0]?.transportLabel).toBe('ACP');
+    expect(nodes[0]?.harnessLabel).toBe('Claude Code');
+    expect(projected.inboxItems[0]?.sessionKey).toBe(remoteSessionKey('ws-a', 'e1', 'external'));
+
+    const picker = projectRemotePickerOptions(
+      [
+        {
+          id: 'p1',
+          name: 'GPT-5',
+          modelName: 'gpt-5',
+          providerKey: 'openai',
+          vendorName: 'OpenAI',
+        },
+        {
+          id: 'p2',
+          name: 'Kimi K3',
+          modelName: 'kimi-k3',
+          providerKey: 'moonshot',
+        },
+      ],
+      [{ key: 'openai', name: 'OpenAI' }],
+      [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          transport: 'acp',
+        },
+      ],
+    );
+    expect(picker.providers.map((p) => p.key)).toEqual(['openai', 'moonshot']);
+    expect(picker.models[0]?.providerKey).toBe('openai');
+    expect(picker.harnesses[0]?.transport).toBe('acp');
   });
 });

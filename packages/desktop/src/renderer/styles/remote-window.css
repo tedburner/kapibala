@@ -97,6 +97,77 @@
     font-size: 12px;
   }
 
+  .kpbl-remote-workbench {
+    display: flex;
+    flex: 0 0 340px;
+    flex-direction: column;
+    min-height: 0;
+    border-left: 1px solid var(--kpbl-line-subtle);
+    background-color: var(--kpbl-bg-surface);
+  }
+
+  .kpbl-remote-workbench-head {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: var(--kpbl-header-height);
+    padding: 0 12px;
+    border-bottom: 1px solid var(--kpbl-line-subtle);
+  }
+
+  .kpbl-remote-workbench-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 10px;
+    overflow: hidden;
+  }
+
+  .kpbl-remote-file-list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+  }
+
+  .kpbl-remote-workbench-preview {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+  }
+
+  .kpbl-remote-workbench-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .kpbl-remote-code-pre {
+    flex: 1 1 auto;
+    margin: 0;
+    padding: 8px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-canvas);
+    font-family: var(--kpbl-font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
   .kpbl-remote-scroll {
     flex: 1 1 auto;
     min-height: 0;
