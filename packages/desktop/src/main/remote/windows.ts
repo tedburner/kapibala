@@ -177,23 +177,7 @@ export class RemoteWindowManager {
     if (!session) throw new Error('REMOTE_WINDOW_UNKNOWN');
     const host = this.deps.hosts.get(session.hostId);
     if (!host) throw new Error('REMOTE_HOST_UNKNOWN');
-    this.attachPort(session, sender);
-    const existing = this.links.get(host.hostId);
-    if (existing?.phase === 'failed') this.resetLink(host.hostId);
-    const runtime = this.ensureLink(host);
-    this.connect(runtime);
-    return {
-      hostId: host.hostId,
-      hostName: host.name,
-      url: host.url,
-      fingerprint: deviceFingerprint(host.hostStaticKey),
-      phase: runtime.phase,
-      ...(runtime.phase === 'connected' && runtime.client.transport
-        ? { transport: runtime.client.transport }
-        : {}),
-      ...(runtime.reason === undefined ? {} : { reason: runtime.reason }),
-      locale: this.deps.locale(),
-    };
+    return this.bindHost(session, sender, host);
   }
 
   /**
@@ -210,6 +194,15 @@ export class RemoteWindowManager {
       subscriptions: new Set(),
     };
     this.mainSessions.set(sender.id, session);
+    return this.bindHost(session, sender, host);
+  }
+
+  /** 两类视图都从同一连接快照开始，避免已在线的主机缺少首次线路信息。 */
+  private bindHost(
+    session: WindowSession,
+    sender: WebContents,
+    host: PairedHost,
+  ): RemoteWindowBinding {
     this.attachPort(session, sender);
     const existing = this.links.get(host.hostId);
     if (existing?.phase === 'failed') this.resetLink(host.hostId);
@@ -235,9 +228,7 @@ export class RemoteWindowManager {
     const session = this.mainSessions.get(senderId);
     if (!session) return;
     this.mainSessions.delete(senderId);
-    session.port?.close();
-    session.port = undefined;
-    session.subscriptions.clear();
+    this.releasePort(session);
     this.deps.notifyMain();
   }
 
@@ -294,9 +285,7 @@ export class RemoteWindowManager {
     const session = this.windows.get(webContentsId);
     if (!session) return;
     this.windows.delete(webContentsId);
-    session.port?.close();
-    session.port = undefined;
-    session.subscriptions.clear();
+    this.releasePort(session);
     if (this.sessionsOfHost(session.hostId).length > 0) return;
     const runtime = this.links.get(session.hostId);
     if (runtime?.retryTimer) clearTimeout(runtime.retryTimer);
@@ -331,6 +320,17 @@ export class RemoteWindowManager {
     );
   }
 
+  /** 清空窗口记录前先按原订阅号通知主机；断线时由主机解绑兜底，不阻塞本机切换。 */
+  private releasePort(session: WindowSession): void {
+    const port = session.port;
+    session.port = undefined;
+    port?.close();
+    const client = this.links.get(session.hostId)?.client;
+    for (const subscriptionId of session.subscriptions)
+      void client?.request('session.detach', { subscriptionId }).catch(() => {});
+    session.subscriptions.clear();
+  }
+
   /** 建立窗口专用的双向端口；渲染层只能经它收发，无法直接触碰 IPC 或密钥。 */
   private attachPort(session: WindowSession, sender: WebContents): void {
     const { port1, port2 } = new MessageChannelMain();
@@ -339,9 +339,14 @@ export class RemoteWindowManager {
         if (session.port === port1) port1.close();
       });
     });
+    port1.on('close', () => {
+      if (session.port !== port1) return;
+      if (this.mainSessions.get(session.webContentsId) === session)
+        this.detachMain(session.webContentsId);
+      else this.releasePort(session);
+    });
     port1.start();
-    session.port?.close();
-    session.subscriptions.clear();
+    this.releasePort(session);
     session.port = port1;
     sender.postMessage('kpbl:remote.port', { hostId: session.hostId }, [port2]);
   }
@@ -377,8 +382,14 @@ export class RemoteWindowManager {
     }
     try {
       const result = await runtime.client.request(method, params);
-      if (session.port !== port || this.links.get(session.hostId) !== runtime)
-        throw new Error('SERVICE_INVALIDATED');
+      if (this.links.get(session.hostId) !== runtime) throw new Error('SERVICE_INVALIDATED');
+      if (session.port !== port) {
+        // 视图可能在附着请求返回前已离开。仅释放这次返回的订阅，不触碰新端口。
+        const id = (result as { subscriptionId?: unknown } | null)?.subscriptionId;
+        if (method === 'session.attach' && typeof id === 'string')
+          void runtime.client.request('session.detach', { subscriptionId: id }).catch(() => {});
+        return;
+      }
       this.trackSubscription(session, method, params, result);
       port.postMessage({ kind: 'reply', id, result });
     } catch (error) {
@@ -509,14 +520,12 @@ export class RemoteWindowManager {
 
   private shouldAutoRetry(reason: string | undefined): boolean {
     if (this.closedAll) return false;
-    // 明确撤销、未授权、证书校验失败或密钥不匹配不自动重试，等待用户处理。
-    return ![
-      'DEVICE_REVOKED',
-      'REMOTE_UNAUTHORIZED',
-      'FORBIDDEN',
-      'TLS_VERIFICATION_FAILED',
-      'NOISE_HANDSHAKE_FAILED',
-      'DEVICE_PROOF_INVALID',
+    // 仅瞬时连接故障可重试。设备被撤销后再次握手会收到 INVITATION_INVALID。
+    return [
+      'HOST_UNAVAILABLE',
+      'TRANSPORT_CLOSED',
+      'HEARTBEAT_TIMEOUT',
+      'SERVICE_INVALIDATED',
     ].includes(reason ?? '');
   }
 
@@ -544,6 +553,7 @@ export class RemoteWindowManager {
         session.port.postMessage({
           kind: 'phase',
           phase,
+          transport: phase === 'connected' ? this.links.get(hostId)?.client.transport : undefined,
           ...(reason === undefined ? {} : { reason }),
         });
       } catch {

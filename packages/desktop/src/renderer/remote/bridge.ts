@@ -1,6 +1,6 @@
 import type { DesktopAPI } from '../../shared/contracts.js';
 import type {
-  RemoteLinkPhase,
+  RemotePhaseListener,
   RemoteWindowBinding,
   RemoteWindowMessage,
   RemoteWindowMethod,
@@ -15,7 +15,7 @@ export interface RemoteWindowBridge {
   call(method: RemoteWindowMethod, params: unknown): Promise<unknown>;
   reconnect(): void;
   onEvent(listener: (message: RemoteWindowMessage) => void): () => void;
-  onPhase(listener: (phase: RemoteLinkPhase, reason?: string) => void): () => void;
+  onPhase(listener: RemotePhaseListener): () => void;
   close(): void;
 }
 

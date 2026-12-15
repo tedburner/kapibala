@@ -276,13 +276,15 @@ export class RemoteAccessService {
     }
     this.audit('remote.sharing_updated', {
       status: 'updated',
+      workspaceScope: this.deps.grants.sharing.allWorkspaces ? 'all_trusted' : 'selected',
       count: this.deps.grants.sharing.workspaces.length,
     });
     for (const c of this.connections.values()) {
       if (this.deps.grants.device(c.deviceKey)?.generation !== c.grantGeneration)
         c.peer.close('FORBIDDEN');
     }
-    if (enabled !== undefined) return enabled ? this.enable() : this.disable();
+    if (enabled === false) return this.disable();
+    if (enabled && !this.server) return this.enable();
     if (!(await this.pushGrants()) && this.server) throw new Error('HOST_UNAVAILABLE');
     return this.status();
   }

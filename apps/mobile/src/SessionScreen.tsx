@@ -269,25 +269,45 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   useEffect(() => {
     let active = true;
-    void (async () => {
+    let revision = 0;
+    // 首次授权可能晚于连接。即使当前目录为空也订阅列表变化，保留仍可访问的会话。
+    const readDirectory = async () => {
+      const ticket = ++revision;
       try {
         const result = (await link.request('workspace.list', {})) as {
           workspaces: WorkspaceView[];
         };
-        if (!active) return;
+        if (!active || ticket !== revision) return;
         setWorkspaces(result.workspaces);
+        if (result.workspaces.some((item) => item.id === workspaceRef.current)) return;
         const first = result.workspaces[0];
         if (first) await loadWorkspace(first.id);
+        else if (workspaceRef.current) {
+          listTicket.current++;
+          workspaceRef.current = undefined;
+          setWorkspaceId(undefined);
+          setModels([]);
+          setSessions([]);
+          await detach();
+        }
       } catch (err) {
-        if (active) setError(messageOf(err));
+        if (active && ticket === revision) setError(messageOf(err));
       }
-    })();
+    };
+    const refresh = summaryRefresh(readDirectory);
+    const off = subscribe((event) => {
+      if (event.method === 'workspace.listChanged' && event.subscriptionId === null)
+        refresh.schedule();
+    });
+    void readDirectory();
     return () => {
       active = false;
+      refresh.dispose();
+      off();
       generation.current++;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
-  }, [link, loadWorkspace]);
+  }, [link, loadWorkspace, subscribe, detach]);
 
   /** 摘要是连接级事件。首页未附着时也要更新审批数，后台刷新不触碰草稿和活动订阅。 */
   useEffect(() => {
@@ -327,7 +347,8 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
   useEffect(() => {
     return subscribe((event) => {
-      if (event.method === 'workspace.summaryChanged') return;
+      if (event.method === 'workspace.summaryChanged' || event.method === 'workspace.listChanged')
+        return;
       const current = snapshotRef.current;
       if (!current) return;
       if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;

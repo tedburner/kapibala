@@ -25,6 +25,7 @@ const MAIN_SAFE_KEYS: ReadonlySet<string> = new Set([
   'deviceDigest',
   'transport',
   'expiresInMs',
+  'workspaceScope',
 ]);
 
 const SENSITIVE_VALUE_RE =
@@ -118,6 +119,7 @@ export function sanitizeMainFields(
     if (key === 'deviceDigest' && (typeof raw !== 'string' || !/^[0-9a-f]{64}$/.test(raw)))
       continue;
     if (key === 'transport' && raw !== 'lan' && raw !== 'direct' && raw !== 'relay') continue;
+    if (key === 'workspaceScope' && raw !== 'all_trusted' && raw !== 'selected') continue;
     if (key === 'expiresInMs' && typeof raw !== 'number') continue;
     const clean = sanitizeScalar(raw);
     if (clean !== undefined) out[key] = clean;

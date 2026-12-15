@@ -7,7 +7,7 @@ import type {
 } from '../shared/remote-contracts.js';
 import type {
   RemoteHostList,
-  RemoteLinkPhase,
+  RemotePhaseListener,
   RemoteWindowBinding,
   RemoteWindowMessage,
   RemoteWindowPhase,
@@ -116,9 +116,10 @@ const remotePort = (() => {
   }
   const pending = new Map<string, PendingCall>();
   const eventListeners = new Set<(message: RemoteWindowMessage) => void>();
-  const phaseListeners = new Set<(phase: RemoteLinkPhase, reason?: string) => void>();
+  const phaseListeners = new Set<RemotePhaseListener>();
   const portWaiters: Array<(delivered: MessagePort) => void> = [];
   let remoteChannel: MessagePort | undefined;
+  let activeHost: string | undefined;
   let seq = 0;
 
   const rejectPending = (reason: string): void => {
@@ -159,26 +160,32 @@ const remotePort = (() => {
     }
     if (message.kind === 'phase') {
       const phase = message as RemoteWindowPhase;
-      for (const listener of phaseListeners) listener(phase.phase, phase.reason);
+      for (const listener of phaseListeners) listener(phase.phase, phase.reason, phase.transport);
       return;
     }
     for (const listener of eventListeners) listener(message);
   };
 
-  ipcRenderer.on('kpbl:remote.port', (event) => {
+  ipcRenderer.on('kpbl:remote.port', (event, binding: { hostId: string }) => {
     const delivered = event.ports[0];
     if (!delivered) return;
+    if (!activeHost || activeHost !== binding.hostId) return delivered.close();
     remoteChannel?.close();
     rejectPending('SERVICE_INVALIDATED');
     remoteChannel = delivered;
-    delivered.onmessage = (message) => receive(message.data);
+    delivered.onmessage = (message) => {
+      if (remoteChannel === delivered) receive(message.data);
+    };
     delivered.start();
     for (const waiter of portWaiters.splice(0)) waiter(delivered);
   });
 
   return {
     async call(method: string, params: unknown): Promise<unknown> {
+      const host = activeHost;
       const channel = await whenPort();
+      if (!host || activeHost !== host || remoteChannel !== channel)
+        throw new Error('SERVICE_INVALIDATED');
       return await new Promise<unknown>((resolve, reject) => {
         seq += 1;
         const id = `${Date.now().toString(36)}-${seq.toString(36)}`;
@@ -193,7 +200,8 @@ const remotePort = (() => {
     reconnect(): void {
       remoteChannel?.postMessage({ kind: 'reconnect' });
     },
-    reset(): void {
+    reset(hostId?: string): void {
+      activeHost = hostId;
       remoteChannel?.close();
       remoteChannel = undefined;
       rejectPending('SERVICE_INVALIDATED');
@@ -204,7 +212,7 @@ const remotePort = (() => {
         eventListeners.delete(listener);
       };
     },
-    onPhase(listener: (phase: RemoteLinkPhase, reason?: string) => void): () => void {
+    onPhase(listener: RemotePhaseListener): () => void {
       phaseListeners.add(listener);
       return () => {
         phaseListeners.delete(listener);
@@ -503,7 +511,7 @@ const api: DesktopAPI = {
     openWindow: async (hostId: string) =>
       (await ipcRenderer.invoke('kpbl:remote.open-window', hostId)) as RemoteHostList,
     attachHost: async (hostId: string) => {
-      remotePort.reset();
+      remotePort.reset(hostId);
       return (await ipcRenderer.invoke('kpbl:remote.attach-host', hostId)) as RemoteWindowBinding;
     },
     detachHost: async () => {

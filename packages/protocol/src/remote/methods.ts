@@ -16,7 +16,7 @@ const operationId = z.uuid();
 export const WorkspaceListParams = z.object({}).strict();
 export const WorkspaceListResult = z
   .object({
-    workspaces: z.array(z.object({ id, name: z.string().max(256) }).strict()).max(64),
+    workspaces: z.array(z.object({ id, name: z.string().max(256) }).strict()),
   })
   .strict();
 
@@ -137,6 +137,11 @@ export const ServiceInvalidatedEvent = z
     controlEpoch: z.number().int().nonnegative(),
     reason: z.string().max(64),
   })
+  .strict();
+
+/** 目录变化独立于单项目摘要，空目录也能通知已连接设备刷新。 */
+export const WorkspaceListChangedEvent = z
+  .object({ revision: z.number().int().nonnegative() })
   .strict();
 
 export const WorkspaceSummaryChangedEvent = z

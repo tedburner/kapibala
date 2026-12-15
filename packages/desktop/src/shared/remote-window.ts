@@ -119,6 +119,14 @@ export interface RemoteWindowPhase {
   readonly reason?: string;
 }
 
+/** 线路只在本次连接成功时有效，断开时清空，不沿用旧绑定的值。 */
+export type RemotePhaseListener = (
+  phase: RemoteLinkPhase,
+  reason?: string,
+  transport?: RemoteHostTransport,
+) => void;
+
+/** 端口只转发当前主机的回执、事件与阶段。 */
 export type RemoteWindowMessage = RemoteWindowReply | RemoteWindowEvent | RemoteWindowPhase;
 
 /** 配对链接的展示形态：解析失败时页面只显示原始文本，不尝试「猜」字段。 */

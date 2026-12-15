@@ -888,7 +888,13 @@ function parseSharingPatch(input: unknown): RemoteSharingPatch {
   if (typeof input !== 'object' || input === null) throw new Error('INVALID_REQUEST');
   const raw = input as Record<string, unknown>;
   const patch: RemoteSharingPatch = {};
-  for (const key of ['enabled', 'canSend', 'canApprove', 'resetRelayRoute'] as const) {
+  for (const key of [
+    'enabled',
+    'canSend',
+    'canApprove',
+    'allWorkspaces',
+    'resetRelayRoute',
+  ] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== 'boolean') throw new Error('INVALID_REQUEST');
     patch[key] = raw[key] as boolean;

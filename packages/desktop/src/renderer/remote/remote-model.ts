@@ -1,6 +1,7 @@
 import type { PresentationState, ViewMessage } from '@kiturone/kapibala-host/view-model';
 import type {
   RemoteApproval,
+  RemoteHostTransport,
   RemoteLinkPhase,
   RemoteSnapshot,
   RemoteWindowBinding,
@@ -30,6 +31,7 @@ export interface RemoteSessionItem {
 export interface RemoteClientState {
   binding?: RemoteWindowBinding;
   phase: RemoteLinkPhase;
+  transport?: RemoteHostTransport;
   reason?: string;
   workspaces: Array<{ id: string; name: string }>;
   workspaceId?: string;
@@ -54,6 +56,25 @@ export interface RemoteClientState {
   error?: string;
 }
 
+// 主窗口切换主机或设置会卸载视图。只在当前进程按主机隔离未确认的操作号，不保存正文。
+const pendingByHost = new Map<string, Map<string, string>>();
+
+/** 只在重新附着相同主机和会话后核对原操作，独立窗口的状态不与别的渲染进程共享。 */
+export function pendingOperations(hostId: string): Map<string, string> {
+  let operations = pendingByHost.get(hostId);
+  if (!operations) {
+    operations = new Map();
+    pendingByHost.set(hostId, operations);
+  }
+  return operations;
+}
+
+/** 成功移除配对才清理记录；旧异步回执只可能持有已移出的 Map。 */
+export function forgetPendingOperations(hostId: string): void {
+  pendingByHost.delete(hostId);
+}
+
+/** 首次绑定前禁用所有会话操作。 */
 export const INITIAL_REMOTE_STATE: RemoteClientState = {
   phase: 'connecting',
   workspaces: [],

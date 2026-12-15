@@ -281,7 +281,9 @@ export function RemoteAccessPage({
         </p>
         {sharing ? (
           <div className="kpbl-row-title-line">
-            {sharing.workspaces.length === 0 ? (
+            {sharing.allWorkspaces ? (
+              <Badge>{t('remote.allTrusted')}</Badge>
+            ) : sharing.workspaces.length === 0 ? (
               <Badge tone="warning">{t('remote.workspaceEmpty')}</Badge>
             ) : (
               <Badge>{t('remote.deviceWorkspaces', { count: sharing.workspaces.length })}</Badge>

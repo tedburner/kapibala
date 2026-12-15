@@ -33,6 +33,8 @@ export const REMOTE_EVENTS = Object.freeze({
   runChanged: 'run.changed',
   /** 模型目录修订号变化；连接级，`workspaceId` 维度。 */
   modelChanged: 'model.changed',
+  /** 连接级目录变化不携带工作区标识，访问端重新请求授权范围内的列表。 */
+  workspaceListChanged: 'workspace.listChanged',
   /** 工作区摘要变化；连接级，不依赖是否附着了会话。 */
   workspaceSummaryChanged: 'workspace.summaryChanged',
   /** 服务换代；连接级，收到后必须重新认证。 */

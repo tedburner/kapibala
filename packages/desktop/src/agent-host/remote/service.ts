@@ -67,6 +67,7 @@ export class RemoteService {
   private readonly byConnection = new Map<string, string>();
   private readonly connections = new Map<string, ConnectionRecord>();
   private readonly approvals = new Map<string, ApprovalProjection>();
+  private directoryRevision = 0;
   /** 工作区摘要修订号：审批与运行状态变化都会推进它，供未附着的首页合并刷新。 */
   private readonly summaryRevision = new Map<string, number>();
   /** 会话历史代际：内容被替换时递增，让旧订阅的增量不再被信任。 */
@@ -79,7 +80,9 @@ export class RemoteService {
   /** 把首版全部业务方法登记到远程白名单；重复登记会在宿主装配阶段直接失败。 */
   register(table: RemoteMethodTable): void {
     table.register('workspace.list', (ctx) =>
-      this.scope(ctx, WorkspaceListParams, (_params, key) => this.listWorkspaces(ctx, key)),
+      this.scope(ctx, WorkspaceListParams, (_params, key) =>
+        this.host.grants.listWorkspaces(key, this.host.workspaces),
+      ),
     );
     table.register('model.list', (ctx) =>
       this.scope(ctx, ModelListParams, (params, key) => this.listModels(params, key)),
@@ -116,16 +119,23 @@ export class RemoteService {
   }
 
   /** 授权收窄后只保留仍在授权名单内的连接；其余连接的订阅立即释放，存活连接刷新可见工作区。 */
-  retainConnections(active: readonly string[]): void {
+  retainConnections(active: readonly string[], changed: ReadonlySet<string>): void {
     const keep = new Set(active);
     for (const id of this.connections.keys()) if (!keep.has(id)) this.releaseConnection(id);
-    const revision = (this.summaryRevision.get('') ?? 0) + 1;
-    this.summaryRevision.set('', revision);
-    for (const connectionId of this.connections.keys()) {
-      this.emitTo(connectionId, REMOTE_EVENTS.workspaceSummaryChanged, null, {
-        workspaceId: '',
-        revision,
-      });
+    this.workspaceListChanged(undefined, changed);
+  }
+
+  /** 本地新增项目只通知可以访问它的设备，授权变动则按设备刷新，避免泄露其他项目名称。 */
+  workspaceListChanged(workspaceId?: string, changed?: ReadonlySet<string>): void {
+    const revision = ++this.directoryRevision;
+    for (const [id, { deviceKey }] of this.connections) {
+      if (changed && !changed.has(deviceKey)) continue;
+      if (
+        workspaceId &&
+        !this.host.grants.allowsWorkspace(deviceKey, workspaceId, this.host.workspaces)
+      )
+        continue;
+      this.emitTo(id, REMOTE_EVENTS.workspaceListChanged, null, { revision });
     }
   }
 
@@ -202,19 +212,8 @@ export class RemoteService {
   }
 
   private requireWorkspace(deviceKey: string, workspaceId: string): void {
-    if (!this.host.grants.allowsWorkspace(deviceKey, workspaceId))
+    if (!this.host.grants.allowsWorkspace(deviceKey, workspaceId, this.host.workspaces))
       throw new Error('WORKSPACE_NOT_FOUND');
-  }
-
-  private listWorkspaces(
-    _context: RemoteCallContext,
-    deviceKey: string,
-  ): { workspaces: { id: string; name: string }[] } {
-    const workspaces = this.host.workspaces
-      .list()
-      .filter((workspace) => this.host.grants.allowsWorkspace(deviceKey, workspace.id))
-      .map((workspace) => ({ id: workspace.id, name: workspace.name }));
-    return { workspaces: workspaces.slice(0, 64) };
   }
 
   private listModels(params: { workspaceId: string }, deviceKey: string) {
@@ -531,7 +530,8 @@ export class RemoteService {
     const revision = (this.summaryRevision.get(workspaceId) ?? 0) + 1;
     this.summaryRevision.set(workspaceId, revision);
     for (const [connectionId, record] of this.connections) {
-      if (!this.host.grants.allowsWorkspace(record.deviceKey, workspaceId)) continue;
+      if (!this.host.grants.allowsWorkspace(record.deviceKey, workspaceId, this.host.workspaces))
+        continue;
       this.emitTo(connectionId, REMOTE_EVENTS.workspaceSummaryChanged, null, {
         workspaceId,
         revision,

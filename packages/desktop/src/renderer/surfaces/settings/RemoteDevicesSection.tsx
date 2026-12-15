@@ -57,7 +57,11 @@ export function RemoteDevicesSection({
             <div className="kpbl-remote-device-info">
               <span className="kpbl-setting-row-title">{device.deviceName}</span>
               <span className="kpbl-remote-device-meta">
-                <span>{t('remote.deviceWorkspaces', { count: device.workspaces.length })}</span>
+                <span>
+                  {device.allWorkspaces
+                    ? t('remote.allTrusted')
+                    : t('remote.deviceWorkspaces', { count: device.workspaces.length })}
+                </span>
                 <span aria-hidden="true">·</span>
                 <span>
                   {device.canSend ? t('remote.deviceCanSend') : t('remote.deviceReadOnly')}

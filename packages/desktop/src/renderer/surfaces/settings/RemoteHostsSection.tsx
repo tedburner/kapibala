@@ -1,4 +1,5 @@
 import { useI18n } from '../../i18n.js';
+import { forgetPendingOperations } from '../../remote/remote-model.js';
 import { useShellStore } from '../../stores/index.js';
 import { Button, Icon, StatusDot, TextField } from '../../ui/index.js';
 import { phaseLabelKey, phaseStatus, useRemoteHosts } from './useRemoteHosts.js';
@@ -13,6 +14,14 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
   const { t } = useI18n();
   const { list, link, setLink, pairingBusy, error, setError, pending, run, pair } =
     useRemoteHosts(active);
+
+  /** 删除失败保持当前选择；删除成功时留在设置页，返回工作台后回到本机。 */
+  async function forget(hostId: string): Promise<void> {
+    if (!(await run(`forget:${hostId}`, (bridge) => bridge.forgetHost(hostId)))) return;
+    forgetPendingOperations(hostId);
+    if (useShellStore.getState().activeHostId === hostId)
+      useShellStore.setState({ activeHostId: null });
+  }
 
   return (
     <details open className="kpbl-remote-card kpbl-remote-card-disclosure">
@@ -62,7 +71,11 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
                       {host.reason ? (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>{t('remote.hostsReason', { reason: host.reason })}</span>
+                          <span>
+                            {host.reason === 'INVITATION_INVALID' && !host.provisional
+                              ? t('remote.pairAgain')
+                              : t('remote.hostsReason', { reason: host.reason })}
+                          </span>
                         </>
                       ) : null}
                     </span>
@@ -97,9 +110,7 @@ export function RemoteHostsSection({ active = true }: { readonly active?: boolea
                     loading={pending === `forget:${host.hostId}`}
                     aria-label={t('remote.hostsForget')}
                     title={t('remote.hostsForget')}
-                    onClick={() =>
-                      void run(`forget:${host.hostId}`, (bridge) => bridge.forgetHost(host.hostId))
-                    }
+                    onClick={() => void forget(host.hostId)}
                   />
                 </div>
               </div>

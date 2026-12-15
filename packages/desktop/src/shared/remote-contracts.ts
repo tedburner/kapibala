@@ -63,6 +63,8 @@ export const RemoteDeviceGrant = z
     deviceKey: z.string().regex(/^[0-9a-f]{64}$/),
     deviceName: z.string().min(1).max(120),
     grantGeneration: z.number().int().nonnegative(),
+    /** 全选时由宿主按实时登记和信任状态判定，禁止把通配符写入 ID 列表。 */
+    allWorkspaces: z.boolean().optional(),
     workspaces: z.array(z.string().min(1).max(256)).max(32),
     canSend: z.boolean(),
     canApprove: z.boolean(),
@@ -99,7 +101,9 @@ export interface RemoteSharingSettings {
   /** 是否已在主进程安全存储了主机注册密钥（`RELAY_TOKEN`）；绝不回传明文。 */
   hasRelayToken?: boolean;
   enabled: boolean;
-  /** 允许访问的工作区 ID；空数组表示「尚未选择任何工作区」，而不是「全部」。 */
+  /** 开启后覆盖现在和今后加入的可信项目，保留手动列表供关闭后恢复。 */
+  allWorkspaces: boolean;
+  /** 手动选择的工作区 ID；手动模式下空列表不授予任何访问权限。 */
   workspaces: string[];
   canSend: boolean;
   canApprove: boolean;
@@ -126,6 +130,7 @@ export interface RemoteRelayProbeResult {
 export interface RemoteDeviceSummary {
   readonly deviceKey: string;
   readonly deviceName: string;
+  readonly allWorkspaces: boolean;
   readonly workspaces: string[];
   readonly canSend: boolean;
   readonly canApprove: boolean;

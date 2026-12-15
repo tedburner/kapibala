@@ -8,8 +8,13 @@ import { LIMITS, ProjectNameSchema, type Workspace } from '../shared/contracts.j
 /** Host 的空间登记簿；页面只能使用不透明 ID，路径仅来自 Main 原生选择或固定默认位置。 */
 export class Workspaces {
   private readonly records = new Map<string, Workspace>();
+  /** 文件夹选择器会预登记物理根，取消创建的候选目录不得进入远程授权。 */
+  private readonly candidates = new Set<string>();
   readonly home: string;
-  constructor(home: string) {
+  constructor(
+    home: string,
+    private readonly onWorkspaceChanged?: (id: string) => void,
+  ) {
     if (!path.isAbsolute(home)) throw new Error('HOME_UNAVAILABLE');
     this.home = fs.realpathSync.native(home);
   }
@@ -51,13 +56,13 @@ export class Workspaces {
     return this.register(current, 'default');
   }
   /** 仅 Main 已确认的选择路径可调用；默认目录命中优先于祖先 Git 探测。 */
-  registerProject(selection: string): Workspace {
+  registerProject(selection: string, candidate = false): Workspace {
     if (!path.isAbsolute(selection)) throw new Error('WORKSPACE_UNAVAILABLE');
     const actual = fs.realpathSync.native(selection);
     const expected = path.join(this.home, '.kapibala/workspaces/default');
     if (fs.existsSync(expected) && same(actual, fs.realpathSync.native(expected)))
       return this.openDefault();
-    return this.register(resolveSessionProject(actual).projectRoot, 'project');
+    return this.register(resolveSessionProject(actual).projectRoot, 'project', candidate);
   }
   /** 每次信任、打开和运行前复核登记物理根；失效不能切换到其它空间。 */
   get(id: string, requireTrust = false): Workspace {
@@ -89,7 +94,9 @@ export class Workspaces {
     if (!accept) return workspace;
     const settings = loadSettings({ homeDir: this.home, includeProject: false }).settings;
     trustProject(settings, workspace.root, { homeDir: this.home });
-    return this.get(id);
+    const confirmed = this.get(id);
+    if (!this.candidates.has(id)) this.onWorkspaceChanged?.(id);
+    return confirmed;
   }
   /** 创建仅登记显示名与已确认信任，不创建目录或会话；旧的已信任 UI 状态不能自动重新授信。 */
   addProject(id: string, name: string, token: string, acceptTrust: boolean): Workspace {
@@ -102,7 +109,19 @@ export class Workspaces {
       workspace = this.confirm(id, token, true);
     }
     this.records.get(id)!.name = name;
-    return this.get(id, true);
+    const added = this.get(id, true);
+    this.candidates.delete(id);
+    this.onWorkspaceChanged?.(id);
+    return added;
+  }
+  /** 仅已完成登记且仍可信的工作区可进入远程业务，失效路径统一视为不可用。 */
+  isShareable(id: string): boolean {
+    if (this.candidates.has(id)) return false;
+    try {
+      return this.get(id).trusted;
+    } catch {
+      return false;
+    }
   }
   /** 列表与父子会话统一 exact 桶，不在恢复历史时提升工作区根。 */
   manager(id: string): SessionManager {
@@ -122,6 +141,7 @@ export class Workspaces {
   list(): Workspace[] {
     const items: Workspace[] = [];
     for (const id of this.records.keys()) {
+      if (this.candidates.has(id)) continue;
       try {
         items.push(this.get(id));
       } catch {
@@ -146,11 +166,15 @@ export class Workspaces {
     }
     return undefined;
   }
-  private register(root: string, kind: Workspace['kind']): Workspace {
+  private register(root: string, kind: Workspace['kind'], candidate = false): Workspace {
     root = fs.realpathSync.native(root);
     if (!fs.statSync(root).isDirectory()) throw new Error('WORKSPACE_UNAVAILABLE');
     const known = [...this.records.values()].find((item) => same(item.root, root));
-    if (known) return this.get(known.id);
+    if (known) {
+      const current = this.get(known.id);
+      if (!candidate && this.candidates.delete(known.id)) this.onWorkspaceChanged?.(known.id);
+      return current;
+    }
     const workspace: Workspace = {
       id: workspaceId(root),
       kind,
@@ -160,7 +184,10 @@ export class Workspaces {
       trustToken: randomUUID(),
     };
     this.records.set(workspace.id, workspace);
-    return this.get(workspace.id);
+    if (candidate) this.candidates.add(workspace.id);
+    const current = this.get(workspace.id);
+    if (!candidate && current.trusted) this.onWorkspaceChanged?.(current.id);
+    return current;
   }
 }
 function same(a: string, b: string): boolean {

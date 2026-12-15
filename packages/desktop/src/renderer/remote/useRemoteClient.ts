@@ -17,6 +17,7 @@ import {
   type RemoteClientState,
   describeError,
   operationId,
+  pendingOperations,
   toPresentation,
 } from './remote-model.js';
 import { useRemoteHistory } from './useRemoteHistory.js';
@@ -28,7 +29,7 @@ export type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './r
  * 每条连接只安装一个订阅。重连后须重新确认工作区并安装快照，旧链路的迟到响应不参与归约。
  * 身份校验与解密由主进程处理，视图复用宿主归约器，失败时保留待核对的操作标识。
  */
-export function useRemoteClient(customBridge?: RemoteWindowBridge) {
+export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: string) {
   const bridge = useMemo(() => customBridge ?? remoteWindowBridge(), [customBridge]);
   const [state, setState] = useState<RemoteClientState>(INITIAL_REMOTE_STATE);
   const stateRef = useRef(state);
@@ -38,7 +39,11 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
   const reconnect = useMemo(reconnectBackoff, []);
   const sending = useRef(false);
   const replying = useRef(new Set<string>());
-  const pending = useRef(new Map<string, string>());
+  const pending = useMemo(
+    () => (hostId ? pendingOperations(hostId) : new Map<string, string>()),
+    [hostId],
+  );
+  const directory = useRef(0);
   const subscription = useRef<string | undefined>(undefined);
   const presentation = useRef<PresentationState | undefined>(undefined);
 
@@ -112,7 +117,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
         }
         install(snapshot);
         const key = JSON.stringify([workspaceId, conversationId]);
-        const op = pending.current.get(key);
+        const op = pending.get(key);
         if (op) {
           patch({ busy: true });
           const result = (await bridge.call('operation.get', {
@@ -120,11 +125,11 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
             operationId: op,
           })) as { status: string };
           if (ticket !== generation.current) return;
-          if (pending.current.get(key) !== op) {
+          if (pending.get(key) !== op) {
             patch({ busy: false });
             return;
           }
-          pending.current.delete(key);
+          pending.delete(key);
           if (result.status === 'accepted') {
             patch({ confirmed: stateRef.current.confirmed + 1, busy: false });
           } else patch({ error: 'OPERATION_UNKNOWN', busy: false });
@@ -132,41 +137,25 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
       } catch (error) {
         if (ticket !== generation.current) return;
         if (describeError(error) === 'FORBIDDEN')
-          pending.current.delete(JSON.stringify([workspaceId, conversationId]));
+          pending.delete(JSON.stringify([workspaceId, conversationId]));
         fail(error);
       }
     },
-    [bridge, detach, fail, install, patch],
+    [bridge, detach, fail, install, patch, pending],
   );
 
-  const { loadWorkspace, refreshSessions } = useRemoteLists(bridge, lists, stateRef, patch, fail);
-
-  const bootstrap = useCallback(async (): Promise<void> => {
-    if (!bridge) return;
-    const ticket = ++generation.current;
-    try {
-      const result = (await bridge.call('workspace.list', {})) as {
-        workspaces: Array<{ id: string; name: string }>;
-      };
-      if (ticket !== generation.current) return;
-      const { workspaceId: current, conversationId, sessionPage } = stateRef.current;
-      const workspaceId =
-        current && result.workspaces.some((item) => item.id === current)
-          ? current
-          : result.workspaces[0]?.id;
-      const resume = workspaceId && workspaceId === current ? conversationId : undefined;
-      patch({ workspaces: result.workspaces, workspaceId, conversationId: resume });
-      if (workspaceId) {
-        await loadWorkspace(workspaceId, resume ? sessionPage : 1);
-        if (resume && ticket === generation.current) await openSession(resume, workspaceId);
-      }
-    } catch (error) {
-      if (ticket === generation.current) fail(error);
-    }
-  }, [bridge, fail, loadWorkspace, openSession, patch]);
+  const { loadWorkspace, refreshSessions, bootstrap } = useRemoteLists(
+    bridge,
+    lists,
+    stateRef,
+    patch,
+    fail,
+    { directory, generation, detach, openSession },
+  );
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
+    directory.current++;
     generation.current++;
     lists.current++;
     subscription.current = undefined;
@@ -267,10 +256,13 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
           patch({ phase: 'connecting', busy: false });
           reconnect.schedule(() => bridge.reconnect());
           return;
+        case 'workspace.listChanged':
+          if (mine) void bootstrap(true);
+          return;
         case 'workspace.summaryChanged': {
           if (!mine) return;
           const id = (message.params as { workspaceId?: string } | null)?.workspaceId;
-          void (!id || stateRef.current.workspaces.length === 0 ? bootstrap() : refreshSessions());
+          if (id && id === stateRef.current.workspaceId) void refreshSessions();
           return;
         }
         case 'model.changed':
@@ -282,11 +274,11 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
       }
     });
     let phaseReceived = false;
-    const offPhase = bridge.onPhase((phase, reason) => {
+    const offPhase = bridge.onPhase((phase, reason, transport) => {
       phaseReceived = true;
       if (phase === 'connected') reconnect.connected();
       reset();
-      patch({ phase, reason });
+      patch({ phase, reason, transport });
       if (phase === 'connected') void bootstrap();
     });
     void bridge
@@ -300,6 +292,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
         patch({
           binding,
           phase: binding.phase,
+          transport: binding.transport,
           ...(binding.reason ? { reason: binding.reason } : {}),
         });
         if (binding.phase === 'connected') {
@@ -311,6 +304,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
     return () => {
       active = false;
       reconnect.cancel();
+      directory.current++;
       generation.current++;
       lists.current++;
       offEvent();
@@ -357,13 +351,13 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
       if (!bridge || !workspaceId || !conversationId || !id) return false;
       const key = JSON.stringify([workspaceId, conversationId]);
       if (sending.current || stateRef.current.busy) return false;
-      if (pending.current.has(key)) {
+      if (pending.has(key)) {
         await openSession(conversationId, workspaceId);
         return false;
       }
       const op = operationId();
       sending.current = true;
-      pending.current.set(key, op);
+      pending.set(key, op);
       patch({ busy: true, error: undefined });
       try {
         const receipt = (await bridge.call('message.send', {
@@ -372,24 +366,25 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge) {
           text,
           ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
         })) as RemoteRunReceipt;
-        if (pending.current.get(key) === op) pending.current.delete(key);
+        if (pending.get(key) === op) pending.delete(key);
         if (subscription.current !== id) return false;
         patch({ busy: false, running: receipt.phase !== 'idle' });
         return true;
       } catch (error) {
         if (
+          pending.get(key) === op &&
           !['SERVICE_INVALIDATED', 'HOST_UNAVAILABLE', 'TRANSPORT_CLOSED'].includes(
             describeError(error),
           )
         )
-          pending.current.delete(key);
+          pending.delete(key);
         if (subscription.current === id) fail(error);
         return false;
       } finally {
         sending.current = false;
       }
     },
-    [bridge, fail, patch, openSession],
+    [bridge, fail, patch, openSession, pending],
   );
 
   const reply = useCallback(

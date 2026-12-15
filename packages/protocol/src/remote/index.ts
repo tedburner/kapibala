@@ -50,6 +50,7 @@ export {
   SessionListParams,
   SessionListResult,
   SessionSummary,
+  WorkspaceListChangedEvent,
   WorkspaceListParams,
   WorkspaceListResult,
   WorkspaceSummaryChangedEvent,

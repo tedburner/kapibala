@@ -1,8 +1,14 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { WorkspaceListChangedEvent, WorkspaceListResult } from '@kiturone/kapibala-protocol/remote';
 import { afterEach, describe, expect, it } from 'vitest';
+import { RemoteGrantStore as HostGrants } from '../src/agent-host/remote/grants.js';
+import { RemoteMethodTable } from '../src/agent-host/remote/host-endpoint.js';
+import { RemoteService, type RemoteServiceHost } from '../src/agent-host/remote/service.js';
+import { Workspaces } from '../src/agent-host/workspaces.js';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
+import { RemoteGrantsSync, type RemoteHostEvent } from '../src/shared/remote-contracts.js';
 
 const directories: string[] = [];
 
@@ -21,7 +27,11 @@ describe('RemoteGrantStore', () => {
   it('默认关闭共享且没有任何设备', () => {
     const grants = store();
     expect(grants.enabled).toBe(false);
-    expect(grants.sharing).toMatchObject({ canSend: false, canApprove: false });
+    expect(grants.sharing).toMatchObject({
+      allWorkspaces: false,
+      canSend: false,
+      canApprove: false,
+    });
     expect(grants.devices).toEqual([]);
     expect(grants.snapshot()).toEqual({
       kind: 'grants',
@@ -139,6 +149,94 @@ describe('RemoteGrantStore', () => {
       'ws2',
     ]);
     expect(snapshot.devices.find((d) => d.deviceKey === '2'.repeat(64))?.workspaces).toEqual([]);
+  });
+
+  it('全选持久化且尊重设备限制，切回手选恢复原列表并让旧连接失效', () => {
+    const grants = store();
+    const key = 'a'.repeat(64);
+    const scoped = 'b'.repeat(64);
+    grants.updateSharing({ enabled: true, workspaces: ['original'] });
+    grants.pairDevice({ deviceKey: key, deviceName: 'Follow', workspaces: ['original'] });
+    grants.updateSharing({ allWorkspaces: true });
+    grants.pairDevice({ deviceKey: scoped, deviceName: 'Scoped', workspaces: [] });
+    grants.updateDevice(scoped, { workspaces: ['only'] });
+    const reopened = new RemoteGrantStore(directories[0]!);
+    const device = (id: string) =>
+      RemoteGrantsSync.parse(reopened.snapshot()).devices.find((d) => d.deviceKey === id);
+    expect(device(key)).toMatchObject({
+      allWorkspaces: true,
+      workspaces: [],
+      canSend: false,
+      canApprove: false,
+      grantGeneration: 1,
+    });
+    expect(device(scoped)).toMatchObject({ allWorkspaces: false, workspaces: ['only'] });
+    reopened.updateSharing({ allWorkspaces: false });
+    expect(device(key)).toMatchObject({
+      allWorkspaces: false,
+      workspaces: ['original'],
+      grantGeneration: 2,
+    });
+    expect(device(scoped)?.workspaces).toEqual([]);
+  });
+
+  it('空目录收到授权后自动刷新，仅共享已加入且仍可信的项目', async () => {
+    const storeMain = store();
+    const home = directories[0]!;
+    const deviceKey = 'c'.repeat(64);
+    storeMain.updateSharing({ enabled: true });
+    storeMain.pairDevice({ deviceKey, deviceName: 'guest', workspaces: [] });
+    const grants = new HostGrants();
+    grants.apply(storeMain.snapshot());
+    const events: RemoteHostEvent[] = [];
+    const workspaces: Workspaces = new Workspaces(home, (id) => service.workspaceListChanged(id));
+    const service: RemoteService = new RemoteService({
+      grants,
+      workspaces,
+      emit: (event: RemoteHostEvent) => events.push(event),
+    } as unknown as RemoteServiceHost);
+    const table = new RemoteMethodTable();
+    service.register(table);
+    const ctx = {
+      generation: { hostInstanceId: 'fixture', controlEpoch: 1 },
+      connection: {
+        connectionId: 'connection',
+        deviceKey,
+        deviceName: 'guest',
+        transport: 'lan' as const,
+        grantGeneration: 1,
+      },
+      params: {},
+    };
+    const list = async () =>
+      WorkspaceListResult.parse(await table.get('workspace.list')!(ctx)).workspaces;
+    const sync = () =>
+      service.retainConnections(['connection'], grants.apply(storeMain.snapshot()));
+    const root = workspaces.openDefault();
+    expect(await list()).toEqual([]);
+    storeMain.updateSharing({ allWorkspaces: true });
+    sync();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.method).toBe('workspace.listChanged');
+    expect(WorkspaceListChangedEvent.parse(events[0]?.params).revision).toBeGreaterThan(0);
+    expect(await list()).toEqual([{ id: root.id, name: root.name }]);
+    storeMain.touch(deviceKey);
+    sync();
+    const folder = mkdtempSync(join(home, 'project-'));
+    const picked = workspaces.registerProject(folder, true);
+    workspaces.confirm(picked.id, picked.trustToken, true);
+    expect(grants.allowsWorkspace(deviceKey, picked.id, workspaces)).toBe(false);
+    expect(events).toHaveLength(1);
+    workspaces.addProject(picked.id, 'New', picked.trustToken, true);
+    expect(events).toHaveLength(2);
+    expect(await list()).toContainEqual({ id: picked.id, name: 'New' });
+    const untrusted = workspaces.registerProject(mkdtempSync(join(home, 'unknown-')));
+    expect(() =>
+      table.get('model.list')!({ ...ctx, params: { workspaceId: untrusted.id } }),
+    ).toThrow('WORKSPACE_NOT_FOUND');
+    rmSync(folder, { recursive: true });
+    expect(grants.allowsWorkspace(deviceKey, picked.id, workspaces)).toBe(false);
+    expect(await list()).toEqual([{ id: root.id, name: root.name }]);
   });
 
   it('授权文件损坏时拒绝启用，而不是退化成全部放行', async () => {

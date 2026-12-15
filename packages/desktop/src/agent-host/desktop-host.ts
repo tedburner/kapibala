@@ -215,7 +215,7 @@ export class DesktopHost {
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
   ) {
-    this.workspaces = new Workspaces(home);
+    this.workspaces = new Workspaces(home, (id) => this.remoteService?.workspaceListChanged(id));
     this.observability = new HostObservabilityHub({
       homeDir: this.workspaces.home,
       process: 'agent-host',
@@ -412,7 +412,7 @@ export class DesktopHost {
       case 'workspace.pick':
       case 'workspace.openRecent':
         if (!selection) throw new Error('FORBIDDEN');
-        return this.workspaces.registerProject(selection);
+        return this.workspaces.registerProject(selection, method === 'workspace.pick');
       case 'workspace.addProject': {
         const p = this.validatedParams(method, params);
         return this.workspaces.addProject(p.workspaceId, p.name, p.trustToken, p.acceptTrust);
@@ -1551,8 +1551,8 @@ export class DesktopHost {
           callbacks.onClosed(reason);
         },
         onGrants: (grants, active) => {
-          this.remoteGrants.apply(grants);
-          this.remoteService.retainConnections(active);
+          const changed = this.remoteGrants.apply(grants);
+          this.remoteService.retainConnections(active, changed);
           callbacks.onGrants(grants, active);
         },
         onUnbound: (connectionId) => {

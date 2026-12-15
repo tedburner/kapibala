@@ -43,6 +43,17 @@ interface StoredGrants {
 
 const GRANTS_FILE = 'grants.json';
 
+/** 授权快照与设备摘要共用交集规则，全选也不能覆盖单独收窄的设备权限。 */
+export function workspaceScope(sharing: SharingSettings, device: PairedDevice) {
+  const allWorkspaces = sharing.allWorkspaces && !device.restrictWorkspaces;
+  const workspaces = sharing.allWorkspaces
+    ? allWorkspaces
+      ? []
+      : [...device.workspaces]
+    : device.workspaces.filter((id) => sharing.workspaces.includes(id));
+  return { allWorkspaces, workspaces };
+}
+
 /**
  * 持久授权存储。
  * 前置约束：授权真源只在这里；agent-host 只接收派生快照，渲染层只能通过固定 IPC 修改。
@@ -121,6 +132,7 @@ export class RemoteGrantStore {
         ? this.state.sharing.tailnetUrl
         : patch.tailnetUrl || undefined;
     const next: SharingSettings = {
+      allWorkspaces: patch.allWorkspaces ?? this.state.sharing.allWorkspaces,
       enabled: patch.enabled ?? this.state.sharing.enabled,
       canSend: patch.canSend ?? this.state.sharing.canSend,
       canApprove: patch.canApprove ?? this.state.sharing.canApprove,
@@ -132,12 +144,14 @@ export class RemoteGrantStore {
     const previous = this.state.sharing;
     const devices = this.state.devices.map((device) => {
       const reduced =
+        (previous.allWorkspaces && !next.allWorkspaces) ||
         (!next.enabled && previous.enabled) ||
         (device.canSend && previous.canSend && !next.canSend) ||
         (device.canApprove && previous.canApprove && !next.canApprove) ||
-        device.workspaces.some(
-          (id) => previous.workspaces.includes(id) && !next.workspaces.includes(id),
-        );
+        (!next.allWorkspaces &&
+          device.workspaces.some(
+            (id) => previous.workspaces.includes(id) && !next.workspaces.includes(id),
+          ));
       return {
         ...device,
         // 未单独收窄工作区的设备跟随全局共享工作区，避免先配对后勾选工作区时永久为空。
@@ -231,7 +245,7 @@ export class RemoteGrantStore {
       deviceKey: device.deviceKey,
       deviceName: device.deviceName,
       grantGeneration: device.generation,
-      workspaces: device.workspaces.filter((id) => sharing.workspaces.includes(id)),
+      ...workspaceScope(sharing, device),
       canSend: sharing.canSend && device.canSend === true,
       canApprove: sharing.canApprove && device.canApprove === true,
     }));
@@ -256,7 +270,13 @@ export class RemoteGrantStore {
     const raw = this.file.read();
     const empty: StoredGrants = {
       version: 2,
-      sharing: { enabled: false, workspaces: [], canSend: false, canApprove: false },
+      sharing: {
+        enabled: false,
+        allWorkspaces: false,
+        workspaces: [],
+        canSend: false,
+        canApprove: false,
+      },
       devices: [],
     };
     if (raw === undefined) return empty;
@@ -298,6 +318,7 @@ export class RemoteGrantStore {
             : {}),
           ...(parsed.sharing.relayRouteId ? { relayRouteId: parsed.sharing.relayRouteId } : {}),
           enabled: parsed.sharing.enabled === true,
+          allWorkspaces: parsed.sharing.allWorkspaces === true,
           workspaces: Array.isArray(parsed.sharing.workspaces) ? parsed.sharing.workspaces : [],
           // 旧格式无法区分默认开启与用户显式同意，升级后要求分别授权。
           canSend: parsed.version === 2 && parsed.sharing.canSend === true,

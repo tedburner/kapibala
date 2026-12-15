@@ -641,6 +641,13 @@ export const EN_MESSAGES = {
   'remote.sharingSection': 'Shared permissions',
   'remote.sharingDesc':
     'These limits apply to every device; a single device can only narrow them, never widen them.',
+  'remote.allWorkspaces': 'Share all trusted workspaces',
+  'remote.allWorkspacesDesc':
+    'Paired devices can access all current and future trusted workspaces. Sending and approvals are controlled separately.',
+  'remote.allWorkspacesActive':
+    'Turn off sharing all workspaces to restore your previous selection.',
+  'remote.allTrusted': 'All trusted workspaces',
+  'remote.pairAgain': 'Access was revoked or pairing is no longer valid. Pair again to reconnect.',
   'remote.workspacesTitle': 'Accessible workspaces',
   'remote.workspacesDesc':
     'Remote clients can only open the checked workspaces; with nothing checked they see no projects.',

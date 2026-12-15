@@ -617,6 +617,12 @@ export const ZH_CN_MESSAGES = {
   'remote.pairingDeny': '拒绝',
   'remote.sharingSection': '共享设置',
   'remote.sharingDesc': '这些上限对全部设备生效；单台设备只能在此基础上收窄，不能扩大。',
+  'remote.allWorkspaces': '共享全部可信工作区',
+  'remote.allWorkspacesDesc':
+    '已配对设备可访问当前和以后加入的所有可信工作区。发送消息和处理审批仍需单独授权。',
+  'remote.allWorkspacesActive': '关闭上方开关后，恢复之前手动勾选的工作区。',
+  'remote.allTrusted': '全部可信工作区',
+  'remote.pairAgain': '授权已撤销或配对已失效，请重新配对。',
   'remote.workspacesTitle': '可访问工作区',
   'remote.workspacesDesc': '远端只能打开被勾选的工作区；全部未勾选时远端看不到任何项目。',
   'remote.workspaceUnknown': '未登记在本机的工作区 ID',

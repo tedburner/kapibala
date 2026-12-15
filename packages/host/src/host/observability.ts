@@ -126,7 +126,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'remote.run_accepted',
       'remote.approval_settled',
     ],
-    description: '桌面远程访问准入：连接授权与拒绝、解绑及白名单外调用的安全审计',
+    description: '桌面远程访问准入：共享范围、连接授权与拒绝、解绑及白名单外调用的安全审计',
   },
   context: {
     kind: 'subsystem',

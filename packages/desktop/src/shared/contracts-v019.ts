@@ -6,7 +6,7 @@ import type {
 } from './remote-contracts.js';
 import type {
   RemoteHostList,
-  RemoteLinkPhase,
+  RemotePhaseListener,
   RemoteWindowBinding,
   RemoteWindowMessage,
   RemoteWindowMethod,
@@ -228,7 +228,7 @@ export interface V019DesktopApiExtension {
     /** 订阅主窗口内远程端口事件；返回取消函数。 */
     onHostEvent?: (listener: (message: RemoteWindowMessage) => void) => () => void;
     /** 订阅主窗口内远程端口阶段变化；返回取消函数。 */
-    onHostPhase?: (listener: (phase: RemoteLinkPhase, reason?: string) => void) => () => void;
+    onHostPhase?: (listener: RemotePhaseListener) => () => void;
     /** 订阅出站主机状态变化；返回取消函数。 */
     onHosts: (listener: (list: RemoteHostList) => void) => () => void;
   };

@@ -34,6 +34,7 @@ export function RemoteSharingSection({
 }: RemoteSharingSectionProps) {
   const { t } = useI18n();
   const granted = sharing?.workspaces ?? [];
+  const all = sharing?.allWorkspaces === true;
 
   const registeredIds = useMemo(() => new Set(spaces.map((space) => space.id)), [spaces]);
   const orphanIds = useMemo(
@@ -89,6 +90,19 @@ export function RemoteSharingSection({
       />
 
       <SettingRow
+        title={t('remote.allWorkspaces')}
+        description={t('remote.allWorkspacesDesc')}
+        control={
+          <Switch
+            checked={all}
+            disabled={disabled}
+            aria-label={t('remote.allWorkspaces')}
+            onCheckedChange={(allWorkspaces) => onUpdate({ allWorkspaces })}
+          />
+        }
+      />
+
+      <SettingRow
         align="start"
         title={
           <span className="kpbl-row-title-line">
@@ -96,14 +110,14 @@ export function RemoteSharingSection({
             <span>{t('remote.workspacesTitle')}</span>
           </span>
         }
-        description={t('remote.workspacesDesc')}
+        description={all ? t('remote.allWorkspacesActive') : t('remote.workspacesDesc')}
         control={
-          <Badge tone={granted.length > 0 ? 'info' : 'neutral'} className="kpbl-tabular">
-            {granted.length}
+          <Badge tone={all || granted.length > 0 ? 'info' : 'neutral'} className="kpbl-tabular">
+            {all ? t('remote.allTrusted') : granted.length}
           </Badge>
         }
       >
-        {spaces.length === 0 && orphanIds.length === 0 ? (
+        {all ? null : spaces.length === 0 && orphanIds.length === 0 ? (
           <p className="kpbl-field-hint">{t('remote.workspaceEmpty')}</p>
         ) : (
           <div className="kpbl-remote-workspace-list">
@@ -118,7 +132,7 @@ export function RemoteSharingSection({
                 <Switch
                   size="sm"
                   checked={granted.includes(space.id)}
-                  disabled={disabled}
+                  disabled={disabled || (!space.trusted && !granted.includes(space.id))}
                   aria-label={t('remote.workspaceToggleAria', { name: space.name })}
                   onCheckedChange={(next) => toggleWorkspace(space.id, next)}
                 />

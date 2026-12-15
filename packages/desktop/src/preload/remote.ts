@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
-  RemoteLinkPhase,
+  RemotePhaseListener,
   RemoteWindowBinding,
   RemoteWindowMessage,
   RemoteWindowPhase,
@@ -19,7 +19,7 @@ interface PendingCall {
 
 const pending = new Map<string, PendingCall>();
 const eventListeners = new Set<(message: RemoteWindowMessage) => void>();
-const phaseListeners = new Set<(phase: RemoteLinkPhase, reason?: string) => void>();
+const phaseListeners = new Set<RemotePhaseListener>();
 const portWaiters: Array<(port: MessagePort) => void> = [];
 let port: MessagePort | undefined;
 let sequence = 0;
@@ -56,7 +56,7 @@ function receive(raw: unknown): void {
   }
   if (message.kind === 'phase') {
     const phase = message as RemoteWindowPhase;
-    for (const listener of phaseListeners) listener(phase.phase, phase.reason);
+    for (const listener of phaseListeners) listener(phase.phase, phase.reason, phase.transport);
     return;
   }
   for (const listener of eventListeners) listener(message);
@@ -99,7 +99,7 @@ contextBridge.exposeInMainWorld('kpblRemote', {
       eventListeners.delete(listener);
     };
   },
-  onPhase(listener: (phase: RemoteLinkPhase, reason?: string) => void): () => void {
+  onPhase(listener: RemotePhaseListener): () => void {
     phaseListeners.add(listener);
     return () => {
       phaseListeners.delete(listener);

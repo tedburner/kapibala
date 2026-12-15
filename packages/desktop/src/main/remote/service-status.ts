@@ -1,7 +1,7 @@
 import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
 import type { RemoteRelayState, RemoteStatus } from '../../shared/remote-contracts.js';
 import { preferredListenHost, privateIpv4Addresses } from './addresses.js';
-import type { PairedDevice, SharingSettings } from './grants.js';
+import { type PairedDevice, type SharingSettings, workspaceScope } from './grants.js';
 import type { RemoteIdentity } from './identity.js';
 import { buildPairingLink } from './pairing-link.js';
 import type { Invitation, PendingPairing } from './pairing.js';
@@ -53,7 +53,7 @@ export function projectRemoteStatus(input: RemoteStatusProjectionInput): RemoteS
     devices: input.devices.map((device) => ({
       deviceKey: device.deviceKey,
       deviceName: device.deviceName,
-      workspaces: [...device.workspaces],
+      ...workspaceScope(sharing, device),
       canSend: sharing.canSend && device.canSend,
       canApprove: sharing.canApprove && device.canApprove,
       pairedAt: device.pairedAt,

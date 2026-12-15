@@ -303,7 +303,7 @@ export function RemoteAdvancedSection({
               value={workspaceDraft}
               aria-label={t('remote.workspaceAddAria')}
               placeholder={t('remote.workspaceAddPlaceholder')}
-              disabled={sharingDisabled}
+              disabled={sharingDisabled || sharing?.allWorkspaces}
               onValueChange={setWorkspaceDraft}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
@@ -317,7 +317,7 @@ export function RemoteAdvancedSection({
               variant="outline"
               size="sm"
               leadingIcon="plus"
-              disabled={sharingDisabled || !workspaceDraft.trim()}
+              disabled={sharingDisabled || sharing?.allWorkspaces || !workspaceDraft.trim()}
               onClick={addWorkspaceById}
             >
               {t('remote.workspaceAdd')}
