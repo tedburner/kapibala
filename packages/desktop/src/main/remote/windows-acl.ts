@@ -90,6 +90,9 @@ export function protectWindowsIdentity(target: string): void {
       encoding: 'utf8',
     },
   );
-  if (result.status !== 0 || result.stdout !== 'OK') throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  if (result.status !== 0 || result.stdout !== 'OK')
+    throw new Error(
+      `REMOTE_STORAGE_UNAVAILABLE:${result.error?.message ?? 'exit'}:${String(result.status)}:${(result.stderr ?? '').trim().slice(0, 120)}`,
+    );
   verified.add(key);
 }

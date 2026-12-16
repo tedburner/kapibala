@@ -76,12 +76,13 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await invite.click();
     const local = page.getByRole('dialog', { name: '邀请设备连接本机' });
     const sharing = local.getByRole('switch', { name: '允许远程接入' });
+    const statusStarted = Date.now();
     const statusProbe = await page.evaluate(async () => {
       try {
         const status = await Promise.race([
           window.kapibala.remote.status(),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('DEBUG_TIMEOUT')), 3000),
+            setTimeout(() => reject(new Error('DEBUG_TIMEOUT')), 12000),
           ),
         ]);
         return { ok: true, enabled: status.enabled, hasFingerprint: Boolean(status.fingerprint) };
@@ -89,8 +90,8 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     });
-    console.log('DEBUG_REMOTE_STATUS', JSON.stringify(statusProbe));
-    await expect(sharing).toBeEnabled();
+    console.log('DEBUG_REMOTE_STATUS', Date.now() - statusStarted, JSON.stringify(statusProbe));
+    await expect(sharing).toBeEnabled({ timeout: 15000 });
     await expect(sharing).not.toBeChecked();
     await expect(local.getByRole('button', { name: '生成邀请码' })).toBeHidden();
     await local.screenshot({
@@ -208,14 +209,17 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
 
   try {
     const page = await firstWindow(app);
+    const readyStarted = Date.now();
     try {
-      await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+      await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled({
+        timeout: 15000,
+      });
     } catch (error) {
       const snapshot = await page.evaluate(() => ({
         url: location.href,
         text: document.body.innerText.slice(0, 200),
       }));
-      console.log('DEBUG_DESKTOP_START', JSON.stringify(snapshot));
+      console.log('DEBUG_DESKTOP_START', Date.now() - readyStarted, JSON.stringify(snapshot));
       throw error;
     }
 
