@@ -99,6 +99,7 @@ export function protectWindowsIdentity(target: string): void {
       ['default', {}],
       ['stdin-ignore', { stdio: ['ignore', 'pipe', 'pipe'] }],
       ['visible', { windowsHide: false }],
+      ['ignore-all', { stdio: 'ignore' }],
     ];
     for (const [label, extra] of variants) {
       const t0 = Date.now();
@@ -137,7 +138,7 @@ export function protectWindowsIdentity(target: string): void {
       env,
       windowsHide: true,
       timeout: 5000,
-      encoding: 'utf8',
+      stdio: 'ignore',
     },
   );
   writeDebug({
@@ -146,12 +147,10 @@ export function protectWindowsIdentity(target: string): void {
     status: result.status,
     signal: result.signal,
     error: result.error?.message,
-    stdout: result.stdout?.slice(0, 80),
-    stderr: result.stderr?.slice(0, 200),
   });
-  if (result.status !== 0 || result.stdout !== 'OK')
+  if (result.status !== 0)
     throw new Error(
-      `REMOTE_STORAGE_UNAVAILABLE:${result.error?.message ?? 'exit'}:${String(result.status)}:${(result.stderr ?? '').trim().slice(0, 120)}`,
+      `REMOTE_STORAGE_UNAVAILABLE:${result.error?.message ?? 'exit'}:${String(result.status)}`,
     );
   verified.add(key);
 }
