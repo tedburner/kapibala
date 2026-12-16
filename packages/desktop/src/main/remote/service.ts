@@ -88,12 +88,9 @@ export class RemoteAccessService {
     this.deps = deps;
   }
 
-  /** 订阅宿主链路状态；在服务装配阶段调用一次。 */
+  /** 订阅宿主链路状态；在服务装配阶段调用一次。保留持久化的共享开关状态，待宿主链路附着后自动恢复监听。 */
   start(): void {
-    // 监听仅在本次应用会话有效，重启保留设备及工作区选择，须在本机重新开启。
     this.unsubscribe = this.deps.link.subscribe((notice) => this.onLinkNotice(notice));
-    if (this.deps.grants.enabled)
-      this.persist(() => this.deps.grants.updateSharing({ enabled: false }));
   }
 
   /** 停止服务并关闭全部连接；退出流程调用，幂等。 */
@@ -321,9 +318,15 @@ export class RemoteAccessService {
     for (const socket of [...this.inbound]) socket.close('SERVICE_INVALIDATED');
   }
 
-  /** 服务换代才清空连接，业务事件严格按宿主指定的接收方投递。 */
+  /** 服务换代才清空连接，业务事件严格按宿主指定的接收方投递；若持久化开关仍为开启则自动恢复共享监听。 */
   private onLinkNotice(notice: RemoteServiceNotice): void {
     if (notice.type === 'attached') {
+      if (this.deps.grants.enabled && !this.server && !this.starting) {
+        void this.enable()
+          .then(() => this.notifyStatus())
+          .catch(() => this.notifyStatus());
+        return;
+      }
       void this.pushGrants();
       return;
     }

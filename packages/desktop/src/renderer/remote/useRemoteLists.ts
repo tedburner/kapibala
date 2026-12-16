@@ -287,13 +287,29 @@ export function useRemoteLists(
           });
         }
         const resume = workspaceId && workspaceId === current ? conversationId : undefined;
-        patch({ workspaces: result.workspaces, workspaceId, conversationId: resume });
+        setState((prev) => ({
+          ...prev,
+          workspaces: result.workspaces,
+          workspaceId,
+          conversationId: resume,
+          ...(workspaceId && !prev.expandedWorkspaces[workspaceId]
+            ? { expandedWorkspaces: { ...prev.expandedWorkspaces, [workspaceId]: true } }
+            : {}),
+        }));
         if (result.workspaces.length > 0) {
+          const cached = stateRef.current.sessionsByWorkspace;
+          const restWorkspaces = result.workspaces.filter((ws) => ws.id !== workspaceId);
+          // 优先拉取当前工作区的会话列表与目录，避免其它工作区的 Relay 往返阻塞首屏回显。
           await Promise.all([
-            refreshAllSessions(result.workspaces),
+            workspaceId
+              ? loadWorkspaceSessions(workspaceId, cached[workspaceId]?.page ?? 1)
+              : Promise.resolve(),
             refreshHarnesses(),
             workspaceId ? refreshModels(workspaceId) : Promise.resolve(),
           ]);
+          if (restWorkspaces.length > 0) {
+            void refreshAllSessions(restWorkspaces);
+          }
           if (workspaceId && resume && selection === generation.current) {
             await openSession(resume, workspaceId);
           }
@@ -306,6 +322,7 @@ export function useRemoteLists(
       bridge,
       detach,
       fail,
+      loadWorkspaceSessions,
       openSession,
       patch,
       refreshAllSessions,
@@ -314,6 +331,7 @@ export function useRemoteLists(
       directory,
       generation,
       lists,
+      setState,
       stateRef,
       updateExternalSessions,
       updateSessions,

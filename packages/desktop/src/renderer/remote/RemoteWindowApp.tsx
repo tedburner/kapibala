@@ -326,13 +326,17 @@ export function RemoteWindowApp({
                 </span>
               </div>
             ) : null}
-            <div className="kpbl-remote-scroll">
+            <div className="kpbl-remote-stage">
               {hasOpenSession ? (
                 <RemoteThreadView
+                  sessionKey={activeSessionKey ?? 'remote-session'}
+                  harnessKind={state.activeSessionKind}
+                  harnessLabel={state.externalSession?.harnessName}
                   messages={state.messages}
                   approvals={state.approvals}
                   externalApprovals={state.externalApprovals}
                   running={state.running}
+                  hasRetry={Boolean(state.retryStatus)}
                   truncated={state.truncated}
                   busy={state.busy || !attached}
                   now={now}
@@ -345,10 +349,12 @@ export function RemoteWindowApp({
                   onReport={() => client.dismissError()}
                 />
               ) : (
-                <EmptyState
-                  title={activeWorkspaceName || t('remote.window.emptyTitle')}
-                  description={t('remote.window.composerPlaceholder')}
-                />
+                <div className="kpbl-remote-scroll">
+                  <EmptyState
+                    title={activeWorkspaceName || t('remote.window.emptyTitle')}
+                    description={t('remote.window.composerPlaceholder')}
+                  />
+                </div>
               )}
             </div>
             <RemoteComposerDock

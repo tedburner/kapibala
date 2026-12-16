@@ -187,6 +187,24 @@
     word-break: break-all;
   }
 
+  .kpbl-remote-stage {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .kpbl-remote-thread-shell {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
   .kpbl-remote-scroll {
     flex: 1 1 auto;
     min-height: 0;
@@ -194,17 +212,22 @@
     padding: 16px 20px 8px;
   }
 
-  .kpbl-remote-thread {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    max-width: 880px;
-    margin: 0 auto;
-  }
-
   .kpbl-remote-thread-more {
     display: flex;
     justify-content: center;
+    width: min(100%, var(--kpbl-reading-max-width));
+    margin: 8px auto 0;
+    flex: 0 0 auto;
+  }
+
+  .kpbl-remote-approvals {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(100%, var(--kpbl-reading-max-width));
+    margin: 0 auto 8px;
+    padding: 0 var(--kpbl-space-4);
+    flex: 0 0 auto;
   }
 
   .kpbl-remote-message {

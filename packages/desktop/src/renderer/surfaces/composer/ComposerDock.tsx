@@ -80,6 +80,7 @@ export function ComposerDock({
 
         <OmniComposer
           {...composerProps}
+          activeWorktreeBranch={composerProps.activeWorktreeBranch ?? thread?.worktree?.branch}
           sessionKey={resolvedSessionKey}
           workspaceId={composerProps.workspaceId ?? thread?.workspaceId ?? null}
           isOpenedSession={composerProps.isOpenedSession ?? Boolean(thread)}

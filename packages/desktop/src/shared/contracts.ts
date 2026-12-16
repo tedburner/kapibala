@@ -2161,6 +2161,9 @@ export const PARAMS = {
     })
     .strict(),
   'worktree.list': z.object({ workspaceId: id }).strict(),
+  'worktree.checkout': z
+    .object({ workspaceId: id, branch: id, create: z.boolean().optional() })
+    .strict(),
   'worktree.create': z
     .object({
       workspaceId: id,
@@ -2618,6 +2621,10 @@ export const ContextInspectionSchema = z
   .strict();
 
 /** 每个回复同样校验白名单；不把原始历史或设置对象反传给页面。 */
+const gitBranches = z
+  .object({ currentBranch: id.optional(), branches: z.array(id).max(500) })
+  .strict();
+
 export const RESULTS = {
   ...V019_RESULTS,
   'app.checkUpdate': updateCheckResult,
@@ -2825,13 +2832,11 @@ export const RESULTS = {
       conflicts: z.array(text).max(100_000),
     })
     .strict(),
-  'worktree.list': z
-    .object({
-      items: z.array(worktreeSummary).max(1000),
-      currentBranch: z.string().max(256).optional(),
-      branches: z.array(z.string().max(256)).max(500).optional(),
-    })
+  'worktree.list': gitBranches
+    .partial({ branches: true })
+    .extend({ items: z.array(worktreeSummary).max(1000) })
     .strict(),
+  'worktree.checkout': gitBranches,
   'worktree.create': worktreeSummary,
   'worktree.status': worktreeStatus,
   'worktree.diff': z
@@ -3351,6 +3356,7 @@ export type DesktopAPI = V019DesktopApiExtension & {
   };
   worktree: {
     list(workspaceIdOrParams: string | Params<'worktree.list'>): Promise<Output<'worktree.list'>>;
+    checkout(params: Params<'worktree.checkout'>): Promise<Output<'worktree.checkout'>>;
     create(params: Params<'worktree.create'>): Promise<Output<'worktree.create'>>;
     status(params: Params<'worktree.status'>): Promise<Output<'worktree.status'>>;
     diff(params: Params<'worktree.diff'>): Promise<Output<'worktree.diff'>>;
@@ -3422,10 +3428,7 @@ export type DesktopAPI = V019DesktopApiExtension & {
     stageWorkspaceFile(
       params: Params<'media.stageWorkspaceFile'>,
     ): Promise<Output<'media.stageWorkspaceFile'>>;
-    readBlobDataUrl(params: {
-      readonly blobSha256: string;
-      readonly mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
-    }): Promise<string | null>;
+    readBlobDataUrl(params: Params<'media.readBlobDataUrl'>): Promise<string | null>;
   };
   onEvent(listener: (event: Notification) => void | Promise<void>): () => void;
 };

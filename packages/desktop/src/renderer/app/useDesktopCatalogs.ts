@@ -359,6 +359,30 @@ export function useDesktopCatalogs(params: {
     [api, spaces],
   );
 
+  const checkoutBranch = useCallback(
+    async (branch: string, create = false): Promise<boolean> => {
+      if (!trustedWorkspaceId) return false;
+      setError('');
+      try {
+        const res = await api.worktree.checkout({
+          workspaceId: trustedWorkspaceId,
+          branch,
+          ...(create ? { create: true } : {}),
+        });
+        setWorkspaceBranches({
+          workspaceId: trustedWorkspaceId,
+          ...(res.currentBranch ? { currentBranch: res.currentBranch } : {}),
+          branches: res.branches,
+        });
+        return true;
+      } catch (reason) {
+        setError(failureMessage(reason));
+        return false;
+      }
+    },
+    [api, setError, trustedWorkspaceId],
+  );
+
   return {
     harnessCatalog,
     reloadHarnessCatalog,
@@ -368,6 +392,7 @@ export function useDesktopCatalogs(params: {
     setManagedWorktrees,
     workspaceBranches:
       workspaceBranches?.workspaceId === trustedWorkspaceId ? workspaceBranches : undefined,
+    checkoutBranch,
     activeTerminalsCount,
     setActiveTerminalsCount,
     evidence,

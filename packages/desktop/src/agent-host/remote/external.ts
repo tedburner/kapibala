@@ -35,7 +35,14 @@ interface ExternalSubscription {
   readonly workspaceRoot: string;
   readonly sessionId: string;
   unsubscribe: () => void;
+  /** 合并高频流式快照推送的定时器，防止大快照撑爆远端数据窗口或 Relay 背压。 */
+  flushTimer?: ReturnType<typeof setTimeout>;
+  inFlight: boolean;
+  pending?: ViewExternalSnapshot;
 }
+
+/** 远程外部代理流式快照合并窗口（毫秒）；非运行态或存在待审批时跳过等待立即推送。 */
+const REMOTE_EXTERNAL_COALESCE_MS = 100;
 
 /** 投影外部代理配置项：剥离本机路径与敏感串，按协议长度上限截断。 */
 function projectConfigOptions(
@@ -452,18 +459,21 @@ export class RemoteExternalCoordinator {
       workspaceRoot,
       sessionId: snap.session.id,
       unsubscribe: () => {},
+      inFlight: false,
     };
     this.subscriptions.set(id, sub);
     this.byConnection.set(context.connection.connectionId, id);
-    sub.unsubscribe = external.subscribeSession(snap.session.id, (nextSnap) => {
-      if (this.subscriptions.get(id) !== sub) return;
+    const flush = (): void => {
+      if (this.subscriptions.get(id) !== sub || sub.inFlight || !sub.pending) return;
       if (!this.host.grants.allowsWorkspace(sub.deviceKey, sub.workspaceId, this.host.workspaces)) {
         this.drop(id);
         return;
       }
+      const nextSnap = sub.pending;
+      sub.pending = undefined;
       const redact = this.host.settings.captureRedactor(sub.workspaceId);
       const projected = projectExternalSnapshot(nextSnap, redact, id);
-      void this.host.emit(
+      const sent = this.host.emit(
         {
           kind: 'event',
           connectionId: sub.connectionId,
@@ -472,6 +482,46 @@ export class RemoteExternalCoordinator {
         },
         'data',
       );
+      if (sent && typeof (sent as PromiseLike<unknown>).then === 'function') {
+        sub.inFlight = true;
+        void Promise.resolve(sent as PromiseLike<unknown>)
+          .catch(() => false)
+          .then((ok) => {
+            sub.inFlight = false;
+            if (this.subscriptions.get(id) !== sub) return;
+            if (ok === false) {
+              this.drop(id);
+              return;
+            }
+            if (sub.pending && !sub.flushTimer) {
+              sub.flushTimer = setTimeout(() => {
+                sub.flushTimer = undefined;
+                flush();
+              }, REMOTE_EXTERNAL_COALESCE_MS);
+            }
+          });
+      }
+    };
+    sub.unsubscribe = external.subscribeSession(snap.session.id, (nextSnap) => {
+      if (this.subscriptions.get(id) !== sub) return;
+      sub.pending = nextSnap;
+      const urgent =
+        nextSnap.approvals.length > 0 ||
+        (nextSnap.session.status !== 'running' && nextSnap.session.status !== 'starting');
+      if (urgent) {
+        if (sub.flushTimer) {
+          clearTimeout(sub.flushTimer);
+          sub.flushTimer = undefined;
+        }
+        flush();
+        return;
+      }
+      if (!sub.inFlight && !sub.flushTimer) {
+        sub.flushTimer = setTimeout(() => {
+          sub.flushTimer = undefined;
+          flush();
+        }, REMOTE_EXTERNAL_COALESCE_MS);
+      }
     });
     const redact = this.host.settings.captureRedactor(workspaceId);
     return projectExternalSnapshot(snap, redact, id);
@@ -483,6 +533,11 @@ export class RemoteExternalCoordinator {
     this.subscriptions.delete(subscriptionId);
     if (this.byConnection.get(sub.connectionId) === subscriptionId)
       this.byConnection.delete(sub.connectionId);
+    if (sub.flushTimer) {
+      clearTimeout(sub.flushTimer);
+      sub.flushTimer = undefined;
+    }
+    sub.pending = undefined;
     sub.unsubscribe();
   }
 }

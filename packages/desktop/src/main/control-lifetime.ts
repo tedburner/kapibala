@@ -21,3 +21,28 @@ export class ControlLifetime {
     if (!this.active || !this.current() || !resourceCurrent()) throw new Error('HOST_UNAVAILABLE');
   }
 }
+
+/**
+ * 判断主进程 ↔ 渲染层控制通道异常关闭后是否应自动重连仍存活的 Host：
+ * 主动关闭（`PEER_CLOSED` / `CONTROL_CLOSED`）、退出中或处于故障阻断态时一律不自动重连。
+ */
+export function shouldAutoReconnectControl(
+  reason: string,
+  quitting: boolean,
+  blocked: boolean,
+  hostAlive: boolean,
+): boolean {
+  return (
+    !quitting && !blocked && hostAlive && reason !== 'PEER_CLOSED' && reason !== 'CONTROL_CLOSED'
+  );
+}
+
+/** 返回重连失败原生弹窗的双语标题与正文。 */
+export function reconnectErrorCopy(locale: 'zh-CN' | 'en'): readonly [string, string] {
+  return locale === 'en'
+    ? [
+        'Unable to Reconnect',
+        'Check the previous Agent Host and any remaining tool processes, then try reconnecting again.',
+      ]
+    : ['无法重新连接', '请核查旧 Agent Host 和可能残留的工具进程，再尝试重新连接。'];
+}

@@ -52,9 +52,18 @@ function BarMenu(p: {
   );
 }
 
+/** 输入底栏分支与工作树透传属性。 */
+export interface OmniComposerBranchProps {
+  readonly currentBranch?: string;
+  readonly branches?: readonly string[];
+  readonly activeWorktreeBranch?: string;
+  readonly onCheckoutBranch?: (branch: string, create?: boolean) => Promise<boolean>;
+}
+
 /** `OmniComposerBar` 入参契约：封装输入卡底栏空间菜单、模型/代理选择、模式、工作树与选图/发送按钮。 */
 export interface OmniComposerBarProps
-  extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>> {
+  extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>>,
+    OmniComposerBranchProps {
   readonly spaces: readonly WorkspaceSpace[];
   readonly activeSpace?: WorkspaceSpace;
   readonly isOpenedSession: boolean;
@@ -67,9 +76,6 @@ export interface OmniComposerBarProps
   readonly canSwitchPermissionMode?: boolean;
   readonly wtEnabled: boolean;
   readonly wtBranch: string;
-  readonly currentBranch?: string;
-  readonly branches?: readonly string[];
-  readonly activeWorktreeBranch?: string;
   readonly onSelectWorkspace?: (space: WorkspaceSpace) => void;
   readonly onCreateProject?: () => void;
   readonly onSelectPermissionMode?: (mode: ComposerPermissionMode) => void;
@@ -114,9 +120,8 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
   const wtBaseRef = useSessionStore((s) => s.worktreeBaseRef);
   const setWtBaseRef = useSessionStore((s) => s.setWorktreeBaseRef);
   const isGitProject = Boolean(activeSpace?.kind === 'project' && activeSpace.gitCapable !== false);
-  const showWtToggle = !isOpenedSession && isGitProject;
-  const openedBranchLabel =
-    isOpenedSession && isGitProject ? props.activeWorktreeBranch || props.currentBranch : undefined;
+  const boundWorktreeBranch = isOpenedSession ? props.activeWorktreeBranch : undefined;
+  const showBranchPopover = isGitProject && !boundWorktreeBranch;
   const currentModeName = modeDisplayName(permissionMode, locale);
   const spaceText = activeSpace?.name ?? t('composer.selectSpace');
   const spaceAria = activeSpace ? t('composer.spaceAria', { name: activeSpace.name }) : spaceText;
@@ -145,27 +150,29 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
             items={spaceItems}
           />
         ) : null}
-        {showWtToggle ? (
+        {showBranchPopover ? (
           <WorktreePopover
-            enabled={wtEnabled}
+            enabled={!isOpenedSession && wtEnabled}
+            allowWorktreeToggle={!isOpenedSession}
             branch={wtBranch}
             baseRef={wtBaseRef}
             currentBranch={props.currentBranch}
             branches={props.branches}
             workspaceName={activeSpace?.name}
-            disabled={busy}
+            disabled={busy || isRunning}
             onToggle={props.onToggleWorktree}
             onBranchChange={props.onWorktreeBranchChange}
             onBaseRefChange={setWtBaseRef}
+            onCheckoutBranch={props.onCheckoutBranch}
           />
-        ) : openedBranchLabel ? (
+        ) : boundWorktreeBranch ? (
           <span
             className="kpbl-branch-pill"
-            aria-label={t('composer.branchBadgeAria', { branch: openedBranchLabel })}
-            title={openedBranchLabel}
+            aria-label={t('composer.branchBadgeAria', { branch: boundWorktreeBranch })}
+            title={boundWorktreeBranch}
           >
             <Icon name="git-branch" size={13} />
-            <span className="max-w-28 truncate">{openedBranchLabel}</span>
+            <span className="max-w-28 truncate">{boundWorktreeBranch}</span>
           </span>
         ) : null}
         <ModelHarnessPicker

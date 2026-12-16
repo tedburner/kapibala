@@ -995,6 +995,12 @@ export class DesktopHost {
         const p = this.validatedParams(method, params);
         return await this.listWorktrees(p.workspaceId);
       }
+      case 'worktree.checkout': {
+        const p = this.validatedParams(method, params);
+        const ws = this.workspaces.get(p.workspaceId, true);
+        if (ws.kind !== 'project') throw new Error('WORKSPACE_KIND_INVALID');
+        return await checkoutLocalGitBranch(ws.root, p.branch, p.create === true);
+      }
       case 'worktree.create': {
         const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
@@ -2810,4 +2816,42 @@ async function readLocalGitBranches(
   } catch {
     return { branches: [] };
   }
+}
+
+/**
+ * 切换或新建当前项目根目录的本地 Git 分支（不强切，存在未提交冲突时原样拒绝）。
+ * 前置约束：拒绝 `-` 开头、`..` 及空白/控制字符，避免参数注入或非法引用名。
+ */
+async function checkoutLocalGitBranch(
+  cwd: string,
+  rawBranch: string,
+  create: boolean,
+): Promise<{ readonly currentBranch?: string; readonly branches: string[] }> {
+  const branch = rawBranch.trim();
+  if (
+    !branch ||
+    branch.startsWith('-') ||
+    branch.includes('..') ||
+    /[\s~^:?*[\]\\@{}]/.test(branch) ||
+    [...branch].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)
+  ) {
+    throw new Error('INVALID_BRANCH_NAME');
+  }
+  const args = create ? ['checkout', '-b', branch] : ['checkout', branch];
+  try {
+    await execFileAsync('git', args, {
+      cwd,
+      timeout: 10_000,
+      maxBuffer: 512 * 1024,
+      windowsHide: true,
+    });
+  } catch (error) {
+    const stderr =
+      typeof (error as { stderr?: unknown })?.stderr === 'string'
+        ? (error as { stderr: string }).stderr.trim()
+        : '';
+    const detail = stderr.split(/\r?\n/)[0]?.slice(0, 200);
+    throw new Error(detail ? `GIT_CHECKOUT_FAILED: ${detail}` : 'GIT_CHECKOUT_FAILED');
+  }
+  return readLocalGitBranches(cwd);
 }

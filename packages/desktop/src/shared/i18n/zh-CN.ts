@@ -134,6 +134,8 @@ export const ZH_CN_MESSAGES = {
   'composer.worktreeAutoBranch': '自动生成',
   'composer.worktreeMenuAria': '分支与工作树设置：{label}',
   'composer.worktreeSearchBranches': '搜索分支…',
+  'composer.worktreeSearchOrCreate': '搜索或输入新分支名…',
+  'composer.worktreeCreateBranch': '新建并切换到分支「{branch}」',
   'composer.worktreeEmptyBranches': '未找到匹配分支',
   'composer.branchBadgeAria': '当前分支：{branch}',
   'composer.dismissFeedbackAria': '关闭该条反馈',

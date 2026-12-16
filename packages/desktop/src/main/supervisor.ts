@@ -163,8 +163,21 @@ export class HostSupervisor {
           !this.shutdownTask &&
           !this.cleaned &&
           !this.exited
-        )
+        ) {
+          appendMainFallbackLog(this.homeDirectory, {
+            level: 'error',
+            event: 'main.host_control_fault',
+            fields: {
+              epoch: controlEpoch,
+              reason,
+              status: 'fault',
+              pendingDataBytes: rpc.peer.pendingBytes('data'),
+              pendingControlBytes: rpc.peer.pendingBytes('control'),
+              hostDigest: digestMainValue(this.hostInstanceId),
+            },
+          });
           this.fault(reason);
+        }
       },
     );
     this.rpc = rpc;

@@ -38,15 +38,22 @@ import {
   syncWindowTheme,
 } from './app-window.js';
 import { readBuildInfo, testPaths } from './build-info.js';
-import { ControlLifetime } from './control-lifetime.js';
+import {
+  ControlLifetime,
+  reconnectErrorCopy,
+  shouldAutoReconnectControl,
+} from './control-lifetime.js';
 import { HostGuard } from './guard.js';
 import {
   type MainFallbackLogInput,
   appendMainFallbackLog,
   buildDiagnosticBundleFromMainDisk,
   digestMainValue,
+  extractMainErrorCode,
   getLogStatsFromMainDisk,
   queryLogsFromMainDisk,
+  recordMainControlClosed,
+  recordMainEpochConnected,
   sanitizeMainFields,
 } from './main-logger.js';
 import {
@@ -276,6 +283,16 @@ function unavailable(): void {
       )
       .catch(() => {});
 }
+function triggerReconnect(): void {
+  setImmediate(() => {
+    reconnectTask ??= recover()
+      .catch(() => dialog.showErrorBox(...reconnectErrorCopy(currentResolvedLocale())))
+      .finally(() => {
+        reconnectTask = undefined;
+      });
+  });
+}
+
 async function startHost(): Promise<void> {
   hostInstanceId = randomUUID();
   remoteLink.invalidate('HOST_RESTARTED');
@@ -487,21 +504,7 @@ async function handle(
       });
       return {};
     case 'app.reconnect':
-      setImmediate(() => {
-        reconnectTask ??= recover()
-          .catch(() => {
-            const isEn = currentResolvedLocale() === 'en';
-            dialog.showErrorBox(
-              isEn ? 'Unable to Reconnect' : '无法重新连接',
-              isEn
-                ? 'Check the previous Agent Host and any remaining tool processes, then try reconnecting again.'
-                : '请核查旧 Agent Host 和可能残留的工具进程，再尝试重新连接。',
-            );
-          })
-          .finally(() => {
-            reconnectTask = undefined;
-          });
-      });
+      triggerReconnect();
       return {};
     case 'app.reload':
       // 恢复界面专用：webContents.reload() 是程序化导航，不受 will-navigate 拦截影响；
@@ -723,20 +726,22 @@ async function connect(): Promise<void> {
         if (renderer !== rpc) throw new Error('HOST_UNAVAILABLE');
         return handle(method, params, rpc, lifetime);
       },
-      () => {
+      (reason) => {
         port1.close();
-        if (renderer === rpc) {
-          lifetime.detach();
-          renderer = undefined;
-          // 本地控制连接重建即服务换代：先停远程准入再断开旧 Host 连接，远端须重新认证。
-          remoteLink.invalidate('SERVICE_INVALIDATED');
-          cleanup =
-            supervisor?.detach().catch(() => {
-              unavailable();
-              throw new Error('SESSION_CLEANUP_FAILED');
-            }) ?? Promise.resolve();
-          void cleanup.catch(() => {});
-        }
+        if (renderer !== rpc) return;
+        const pending = rpc.peer.pendingBytes('data');
+        recordMainControlClosed(homeDirectory, epoch, reason, pending, hostInstanceId);
+        lifetime.detach();
+        renderer = undefined;
+        remoteLink.invalidate('SERVICE_INVALIDATED');
+        cleanup =
+          supervisor?.detach().catch(() => {
+            unavailable();
+            throw new Error('SESSION_CLEANUP_FAILED');
+          }) ?? Promise.resolve();
+        const alive = Boolean(supervisor && !supervisor.hasExited());
+        const retry = shouldAutoReconnectControl(reason, Boolean(quitTask), blocked, alive);
+        void cleanup.then(() => retry && triggerReconnect()).catch(() => {});
       },
     );
     renderer = rpc;
@@ -746,25 +751,20 @@ async function connect(): Promise<void> {
         const attached = await supervisor.attach(epoch, async (notification) => {
           notices.observe(notification);
           if (renderer !== rpc) return;
+          const lane = notificationLane(notification.type);
           try {
-            await rpc.sendEvent(notification, notificationLane(notification.type));
-          } catch {
-            // 渲染层通道断开或接收拥塞只关闭当前页面连接，不得冒泡给 supervisor 误触发 Host INVALID_PAYLOAD 熔断。
-            rpc.peer.close('OUTPUT_CONGESTED');
+            await rpc.sendEvent(notification, lane);
+          } catch (error) {
+            const code = extractMainErrorCode(error, 'OUTPUT_CONGESTED');
+            // 数据通道瞬时拥塞（如后台窗口节流）时丢弃该条非关键增量，不拆毁 Host 与远程连接。
+            if (lane === 'data' && code === 'OUTPUT_CONGESTED') return;
+            rpc.peer.close(code);
           }
         });
         backend = attached.rpc;
         // 远程端口与本地控制端口同代交付；共享是否开放由远程服务另行判定，端口就绪本身不开放网络入口。
         remoteLink.attach({ hostInstanceId, controlEpoch: epoch }, attached.remotePort);
-        recordMainEvent({
-          level: 'info',
-          event: 'main.epoch_connected',
-          fields: {
-            epoch,
-            status: 'connected',
-            hostDigest: digestMainValue(hostInstanceId),
-          },
-        });
+        recordMainEpochConnected(homeDirectory, epoch, hostInstanceId);
       } catch {
         // attach 失败（握手超时、Host 退出）不能吞掉连接投递：不发 kpbl:connected，renderer 的
         // ready 会永远等待；这里先置位 blocked 并待端口交付后再发送单条准确故障通知。
@@ -1025,6 +1025,10 @@ else {
     ipcMain.on('kpbl:ready', (event) => {
       if (!isTrustedMainFrameEvent(event) || renderer || connecting) return;
       void connect().catch(unavailable);
+    });
+    ipcMain.handle('kpbl:reconnect', (event) => {
+      if (!isTrustedMainFrameEvent(event)) throw new Error('FORBIDDEN');
+      triggerReconnect();
     });
     // 远程访问：只接受主窗口主框架的请求；参数在白名单内逐项校验，不接受任意透传。
     registerRemoteIpc({

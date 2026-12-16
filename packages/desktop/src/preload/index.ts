@@ -230,7 +230,8 @@ const api: DesktopAPI = {
     downloadUpdate: () => call('app.downloadUpdate', {}),
     cancelUpdateDownload: () => done('app.cancelUpdateDownload', {}),
     requestQuit: () => done('app.requestQuit', {}),
-    reconnect: () => done('app.reconnect', {}),
+    // 断连后 MessagePort 已关闭，重连必须走独立 IPC 通道而不能经已关闭的 rpc 端口。
+    reconnect: () => ipcRenderer.invoke('kpbl:reconnect') as Promise<void>,
     reload: () => done('app.reload', {}),
     openExternal: (url) => done('app.openExternal', { url }),
   },
@@ -363,6 +364,7 @@ const api: DesktopAPI = {
   },
   worktree: {
     list: (arg) => call('worktree.list', typeof arg === 'string' ? { workspaceId: arg } : arg),
+    checkout: (params) => call('worktree.checkout', params),
     create: (params) => call('worktree.create', params),
     status: (params) => call('worktree.status', params),
     diff: (params) => call('worktree.diff', params),

@@ -137,6 +137,8 @@ export const EN_MESSAGES = {
   'composer.worktreeAutoBranch': 'Auto-generated',
   'composer.worktreeMenuAria': 'Branch and worktree settings: {label}',
   'composer.worktreeSearchBranches': 'Search branches…',
+  'composer.worktreeSearchOrCreate': 'Search or enter new branch…',
+  'composer.worktreeCreateBranch': 'Create & switch to "{branch}"',
   'composer.worktreeEmptyBranches': 'No matching branches',
   'composer.branchBadgeAria': 'Current branch: {branch}',
   'composer.dismissFeedbackAria': 'Dismiss feedback',

@@ -665,20 +665,35 @@ describe('surfaces/composer 内联审批、状态条与全能输入坞 SSR 契�
     expect(worktreeActiveHtml).toContain('aria-label="分支与工作树设置：feat/wt-ui"');
     expect(worktreeActiveHtml).toContain('data-active="true"');
 
-    /* 已打开的普通会话也在底栏展示当前 Git 分支名。 */
+    /* 已打开的普通会话也在底栏展示可切换分支触发器；已绑定隔离工作树的会话展示固定分支标记。 */
     const openedBranchHtml = renderToStaticMarkup(
       createElement(composerMod.OmniComposer, {
         workspaceId: 'ws-proj',
         spaces: baseSpaces,
         isOpenedSession: true,
         currentBranch: 'v0.1.11',
+        branches: ['v0.1.11', 'main'],
         models: baseModels,
         selectedModel: baseModels[0],
         onSend: () => {},
       }),
     );
-    expect(openedBranchHtml).toContain('aria-label="当前分支：v0.1.11"');
+    expect(openedBranchHtml).toContain('aria-label="分支与工作树设置：v0.1.11"');
     expect(openedBranchHtml).toContain('v0.1.11');
+
+    const boundWorktreeHtml = renderToStaticMarkup(
+      createElement(composerMod.OmniComposer, {
+        workspaceId: 'ws-proj',
+        spaces: baseSpaces,
+        isOpenedSession: true,
+        activeWorktreeBranch: 'wt/auth',
+        currentBranch: 'v0.1.11',
+        models: baseModels,
+        selectedModel: baseModels[0],
+        onSend: () => {},
+      }),
+    );
+    expect(boundWorktreeHtml).toContain('aria-label="当前分支：wt/auth"');
 
     /* 零匹配斜杠命令仍弹出无匹配提示（composer.spec.ts L193 契约）。 */
     const noMatchSlashHtml = renderToStaticMarkup(
