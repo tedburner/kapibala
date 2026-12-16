@@ -90,3 +90,60 @@ it('重连广播更新线路，切回本机后迟到的附着结果按原订阅�
   expect(post).toHaveBeenCalledTimes(2);
   windows.closeAll();
 });
+
+it('外部代理打开与附着会登记订阅并转发实时快照，切离后迟到结果同样释放', async () => {
+  const windows = manager();
+  windows.attachMain({ id: 2, postMessage() {} } as unknown as WebContents, 'saved');
+  clients[0]!.onPhase('connected');
+
+  request.mockResolvedValueOnce({ subscriptionId: 'ext-sub-1', session: { id: 's1' } });
+  port.emit('message', {
+    data: { kind: 'call', id: 'open-1', method: 'external.open', params: {} },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const liveSnap = { subscriptionId: 'ext-sub-1', session: { id: 's1', status: 'running' } };
+  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveSnap);
+  expect(post).toHaveBeenLastCalledWith({
+    kind: 'event',
+    method: 'external.snapshotChanged',
+    subscriptionId: 'ext-sub-1',
+    params: liveSnap,
+  });
+
+  request.mockResolvedValueOnce({ subscriptionId: 'ext-sub-2', session: { id: 's2' } });
+  port.emit('message', {
+    data: { kind: 'call', id: 'attach-2', method: 'external.attach', params: {} },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const beforeStale = post.mock.calls.length;
+  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveSnap);
+  expect(post).toHaveBeenCalledTimes(beforeStale);
+
+  const nextSnap = { subscriptionId: 'ext-sub-2', session: { id: 's2', status: 'running' } };
+  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-2', nextSnap);
+  expect(post).toHaveBeenLastCalledWith({
+    kind: 'event',
+    method: 'external.snapshotChanged',
+    subscriptionId: 'ext-sub-2',
+    params: nextSnap,
+  });
+
+  let resolveLate!: (value: unknown) => void;
+  request.mockResolvedValue({}).mockReturnValueOnce(
+    new Promise((done) => {
+      resolveLate = done;
+    }),
+  );
+  port.emit('message', {
+    data: { kind: 'call', id: 'open-late', method: 'external.open', params: {} },
+  });
+  windows.detachMain(2);
+  resolveLate({ subscriptionId: 'ext-late' });
+  await Promise.resolve();
+  expect(request).toHaveBeenLastCalledWith('session.detach', { subscriptionId: 'ext-late' });
+  windows.closeAll();
+});

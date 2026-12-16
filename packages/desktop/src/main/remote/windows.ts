@@ -65,6 +65,12 @@ interface LinkRuntime {
 
 const AUTO_RETRY_INITIAL_MS = 10_000;
 const AUTO_RETRY_MAX_MS = 60_000;
+/** 会建立单连接会话订阅并返回 `subscriptionId` 的远程方法集合（原生附着与外部代理打开/附着）。 */
+const SUBSCRIPTION_OPEN_METHODS: ReadonlySet<string> = new Set([
+  'session.attach',
+  'external.open',
+  'external.attach',
+]);
 
 /**
  * 出站远程窗口与连接的登记表。
@@ -384,9 +390,9 @@ export class RemoteWindowManager {
       const result = await runtime.client.request(method, params);
       if (this.links.get(session.hostId) !== runtime) throw new Error('SERVICE_INVALIDATED');
       if (session.port !== port) {
-        // 视图可能在附着请求返回前已离开。仅释放这次返回的订阅，不触碰新端口。
+        // 视图可能在附着或打开外部会话返回前已离开。仅释放这次返回的订阅，不触碰新端口。
         const id = (result as { subscriptionId?: unknown } | null)?.subscriptionId;
-        if (method === 'session.attach' && typeof id === 'string')
+        if (SUBSCRIPTION_OPEN_METHODS.has(method) && typeof id === 'string')
           void runtime.client.request('session.detach', { subscriptionId: id }).catch(() => {});
         return;
       }
@@ -405,8 +411,8 @@ export class RemoteWindowManager {
     params: unknown,
     result: unknown,
   ): void {
-    if (method === 'session.attach') {
-      const subscriptionId = (result as { subscriptionId?: unknown }).subscriptionId;
+    if (SUBSCRIPTION_OPEN_METHODS.has(method)) {
+      const subscriptionId = (result as { subscriptionId?: unknown } | null)?.subscriptionId;
       if (typeof subscriptionId === 'string') {
         session.subscriptions.clear();
         session.subscriptions.add(subscriptionId);

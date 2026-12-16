@@ -609,10 +609,13 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
       .click();
     await expect(page.getByRole('button', { name: '会话空间：工作树项目' })).toBeVisible();
 
-    // 2. 开启「⎇ 独立工作树」开关并发起修改，验证主工作区完全未被污染
-    const wtToggle = page.getByRole('button', { name: '⎇ 独立工作树', exact: true });
-    await wtToggle.click();
-    await expect(wtToggle).toHaveAttribute('aria-pressed', 'true');
+    // 2. 打开分支与工作树设置弹出层，开启「新建工作树」开关并发起修改，验证主工作区完全未被污染
+    const wtTrigger = page.getByRole('button', { name: '分支与工作树设置：当前分支', exact: true });
+    await wtTrigger.click();
+    const wtSwitch = page.getByRole('switch', { name: '新建工作树', exact: true });
+    await wtSwitch.click();
+    await expect(wtSwitch).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
     const composer = page.getByRole('textbox', { name: '发送消息' });
     await composer.fill('请在独立工作树更新 src/feature.ts');
     await page.getByRole('button', { name: '发送', exact: true }).click();

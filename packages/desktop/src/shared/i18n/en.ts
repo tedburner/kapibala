@@ -130,7 +130,12 @@ export const EN_MESSAGES = {
   'composer.placeholderNew':
     'Describe a task, type / for skills, or @ to reference files & sessions…',
   'composer.placeholderModEnterSuffix': ' ({mod}Enter to send)',
-  'composer.worktreeToggle': '⎇ Isolated Worktree',
+  'composer.worktreeToggle': 'New worktree',
+  'composer.worktreeMoreSettings': 'More settings',
+  'composer.worktreeBranchLabel': 'Branch',
+  'composer.worktreeCurrentBranch': 'Current branch',
+  'composer.worktreeAutoBranch': 'Auto-generated',
+  'composer.worktreeMenuAria': 'Branch and worktree settings: {label}',
   'composer.dismissFeedbackAria': 'Dismiss feedback',
   'composer.attachedRefsAria': 'Attached references',
   'composer.removeRefAria': 'Remove reference: {label}',
@@ -145,7 +150,7 @@ export const EN_MESSAGES = {
   'composer.mode.Auto': 'Auto Edit',
   'composer.mode.FullAccess': 'Full Access',
   'composer.worktreeBranchAria': 'Worktree branch name',
-  'composer.worktreeBranchPlaceholder': 'wt/branch (optional)',
+  'composer.worktreeBranchPlaceholder': 'Custom branch (optional)',
   'composer.readonlyArchivePlaceholder':
     'Read-only external agent archive. Start a new external chat to continue.',
   'composer.readonlyArchiveHint':

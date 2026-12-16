@@ -643,8 +643,25 @@ describe('surfaces/composer 内联审批、状态条与全能输入坞 SSR 契�
     expect(slashHtml).toContain('命令（1）');
     expect(slashHtml).toContain('/skill demo-skill');
     expect(slashHtml).toContain('aria-label="会话空间：kapibala"');
+    expect(slashHtml).toContain('aria-label="分支与工作树设置：当前分支"');
+    expect(slashHtml).toContain('当前分支');
+    expect(slashHtml).not.toContain('⎇');
     expect(slashHtml).toContain('aria-label="会话模式：变更前确认"');
-    expect(slashHtml).toContain('⎇ 独立工作树');
+
+    const worktreeActiveHtml = renderToStaticMarkup(
+      createElement(composerMod.OmniComposer, {
+        workspaceId: 'ws-proj',
+        spaces: baseSpaces,
+        isOpenedSession: false,
+        worktreeEnabled: true,
+        worktreeBranchDraft: 'feat/wt-ui',
+        models: baseModels,
+        selectedModel: baseModels[0],
+        onSend: () => {},
+      }),
+    );
+    expect(worktreeActiveHtml).toContain('aria-label="分支与工作树设置：feat/wt-ui"');
+    expect(worktreeActiveHtml).toContain('data-active="true"');
 
     /* 零匹配斜杠命令仍弹出无匹配提示（composer.spec.ts L193 契约）。 */
     const noMatchSlashHtml = renderToStaticMarkup(
@@ -751,6 +768,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'QuestionDeck.tsx',
       'QuotaPopover.tsx',
       'ReferencePopover.tsx',
+      'WorktreePopover.tsx',
       'composer-completion.ts',
       'image-compress.ts',
       'index.ts',

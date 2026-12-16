@@ -14,11 +14,11 @@ import {
   Icon,
   IconButton,
   type IconName,
-  TextField,
 } from '../../ui/index.js';
 import { AttachImageButton } from './ComposerAttachments.js';
 import { ModelHarnessPicker, type ModelHarnessPickerProps } from './ModelHarnessPicker.js';
 import { QuotaPopover } from './QuotaPopover.js';
+import { WorktreePopover } from './WorktreePopover.js';
 
 function BarMenu(p: {
   readonly label: string;
@@ -139,6 +139,15 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
             items={spaceItems}
           />
         ) : null}
+        {showWtToggle ? (
+          <WorktreePopover
+            enabled={wtEnabled}
+            branch={wtBranch}
+            disabled={busy}
+            onToggle={props.onToggleWorktree}
+            onBranchChange={props.onWorktreeBranchChange}
+          />
+        ) : null}
         <ModelHarnessPicker
           {...props}
           models={models}
@@ -157,26 +166,6 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
             icon={permissionMode === 'Approval' ? 'hand' : 'shield-check'}
             disabled={busy || isRunning}
             items={modeItems}
-          />
-        ) : null}
-        {showWtToggle ? (
-          <Button
-            size="xs"
-            variant={wtEnabled ? 'solid' : 'outline'}
-            leadingIcon="git-branch"
-            aria-pressed={wtEnabled}
-            onClick={props.onToggleWorktree}
-          >
-            {t('composer.worktreeToggle')}
-          </Button>
-        ) : null}
-        {showWtToggle && wtEnabled ? (
-          <TextField
-            mono
-            aria-label={t('composer.worktreeBranchAria')}
-            placeholder={t('composer.worktreeBranchPlaceholder')}
-            value={wtBranch}
-            onValueChange={props.onWorktreeBranchChange}
           />
         ) : null}
       </div>
