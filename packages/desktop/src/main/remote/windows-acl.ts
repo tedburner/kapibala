@@ -8,14 +8,17 @@ import { join } from 'node:path';
 const protect = String.raw`
 $ErrorActionPreference = 'Stop'
 $path = $env:KPBL_ACL_TARGET
-$item = Get-Item -LiteralPath $path -Force
-if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+$container = [System.IO.Directory]::Exists($path)
+if (!$container -and ![System.IO.File]::Exists($path)) { throw 'missing' }
+$info = if ($container) { New-Object System.IO.DirectoryInfo $path } else { New-Object System.IO.FileInfo $path }
+if ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$sids = @($user.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique
+$sids = @()
+foreach ($candidate in @($user.Value, 'S-1-5-18', 'S-1-5-32-544')) {
+  if ($sids -notcontains $candidate) { $sids += $candidate }
+}
 $type = [Security.Principal.SecurityIdentifier]
 $sections = [Security.AccessControl.AccessControlSections]
-$container = $item.PSIsContainer
-$info = if ($container) { New-Object System.IO.DirectoryInfo $path } else { New-Object System.IO.FileInfo $path }
 if ($info.GetAccessControl($sections::Owner).GetOwner($type).Value -notin $sids) { throw 'owner' }
 $flags = if ($container) { 'ContainerInherit, ObjectInherit' } else { 'None' }
 
@@ -34,7 +37,9 @@ function Test-Hardened {
     if ($rule.PropagationFlags -ne 'None') { return $false }
   }
   foreach ($sid in $sids) {
-    if (@($rules | Where-Object { $_.IdentityReference.Value -eq $sid }).Count -ne 1) { return $false }
+    $matched = 0
+    foreach ($rule in $rules) { if ($rule.IdentityReference.Value -eq $sid) { $matched++ } }
+    if ($matched -ne 1) { return $false }
   }
   return $true
 }

@@ -208,6 +208,17 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
     const panel = page.getByRole('region', { name: '主机', exact: true });
     const host = panel.getByRole('button', { name: new RegExp(guest.name) });
     // 启动后后台自动连接已配对主机，主机列表直接反映在线状态与传输路径。
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const list = await window.kapibala.remote.hosts();
+            const item = list.hosts.find((entry) => entry.name === 'loopback');
+            return item ? `${item.phase}:${item.reason ?? ''}` : 'missing';
+          }),
+        { timeout: 5000 },
+      )
+      .toBe('connected:');
     await expect(host).toContainText('已连接');
     await expect(host).toContainText('经由局域网');
     await page.screenshot({ path: path.resolve('../../.workbuddy/desktop-stage-e/host-menu.png') });
