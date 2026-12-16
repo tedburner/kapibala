@@ -45,6 +45,15 @@ describe('windows-acl SDDL 解析与校验', () => {
     expect(isHardenedDacl(extraPrincipal, false, ALLOWED)).toBe(false);
   });
 
+  it('将内置管理员（RID -500）的 SDDL 简写 LA 还原为当前用户 SID', () => {
+    const adminSid = 'S-1-5-21-2118450860-4101222016-1364919387-500';
+    const adminAllowed = new Set([adminSid, 'S-1-5-18', 'S-1-5-32-544']);
+    const sddl = 'remote\r\nO:BAG:SYD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;LA)S:AI\r\n';
+    expect(isHardenedDacl(parseSddlDacl(sddl, adminSid), true, adminAllowed)).toBe(true);
+    // 非 -500 账号不得把 LA 误认为当前用户。
+    expect(isHardenedDacl(parseSddlDacl(sddl, USER_SID), true, ALLOWED)).toBe(false);
+  });
+
   it('从 whoami CSV 输出提取标准 SID，不受用户名编码影响', () => {
     expect(parseWhoamiUserSid(`"host\\用户","${USER_SID}"\r\n`)).toBe(USER_SID);
     expect(parseWhoamiUserSid('invalid')).toBeUndefined();

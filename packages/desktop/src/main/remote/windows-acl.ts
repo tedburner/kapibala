@@ -46,8 +46,12 @@ interface ParsedDacl {
   readonly aces: readonly ParsedAce[];
 }
 
-function normalizeTrusteeSid(trustee: string): string | undefined {
+function normalizeTrusteeSid(trustee: string, userSid?: string): string | undefined {
   if (/^S-\d+(?:-\d+)+$/.test(trustee)) return trustee;
+  // Windows SDDL 会把本机内置管理员（RID -500）与来宾（RID -501）缩写为 LA / LG，
+  // GitHub Actions 的 runneradmin 即属于 -500，需按当前用户 SID 还原。
+  if (trustee === 'LA' && userSid?.endsWith('-500')) return userSid;
+  if (trustee === 'LG' && userSid?.endsWith('-501')) return userSid;
   return SDDL_TRUSTEE_SIDS[trustee];
 }
 
@@ -56,16 +60,17 @@ function normalizeTrusteeSid(trustee: string): string | undefined {
  * 前置约束：输入为单个目标的 SDDL 文件正文（含首行目标名与次行安全描述符）。
  * 失败边界：未找到合法 `D:` 段或存在格式异常的 ACE 元组时返回 `undefined`，调用方按未达标处理。
  */
-export function parseSddlDacl(content: string): ParsedDacl | undefined {
+export function parseSddlDacl(content: string, userSid?: string): ParsedDacl | undefined {
   const lines = content
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const descriptor = lines.find((line) => line.startsWith('D:'));
+  const descriptor = lines.slice(1).find((line) => line.includes('D:'));
   if (!descriptor) return undefined;
-  // 仅截取 D: 段，忽略可能跟随其后的 S:（SACL）段。
-  const daclPart = descriptor.slice(2).split('S:')[0] ?? '';
+  const daclStart = descriptor.indexOf('D:');
+  // 仅截取 D: 段，忽略可能位于其前的 O:/G: 段与跟随其后的 S:（SACL）段。
+  const daclPart = descriptor.slice(daclStart + 2).split('S:')[0] ?? '';
   const firstParen = daclPart.indexOf('(');
   const headerFlags = firstParen === -1 ? daclPart : daclPart.slice(0, firstParen);
   if (!/^[A-Z]*$/.test(headerFlags)) return undefined;
@@ -87,7 +92,7 @@ export function parseSddlDacl(content: string): ParsedDacl | undefined {
         objectGuid,
         inheritObjectGuid,
         trustee,
-        sid: normalizeTrusteeSid(trustee),
+        sid: normalizeTrusteeSid(trustee, userSid),
       });
     }
     if (consumed !== acesPart.length) return undefined;
@@ -112,7 +117,7 @@ export function isHardenedDacl(
   const seen = new Set<string>();
   for (const ace of dacl.aces) {
     if (ace.type !== 'A') return false;
-    if (ace.rights !== 'FA') return false;
+    if (ace.rights !== 'FA' && ace.rights.toLowerCase() !== '0x1f01ff') return false;
     if (ace.objectGuid !== '' || ace.inheritObjectGuid !== '') return false;
     if (ace.flags.includes('ID')) return false;
     if (isDirectory) {
@@ -148,7 +153,11 @@ function resolveCurrentUserSid(system32: string): string {
   return sid;
 }
 
-function readTargetDacl(icaclsExe: string, target: string): ParsedDacl | undefined {
+function readTargetDacl(
+  icaclsExe: string,
+  target: string,
+  userSid: string,
+): ParsedDacl | undefined {
   const sddlFile = join(tmpdir(), `kpbl-acl-${process.pid}-${randomUUID()}.sddl`);
   try {
     const result = spawnSync(icaclsExe, [target, '/save', sddlFile], {
@@ -157,7 +166,7 @@ function readTargetDacl(icaclsExe: string, target: string): ParsedDacl | undefin
       timeout: TOOL_TIMEOUT_MS,
     });
     if (result.status !== 0) return undefined;
-    return parseSddlDacl(readFileSync(sddlFile, 'utf16le'));
+    return parseSddlDacl(readFileSync(sddlFile, 'utf16le'), userSid);
   } catch {
     return undefined;
   } finally {
@@ -202,7 +211,7 @@ export function protectWindowsIdentity(target: string): void {
   const allowedSids = new Set([userSid, SYSTEM_SID, ADMINISTRATORS_SID]);
   const icaclsExe = join(system32, 'icacls.exe');
 
-  const current = readTargetDacl(icaclsExe, target);
+  const current = readTargetDacl(icaclsExe, target, userSid);
   if (!isHardenedDacl(current, isDirectory, allowedSids)) {
     const args: string[] = [target, '/inheritance:r'];
     if (current) {
@@ -217,9 +226,8 @@ export function protectWindowsIdentity(target: string): void {
       }
     }
     const grantFlags = isDirectory ? '(OI)(CI)F' : 'F';
-    args.push('/grant:r');
     for (const sid of allowedSids) {
-      args.push(`*${sid}:${grantFlags}`);
+      args.push('/grant:r', `*${sid}:${grantFlags}`);
     }
     const applied = spawnSync(icaclsExe, args, {
       windowsHide: true,
@@ -229,7 +237,7 @@ export function protectWindowsIdentity(target: string): void {
     if (applied.status !== 0) {
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     }
-    const after = readTargetDacl(icaclsExe, target);
+    const after = readTargetDacl(icaclsExe, target, userSid);
     if (!isHardenedDacl(after, isDirectory, allowedSids)) {
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     }
