@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   CrossProjectSessionCatalog,
   KapibalaError,
@@ -1958,9 +1960,10 @@ export class DesktopHost {
    */
   async listWorktrees(workspaceId: string): Promise<Output<'worktree.list'>> {
     const ws = this.workspaces.get(workspaceId, true);
-    const boundIds = await this.collectBoundWorktreeIds(ws.id, ws.root, {
-      includeArchived: false,
-    });
+    const [boundIds, gitInfo] = await Promise.all([
+      this.collectBoundWorktreeIds(ws.id, ws.root, { includeArchived: false }),
+      readLocalGitBranches(ws.root),
+    ]);
     return {
       items: this.worktrees.list(ws.root).map((rec) => {
         const inUse = boundIds.has(rec.id);
@@ -1976,6 +1979,8 @@ export class DesktopHost {
           prunable: !inUse,
         };
       }),
+      ...(gitInfo.currentBranch ? { currentBranch: gitInfo.currentBranch } : {}),
+      branches: gitInfo.branches,
     };
   }
 
@@ -2767,5 +2772,42 @@ export class DesktopHost {
       expiresAt: now + this.blobDataUrlCacheTtlMs,
     });
     return dataUrl;
+  }
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * 读取指定项目根目录下的本地 Git 分支清单与当前检出分支。
+ * 失败边界：目录非 Git 仓库、系统缺少 git 或命令超时时返回空列表且不抛错，绝不阻断 `worktree.list`。
+ */
+async function readLocalGitBranches(
+  cwd: string,
+): Promise<{ readonly currentBranch?: string; readonly branches: string[] }> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['branch', '--format=%(HEAD)\t%(refname:short)', '--sort=-committerdate'],
+      { cwd, timeout: 3_000, maxBuffer: 512 * 1024, windowsHide: true },
+    );
+    let currentBranch: string | undefined;
+    const others: string[] = [];
+    const seen = new Set<string>();
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trimEnd();
+      if (!line) continue;
+      const tabIdx = line.indexOf('\t');
+      const headMark = tabIdx >= 0 ? line.slice(0, tabIdx).trim() : '';
+      const name = (tabIdx >= 0 ? line.slice(tabIdx + 1) : line).trim();
+      if (!name || name.length > 256 || seen.has(name)) continue;
+      seen.add(name);
+      if (headMark === '*') currentBranch = name;
+      else others.push(name);
+      if (seen.size >= 500) break;
+    }
+    const branches = currentBranch ? [currentBranch, ...others] : others;
+    return { ...(currentBranch ? { currentBranch } : {}), branches };
+  } catch {
+    return { branches: [] };
   }
 }

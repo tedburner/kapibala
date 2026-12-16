@@ -113,13 +113,19 @@ export function useSessionActions(api: DesktopAPI, rt: RuntimeBag) {
     const store = useSessionStore.getState();
     if (!store.worktreeEnabled || rt.workspace?.kind !== 'project') return undefined;
     const branch = store.worktreeBranchDraft.trim();
-    return { enabled: true as const, ...(branch ? { branch } : {}) };
+    const baseRef = store.worktreeBaseRef.trim();
+    return {
+      enabled: true as const,
+      ...(branch ? { branch } : {}),
+      ...(baseRef ? { baseRef } : {}),
+    };
   };
 
   const resetWorktreeDraft = () => {
     const store = useSessionStore.getState();
     store.setWorktreeEnabled(false);
     store.setWorktreeBranchDraft('');
+    store.setWorktreeBaseRef('');
   };
 
   const showNewConversation = useCallback(

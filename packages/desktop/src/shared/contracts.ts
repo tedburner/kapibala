@@ -2825,7 +2825,13 @@ export const RESULTS = {
       conflicts: z.array(text).max(100_000),
     })
     .strict(),
-  'worktree.list': z.object({ items: z.array(worktreeSummary).max(1000) }).strict(),
+  'worktree.list': z
+    .object({
+      items: z.array(worktreeSummary).max(1000),
+      currentBranch: z.string().max(256).optional(),
+      branches: z.array(z.string().max(256)).max(500).optional(),
+    })
+    .strict(),
   'worktree.create': worktreeSummary,
   'worktree.status': worktreeStatus,
   'worktree.diff': z
@@ -3412,11 +3418,7 @@ export type DesktopAPI = V019DesktopApiExtension & {
     approveProject(params: Params<'hooks.approveProject'>): Promise<Output<'hooks.approveProject'>>;
   };
   media?: {
-    stageBlob(params: {
-      readonly base64: string;
-      readonly name?: string;
-      readonly sourcePath?: string;
-    }): Promise<Output<'media.stageBlob'>>;
+    stageBlob(params: Params<'media.stageBlob'>): Promise<Output<'media.stageBlob'>>;
     stageWorkspaceFile(
       params: Params<'media.stageWorkspaceFile'>,
     ): Promise<Output<'media.stageWorkspaceFile'>>;

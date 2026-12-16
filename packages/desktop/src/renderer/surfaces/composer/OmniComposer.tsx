@@ -56,6 +56,7 @@ export interface ComposerSendPayload {
  */
 export interface OmniComposerProps
   extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>>,
+    Pick<OmniComposerBarProps, 'currentBranch' | 'branches' | 'activeWorktreeBranch'>,
     ComposerCompletionCatalogProps {
   readonly sessionKey?: string | null;
   readonly workspaceId?: string | null;
