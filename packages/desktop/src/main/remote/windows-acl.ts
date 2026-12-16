@@ -1,5 +1,5 @@
-import { spawnSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -89,31 +89,20 @@ export function protectWindowsIdentity(target: string): void {
   };
   if (process.versions.electron && !debugPinged) {
     debugPinged = true;
-    writeDebug({
-      ping: 'env',
-      envKeys: Object.keys(process.env).sort().join(','),
-      TEMP: process.env.TEMP,
-      ComSpec: process.env.ComSpec,
-    });
-    const variants: Array<[string, Record<string, unknown>]> = [
-      ['default', {}],
-      ['stdin-ignore', { stdio: ['ignore', 'pipe', 'pipe'] }],
-      ['visible', { windowsHide: false }],
-      ['ignore-all', { stdio: 'ignore' }],
-    ];
-    for (const [label, extra] of variants) {
+    const runPing = (
+      label: string,
+      file: string,
+      args: string[],
+      extra: Record<string, unknown>,
+    ) => {
       const t0 = Date.now();
-      const ping = spawnSync(
-        exe,
-        ['-NoProfile', '-NonInteractive', '-Command', "Write-Output 'PING'"],
-        {
-          env,
-          windowsHide: true,
-          timeout: 2000,
-          encoding: 'utf8',
-          ...extra,
-        },
-      );
+      const ping = spawnSync(file, args, {
+        env,
+        windowsHide: true,
+        timeout: 1500,
+        encoding: 'utf8',
+        ...extra,
+      });
       writeDebug({
         ping: label,
         elapsed: Date.now() - t0,
@@ -123,7 +112,40 @@ export function protectWindowsIdentity(target: string): void {
         stdout: ping.stdout?.slice(0, 80),
         stderr: ping.stderr?.slice(0, 120),
       });
+    };
+    runPing('cmd', join(root, 'System32', 'cmd.exe'), ['/d', '/s', '/c', 'echo PING'], {});
+    runPing('self-node', process.execPath, ['-e', "process.stdout.write('NODE')"], {
+      env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    const marker = join(tmpdir(), 'kpbl-acl-async-marker.txt');
+    try {
+      unlinkSync(marker);
+    } catch {
+      /* 标记文件本来就不存在。 */
     }
+    const asyncScript = "[System.IO.File]::WriteAllText($env:KPBL_ACL_MARKER,'ASYNC')";
+    const child = spawn(
+      exe,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-EncodedCommand',
+        Buffer.from(asyncScript, 'utf16le').toString('base64'),
+      ],
+      {
+        env: { ...env, KPBL_ACL_MARKER: marker },
+        windowsHide: true,
+        stdio: 'ignore',
+      },
+    );
+    child.on('error', (error) => writeDebug({ ping: 'async-error', error: error.message }));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    writeDebug({
+      ping: 'async-marker',
+      exists: existsSync(marker),
+      content: existsSync(marker) ? readFileSync(marker, 'utf8') : '',
+      pid: child.pid,
+    });
   }
   const started = Date.now();
   const result = spawnSync(
