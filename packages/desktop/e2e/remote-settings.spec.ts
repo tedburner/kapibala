@@ -90,6 +90,14 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     });
+    try {
+      console.log(
+        'DEBUG_ACL_LOG',
+        fs.readFileSync(path.join(os.tmpdir(), 'kpbl-acl-debug.log'), 'utf8').slice(-4000),
+      );
+    } catch {
+      /* 没有诊断日志时忽略。 */
+    }
     console.log('DEBUG_REMOTE_STATUS', Date.now() - statusStarted, JSON.stringify(statusProbe));
     await expect(sharing).toBeEnabled({ timeout: 15000 });
     await expect(sharing).not.toBeChecked();

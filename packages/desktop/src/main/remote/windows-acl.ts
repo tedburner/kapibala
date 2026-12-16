@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // 使用固定的系统脚本和 SID，避免本地化账户名、路径转义和 PowerShell 配置文件影响权限判定。
@@ -75,6 +77,7 @@ export function protectWindowsIdentity(target: string): void {
   if (verified.has(key)) return;
   const root = process.env.SystemRoot;
   if (!root) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  const started = Date.now();
   const result = spawnSync(
     join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     [
@@ -90,6 +93,22 @@ export function protectWindowsIdentity(target: string): void {
       encoding: 'utf8',
     },
   );
+  try {
+    appendFileSync(
+      join(tmpdir(), 'kpbl-acl-debug.log'),
+      `${JSON.stringify({
+        target,
+        elapsed: Date.now() - started,
+        status: result.status,
+        signal: result.signal,
+        error: result.error?.message,
+        stdout: result.stdout?.slice(0, 80),
+        stderr: result.stderr?.slice(0, 200),
+      })}\n`,
+    );
+  } catch {
+    /* 临时诊断日志失败不影响主流程。 */
+  }
   if (result.status !== 0 || result.stdout !== 'OK')
     throw new Error(
       `REMOTE_STORAGE_UNAVAILABLE:${result.error?.message ?? 'exit'}:${String(result.status)}:${(result.stderr ?? '').trim().slice(0, 120)}`,
