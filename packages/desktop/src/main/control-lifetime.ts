@@ -24,7 +24,9 @@ export class ControlLifetime {
 
 /**
  * 判断主进程 ↔ 渲染层控制通道异常关闭后是否应自动重连仍存活的 Host：
- * 主动关闭（`PEER_CLOSED` / `CONTROL_CLOSED`）、退出中或处于故障阻断态时一律不自动重连。
+ * 主动关闭（`PEER_CLOSED` / `CONTROL_CLOSED`）、渲染层导航或崩溃后由页面自行重连
+ * （`RENDERER_NAVIGATED` / `RENDERER_GONE`）、退出中或处于故障阻断态时一律不自动重连，
+ * 避免主进程主动 reload 与页面刷新并发导致导航被取消。
  */
 export function shouldAutoReconnectControl(
   reason: string,
@@ -33,7 +35,10 @@ export function shouldAutoReconnectControl(
   hostAlive: boolean,
 ): boolean {
   return (
-    !quitting && !blocked && hostAlive && reason !== 'PEER_CLOSED' && reason !== 'CONTROL_CLOSED'
+    !quitting &&
+    !blocked &&
+    hostAlive &&
+    !['PEER_CLOSED', 'CONTROL_CLOSED', 'RENDERER_NAVIGATED', 'RENDERER_GONE'].includes(reason)
   );
 }
 

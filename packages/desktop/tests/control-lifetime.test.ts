@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { ControlLifetime } from '../src/main/control-lifetime.js';
+import { ControlLifetime, shouldAutoReconnectControl } from '../src/main/control-lifetime.js';
 import { NativeNotices } from '../src/main/native-notices.js';
 import { Preferences } from '../src/main/preferences.js';
 
@@ -82,4 +82,11 @@ it('控制关闭同步撤销真实通知回调，不等待 Host 清理完成', a
       () => true,
     ),
   ).rejects.toThrow('HOST_UNAVAILABLE');
+});
+it('渲染层主动导航或崩溃后不触发主进程自动重连，异常断连仍会重连', () => {
+  expect(shouldAutoReconnectControl('RENDERER_NAVIGATED', false, false, true)).toBe(false);
+  expect(shouldAutoReconnectControl('RENDERER_GONE', false, false, true)).toBe(false);
+  expect(shouldAutoReconnectControl('PEER_CLOSED', false, false, true)).toBe(false);
+  expect(shouldAutoReconnectControl('CONTROL_CLOSED', false, false, true)).toBe(false);
+  expect(shouldAutoReconnectControl('HEARTBEAT_TIMEOUT', false, false, true)).toBe(true);
 });
