@@ -72,11 +72,31 @@ export function verifyDeviceProof(
 }
 
 /**
+ * 把 SHA-256 十六进制摘要格式化为供人眼核对的设备指纹：取前 16 字节（32 位大写十六进制），每 4 位一组。
+ * 设计取舍：主机端从 `deviceKey`（SHA-256 摘要）直接生成，与公钥输入路径共用同一格式函数，避免两端格式漂移。
+ */
+export function formatFingerprintDigest(hex: string): string {
+  const upper = hex.replace(/\s+/g, '').slice(0, 32).toUpperCase();
+  return upper.match(/.{1,4}/g)?.join(' ') ?? upper;
+}
+
+/**
+ * 供配对确认弹窗核对的短指纹：统一取前 16 位大写十六进制，每 4 位空格分组（如 `ABCD 1234 EF56 7890`）。
+ * 设计取舍：固定按分组截断而不是按字符串长度截断，确保主机与桌面/移动访问端看到的字符逐字一致。
+ */
+export function shortDeviceFingerprint(fingerprint: string): string {
+  const clean = fingerprint
+    .replace(/[^0-9a-fA-F]/g, '')
+    .slice(0, 16)
+    .toUpperCase();
+  return clean.match(/.{1,4}/g)?.join(' ') ?? clean;
+}
+
+/**
  * 供用户核对的设备指纹：公钥的 SHA-256 取前 16 字节，大写十六进制每 4 位一组。
  * 设计取舍：指纹只用于人眼比对与日志脱敏，不参与任何协议判定。
  */
 export function deviceFingerprint(publicKey: Uint8Array): string {
   if (publicKey.length !== DEVICE_KEY_LENGTH) throw new ProtocolError('NOISE_INVALID_KEY');
-  const digest = toHex(hash(publicKey)).slice(0, 32).toUpperCase();
-  return digest.match(/.{1,4}/g)?.join(' ') ?? digest;
+  return formatFingerprintDigest(toHex(hash(publicKey)));
 }

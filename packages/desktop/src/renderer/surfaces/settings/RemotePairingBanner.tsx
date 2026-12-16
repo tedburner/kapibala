@@ -1,4 +1,5 @@
 import type { RemoteStatus } from '../../../shared/remote-contracts.js';
+import { formatShortFingerprint } from '../../../shared/remote-window.js';
 import { useI18n } from '../../i18n.js';
 import { Badge, Button, Icon } from '../../ui/index.js';
 
@@ -76,7 +77,7 @@ export function RemotePairingBanner({
         <span className="kpbl-setting-row-title">{pairing.deviceName}</span>
         <span aria-hidden="true">·</span>
         <span>{t('remote.pairingFingerprint')}</span>
-        <code className="kpbl-mono-inline">{pairing.fingerprint.slice(0, 16)}</code>
+        <code className="kpbl-mono-inline">{formatShortFingerprint(pairing.fingerprint)}</code>
       </div>
     </section>
   );

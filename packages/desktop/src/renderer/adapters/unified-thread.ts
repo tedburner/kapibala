@@ -103,7 +103,7 @@ function buildTurnCacheSignature(params: {
   return parts.join('\u001f');
 }
 
-function buildUnifiedTurns(
+export function buildUnifiedTurns(
   messages: readonly ViewMessage[],
   expandedMap: Readonly<Record<string, boolean>>,
   opts: {

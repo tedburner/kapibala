@@ -1062,7 +1062,7 @@ describe('Stage 2 Shell & Launchpad SSR 可访问名契约与 450 行体积防�
       }),
     );
     expect(launchpadHtml).toContain('在 kapibala 开始新任务');
-    expect(launchpadHtml).toContain('独立工作树');
+    expect(launchpadHtml).toContain('新建工作树');
     expect(launchpadHtml).toContain('aria-label="发送消息"');
     expect(launchpadHtml).toContain('aria-label="发送"');
     expect(launchpadHtml).not.toContain('kpbl-starter-card');

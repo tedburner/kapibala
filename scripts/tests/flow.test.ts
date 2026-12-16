@@ -5,6 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  evaluateBranchVerifyRuns,
+  formatBranchVerifyFailure,
+  planReleaseBranch,
+} from '../flow-release-gate.js';
+import {
   bumpCliVersionSource,
   bumpPackageJson,
   chooseBranchBase,
@@ -12,6 +17,7 @@ import {
   isGreaterVersion,
   parseTargetVersion,
   planMainSync,
+  planMobileTypecheck,
   prepareVersionBump,
   releaseNotesSkeleton,
   resolveTargetBranchName,
@@ -368,5 +374,103 @@ describe('main sync planning and version branch workflow', () => {
     const fromStaleBranch = execFlow(['branch']);
     expect(fromStaleBranch.status, fromStaleBranch.stderr || fromStaleBranch.stdout).toBe(0);
     expect(runGit(localDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('v0.1.8');
+  });
+});
+
+describe('release mobile typecheck plan', () => {
+  it('runs the mobile typecheck only when its dependencies are installed', () => {
+    const root = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-flow-mobile-')),
+    );
+    temporaryRoots.push(root);
+    expect(planMobileTypecheck(root, false)).toBe('not-installed');
+    expect(planMobileTypecheck(root, true)).toBe('skip');
+    fs.mkdirSync(path.join(root, 'apps', 'mobile', 'node_modules'), { recursive: true });
+    expect(planMobileTypecheck(root, false)).toBe('run');
+  });
+});
+
+describe('three-stage release branch & CI verify gate', () => {
+  it('plans release mode for main, matching version branch, and rejects mismatched version branch', () => {
+    expect(planReleaseBranch('main', 'v0.1.11')).toEqual({ mode: 'on-main' });
+    expect(planReleaseBranch('v0.1.11', 'v0.1.11')).toEqual({
+      mode: 'from-dev-branch',
+      sourceBranch: 'v0.1.11',
+    });
+    expect(planReleaseBranch('feat/remote', 'v0.1.11')).toEqual({
+      mode: 'from-dev-branch',
+      sourceBranch: 'feat/remote',
+    });
+    expect(() => planReleaseBranch('v0.1.12', 'v0.1.11')).toThrow(/不一致/);
+    expect(() => planReleaseBranch('HEAD', 'v0.1.11')).toThrow(/分离 HEAD/);
+  });
+
+  it('requires an exact HEAD SHA completed success run on verify.yml', () => {
+    const sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const staleSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    expect(evaluateBranchVerifyRuns([], sha)).toEqual({ ok: false, reason: 'missing' });
+    expect(
+      evaluateBranchVerifyRuns(
+        [{ databaseId: 1, status: 'completed', conclusion: 'success', headSha: staleSha }],
+        sha,
+      ),
+    ).toEqual({ ok: false, reason: 'missing' });
+    expect(
+      evaluateBranchVerifyRuns(
+        [
+          {
+            databaseId: 2,
+            status: 'in_progress',
+            conclusion: null,
+            headSha: sha,
+            url: 'https://example.test/runs/2',
+          },
+        ],
+        sha,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: 'pending',
+      status: 'in_progress',
+      url: 'https://example.test/runs/2',
+    });
+    expect(
+      evaluateBranchVerifyRuns(
+        [
+          {
+            databaseId: 3,
+            status: 'completed',
+            conclusion: 'failure',
+            headSha: sha,
+            url: 'https://example.test/runs/3',
+          },
+        ],
+        sha,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: 'failed',
+      conclusion: 'failure',
+      url: 'https://example.test/runs/3',
+    });
+    expect(
+      evaluateBranchVerifyRuns(
+        [
+          { databaseId: 3, status: 'completed', conclusion: 'failure', headSha: sha },
+          {
+            databaseId: 4,
+            status: 'completed',
+            conclusion: 'success',
+            headSha: sha,
+            url: 'https://example.test/runs/4',
+          },
+        ],
+        sha,
+      ),
+    ).toEqual({ ok: true, runId: 4, url: 'https://example.test/runs/4' });
+
+    expect(formatBranchVerifyFailure('v0.1.11', sha, { ok: false, reason: 'missing' })).toContain(
+      'gh workflow run verify.yml --ref v0.1.11',
+    );
   });
 });

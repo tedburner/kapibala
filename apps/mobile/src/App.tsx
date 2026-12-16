@@ -1,4 +1,9 @@
-import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
+import {
+  deviceFingerprint,
+  ed25519PublicKey,
+  sha256Hex,
+  shortDeviceFingerprint,
+} from '@kiturone/kapibala-protocol/noise';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -14,7 +19,7 @@ import {
 } from 'react-native';
 import { type RemoteEvent, SessionScreen } from './SessionScreen';
 import { HostLink, type LinkPhase } from './link';
-import { parsePairingLink } from './pairing';
+import { describePairingError, parsePairingLink } from './pairing';
 import { type StoredHost, loadDeviceSecret, loadHosts, removeHost, saveHost } from './storage';
 
 type Screen =
@@ -39,6 +44,7 @@ export function App() {
   const [phase, setPhase] = useState<{ phase: LinkPhase; reason?: string }>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [localFingerprint, setLocalFingerprint] = useState<string>();
   const listeners = useRef(new Set<(event: RemoteEvent) => void>());
   const attempt = useRef(0);
   const connecting = useRef(false);
@@ -91,6 +97,9 @@ export function App() {
       setError(undefined);
       try {
         const deviceSecretKey = await loadDeviceSecret();
+        setLocalFingerprint(
+          shortDeviceFingerprint(deviceFingerprint(ed25519PublicKey(deviceSecretKey))),
+        );
         if (ticket !== attempt.current) return;
         const next = new HostLink({
           url: host.url,
@@ -157,7 +166,8 @@ export function App() {
         };
         await connect(host, target.invitationCode);
       } catch (err) {
-        setError(messageOf(err));
+        const code = messageOf(err);
+        setError(describePairingError(code) ?? code);
       }
     },
     [connect],
@@ -184,6 +194,7 @@ export function App() {
         busy={busy}
         error={error}
         phase={phase}
+        deviceFingerprint={localFingerprint}
         onCancel={() => {
           closeLink();
           setScreen({ kind: 'hosts' });
@@ -253,6 +264,7 @@ function PairScreen({
   busy,
   error,
   phase,
+  deviceFingerprint: localFingerprint,
   onCancel,
   onSubmit,
 }: {
@@ -260,6 +272,7 @@ function PairScreen({
   readonly busy: boolean;
   readonly error?: string;
   readonly phase?: { phase: LinkPhase; reason?: string };
+  readonly deviceFingerprint?: string;
   readonly onCancel: () => void;
   readonly onSubmit: (value: string) => void;
 }) {
@@ -306,7 +319,12 @@ function PairScreen({
       )}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {phase?.phase === 'pairing' ? (
-        <Text style={styles.hint}>等待对方电脑确认配对，最长 120 秒。</Text>
+        <View>
+          <Text style={styles.hint}>等待对方电脑确认配对，最长 120 秒。</Text>
+          {localFingerprint ? (
+            <Text style={styles.hint}>本机设备指纹：{localFingerprint}</Text>
+          ) : null}
+        </View>
       ) : null}
       <View style={styles.row}>
         <Pressable

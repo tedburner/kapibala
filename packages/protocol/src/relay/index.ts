@@ -36,6 +36,9 @@ export const RelayRegister = z
   })
   .strict();
 
+/** Worker 仅在校验注册密钥且保存注册代际后确认，拒绝时只关闭连接。 */
+export const RelayRegistered = z.object({ t: z.literal('registered'), v: z.literal(1) }).strict();
+
 /** 主机 → Worker：上报某条子连接的阶段，决定它占用握手槽、待确认槽还是已认证槽。 */
 export const RelayPhase = z
   .object({
@@ -90,6 +93,7 @@ export const RelayPong = z.object({ t: z.literal('pong'), at: z.number() }).stri
 
 export const RELAY_FRAME = z.discriminatedUnion('t', [
   RelayRegister,
+  RelayRegistered,
   RelayPhase,
   RelayData,
   RelayClose,

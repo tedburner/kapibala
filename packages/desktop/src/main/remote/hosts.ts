@@ -1,14 +1,19 @@
 import { join } from 'node:path';
 import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
+import { isRelayRouteId, isRelayUrl, isRemoteUrl } from '@kiturone/kapibala-protocol/remote';
 import { PrivateRemoteFile } from './private-file.js';
 
-/** 访问端视角的一台已配对主机；只持有主机公钥，不保存任何主机侧私钥。 */
+/** 访问端视角的一台已配对主机；只持有主机公钥，不保存任何主机侧私钥或 Relay 令牌。 */
 export interface PairedHost {
   /** 主机静态公钥的 SHA-256 十六进制；作为配对记录、窗口与连接登记的主键。 */
   readonly hostId: string;
   readonly name: string;
-  /** 配对时写入的连接地址（`ws://私网地址:端口` 或 `wss://主机名`）。 */
+  /** 配对时写入的连接地址（`ws://私网地址:端口`、`wss://主机名` 或 Relay 基础地址）。 */
   readonly url: string;
+  /** 可选的自部署 Relay 基础地址，用于直连失败时自动回退或纯中继连接。 */
+  readonly relayUrl?: string;
+  /** 可选的自部署 Relay 路由标识。 */
+  readonly relayRouteId?: string;
   readonly hostStaticKey: Uint8Array;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -18,6 +23,8 @@ interface StoredHost {
   readonly hostId: string;
   readonly name: string;
   readonly url: string;
+  readonly relayUrl?: string;
+  readonly relayRouteId?: string;
   readonly hostStaticKey: string;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -70,6 +77,8 @@ export class RemoteHostStore {
   prepare(input: {
     name: string;
     url: string;
+    relayUrl?: string;
+    relayRouteId?: string;
     hostStaticKey: Uint8Array;
     at?: number;
   }): PairedHost {
@@ -81,6 +90,9 @@ export class RemoteHostStore {
       hostId,
       name: sanitizeName(input.name),
       url: input.url,
+      ...(input.relayUrl && input.relayRouteId
+        ? { relayUrl: input.relayUrl, relayRouteId: input.relayRouteId }
+        : {}),
       hostStaticKey: input.hostStaticKey,
       pairedAt: existing?.pairedAt ?? input.at ?? Date.now(),
       lastSeenAt: existing?.lastSeenAt ?? null,
@@ -89,7 +101,7 @@ export class RemoteHostStore {
 
   /** 仅在握手授权后写入；重配失败保留原地址，首次成功直接记录连接时间。 */
   upsert(
-    input: Pick<PairedHost, 'name' | 'url' | 'hostStaticKey'> & {
+    input: Pick<PairedHost, 'name' | 'url' | 'relayUrl' | 'relayRouteId' | 'hostStaticKey'> & {
       at?: number;
       lastSeenAt?: number;
     },
@@ -136,6 +148,9 @@ export class RemoteHostStore {
       hostId: host.hostId,
       name: host.name,
       url: host.url,
+      ...(host.relayUrl && host.relayRouteId
+        ? { relayUrl: host.relayUrl, relayRouteId: host.relayRouteId }
+        : {}),
       hostStaticKey: new Uint8Array(Buffer.from(host.hostStaticKey, 'base64url')),
       pairedAt: host.pairedAt,
       lastSeenAt: host.lastSeenAt,
@@ -147,19 +162,17 @@ export class RemoteHostStore {
     if (raw === undefined) return { version: 1, hosts: [] };
     try {
       const parsed = JSON.parse(raw) as StoredHosts;
-      if (parsed.version !== 1 || !Array.isArray(parsed.hosts))
+      if (parsed.version !== 1 || !Array.isArray(parsed.hosts) || parsed.hosts.length > MAX_HOSTS)
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
-      return {
-        version: 1,
-        hosts: parsed.hosts.filter(
-          (host) =>
-            typeof host?.hostId === 'string' &&
-            /^[0-9a-f]{64}$/.test(host.hostId) &&
-            typeof host.url === 'string' &&
-            typeof host.hostStaticKey === 'string' &&
-            typeof host.pairedAt === 'number',
-        ),
-      };
+      const seen = new Set<string>();
+      const hosts: StoredHost[] = [];
+      for (const host of parsed.hosts) {
+        if (!isValidStoredHost(host) || seen.has(host.hostId))
+          throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+        seen.add(host.hostId);
+        hosts.push(host);
+      }
+      return { version: 1, hosts };
     } catch {
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     }
@@ -170,6 +183,49 @@ export class RemoteHostStore {
     this.file.replace(next);
     this.state = next;
   }
+}
+
+/** 校验落盘连接地址：允许标准远程地址、Relay 基础地址或本机回环调试地址。 */
+function isValidStoredUrl(value: string): boolean {
+  if (isRemoteUrl(value) || isRelayUrl(value)) return true;
+  const loopback = /^ws:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/kapibala$/.exec(value);
+  return loopback !== null && Number(loopback[1]) <= 65535;
+}
+
+/** 严格校验落盘配对记录；任一字段缺失、类型错误、密钥长度非法或地址越界均视为存储损坏。 */
+function isValidStoredHost(host: unknown): host is StoredHost {
+  if (!host || typeof host !== 'object') return false;
+  const candidate = host as Record<string, unknown>;
+  if (
+    typeof candidate.hostId !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(candidate.hostId) ||
+    typeof candidate.name !== 'string' ||
+    candidate.name.length > 120 ||
+    typeof candidate.url !== 'string' ||
+    !isValidStoredUrl(candidate.url) ||
+    typeof candidate.hostStaticKey !== 'string' ||
+    !/^[A-Za-z0-9_-]{43}$/.test(candidate.hostStaticKey) ||
+    typeof candidate.pairedAt !== 'number' ||
+    !Number.isFinite(candidate.pairedAt) ||
+    (candidate.lastSeenAt !== null &&
+      (typeof candidate.lastSeenAt !== 'number' || !Number.isFinite(candidate.lastSeenAt)))
+  ) {
+    return false;
+  }
+  const hasRelayUrl = candidate.relayUrl !== undefined;
+  const hasRelayRouteId = candidate.relayRouteId !== undefined;
+  if (hasRelayUrl !== hasRelayRouteId) return false;
+  if (
+    hasRelayUrl &&
+    (typeof candidate.relayUrl !== 'string' ||
+      !isRelayUrl(candidate.relayUrl) ||
+      typeof candidate.relayRouteId !== 'string' ||
+      !isRelayRouteId(candidate.relayRouteId))
+  ) {
+    return false;
+  }
+  const keyBytes = new Uint8Array(Buffer.from(candidate.hostStaticKey, 'base64url'));
+  return keyBytes.length === 32 && sha256Hex(keyBytes) === candidate.hostId;
 }
 
 /** 主机名只用于展示；去掉换行并截断，避免把超长文本带进窗口标题。 */

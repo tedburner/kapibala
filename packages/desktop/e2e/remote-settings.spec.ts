@@ -100,6 +100,25 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     // 端口行与共享状态行都会给出「未监听」，这里只确认至少出现过一次。
     await expect(page.getByText('未监听', { exact: true }).first()).toBeVisible();
 
+    const all = page.getByRole('switch', { name: '共享全部可信工作区', exact: true });
+    const individual = page.getByRole('switch', { name: '允许访问 默认空间', exact: true });
+    await expect(all).not.toBeChecked();
+    await individual.click();
+    await expect(individual).toBeChecked();
+    await all.click();
+    await expect(all).toBeChecked();
+    await expect(individual).toBeHidden();
+    expect(
+      await page.evaluate(async () => (await window.kapibala.remote.status()).sharing),
+    ).toMatchObject({
+      enabled: false,
+      allWorkspaces: true,
+      canSend: false,
+      canApprove: false,
+    });
+    await all.click();
+    await expect(individual).toBeChecked();
+
     // 2. 连接其他电脑：空列表 + 非法链接被拒，且不写入任何配对记录。
     await expect(page.getByText('还没有连接过其他电脑。', { exact: true })).toBeVisible();
     const linkInput = page.getByLabel('kapibala://pair?...', { exact: true });
@@ -118,6 +137,7 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await expect(linkInput).toHaveValue(/8\.8\.8\.8/);
     expect(fs.existsSync(path.join(home, '.kapibala', 'remote', 'hosts.json'))).toBe(false);
 
+    await page.getByText('高级', { exact: true }).click();
     const address = page.getByRole('textbox', { name: 'Tailscale WSS 地址' });
     await address.fill('wss://host.example.ts.net/kapibala');
     await page.getByRole('button', { name: '保存地址' }).click();
@@ -155,13 +175,14 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
   }
 });
 
-test('打开、刷新和关闭独立远程窗口均保留本机控制链路', async () => {
+test('同窗口切换主机时释放订阅、核对在途消息并保留本机控制链路', async () => {
   const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-remote-home-'));
   const home = fs.realpathSync.native(rawHome);
   const userData = path.join(home, 'desktop-state');
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
 
-  const { guest, service, sent, subscriptions } = await loopback(home);
+  const { guest, service, sent, subscriptions, detached, queried, completeSend } =
+    await loopback(home);
   const app = await launchDesktop({
     args: [entry],
     env: desktopLaunchEnv(process.env, {
@@ -186,59 +207,81 @@ test('打开、刷新和关闭独立远程窗口均保留本机控制链路', as
     await hosts.click();
     const panel = page.getByRole('region', { name: '主机', exact: true });
     const host = panel.getByRole('button', { name: new RegExp(guest.name) });
-    await expect(host).toContainText('未连接');
+    // 启动后后台自动连接已配对主机，主机列表直接反映在线状态与传输路径。
+    await expect(host).toContainText('已连接');
+    await expect(host).toContainText('经由局域网');
     await page.screenshot({ path: path.resolve('../../.workbuddy/desktop-stage-e/host-menu.png') });
-    const opened = app.waitForEvent('window');
     await host.click();
-    const remote = await opened;
-    await expect(remote.locator('.kpbl-remote-root')).toBeVisible();
+    // 切换主机在当前主窗口内完成，不再新开独立窗口。
+    await expect(page.locator('.kpbl-remote-root')).toBeVisible();
+    expect(app.windows()).toHaveLength(1);
     expect(await probe()).toBe(id);
     await expect(panel).toBeHidden();
-    await hosts.click();
-    await expect(host).toContainText('已连接');
-    await host.click();
-    await expect(panel).toBeHidden();
-    expect(app.windows()).toHaveLength(2);
-    await remote.getByRole('button', { name: '下一页' }).click();
-    await remote.getByText('会话 31', { exact: true }).click();
-    const composer = remote.getByRole('textbox', { name: '输入要发送到主机的内容…' });
+    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByText('会话 31', { exact: true }).click();
+    const composer = page.getByRole('textbox', { name: '发送消息' });
     await expect(composer).toBeEnabled();
-    await remote.getByRole('button', { name: '加载更早消息' }).click();
+    await page.getByRole('button', { name: '加载更早消息' }).click();
     await expect.poll(() => subscriptions.length).toBe(2);
-    await expect(remote.getByRole('button', { name: '加载更早消息' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '加载更早消息' })).toHaveCount(0);
     await expect(composer).toBeEnabled();
-    await remote.getByLabel('模型', { exact: true }).click();
-    await remote.getByText('测试模型', { exact: true }).last().click();
+    await page.getByRole('button', { name: /当前会话模型|新对话模型或代理/ }).click();
+    await page
+      .getByRole('listbox', { name: '可用模型列表' })
+      .getByText('测试模型', { exact: true })
+      .click();
     await composer.fill('first');
-    await remote.getByRole('button', { name: '发送', exact: true }).click();
+    await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(composer).toHaveValue('');
     expect(sent[0]).toMatchObject({ text: 'first', modelId: 'test' });
     await composer.fill('next');
-    await remote.getByRole('button', { name: '发送', exact: true }).click();
+    await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(composer).toHaveValue('');
-    expect(sent[1]).not.toHaveProperty('modelId');
-    await remote.getByRole('button', { name: '重新连接' }).click();
+    expect(sent[1]).toMatchObject({ text: 'next', modelId: 'test' });
+    await page.getByRole('button', { name: '重新连接' }).click();
     await expect.poll(() => subscriptions.length).toBe(3);
     await expect(composer).toBeEnabled();
     await composer.fill('again');
-    await remote.getByRole('button', { name: '发送', exact: true }).click();
+    await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(composer).toHaveValue('');
     expect(sent[2]).toMatchObject({ text: 'again', subscriptionId: subscriptions[2] });
     expect(subscriptions[1]).not.toBe(subscriptions[0]);
-    await remote.reload();
-    await expect(remote.locator('.kpbl-remote-root')).toBeVisible();
-    expect(await probe()).toBe(id);
-    await remote.close();
+    await expect(page.locator('.kpbl-remote-header')).toContainText('经由局域网');
+    await composer.fill('pending');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect.poll(() => sent.length).toBe(4);
+    await page.getByRole('button', { name: '打开设置' }).click();
+    await expect.poll(() => detached).toContain(subscriptions[2]);
+    await page.getByRole('button', { name: '返回工作台' }).click();
+    await page.getByRole('button', { name: '下一页' }).click();
+    await page.getByText('会话 31', { exact: true }).click();
+    await expect.poll(() => queried).toEqual([(sent[3] as { operationId: string }).operationId]);
+    await expect(composer).toBeEnabled();
+    completeSend();
+    expect(sent).toHaveLength(4);
+    await page.getByRole('button', { name: '返回本机' }).click();
+    await expect.poll(() => detached).toContain(subscriptions[3]);
+    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     expect(await probe()).toBe(id);
     await hosts.click();
+    await expect(host).toContainText('已连接');
     await panel.getByRole('button', { name: '远程访问设置' }).click();
     await expect(page.getByRole('tab', { name: '远程访问' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
     await expect(page.getByText(guest.name, { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '切换', exact: true }).click();
+    await expect(page.locator('.kpbl-remote-root')).toBeVisible();
+    await page.getByRole('button', { name: '打开设置' }).click();
+    await page.getByRole('button', { name: '移除配对' }).click();
+    await expect(page.getByText('还没有连接过其他电脑。', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '返回工作台' }).click();
+    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+    await expect(page.locator('.kpbl-remote-root')).toHaveCount(0);
     await stop(app);
   } finally {
+    completeSend();
     await service.stop();
     await app.close().catch(() => {});
     fs.rmSync(home, { recursive: true, force: true });
@@ -262,13 +305,25 @@ async function loopback(home: string) {
   });
   const sent: unknown[] = [];
   const subscriptions: string[] = [];
+  const detached: string[] = [];
+  const queried: string[] = [];
+  let completeSend!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    completeSend = resolve;
+  });
   const link = {
     generation: { hostInstanceId: 'fixture', controlEpoch: 1 },
     subscribe: () => () => {},
     async call(request: RemoteHostRequest) {
       if (request.kind === 'bind') return { status: 'authorized', grantGeneration: 1 };
       if (request.kind !== 'call') return {};
-      const params = request.params as { page: number; conversationId: string };
+      const params = request.params as {
+        page: number;
+        conversationId: string;
+        subscriptionId: string;
+        operationId: string;
+        text: string;
+      };
       switch (request.method) {
         case 'workspace.list':
           return { workspaces: [{ id: 'ws', name: '测试' }] };
@@ -303,8 +358,15 @@ async function loopback(home: string) {
         }
         case 'session.history':
           throw new Error('HISTORY_STALE');
+        case 'session.detach':
+          detached.push(params.subscriptionId);
+          return {};
+        case 'operation.get':
+          queried.push(params.operationId);
+          return { status: 'accepted' };
         case 'message.send':
           sent.push(request.params);
+          if (params.text === 'pending') await pending;
           return { phase: 'idle' };
         default:
           return {};
@@ -328,5 +390,5 @@ async function loopback(home: string) {
     url: `ws://127.0.0.1:${status.port}/kapibala`,
     hostStaticKey: loadRemoteIdentity(host).staticPublicKey,
   });
-  return { guest, service, sent, subscriptions };
+  return { guest, service, sent, subscriptions, detached, queried, completeSend };
 }

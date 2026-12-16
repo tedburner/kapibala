@@ -1,6 +1,6 @@
 # Kapibala v0.1.11 远程访问开发计划
 
-实施状态：**A + B 已完成，C 交付源码未接入，D 部分完成**（详见文末「实施记录」）。本计划以[详细设计](../../design/022-v0.1.11-remote-access-design.md)为接口、权限和预算的依据。所有实现从 `v0.1.11` 版本分支开展。首版 Relay 由用户或组织自行部署到 Cloudflare Workers，无官方托管，CLI 本地协议是回归边界。
+实施状态：**A + B 已完成，C 已接入桌面两端，待实际部署验收，D 部分完成**（详见文末「实施记录」）。本计划以[详细设计](../../design/022-v0.1.11-remote-access-design.md)为接口、权限和预算的依据。所有实现从 `v0.1.11` 版本分支开展。首版 Relay 由用户或组织自行部署到 Cloudflare Workers，无官方托管，CLI 本地协议是回归边界。
 
 ## 1. 实施顺序
 
@@ -100,7 +100,7 @@
 | A · 主进程 | `main/remote/`：身份文件（0700/0600）、持久授权（默认关闭）、单次邀请配对（5 min / 120 s）、自实现 RFC6455 服务端、私网地址选取、`RemoteAccessService`、宿主链路端口、出站 `RemoteHostClient`、配对记录、远程窗口管理器与受信 IPC。 |
 | A · 渲染层 | 设置中心「远程访问」（共享开关、邀请、待确认、设备与撤销）与「连接其他电脑」（配对、阶段、重连、打开窗口、移除）；独立远程窗口（工作区/会话/消息/输入/模型/审批）与专用 preload + `MessageChannelMain` RPC。 |
 | B · 移动端 | `apps/mobile` 完整 Expo / Hermes 源码：扫码或粘贴配对、系统凭据存储、会话列表、文字发送、模型选择、前台审批。排除在根 pnpm 工作区外，需单独安装构建。 |
-| C · Relay | `apps/relay`：Worker（`/healthz`、`/v1/host|connect`、来源限流、路由摘要）、Tunnel Durable Object（注册、三类槽位、信用流控、休眠恢复、超时清理）、Wrangler 配置、部署与回滚说明、64 条测试。 |
+| C · Relay | `apps/relay`：Worker（`/healthz`、`/v1/host|connect`、来源限流、路由摘要）、Tunnel Durable Object（注册、三类槽位、信用流控、休眠恢复、超时清理）、Wrangler 配置、部署与回滚说明。桌面主机等待注册回执，按子连接流控并检查心跳。访问端支持直连不可达时回退和认证后路由更新。 |
 | D · 门禁 | `pnpm verify`（typecheck → test → lint，含不变量与可观测门禁）、`pnpm build:desktop` / `typecheck:desktop` / `check-desktop --artifacts` 通过；新增 `remote-*.test.ts` 覆盖配对、授权、链接解析、握手与撤销；桌面 Electron E2E 45 条通过，含新增 `e2e/remote-settings.spec.ts`（默认不监听、无效链接与公网地址被拒、不写配对记录）。 |
 
 ### 审核修复与验收边界
@@ -108,4 +108,4 @@
 - 授权持久化失败即停止共享，Windows 密钥使用前复核 DACL。邀请按原始截止时间确认，桌面在本地生成二维码。两个访问端共用地址校验，Tailscale 模式仅监听回环地址，依赖已有 HTTPS 入口。
 - 回收空闲会话时主动通知访问端重新附着。消息按序列化后的总字节数截断，手机支持会话摘要自动刷新和历史翻页。
 - Android 局域网连接由专用原生模块处理。Android ARM64 调试和 Release 构建、iOS 和 Android Hermes 导出、Wrangler 打包预检均已通过。临时 Android 模拟器使用调试密钥签名的 Release 包，经模拟器网关连到桌面测试主机，以样例数据验证了配对、摘要刷新和历史翻页。
-- 双机 LAN、实际 tailnet、Windows DACL 和 iOS/Android 真机验收仍待执行。按计划延期桌面和移动端 Relay 传输，只交付自部署 Worker。
+- 双机 LAN、实际 tailnet、Windows DACL 和 iOS/Android 真机验收仍待执行。桌面端 Relay 已覆盖进程内协议和异常路径测试。Cloudflare 部署、跨网双机、真实休眠与回滚待验收。移动端 Relay 尚未接入，三端中继验收随之延期。

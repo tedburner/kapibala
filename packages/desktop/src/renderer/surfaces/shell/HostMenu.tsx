@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { type RemoteHostSummary, formatShortFingerprint } from '../../../shared/remote-window.js';
 import { useI18n } from '../../i18n.js';
 import { useShellStore } from '../../stores/index.js';
 import {
@@ -13,44 +14,69 @@ import {
 import { RemoteAccessPage } from '../settings/RemoteAccessPage.js';
 import { phaseLabelKey, phaseStatus, useRemoteHosts } from '../settings/useRemoteHosts.js';
 
+function transportLabelKey(
+  host: RemoteHostSummary,
+): 'remote.transportRelay' | 'remote.transportTailnet' | 'remote.transportLan' | undefined {
+  if (host.transport === 'relay') return 'remote.transportRelay';
+  if (host.transport === 'tailnet') return 'remote.transportTailnet';
+  if (host.transport === 'lan') return 'remote.transportLan';
+  if (host.hasRelay) return 'remote.transportRelay';
+  return undefined;
+}
+
 /**
- * 本机窗口始终保留本地工作区。已保存的主机交给主进程打开或聚焦独立窗口，
- * 还在配对的候选只展示状态，不能作为已授权的主机打开。
+ * 本机与已配对远端主机在当前窗口内直接切换，不再弹出独立窗口；
+ * 还在配对的候选只展示状态，不能作为已授权的主机切换。
  */
 function HostList({ onClose, onAdd }: { onClose: () => void; onAdd: () => void }) {
   const { t } = useI18n();
-  const { list, loading, error, pending, run } = useRemoteHosts();
+  const activeHostId = useShellStore((s) => s.activeHostId);
+  const { list, loading, error, pending } = useRemoteHosts();
   return (
     <section aria-label={t('rail.hosts')}>
-      <div className="kpbl-host-local">
+      <button
+        type="button"
+        className="kpbl-menu-item kpbl-host-local"
+        onClick={() => {
+          useShellStore.getState().selectHost(null);
+          onClose();
+        }}
+      >
         <Icon name="desktop" />
-        <span className="flex-1">{t('rail.localHost')}</span>
-        <span className="kpbl-host-caption">{t('rail.currentWindow')}</span>
-        <Icon name="check" size={14} />
-      </div>
+        <span className="flex-1 text-left">{t('rail.localHost')}</span>
+        {activeHostId === null ? <Icon name="check" size={14} /> : null}
+      </button>
       {loading ? <div className="kpbl-option-group">{t('remote.loading')}</div> : null}
       {error ? (
         <p role="alert" className="kpbl-field-error">
           {error}
         </p>
       ) : null}
-      {list.hosts.map((host) => (
-        <button
-          key={host.hostId}
-          type="button"
-          className="kpbl-menu-item"
-          title={host.name}
-          disabled={host.provisional || !!pending}
-          onClick={async () => {
-            if (await run('open', (bridge) => bridge.openWindow(host.hostId))) onClose();
-          }}
-        >
-          <Icon name="hard-drives" className="shrink-0" />
-          <span className="flex-1 truncate">{host.name}</span>
-          <StatusDot status={phaseStatus(host)} label={t(phaseLabelKey(host))} showLabel />
-          <Icon name="arrow-square-out" size={14} className="shrink-0" />
-        </button>
-      ))}
+      {list.hosts.map((host) => {
+        const transportKey = transportLabelKey(host);
+        const selected = activeHostId === host.hostId;
+        return (
+          <button
+            key={host.hostId}
+            type="button"
+            className="kpbl-menu-item"
+            title={host.name}
+            disabled={host.provisional || !!pending}
+            onClick={() => {
+              useShellStore.getState().selectHost(host.hostId);
+              onClose();
+            }}
+          >
+            <Icon name="hard-drives" className="shrink-0" />
+            <span className="kpbl-host-item-body">
+              <span className="truncate">{host.name}</span>
+              {transportKey ? <span className="kpbl-host-item-sub">{t(transportKey)}</span> : null}
+            </span>
+            <StatusDot status={phaseStatus(host)} label={t(phaseLabelKey(host))} showLabel />
+            {selected ? <Icon name="check" size={14} className="shrink-0" /> : null}
+          </button>
+        );
+      })}
       <hr className="kpbl-menu-sep" />
       <div className="flex items-center gap-1">
         <button type="button" className="kpbl-menu-item flex-1" onClick={onAdd}>
@@ -148,7 +174,7 @@ function AddHostDialog({ onClose }: { onClose: () => void }) {
 function PairHostDialog({ onClose, back }: { onClose: () => void; back: React.ReactNode }) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
-  const { link, setLink, target, pairingBusy, pending, error, run, pair } = useRemoteHosts();
+  const { list, link, setLink, target, pairingBusy, pending, error, run, pair } = useRemoteHosts();
   const connected = target?.phase === 'connected' && !target.provisional;
   const waiting = !!pending || pairingBusy;
   return (
@@ -166,8 +192,9 @@ function PairHostDialog({ onClose, back }: { onClose: () => void; back: React.Re
             <Button
               variant="solid"
               loading={!!pending}
-              onClick={async () => {
-                if (await run('open', (bridge) => bridge.openWindow(target.hostId))) onClose();
+              onClick={() => {
+                useShellStore.getState().selectHost(target.hostId);
+                onClose();
               }}
             >
               {t('remote.hostsOpen')}
@@ -208,6 +235,14 @@ function PairHostDialog({ onClose, back }: { onClose: () => void; back: React.Re
             {target.reason ? t('remote.hostsReason', { reason: target.reason }) : null}
           </output>
         ) : null}
+        {target?.phase === 'pairing' && list.deviceFingerprint ? (
+          <div className="kpbl-row-subline">
+            <span>{t('remote.pairingFingerprint')}</span>
+            <code className="kpbl-mono-inline">
+              {formatShortFingerprint(list.deviceFingerprint)}
+            </code>
+          </div>
+        ) : null}
         {error ? (
           <p role="alert" className="kpbl-field-error">
             {error}
@@ -218,8 +253,14 @@ function PairHostDialog({ onClose, back }: { onClose: () => void; back: React.Re
   );
 }
 
-/** 仅在底栏浮层或表单可见时订阅主机状态，避免收起侧栏与抽屉同时持有后台订阅。 */
-export function HostMenu() {
+/** 仅在浮层或表单可见时订阅主机状态；支持底栏图标与顶栏胶囊两种触发形态。 */
+export function HostMenu({
+  variant = 'icon',
+  label,
+}: {
+  readonly variant?: 'icon' | 'pill';
+  readonly label?: string;
+} = {}) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -229,22 +270,36 @@ export function HostMenu() {
       <AnchoredPopover
         open={open}
         onOpenChange={setOpen}
-        placement="top-start"
+        placement={variant === 'pill' ? 'bottom-start' : 'top-start'}
         className="kpbl-host-popover"
         trigger={
-          <IconButton
-            ref={trigger}
-            size="sm"
-            icon="hard-drives"
-            aria-label={t('rail.hosts')}
-            aria-expanded={open}
-            active={open}
-            className={open ? undefined : 'kpbl-tip'}
-            title=""
-            data-tooltip={t('rail.hosts')}
-            data-tip-side="top"
-            onClick={() => setOpen(!open)}
-          />
+          variant === 'pill' ? (
+            <button
+              ref={trigger}
+              type="button"
+              className="kpbl-host-pill kpbl-no-drag"
+              aria-label={t('rail.hosts')}
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            >
+              <span className="truncate">{label ?? t('rail.localHost')}</span>
+              <Icon name="caret-down" size={12} />
+            </button>
+          ) : (
+            <IconButton
+              ref={trigger}
+              size="sm"
+              icon="hard-drives"
+              aria-label={t('rail.hosts')}
+              aria-expanded={open}
+              active={open}
+              className={open ? undefined : 'kpbl-tip'}
+              title=""
+              data-tooltip={t('rail.hosts')}
+              data-tip-side="top"
+              onClick={() => setOpen(!open)}
+            />
+          )
         }
       >
         <HostList

@@ -55,11 +55,15 @@ export type SettingsTabId =
 /** `ShellStore` 状态与动作契约：纯易失 UI 拓扑状态，不直接持有磁盘持久化真源。 */
 export interface ShellStoreState {
   readonly activeSurface: ActiveSurface;
+  /** 当前窗口绑定的主机：`null` 表示本机，非空字符串表示远端主机 `hostId`。 */
+  readonly activeHostId: string | null;
   readonly settingsTab: SettingsTabId;
   readonly railOpen: boolean;
   readonly narrowRailDrawerOpen: boolean;
   readonly commandPaletteOpen: boolean;
   readonly workbenchBySession: Readonly<Record<string, SessionWorkbenchState>>;
+  /** 在当前窗口内切换本机或已配对的远端主机，不再弹出独立窗口。 */
+  selectHost: (hostId: string | null) => void;
   openSettings: (tab?: SettingsTabId) => void;
   /** 切换到一级洞察大盘；与设置中心互斥，左侧导航轨保持可见。 */
   openInsights: () => void;
@@ -107,11 +111,19 @@ export function selectSessionWorkbench(
 export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOpen'>>) {
   return create<ShellStoreState>((set, get) => ({
     activeSurface: 'workspace',
+    activeHostId: null,
     settingsTab: 'general',
     railOpen: initial?.railOpen ?? true,
     narrowRailDrawerOpen: false,
     commandPaletteOpen: false,
     workbenchBySession: {},
+
+    selectHost: (hostId) =>
+      set({
+        activeHostId: hostId,
+        activeSurface: 'workspace',
+        narrowRailDrawerOpen: false,
+      }),
 
     openSettings: (tab) =>
       set((state) => ({

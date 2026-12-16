@@ -1,6 +1,7 @@
 import {
   type AuthorizationResult,
   type ByteStream,
+  MAX_DEVICE_NAME_BYTES,
   RecordParser,
   type SecureChannel,
   initiateChannel,
@@ -8,13 +9,17 @@ import {
 } from '@kiturone/kapibala-protocol/noise';
 import {
   InboundQueue,
+  REMOTE_EVENTS,
   REMOTE_LIMITS,
+  RelayRouteEvent,
   RemotePeer,
   type RemoteWire,
   isRemoteUrl,
 } from '@kiturone/kapibala-protocol/remote';
-import type { RemoteLinkPhase } from '../../shared/remote-window.js';
+import type { RemoteHostTransport, RemoteLinkPhase } from '../../shared/remote-window.js';
 import { withTimeout } from './handshake-timeout.js';
+import { type ClientBinarySocket, openRelaySocket } from './relay-client.js';
+import type { RelaySocketFactory } from './relay-host.js';
 
 /** 浏览器与 Node 共用的最小 WebSocket 形状；只声明本文件真正使用的成员。 */
 interface SocketLike {
@@ -37,14 +42,19 @@ const PAIRING_SLACK_MS = 15_000;
 /** 单条请求的应用层超时；超过即按主机不可用处理，由调用方决定是否重试。 */
 const REQUEST_TIMEOUT_MS = 30_000;
 
+/** 访问端只信任已配对公钥，路由更新仅来自该公钥认证的直连通道。 */
 export interface RemoteHostClientOptions {
   readonly url: string;
+  readonly relayUrl?: string;
+  readonly relayRouteId?: string;
+  readonly relaySocketFactory?: RelaySocketFactory;
   readonly hostStaticKey: Uint8Array;
   readonly deviceSecretKey: Uint8Array;
   readonly deviceName: string;
   /** 首次配对时携带；已配对主机省略，主机按设备公钥识别。 */
   readonly invitationCode?: Uint8Array;
   readonly onPhase: (phase: RemoteLinkPhase, reason?: string) => void;
+  readonly onRelayRoute?: (route: RelayRouteEvent) => void;
   readonly onEvent: (method: string, subscriptionId: string | null, params: unknown) => void;
 }
 
@@ -62,12 +72,14 @@ export interface RemoteHostClientOptions {
  *   已解密 JSON；这样窗口进程既不接触密钥，也无法伪造连接身份。
  */
 export class RemoteHostClient {
-  private socket?: SocketLike;
+  private socket?: ClientBinarySocket;
   private peer?: RemotePeer;
   private readonly inbound = new InboundQueue(() => this.fail('PAYLOAD_TOO_LARGE'));
   private phase: RemoteLinkPhase = 'idle';
   private reason: string | undefined;
   private finished = false;
+  private viaRelay = false;
+  private activeTransport?: RemoteHostTransport;
   private connecting?: Promise<void>;
 
   constructor(private readonly options: RemoteHostClientOptions) {}
@@ -77,6 +89,11 @@ export class RemoteHostClient {
     return this.reason === undefined
       ? { phase: this.phase }
       : { phase: this.phase, reason: this.reason };
+  }
+
+  /** 已连接时的实际传输路径；未连接时返回 undefined。 */
+  get transport(): RemoteHostTransport | undefined {
+    return this.phase === 'connected' ? this.activeTransport : undefined;
   }
 
   /** 建立连接并完成握手；失败后必须新建实例才能重试，避免复用半条通道。 */
@@ -110,9 +127,9 @@ export class RemoteHostClient {
 
   private async run(): Promise<void> {
     this.setPhase('connecting');
-    let socket: SocketLike;
+    let socket: ClientBinarySocket;
     try {
-      socket = await openSocket(this.options.url, (frame) => this.inbound.push(frame));
+      socket = await this.openTransport();
     } catch (error) {
       this.fail(codeOf(error, 'HOST_UNAVAILABLE'));
       return;
@@ -134,7 +151,7 @@ export class RemoteHostClient {
         initiateChannel(stream, {
           hostStaticKey: this.options.hostStaticKey,
           deviceSecretKey: this.options.deviceSecretKey,
-          deviceName: this.options.deviceName,
+          deviceName: truncateDeviceName(this.options.deviceName),
           ...(this.options.invitationCode ? { invitationCode: this.options.invitationCode } : {}),
         }),
         CONNECT_TIMEOUT_MS,
@@ -186,13 +203,64 @@ export class RemoteHostClient {
       channel,
       wire,
       {
-        onEvent: (method, subscriptionId, _seq, params) =>
-          this.options.onEvent(method, subscriptionId, params),
+        onEvent: (method, subscriptionId, seq, params) => {
+          if (method !== REMOTE_EVENTS.relayRoute)
+            return this.options.onEvent(method, subscriptionId, params);
+          if (this.viaRelay || this.finished || subscriptionId !== null || seq !== null) return;
+          const route = RelayRouteEvent.safeParse(params);
+          if (!route.success) return this.fail('PROTOCOL_ERROR');
+          try {
+            this.options.onRelayRoute?.(route.data);
+          } catch {
+            this.fail('REMOTE_STORAGE_UNAVAILABLE');
+          }
+        },
         onClose: (reason) => this.fail(reason),
       },
-      { requestTimeoutMs: REQUEST_TIMEOUT_MS },
+      { requestTimeoutMs: REQUEST_TIMEOUT_MS, heartbeat: true },
     );
     this.setPhase('connected');
+  }
+
+  /**
+   * 优先尝试已配置的直连地址（局域网或 Tailscale），不可达或超时后自动回退到自部署 Relay；
+   * 纯 Relay 主机直接走 Relay，不浪费直连超时预算。
+   */
+  private async openTransport(): Promise<ClientBinarySocket> {
+    const push = (frame: Uint8Array) => this.inbound.push(frame);
+    const hasDirect =
+      isRemoteUrl(this.options.url) ||
+      /^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/kapibala$/.test(this.options.url);
+    const hasRelay = Boolean(this.options.relayUrl && this.options.relayRouteId);
+
+    if (hasDirect) {
+      try {
+        const direct = await openSocket(this.options.url, push);
+        this.activeTransport = this.options.url.startsWith('wss:') ? 'tailnet' : 'lan';
+        return direct;
+      } catch (error) {
+        if (
+          this.finished ||
+          !hasRelay ||
+          !(error instanceof Error) ||
+          error.message !== 'HOST_UNAVAILABLE'
+        )
+          throw error;
+      }
+    }
+
+    if (hasRelay) {
+      this.viaRelay = true;
+      this.activeTransport = 'relay';
+      return await openRelaySocket({
+        relayUrl: this.options.relayUrl!,
+        routeId: this.options.relayRouteId!,
+        push,
+        socketFactory: this.options.relaySocketFactory,
+      });
+    }
+
+    throw new Error('HOST_UNAVAILABLE');
   }
 
   private setPhase(phase: RemoteLinkPhase): void {
@@ -219,6 +287,21 @@ export class RemoteHostClient {
 }
 
 /**
+ * 把系统主机名裁剪为握手协议允许的设备名。
+ * 前置约束：`os.hostname()` 在不同平台可能为空或超过 64 字节 UTF-8，协议层会直接拒绝整个握手。
+ * 失败边界：只按码点截断，不产生半个多字节字符；空名回退为固定标识。
+ */
+function truncateDeviceName(raw: string): string {
+  const trimmed = raw.trim();
+  let name = '';
+  for (const character of trimmed) {
+    if (Buffer.byteLength(name + character) > MAX_DEVICE_NAME_BYTES) break;
+    name += character;
+  }
+  return name || 'kapibala';
+}
+
+/**
  * 打开一条 WebSocket 并把后续二进制消息交给 `push`。
  * 前置约束：重连前复查持久化地址，避免旧版本保存的非规范主机名被重新使用。
  * 失败边界：运行时不提供全局 WebSocket 时抛 TRANSPORT_UNAVAILABLE，而不是尝试自行实现 TLS。
@@ -229,9 +312,16 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
     throw new Error('HOST_UNAVAILABLE');
   const Constructor = (globalThis as { WebSocket?: SocketConstructor }).WebSocket;
   if (!Constructor) throw new Error('TRANSPORT_UNAVAILABLE');
-  const socket = new Constructor(url);
+  let socket: SocketLike;
+  try {
+    socket = new Constructor(url);
+  } catch (error) {
+    throw new Error(connectionFailure(url, error));
+  }
   socket.binaryType = 'arraybuffer';
+  let opened = false;
   socket.addEventListener('message', (event) => {
+    if (!opened) return;
     const data = (event as { data?: unknown }).data;
     if (data instanceof ArrayBuffer) push(new Uint8Array(data));
     else if (ArrayBuffer.isView(data))
@@ -253,18 +343,47 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
     socket.addEventListener('open', () => {
       if (settled) return;
       settled = true;
+      opened = true;
       clearTimeout(timer);
       resolve();
     });
-    socket.addEventListener('error', () => {
+    const rejectConnection = (event: unknown) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new Error('HOST_UNAVAILABLE'));
-    });
+      reject(new Error(connectionFailure(url, event)));
+    };
+    socket.addEventListener('error', rejectConnection);
+    socket.addEventListener('close', rejectConnection);
   });
   if (socket.readyState !== SOCKET_OPEN) throw new Error('HOST_UNAVAILABLE');
   return socket;
+}
+
+const NETWORK_FAILURES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/** WSS 仅允许明确的网络故障切换路径。运行时隐藏证书原因时保守停止，不透出系统异常文本。 */
+function connectionFailure(url: string, event: unknown): string {
+  if (!url.startsWith('wss:')) return 'HOST_UNAVAILABLE';
+  let networkFailure = false;
+  let current = event;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    const { code, error, cause, message } = current as Record<string, unknown>;
+    if (typeof code === 'string' && NETWORK_FAILURES.has(code)) networkFailure = true;
+    if (/CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(`${String(code)} ${String(message)}`))
+      return 'TLS_VERIFICATION_FAILED';
+    current = error ?? cause;
+  }
+  return networkFailure ? 'HOST_UNAVAILABLE' : 'TLS_CONNECTION_FAILED';
 }
 
 /** 授权结果里的拒绝码；缺省按未授权处理，不把空字符串当成成功。 */

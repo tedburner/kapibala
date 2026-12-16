@@ -19,6 +19,7 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: put,
   deleteItemAsync: async (key: string) => items.delete(key),
 }));
+vi.mock('@kiturone/kapibala-protocol/noise', () => ({}));
 vi.mock('@kiturone/kapibala-protocol/remote', () => ({}));
 beforeEach(() => {
   items.clear();

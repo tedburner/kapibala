@@ -355,23 +355,29 @@ export async function grepWithRipgrep(options: RipgrepGrepOptions): Promise<stri
     let sawValidJson = false;
     let settled = false;
     let stoppedEarly = false;
+    let childClosed = false;
     let terminalError: Error | null = null;
+    let closeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const cleanupAbort = (): void => {
+    const cleanup = (): void => {
       options.signal?.removeEventListener('abort', onAbort);
+      if (closeFallbackTimer !== null) {
+        clearTimeout(closeFallbackTimer);
+        closeFallbackTimer = null;
+      }
     };
 
     const finishResolve = (value: string[] | null): void => {
       if (settled) return;
       settled = true;
-      cleanupAbort();
+      cleanup();
       resolve(value);
     };
 
     const finishReject = (err: unknown): void => {
       if (settled) return;
       settled = true;
-      cleanupAbort();
+      cleanup();
       reject(err);
     };
 
@@ -384,9 +390,19 @@ export async function grepWithRipgrep(options: RipgrepGrepOptions): Promise<stri
     };
 
     const failWithError = (err: Error): void => {
+      if (terminalError) return;
       terminalError = err;
       terminateChild();
-      finishReject(err);
+      // 等待子进程 close 释放 cwd 目录句柄后再 reject，避免 Windows 立即删临时目录报 EPERM；
+      // 若子进程异常不退出，1s 兜底定时器确保调用方不会永久挂起。
+      if (childClosed) {
+        finishReject(err);
+        return;
+      }
+      closeFallbackTimer = setTimeout(() => {
+        finishReject(err);
+      }, 1000);
+      closeFallbackTimer.unref?.();
     };
 
     const onAbort = (): void => {
@@ -473,12 +489,16 @@ export async function grepWithRipgrep(options: RipgrepGrepOptions): Promise<stri
     });
 
     child.on('error', () => {
-      if (!terminalError) {
+      childClosed = true;
+      if (terminalError) {
+        finishReject(terminalError);
+      } else {
         finishResolve(null);
       }
     });
 
     child.on('close', (code) => {
+      childClosed = true;
       if (terminalError) {
         finishReject(terminalError);
         return;
@@ -486,7 +506,10 @@ export async function grepWithRipgrep(options: RipgrepGrepOptions): Promise<stri
       if (!stoppedEarly && pending.length > 0) {
         handleJsonLine(pending.replace(/\r$/, ''));
         pending = '';
-        if (terminalError) return;
+        if (terminalError) {
+          finishReject(terminalError);
+          return;
+        }
       }
       if (code === 0 || code === 1 || stoppedEarly || (code === 2 && sawValidJson)) {
         finishResolve(matches);

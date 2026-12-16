@@ -191,7 +191,7 @@ describe('远程连接往返', () => {
     },
   );
 
-  it('监听冲突保持关闭，重启保留选择但须明确开启', async () => {
+  it('监听冲突保持关闭，重启后保留共享开关与工作区选择并自动恢复监听', async () => {
     const { service, hostHome } = await setup();
     const other = buildService(home('other'), service.status().port).service;
     try {
@@ -208,13 +208,11 @@ describe('远程连接往返', () => {
     }
     const restarted = buildService(hostHome).service;
     try {
+      await waitFor(() => (restarted.status().addresses.length === 1 ? true : undefined));
       expect(restarted.status()).toMatchObject({
-        enabled: false,
-        addresses: [],
-        sharing: { workspaces: ['w1'] },
+        enabled: true,
+        sharing: { enabled: true, workspaces: ['w1'] },
       });
-      await restarted.enable();
-      expect(restarted.status().addresses).toHaveLength(1);
     } finally {
       await restarted.stop();
     }

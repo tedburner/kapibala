@@ -1,9 +1,9 @@
 import { type IpcMainInvokeEvent, ipcMain } from 'electron';
-import type { RemoteStatus } from '../../shared/remote-contracts.js';
+import type { RemoteSharingPatch, RemoteStatus } from '../../shared/remote-contracts.js';
 import type { RemoteHostList } from '../../shared/remote-window.js';
-import type { SharingSettings } from './grants.js';
 import type { RemoteHostStore } from './hosts.js';
 import { parsePairingLink } from './pairing-link.js';
+import { probeRelayHealth } from './relay-host.js';
 import type { RemoteAccessService } from './service.js';
 import type { RemoteWindowManager } from './windows.js';
 
@@ -17,7 +17,7 @@ export interface RemoteIpcDeps {
   readonly hosts: () => RemoteHostStore;
   readonly windows: () => RemoteWindowManager;
   readonly hostStatus: () => RemoteHostList;
-  readonly sharingPatch: (patch: unknown) => Partial<SharingSettings>;
+  readonly sharingPatch: (patch: unknown) => RemoteSharingPatch;
 }
 
 /**
@@ -81,6 +81,11 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     await deps.service().updateSharing(deps.sharingPatch(patch));
     return deps.status();
   });
+  ipcMain.handle('kpbl:remote.probe-relay', async (event, url: unknown) => {
+    guard(event);
+    if (typeof url !== 'string' || url.length > 512) throw new Error('INVALID_REQUEST');
+    return await probeRelayHealth(url);
+  });
 
   // 出站访问端：配对、重连、移除与远程窗口。参数在这里完成形状校验，管理器不再接受任意透传。
   ipcMain.handle('kpbl:remote.hosts', (event) => {
@@ -95,6 +100,9 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     const host = deps.hosts().prepare({
       name: invitation.name,
       url: invitation.url,
+      ...(invitation.relayUrl && invitation.relayRouteId
+        ? { relayUrl: invitation.relayUrl, relayRouteId: invitation.relayRouteId }
+        : {}),
       hostStaticKey: invitation.hostStaticKey,
     });
     manager.pair(host, invitation.code);
@@ -116,6 +124,14 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     guard(event);
     deps.windows().open(requireHostId(hostId));
     return deps.hostStatus();
+  });
+  ipcMain.handle('kpbl:remote.attach-host', (event, hostId: unknown) => {
+    guard(event);
+    return deps.windows().attachMain(event.sender, requireHostId(hostId));
+  });
+  ipcMain.handle('kpbl:remote.detach-host', (event) => {
+    guard(event);
+    deps.windows().detachMain(event.sender.id);
   });
   // 远程窗口只允许绑定自身：来源必须是已登记窗口，且发送帧与创建时的入口 URL 一致。
   ipcMain.handle('kpbl:remote.window-binding', (event) => {

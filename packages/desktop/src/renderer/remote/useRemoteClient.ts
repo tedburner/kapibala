@@ -1,26 +1,26 @@
-import {
-  type PresentationEvent,
-  type PresentationState,
-  reducePresentation,
-  selectMessages,
-} from '@kiturone/kapibala-host/view-model';
+import { type PresentationState, selectMessages } from '@kiturone/kapibala-host/view-model';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   RemoteApproval,
+  RemoteExternalSnapshot,
   RemoteRunReceipt,
   RemoteSnapshot,
 } from '../../shared/remote-window.js';
-import { remoteWindowBridge } from './bridge.js';
+import { type RemoteWindowBridge, remoteWindowBridge } from './bridge.js';
 import { reconnectBackoff } from './reconnect.js';
 import {
   INITIAL_REMOTE_STATE,
   type RemoteClientState,
+  type RemoteOpenResult,
   describeError,
-  operationId,
+  pendingOperations,
+  reduceRemoteEvent,
   toPresentation,
 } from './remote-model.js';
+import { useRemoteActions } from './useRemoteActions.js';
 import { useRemoteHistory } from './useRemoteHistory.js';
 import { useRemoteLists } from './useRemoteLists.js';
+import { useRemoteNativeTurn } from './useRemoteNativeTurn.js';
 
 export type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './remote-model.js';
 
@@ -28,17 +28,19 @@ export type { RemoteClientState, RemoteModelEntry, RemoteSessionItem } from './r
  * 每条连接只安装一个订阅。重连后须重新确认工作区并安装快照，旧链路的迟到响应不参与归约。
  * 身份校验与解密由主进程处理，视图复用宿主归约器，失败时保留待核对的操作标识。
  */
-export function useRemoteClient() {
-  const bridge = useMemo(remoteWindowBridge, []);
+export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: string) {
+  const bridge = useMemo(() => customBridge ?? remoteWindowBridge(), [customBridge]);
   const [state, setState] = useState<RemoteClientState>(INITIAL_REMOTE_STATE);
   const stateRef = useRef(state);
   stateRef.current = state;
   const generation = useRef(0);
   const lists = useRef(0);
   const reconnect = useMemo(reconnectBackoff, []);
-  const sending = useRef(false);
-  const replying = useRef(new Set<string>());
-  const pending = useRef(new Map<string, string>());
+  const pending = useMemo(
+    () => (hostId ? pendingOperations(hostId) : new Map<string, string>()),
+    [hostId],
+  );
+  const directory = useRef(0);
   const subscription = useRef<string | undefined>(undefined);
   const presentation = useRef<PresentationState | undefined>(undefined);
 
@@ -63,6 +65,9 @@ export function useRemoteClient() {
         conversationId: snapshot.conversationId,
         title: snapshot.title ?? snapshot.conversationId,
         messages: selectMessages(presentation.current),
+        todos: snapshot.todos,
+        retryStatus: snapshot.retryStatus,
+        worktreeBranch: snapshot.worktree?.branch,
         approvals: snapshot.approvals,
         running: snapshot.operation ? snapshot.operation.phase !== 'idle' : false,
         historyCursor: snapshot.historyCursor,
@@ -82,13 +87,39 @@ export function useRemoteClient() {
     await bridge.call('session.detach', { subscriptionId: id }).catch(() => {});
   }, [bridge]);
 
-  /** 附着会话：先释放旧订阅，再取回原子快照。 */
+  /**
+   * 附着会话：先释放旧订阅，再取回原子快照；跨工作区点选时同步切换活跃工作区并保持展开。
+   * 失败边界：不向外抛错，失败原因经 `fail` 展示后以 `attached: false` 回报，调用方据此决定后续动作。
+   */
   const openSession = useCallback(
-    async (conversationId: string, workspaceId = stateRef.current.workspaceId): Promise<void> => {
-      if (!bridge || !workspaceId) return;
+    async (
+      conversationId: string,
+      workspaceId = stateRef.current.workspaceId,
+    ): Promise<RemoteOpenResult> => {
+      if (!bridge || !workspaceId) return { attached: false };
       const ticket = ++generation.current;
-      patch({
+      const switchedWorkspace = workspaceId !== stateRef.current.workspaceId;
+      // 同步更新 ref，避免并发触发的 `refreshModels(workspaceId)` 在 React 提交前误判为过时工作区。
+      if (switchedWorkspace) {
+        stateRef.current = { ...stateRef.current, workspaceId };
+      }
+      setState((prev) => ({
+        ...prev,
+        workspaceId,
+        expandedWorkspaces: prev.expandedWorkspaces[workspaceId]
+          ? prev.expandedWorkspaces
+          : { ...prev.expandedWorkspaces, [workspaceId]: true },
+        ...(switchedWorkspace
+          ? { models: [], providers: [], modelRevision: undefined, defaultModelId: undefined }
+          : {}),
+        draftMode: false,
+        activeSessionKind: 'native',
         conversationId,
+        externalSessionId: undefined,
+        externalSession: undefined,
+        externalApprovals: [],
+        externalConfigOptions: undefined,
+        selectedHarness: undefined,
         loading: true,
         attached: false,
         approvals: [],
@@ -96,10 +127,10 @@ export function useRemoteClient() {
         title: undefined,
         busy: false,
         error: undefined,
-      });
+      }));
       try {
         await detach();
-        if (ticket !== generation.current) return;
+        if (ticket !== generation.current) return { attached: false };
         const snapshot = (await bridge.call('session.attach', {
           workspaceId,
           conversationId,
@@ -108,65 +139,60 @@ export function useRemoteClient() {
           await bridge
             .call('session.detach', { subscriptionId: snapshot.subscriptionId })
             .catch(() => {});
-          return;
+          return { attached: false };
         }
         install(snapshot);
         const key = JSON.stringify([workspaceId, conversationId]);
-        const op = pending.current.get(key);
+        const op = pending.get(key);
         if (op) {
           patch({ busy: true });
           const result = (await bridge.call('operation.get', {
             subscriptionId: snapshot.subscriptionId,
             operationId: op,
           })) as { status: string };
-          if (ticket !== generation.current) return;
-          if (pending.current.get(key) !== op) {
+          if (ticket !== generation.current) return { attached: false };
+          if (pending.get(key) !== op) {
             patch({ busy: false });
-            return;
+            return { attached: true };
           }
-          pending.current.delete(key);
+          pending.delete(key);
           if (result.status === 'accepted') {
             patch({ confirmed: stateRef.current.confirmed + 1, busy: false });
           } else patch({ error: 'OPERATION_UNKNOWN', busy: false });
         }
+        return { attached: true };
       } catch (error) {
-        if (ticket !== generation.current) return;
-        if (describeError(error) === 'FORBIDDEN')
-          pending.current.delete(JSON.stringify([workspaceId, conversationId]));
+        if (ticket !== generation.current) return { attached: false };
+        const code = describeError(error);
+        if (code === 'FORBIDDEN') pending.delete(JSON.stringify([workspaceId, conversationId]));
         fail(error);
+        return { attached: false, code };
       }
     },
-    [bridge, detach, fail, install, patch],
+    [bridge, detach, fail, install, patch, pending],
   );
 
-  const { loadWorkspace, refreshSessions } = useRemoteLists(bridge, lists, stateRef, patch, fail);
+  const {
+    loadWorkspaceSessions,
+    refreshModels,
+    refreshAllSessions,
+    toggleWorkspace,
+    bootstrap,
+    scheduleRefresh,
+    cancelScheduledRefresh,
+  } = useRemoteLists(bridge, lists, stateRef, setState, patch, fail, {
+    directory,
+    generation,
+    detach,
+    openSession,
+  });
 
-  const bootstrap = useCallback(async (): Promise<void> => {
-    if (!bridge) return;
-    const ticket = ++generation.current;
-    try {
-      const result = (await bridge.call('workspace.list', {})) as {
-        workspaces: Array<{ id: string; name: string }>;
-      };
-      if (ticket !== generation.current) return;
-      const { workspaceId: current, conversationId, sessionPage } = stateRef.current;
-      const workspaceId =
-        current && result.workspaces.some((item) => item.id === current)
-          ? current
-          : result.workspaces[0]?.id;
-      const resume = workspaceId && workspaceId === current ? conversationId : undefined;
-      patch({ workspaces: result.workspaces, workspaceId, conversationId: resume });
-      if (workspaceId) {
-        await loadWorkspace(workspaceId, resume ? sessionPage : 1);
-        if (resume && ticket === generation.current) await openSession(resume, workspaceId);
-      }
-    } catch (error) {
-      if (ticket === generation.current) fail(error);
-    }
-  }, [bridge, fail, loadWorkspace, openSession, patch]);
+  const externalSnapHandlerRef = useRef<(snap: RemoteExternalSnapshot) => void>(() => {});
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
+    cancelScheduledRefresh();
+    directory.current++;
     generation.current++;
     lists.current++;
     subscription.current = undefined;
@@ -176,51 +202,43 @@ export function useRemoteClient() {
       loading: false,
       busy: false,
       approvals: [],
+      externalApprovals: [],
       messages: [],
-      sessions: [],
+      sessionsByWorkspace: {},
+      externalSessionsByWorkspace: {},
       workspaces: [],
       models: [],
+      providers: [],
+      harnesses: [],
       running: false,
       historyCursor: undefined,
       title: undefined,
       error: undefined,
     });
-  }, [patch]);
+  }, [cancelScheduledRefresh, patch]);
 
-  /**
-   * 应用一条会话增量。
-   * 前置约束：只处理当前订阅的增量；视图身份在第一条增量到达时补齐，之后只接受同一分支与代际。
-   */
+  /** 应用一条会话增量；发现远程序列跳号时立即作废订阅并重新拉取权威快照。 */
   const applyEvent = useCallback(
     (params: unknown) => {
-      const payload = params as { event?: PresentationEvent };
-      const event = payload.event;
-      if (!event || typeof event !== 'object') return;
       const current = presentation.current;
       if (!current) return;
-      let base = current;
-      if (!base.identity.branchId) {
-        base = {
-          ...current,
-          identity: {
-            conversationId: event.conversationId,
-            branchId: event.branchId,
-            viewEpoch: event.viewEpoch,
-          },
-        };
-        presentation.current = base;
-      } else if (base.identity.branchId !== event.branchId) {
+      const result = reduceRemoteEvent(current, params);
+      if (result.status === 'gap') {
+        subscription.current = undefined;
+        presentation.current = undefined;
+        if (stateRef.current.conversationId) void openSession(stateRef.current.conversationId);
         return;
       }
-      const next = reducePresentation(base, event);
-      if (next === base) return;
-      presentation.current = next;
+      if (result.status !== 'updated') return;
+      presentation.current = result.state;
       patch({
-        messages: selectMessages(next),
-        ...(next.operation ? { running: next.operation.phase !== 'idle' } : {}),
+        messages: selectMessages(result.state),
+        todos: result.state.todos,
+        retryStatus: result.state.retryStatus,
+        ...(result.state.operation ? { running: result.state.operation.phase !== 'idle' } : {}),
       });
     },
-    [patch],
+    [openSession, patch],
   );
 
   /** 订阅主机事件与阶段变化；卸载时全部退订。 */
@@ -238,6 +256,11 @@ export function useRemoteClient() {
         case 'session.event':
           if (message.subscriptionId === current) applyEvent(message.params);
           return;
+        case 'external.snapshotChanged':
+          if (message.subscriptionId === current) {
+            externalSnapHandlerRef.current(message.params as RemoteExternalSnapshot);
+          }
+          return;
         case 'approval.requested': {
           if (message.subscriptionId !== current) return;
           const approval = (message.params as { approval: RemoteApproval }).approval;
@@ -246,11 +269,8 @@ export function useRemoteClient() {
         }
         case 'approval.closed': {
           if (message.subscriptionId !== current) return;
-          const approvalId = (message.params as { approvalId: string }).approvalId;
-          setState((prev) => ({
-            ...prev,
-            approvals: prev.approvals.filter((item) => item.approvalId !== approvalId),
-          }));
+          const id = (message.params as { approvalId: string }).approvalId;
+          setState((p) => ({ ...p, approvals: p.approvals.filter((a) => a.approvalId !== id) }));
           return;
         }
         case 'run.changed': {
@@ -270,23 +290,30 @@ export function useRemoteClient() {
           patch({ phase: 'connecting', busy: false });
           reconnect.schedule(() => bridge.reconnect());
           return;
-        case 'workspace.summaryChanged':
-          if (mine) void refreshSessions();
+        case 'workspace.listChanged':
+          if (mine) scheduleRefresh('workspaces');
           return;
+        case 'workspace.summaryChanged': {
+          if (!mine) return;
+          const id = (message.params as { workspaceId?: string } | null)?.workspaceId;
+          if (!id || stateRef.current.workspaces.some((ws) => ws.id === id)) {
+            scheduleRefresh('summary');
+          }
+          return;
+        }
         case 'model.changed':
-          if (mine && stateRef.current.workspaceId)
-            void loadWorkspace(stateRef.current.workspaceId, stateRef.current.sessionPage);
+          if (mine && stateRef.current.workspaceId) scheduleRefresh('models');
           return;
         default:
           return;
       }
     });
     let phaseReceived = false;
-    const offPhase = bridge.onPhase((phase, reason) => {
+    const offPhase = bridge.onPhase((phase, reason, transport) => {
       phaseReceived = true;
       if (phase === 'connected') reconnect.connected();
       reset();
-      patch({ phase, reason });
+      patch({ phase, reason, transport });
       if (phase === 'connected') void bootstrap();
     });
     void bridge
@@ -300,6 +327,7 @@ export function useRemoteClient() {
         patch({
           binding,
           phase: binding.phase,
+          transport: binding.transport,
           ...(binding.reason ? { reason: binding.reason } : {}),
         });
         if (binding.phase === 'connected') {
@@ -311,6 +339,8 @@ export function useRemoteClient() {
     return () => {
       active = false;
       reconnect.cancel();
+      cancelScheduledRefresh();
+      directory.current++;
       generation.current++;
       lists.current++;
       offEvent();
@@ -320,98 +350,56 @@ export function useRemoteClient() {
     applyEvent,
     bootstrap,
     bridge,
+    cancelScheduledRefresh,
     fail,
-    loadWorkspace,
     openSession,
     patch,
-    refreshSessions,
     reconnect,
     reset,
+    scheduleRefresh,
   ]);
 
-  const selectWorkspace = useCallback(
-    (workspaceId: string): void => {
-      generation.current++;
-      void detach();
-      patch({
-        attached: false,
-        busy: false,
-        sessions: [],
-        models: [],
-        sessionPage: 1,
-        sessionPages: 1,
-        conversationId: undefined,
-        messages: [],
-        approvals: [],
-        title: undefined,
-      });
-      void loadWorkspace(workspaceId);
+  /** 点选远程会话：跨工作区时同步拉取目标工作区模型目录，不清空其它工作区缓存。 */
+  const selectSession = useCallback(
+    async (conversationId: string, workspaceId = stateRef.current.workspaceId): Promise<void> => {
+      if (!workspaceId) return;
+      const switched = workspaceId !== stateRef.current.workspaceId;
+      await Promise.all([
+        openSession(conversationId, workspaceId),
+        switched ? refreshModels(workspaceId) : Promise.resolve(),
+      ]);
     },
-    [detach, loadWorkspace, patch],
+    [openSession, refreshModels],
   );
 
-  const send = useCallback(
-    async (text: string, modelId?: string): Promise<boolean> => {
-      const { workspaceId, conversationId, modelRevision } = stateRef.current;
-      const id = subscription.current;
-      if (!bridge || !workspaceId || !conversationId || !id) return false;
-      const key = JSON.stringify([workspaceId, conversationId]);
-      if (sending.current || stateRef.current.busy) return false;
-      if (pending.current.has(key)) {
-        await openSession(conversationId, workspaceId);
-        return false;
-      }
-      const op = operationId();
-      sending.current = true;
-      pending.current.set(key, op);
-      patch({ busy: true, error: undefined });
-      try {
-        const receipt = (await bridge.call('message.send', {
-          subscriptionId: id,
-          operationId: op,
-          text,
-          ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
-        })) as RemoteRunReceipt;
-        if (pending.current.get(key) === op) pending.current.delete(key);
-        if (subscription.current !== id) return false;
-        patch({ busy: false, running: receipt.phase !== 'idle' });
-        return true;
-      } catch (error) {
-        if (
-          !['SERVICE_INVALIDATED', 'HOST_UNAVAILABLE', 'TRANSPORT_CLOSED'].includes(
-            describeError(error),
-          )
-        )
-          pending.current.delete(key);
-        if (subscription.current === id) fail(error);
-        return false;
-      } finally {
-        sending.current = false;
-      }
-    },
-    [bridge, fail, patch, openSession],
-  );
+  const nativeTurn = useRemoteNativeTurn({
+    bridge,
+    stateRef,
+    subscription,
+    pending,
+    patch,
+    fail,
+    detach,
+    openSession,
+    refreshModels,
+    refreshAllSessions,
+  });
 
-  const reply = useCallback(
-    async (approval: RemoteApproval, choice: 'allow_once' | 'deny_once'): Promise<void> => {
-      const id = subscription.current;
-      if (!bridge || !id || replying.current.has(approval.approvalId)) return;
-      replying.current.add(approval.approvalId);
-      try {
-        await bridge.call('approval.reply', {
-          subscriptionId: id,
-          approvalId: approval.approvalId,
-          runId: approval.runId,
-          choice,
-        });
-      } catch (error) {
-        if (subscription.current === id) fail(error);
-      } finally {
-        replying.current.delete(approval.approvalId);
-      }
-    },
-    [bridge, fail],
-  );
+  const actions = useRemoteActions({
+    bridge,
+    stateRef,
+    generation,
+    subscription,
+    setState,
+    patch,
+    fail,
+    detach,
+    openSession,
+    refreshModels,
+    refreshAllSessions,
+    sendNative: nativeTurn.send,
+  });
+  externalSnapHandlerRef.current = (snap) => actions.applyExternalSnapshot(snap);
 
   const loadEarlier = useRemoteHistory(
     bridge,
@@ -431,14 +419,26 @@ export function useRemoteClient() {
   }, [bridge, patch, reconnect, reset]);
 
   return {
-    changePage: (page: number) => {
-      if (state.workspaceId) void loadWorkspace(state.workspaceId, page);
+    bridge,
+    changeWorkspacePage: (workspaceId: string, page: number) => {
+      void loadWorkspaceSessions(workspaceId, page, true);
     },
     state,
-    selectWorkspace,
-    selectSession: openSession,
-    send,
-    reply,
+    toggleWorkspace,
+    selectSession,
+    selectExternalSession: actions.selectExternalSession,
+    startNewSession: actions.startNewSession,
+    selectModel: actions.selectModel,
+    selectHarness: actions.selectHarness,
+    send: actions.sendMessage,
+    cancelRun: actions.cancelRun,
+    reply: nativeTurn.reply,
+    replyExternalApproval: actions.replyExternalApproval,
+    renameSession: nativeTurn.renameSession,
+    pinSession: nativeTurn.pinSession,
+    archiveSession: nativeTurn.archiveSession,
+    deleteSession: nativeTurn.deleteSession,
+    setPermissionMode: nativeTurn.setPermissionMode,
     loadEarlier,
     retry,
     dismissError: () => patch({ error: undefined }),

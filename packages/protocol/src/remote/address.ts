@@ -27,6 +27,63 @@ export function isTailnetUrl(value: string): boolean {
   );
 }
 
+/** 校验 Relay 路由标识：16–64 位小写字母与数字，与 Relay 服务端协议保持一致。 */
+export function isRelayRouteId(value: string): boolean {
+  return /^[a-z0-9]{16,64}$/.test(value);
+}
+
+/**
+ * 校验自部署 Relay 的基础 WSS 地址（不含 `/v1/...` 路径）。
+ * 前置约束：只允许 `wss://` 域名，禁止明文、用户信息、查询串、片段与尾部斜杠，
+ *   并拒绝 IPv4/localhost，避免被误填成局域网直连地址。
+ */
+export function isRelayUrl(value: string): boolean {
+  if (value.length > 280 || !/^wss:\/\/[a-z0-9.-]+(?::[1-9]\d{0,4})?$/i.test(value)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== 'wss:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    parsed.pathname !== '/'
+  )
+    return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host.length === 0 ||
+    host.length > 253 ||
+    host === 'localhost' ||
+    host.includes(':') ||
+    /^\d+(?:\.\d+)*$/.test(host) ||
+    !host.includes('.')
+  )
+    return false;
+  return host
+    .split('.')
+    .every(
+      (part) => /^[a-z0-9-]{1,63}$/.test(part) && !part.startsWith('-') && !part.endsWith('-'),
+    );
+}
+
+/**
+ * 规范化用户输入的 Relay 地址：接受 `https://` 或 `wss://`，去除尾部斜杠并统一为 `wss://<origin>`。
+ * 失败边界：非法的协议、路径、查询参数或主机名一律返回 `null`，由调用方拒绝保存。
+ */
+export function normalizeRelayUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  const candidate = trimmed.startsWith('https://')
+    ? `wss://${trimmed.slice('https://'.length)}`
+    : trimmed;
+  return isRelayUrl(candidate) ? new URL(candidate).origin : null;
+}
+
 /** 邀请和重连共用同一地址策略，解析时不让 URL 规范化把不合法的 IPv4 改写成另一个目标。 */
 export function isRemoteUrl(value: string): boolean {
   const lan = /^ws:\/\/([0-9.]+):([1-9]\d{0,4})\/kapibala$/.exec(value);

@@ -3,15 +3,8 @@ import type { DesktopAPI, Workspace } from '../../../shared/contracts.js';
 import type { RemoteSharingPatch, RemoteStatus } from '../../../shared/remote-contracts.js';
 import { useI18n } from '../../i18n.js';
 import { useWorkspaceStore } from '../../stores/index.js';
-import {
-  Badge,
-  Button,
-  SettingRow,
-  SettingSection,
-  StatusDot,
-  Switch,
-  TextField,
-} from '../../ui/index.js';
+import { Badge, Button, Icon, StatusDot, Switch } from '../../ui/index.js';
+import { RemoteAdvancedSection } from './RemoteAdvancedSection.js';
 import { RemoteDevicesSection } from './RemoteDevicesSection.js';
 import { RemoteHostsSection } from './RemoteHostsSection.js';
 import { RemoteInvitation } from './RemoteInvitation.js';
@@ -61,7 +54,9 @@ export interface RemoteAccessPageProps {
 }
 
 /**
- * 壳内设置中心「远程访问」页面：共享开关、本机信息、邀请码、待确认配对、共享上限与已配对设备。
+ * 壳内设置中心「远程访问」页面：
+ * 按使用频次分为三张主卡（配对与已配对设备、共享权限与工作区、连接其他电脑）
+ * 以及默认收起的「高级」折叠区（Tailscale 端点、中继说明、网络/指纹、完整链接与按 ID 添加工作区）。
  */
 export function RemoteAccessPage({
   inviteOnly = false,
@@ -131,7 +126,6 @@ export function RemoteAccessPage({
 
   const enabled = status?.enabled ?? false;
   const sharing = status?.sharing;
-  const addresses = status?.addresses ?? [];
   const devices = status?.devices ?? [];
   const invitation = status?.invitation;
   const pairing = status?.pairing;
@@ -150,22 +144,30 @@ export function RemoteAccessPage({
   async function runAction(
     key: string,
     task: (bridge: RemoteBridge) => Promise<RemoteStatus>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const bridge = resolveRemoteBridge();
-    if (!bridge || pending) return;
+    if (!bridge || pending) return false;
     setPending(key);
     if (key === 'invite') setCopied(undefined);
     setError('');
     try {
       setStatus(await withSettingsWatchdog(task(bridge), t('remote.timeout')));
       if (key === 'endpoint') setEndpoint(undefined);
+      return true;
     } catch (err) {
       const message = describeError(err, t('remote.unknownError'));
       setError(
         message.includes('REMOTE_LAN_UNAVAILABLE')
           ? t('remote.lanUnavailable')
-          : t('remote.actionFailed', { message }),
+          : message.includes('RELAY_TOKEN_REQUIRED')
+            ? t('remote.relayTokenRequired')
+            : message.includes('INVALID_RELAY_URL')
+              ? t('remote.relayErrInvalidUrl')
+              : message.includes('REMOTE_DISABLE_FIRST')
+                ? t('remote.relayErrDisableFirst')
+                : t('remote.actionFailed', { message }),
       );
+      return false;
     } finally {
       setPending(undefined);
     }
@@ -183,10 +185,20 @@ export function RemoteAccessPage({
     );
   }
 
-  function applySharing(patch: RemoteSharingPatch): void {
-    void runAction(patch.tailnetUrl !== undefined ? 'endpoint' : 'sharing', (bridge) =>
+  function applySharing(patch: RemoteSharingPatch): Promise<boolean> {
+    return runAction(patch.tailnetUrl !== undefined ? 'endpoint' : 'sharing', (bridge) =>
       bridge.updateSharing(patch),
     );
+  }
+
+  async function probeRelay(url: string) {
+    const bridge = resolveRemoteBridge();
+    if (!bridge) return { ok: false, error: 'BRIDGE_MISSING' };
+    try {
+      return await withSettingsWatchdog(bridge.probeRelay(url), t('remote.timeout'));
+    } catch {
+      return { ok: false, error: 'RELAY_UNREACHABLE' };
+    }
   }
 
   /** 复制并给出 2 秒可见反馈；剪贴板不可用时明确提示手动复制，而不是静默失败。 */
@@ -232,6 +244,7 @@ export function RemoteAccessPage({
       ) : null}
     </>
   );
+
   const shareControl = (
     <Switch
       checked={enabled}
@@ -240,6 +253,7 @@ export function RemoteAccessPage({
       onCheckedChange={toggleSharing}
     />
   );
+
   const invitationPanel = (
     <RemoteInvitation
       compact={inviteOnly}
@@ -267,7 +281,9 @@ export function RemoteAccessPage({
         </p>
         {sharing ? (
           <div className="kpbl-row-title-line">
-            {sharing.workspaces.length === 0 ? (
+            {sharing.allWorkspaces ? (
+              <Badge>{t('remote.allTrusted')}</Badge>
+            ) : sharing.workspaces.length === 0 ? (
               <Badge tone="warning">{t('remote.workspaceEmpty')}</Badge>
             ) : (
               <Badge>{t('remote.deviceWorkspaces', { count: sharing.workspaces.length })}</Badge>
@@ -286,103 +302,64 @@ export function RemoteAccessPage({
   return (
     <div className="kpbl-settings-stack">
       {feedback}
-      <SettingSection title={t('remote.shareSection')} description={t('remote.shareDesc')}>
-        <SettingRow
-          title={
-            <span className="kpbl-row-title-line">
-              <span>{t('remote.shareToggle')}</span>
-              {status ? (
+
+      <section aria-label={t('remote.pairCardTitle')} className="kpbl-remote-card">
+        <div className="kpbl-remote-card-head">
+          <span className="kpbl-remote-card-title">
+            <Icon name="qr-code" size={16} />
+            <span>{t('remote.pairCardTitle')}</span>
+          </span>
+          <div className="kpbl-remote-card-meta">
+            {status ? (
+              <>
                 <StatusDot
                   status={enabled ? 'success' : 'offline'}
-                  label={enabled ? t('remote.statusEnabled') : t('remote.statusDisabled')}
+                  label={enabled ? t('remote.statusEnabled') : t('remote.notListening')}
                   showLabel
                 />
-              ) : null}
-            </span>
-          }
-          description={
-            status
-              ? t('remote.connections', { count: status.connections })
-              : loading
-                ? t('remote.loading')
-                : undefined
-          }
-          control={shareControl}
-        />
-      </SettingSection>
-
-      <SettingSection title={t('remote.localSection')} description={t('remote.localDesc')}>
-        <SettingRow align="start" title={t('remote.tailnet')} description={t('remote.tailnetDesc')}>
-          <div className="kpbl-row-title-line">
-            <TextField
-              aria-label={t('remote.tailnet')}
-              placeholder="wss://host.tailnet.ts.net/kapibala"
-              value={tailnetUrl}
-              disabled={sharingDisabled || enabled}
-              onValueChange={setEndpoint}
-            />
-            <Button
-              size="xs"
-              disabled={sharingDisabled || enabled || tailnetUrl.trim() === savedEndpoint}
-              onClick={() => applySharing({ tailnetUrl: tailnetUrl.trim() })}
-            >
-              {t('remote.saveEndpoint')}
-            </Button>
+                {enabled ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{t('remote.connections', { count: status.connections })}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {status.relayState === 'connected'
+                        ? t('remote.relayStateConnected')
+                        : status.relayState === 'connecting'
+                          ? t('remote.relayStateConnecting')
+                          : status.relayState === 'error'
+                            ? t('remote.relayStateError')
+                            : savedEndpoint
+                              ? t('remote.endpointSummaryTailnet', { url: savedEndpoint })
+                              : t('remote.endpointSummaryLan')}
+                    </span>
+                  </>
+                ) : null}
+              </>
+            ) : loading ? (
+              <span>{t('remote.loading')}</span>
+            ) : null}
+            {shareControl}
           </div>
-        </SettingRow>
-        <SettingRow
-          title={t('remote.port')}
-          description={t('remote.portDesc')}
-          control={
-            <Badge className="kpbl-tabular">
-              {status && enabled ? String(status.port) : t('remote.notListening')}
-            </Badge>
-          }
-        />
-        <SettingRow
-          align="start"
-          title={t('remote.fingerprint')}
-          description={
-            status ? (
-              <code className="kpbl-mono-inline">{status.fingerprint}</code>
-            ) : (
-              t('remote.loading')
-            )
-          }
-          control={
-            <Button
-              variant="ghost"
-              size="xs"
-              leadingIcon={copied === 'fingerprint' ? 'check' : 'copy'}
-              disabled={!status}
-              onClick={() => {
-                if (status) void copyValue('fingerprint', status.fingerprint);
-              }}
-            >
-              {copied === 'fingerprint' ? t('remote.copied') : t('remote.copy')}
-            </Button>
-          }
-        />
-        <SettingRow
-          align="start"
-          title={t('remote.addresses')}
-          description={
-            addresses.length === 0 ? (
-              t('remote.notListening')
-            ) : (
-              <span className="flex flex-col gap-1">
-                {addresses.map((address) => (
-                  <code key={address} className="kpbl-mono-inline">
-                    {address}
-                  </code>
-                ))}
-              </span>
-            )
-          }
-        />
-      </SettingSection>
+        </div>
 
-      {invitationPanel}
+        {enabled ? (
+          invitationPanel
+        ) : (
+          <div className="kpbl-remote-pair-off">
+            <span>{t('remote.pairOffHint')}</span>
+          </div>
+        )}
+
+        <RemoteDevicesSection
+          devices={devices}
+          pending={pending}
+          busy={busy}
+          onRevoke={(deviceKey) => {
+            void runAction(`revoke:${deviceKey}`, (bridge) => bridge.revoke(deviceKey));
+          }}
+        />
+      </section>
 
       <RemoteSharingSection
         spaces={spaces}
@@ -393,13 +370,18 @@ export function RemoteAccessPage({
 
       <RemoteHostsSection active={active} />
 
-      <RemoteDevicesSection
-        devices={devices}
-        pending={pending}
-        busy={busy}
-        onRevoke={(deviceKey) => {
-          void runAction(`revoke:${deviceKey}`, (bridge) => bridge.revoke(deviceKey));
-        }}
+      <RemoteAdvancedSection
+        status={status}
+        enabled={enabled}
+        loading={loading}
+        sharingDisabled={sharingDisabled}
+        savedEndpoint={savedEndpoint}
+        tailnetUrl={tailnetUrl}
+        copied={copied}
+        onEndpointChange={setEndpoint}
+        onUpdate={applySharing}
+        onProbeRelay={probeRelay}
+        onCopy={copyValue}
       />
     </div>
   );

@@ -59,8 +59,10 @@ it.runIf(process.platform === 'win32')(
             '-NonInteractive',
             '-Command',
             `
-      $acl=Get-Acl -LiteralPath $env:KPBL_TEST_TARGET
-      $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+      $path=$env:KPBL_TEST_TARGET
+      $info=if ([System.IO.Directory]::Exists($path)) { New-Object System.IO.DirectoryInfo $path } else { New-Object System.IO.FileInfo $path }
+      $acl=$info.GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+      $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
       @{ protected=$acl.AreAccessRulesProtected; user=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ids=@($rules | ForEach-Object { $_.IdentityReference.Value }) } | ConvertTo-Json -Compress
     `,
           ],
@@ -86,7 +88,7 @@ it.skipIf(process.platform === 'win32')(
       if (name === 'hosts')
         new RemoteHostStore(home).upsert({
           name: 'test',
-          url: 'ws://test',
+          url: 'ws://10.0.0.1:47831/kapibala',
           hostStaticKey: new Uint8Array(32),
         });
       else new RemoteGrantStore(home).updateSharing({ enabled: false });
@@ -104,7 +106,11 @@ it.skipIf(process.platform === 'win32')(
 it('配对预检和落盘失败都不发布新主机', () => {
   const { home, directory } = setup();
   const hosts = new RemoteHostStore(home);
-  const host = hosts.prepare({ name: 'test', url: 'ws://test', hostStaticKey: new Uint8Array(32) });
+  const host = hosts.prepare({
+    name: 'test',
+    url: 'ws://10.0.0.1:47831/kapibala',
+    hostStaticKey: new Uint8Array(32),
+  });
   expect(hosts.list()).toHaveLength(0);
   mkdirSync(join(directory, 'hosts.json'));
   expect(() => hosts.upsert({ ...host, lastSeenAt: Date.now() })).toThrow(

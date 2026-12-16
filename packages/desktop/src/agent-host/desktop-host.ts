@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   CrossProjectSessionCatalog,
   KapibalaError,
@@ -215,7 +217,7 @@ export class DesktopHost {
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
   ) {
-    this.workspaces = new Workspaces(home);
+    this.workspaces = new Workspaces(home, (id) => this.remoteService?.workspaceListChanged(id));
     this.observability = new HostObservabilityHub({
       homeDir: this.workspaces.home,
       process: 'agent-host',
@@ -300,6 +302,7 @@ export class DesktopHost {
     this.external.subscribeList((workspaceRoot) => {
       if (this.kernel.dead) return;
       const wsId = workspaceRoot ? this.workspaces.findIdByRoot(workspaceRoot) : undefined;
+      if (wsId) this.remoteService?.workspaceSummaryChanged(wsId);
       void this.notify(
         {
           type: 'external.listChanged',
@@ -334,9 +337,55 @@ export class DesktopHost {
       kernel: this.kernel,
       grants: this.remoteGrants,
       history: new RemoteHistory(this.workspaces),
+      external: this.external,
+      renameSession: (workspaceId, conversationId, title) =>
+        this.renameConversation(workspaceId, conversationId, title),
+      pinSession: (workspaceId, conversationId, pinned) =>
+        this.pinConversation(workspaceId, conversationId, pinned),
+      deleteSession: (workspaceId, conversationId) =>
+        this.mutateSession(workspaceId, conversationId, 'session.delete'),
+      archiveSession: (workspaceId, conversationId) =>
+        this.mutateSession(workspaceId, conversationId, 'session.archive'),
+      listFiles: (workspaceId, query, worktreeId) => this.listFiles(workspaceId, query, worktreeId),
+      readFile: (workspaceId, targetPath, worktreeId) =>
+        this.readFile(workspaceId, targetPath, worktreeId),
+      stageBlob: async (base64, name) =>
+        this.toImageAttachmentDto(
+          await this.blobStore.stageBase64(base64, { ...(name ? { name } : {}) }),
+        ) as unknown as Record<string, unknown>,
+      stageWorkspaceFile: async (workspaceId, relativePath) =>
+        (await this.dispatch('media.stageWorkspaceFile', {
+          workspaceId,
+          relativePath,
+        })) as Record<string, unknown>,
+      referenceCandidates: (workspaceId, limit) =>
+        this.dispatch('reference.candidates', { workspaceId, ...(limit ? { limit } : {}) }),
+      referenceSearch: (workspaceId, query, limit) =>
+        this.dispatch('reference.search', { workspaceId, query, ...(limit ? { limit } : {}) }),
+      listCheckpoints: (p) =>
+        this.listCheckpointsRpc({
+          workspaceId: p.workspaceId,
+          ...(p.sessionId ? { sessionId: p.sessionId } : {}),
+          ...(p.conversationId ? { conversationId: p.conversationId } : {}),
+          ...(p.externalSessionId ? { externalSessionId: p.externalSessionId } : {}),
+        }),
+      // 参数与返回值均直接采用宿主契约类型，不再经 `as` 断言中转：远程 schema 与宿主契约一旦漂移会在类型检查阶段暴露。
+      diffCheckpoints: async (p) =>
+        this.diffCheckpointsRpc({
+          workspaceId: p.workspaceId,
+          ...(p.sessionId ? { sessionId: p.sessionId } : {}),
+          ...(p.conversationId ? { conversationId: p.conversationId } : {}),
+          ...(p.externalSessionId ? { externalSessionId: p.externalSessionId } : {}),
+          ...(p.ordinal !== undefined ? { ordinal: p.ordinal } : {}),
+          ...(p.fromOrdinal !== undefined ? { fromOrdinal: p.fromOrdinal } : {}),
+          ...(p.toOrdinal !== undefined ? { toOrdinal: p.toOrdinal } : {}),
+          ...(p.includeLiveWorktree !== undefined
+            ? { includeLiveWorktree: p.includeLiveWorktree }
+            : {}),
+        }),
       generation: () => this.remoteEndpoint?.generation ?? { hostInstanceId: '', controlEpoch: 0 },
       logger: this.observability.forDomain('host.remote', 'desktop-remote'),
-      emit: (event) => this.remoteEndpoint?.emit(event),
+      emit: (event, lane) => this.remoteEndpoint?.emit(event, lane) ?? Promise.resolve(false),
     });
     this.remoteService.register(this.remoteMethods);
   }
@@ -412,7 +461,7 @@ export class DesktopHost {
       case 'workspace.pick':
       case 'workspace.openRecent':
         if (!selection) throw new Error('FORBIDDEN');
-        return this.workspaces.registerProject(selection);
+        return this.workspaces.registerProject(selection, method === 'workspace.pick');
       case 'workspace.addProject': {
         const p = this.validatedParams(method, params);
         return this.workspaces.addProject(p.workspaceId, p.name, p.trustToken, p.acceptTrust);
@@ -945,6 +994,12 @@ export class DesktopHost {
       case 'worktree.list': {
         const p = this.validatedParams(method, params);
         return await this.listWorktrees(p.workspaceId);
+      }
+      case 'worktree.checkout': {
+        const p = this.validatedParams(method, params);
+        const ws = this.workspaces.get(p.workspaceId, true);
+        if (ws.kind !== 'project') throw new Error('WORKSPACE_KIND_INVALID');
+        return await checkoutLocalGitBranch(ws.root, p.branch, p.create === true);
       }
       case 'worktree.create': {
         const p = this.validatedParams(method, params);
@@ -1551,8 +1606,8 @@ export class DesktopHost {
           callbacks.onClosed(reason);
         },
         onGrants: (grants, active) => {
-          this.remoteGrants.apply(grants);
-          this.remoteService.retainConnections(active);
+          const changed = this.remoteGrants.apply(grants);
+          this.remoteService.retainConnections(active, changed);
           callbacks.onGrants(grants, active);
         },
         onUnbound: (connectionId) => {
@@ -1911,9 +1966,10 @@ export class DesktopHost {
    */
   async listWorktrees(workspaceId: string): Promise<Output<'worktree.list'>> {
     const ws = this.workspaces.get(workspaceId, true);
-    const boundIds = await this.collectBoundWorktreeIds(ws.id, ws.root, {
-      includeArchived: false,
-    });
+    const [boundIds, gitInfo] = await Promise.all([
+      this.collectBoundWorktreeIds(ws.id, ws.root, { includeArchived: false }),
+      readLocalGitBranches(ws.root),
+    ]);
     return {
       items: this.worktrees.list(ws.root).map((rec) => {
         const inUse = boundIds.has(rec.id);
@@ -1929,6 +1985,8 @@ export class DesktopHost {
           prunable: !inUse,
         };
       }),
+      ...(gitInfo.currentBranch ? { currentBranch: gitInfo.currentBranch } : {}),
+      branches: gitInfo.branches,
     };
   }
 
@@ -2721,4 +2779,79 @@ export class DesktopHost {
     });
     return dataUrl;
   }
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * 读取指定项目根目录下的本地 Git 分支清单与当前检出分支。
+ * 失败边界：目录非 Git 仓库、系统缺少 git 或命令超时时返回空列表且不抛错，绝不阻断 `worktree.list`。
+ */
+async function readLocalGitBranches(
+  cwd: string,
+): Promise<{ readonly currentBranch?: string; readonly branches: string[] }> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['branch', '--format=%(HEAD)\t%(refname:short)', '--sort=-committerdate'],
+      { cwd, timeout: 3_000, maxBuffer: 512 * 1024, windowsHide: true },
+    );
+    let currentBranch: string | undefined;
+    const others: string[] = [];
+    const seen = new Set<string>();
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trimEnd();
+      if (!line) continue;
+      const tabIdx = line.indexOf('\t');
+      const headMark = tabIdx >= 0 ? line.slice(0, tabIdx).trim() : '';
+      const name = (tabIdx >= 0 ? line.slice(tabIdx + 1) : line).trim();
+      if (!name || name.length > 256 || seen.has(name)) continue;
+      seen.add(name);
+      if (headMark === '*') currentBranch = name;
+      else others.push(name);
+      if (seen.size >= 500) break;
+    }
+    const branches = currentBranch ? [currentBranch, ...others] : others;
+    return { ...(currentBranch ? { currentBranch } : {}), branches };
+  } catch {
+    return { branches: [] };
+  }
+}
+
+/**
+ * 切换或新建当前项目根目录的本地 Git 分支（不强切，存在未提交冲突时原样拒绝）。
+ * 前置约束：拒绝 `-` 开头、`..` 及空白/控制字符，避免参数注入或非法引用名。
+ */
+async function checkoutLocalGitBranch(
+  cwd: string,
+  rawBranch: string,
+  create: boolean,
+): Promise<{ readonly currentBranch?: string; readonly branches: string[] }> {
+  const branch = rawBranch.trim();
+  if (
+    !branch ||
+    branch.startsWith('-') ||
+    branch.includes('..') ||
+    /[\s~^:?*[\]\\@{}]/.test(branch) ||
+    [...branch].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)
+  ) {
+    throw new Error('INVALID_BRANCH_NAME');
+  }
+  const args = create ? ['checkout', '-b', branch] : ['checkout', branch];
+  try {
+    await execFileAsync('git', args, {
+      cwd,
+      timeout: 10_000,
+      maxBuffer: 512 * 1024,
+      windowsHide: true,
+    });
+  } catch (error) {
+    const stderr =
+      typeof (error as { stderr?: unknown })?.stderr === 'string'
+        ? (error as { stderr: string }).stderr.trim()
+        : '';
+    const detail = stderr.split(/\r?\n/)[0]?.slice(0, 200);
+    throw new Error(detail ? `GIT_CHECKOUT_FAILED: ${detail}` : 'GIT_CHECKOUT_FAILED');
+  }
+  return readLocalGitBranches(cwd);
 }

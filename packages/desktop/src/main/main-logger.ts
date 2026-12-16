@@ -14,6 +14,7 @@ const MAIN_SAFE_KEYS: ReadonlySet<string> = new Set([
   'signal',
   'status',
   'reason',
+  'reasonCode',
   'errorCode',
   'errorName',
   'pid',
@@ -24,6 +25,7 @@ const MAIN_SAFE_KEYS: ReadonlySet<string> = new Set([
   'deviceDigest',
   'transport',
   'expiresInMs',
+  'workspaceScope',
 ]);
 
 const SENSITIVE_VALUE_RE =
@@ -117,6 +119,7 @@ export function sanitizeMainFields(
     if (key === 'deviceDigest' && (typeof raw !== 'string' || !/^[0-9a-f]{64}$/.test(raw)))
       continue;
     if (key === 'transport' && raw !== 'lan' && raw !== 'direct' && raw !== 'relay') continue;
+    if (key === 'workspaceScope' && raw !== 'all_trusted' && raw !== 'selected') continue;
     if (key === 'expiresInMs' && typeof raw !== 'number') continue;
     const clean = sanitizeScalar(raw);
     if (clean !== undefined) out[key] = clean;
@@ -508,4 +511,45 @@ export function buildDiagnosticBundleFromMainDisk(
       MAX_MAIN_DIAGNOSTIC_CHANNEL_BYTES,
     ),
   };
+}
+
+/** 把未知异常中的固定大写错误码提取出来，避免记录内部异常详情。 */
+export function extractMainErrorCode(error: unknown, fallback: string): string {
+  return error instanceof Error && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.message)
+    ? error.message
+    : fallback;
+}
+
+/** 记录主进程控制通道关闭诊断日志（含真实原因码与积压字节数）。 */
+export function recordMainControlClosed(
+  homeDirectory: string,
+  epoch: number,
+  reason: string,
+  pendingDataBytes: number,
+  hostInstanceId: string,
+): void {
+  appendMainFallbackLog(homeDirectory, {
+    level: reason === 'PEER_CLOSED' || reason === 'CONTROL_CLOSED' ? 'info' : 'warn',
+    event: 'main.control_closed',
+    fields: {
+      epoch,
+      reason,
+      status: 'closed',
+      pendingDataBytes,
+      hostDigest: digestMainValue(hostInstanceId),
+    },
+  });
+}
+
+/** 记录主进程与宿主控制代际建连成功事件。 */
+export function recordMainEpochConnected(
+  homeDirectory: string,
+  epoch: number,
+  hostInstanceId: string,
+): void {
+  appendMainFallbackLog(homeDirectory, {
+    level: 'info',
+    event: 'main.epoch_connected',
+    fields: { epoch, status: 'connected', hostDigest: digestMainValue(hostInstanceId) },
+  });
 }

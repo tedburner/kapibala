@@ -1,6 +1,11 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ed25519PublicKey, sha256Hex, x25519PublicKey } from '@kiturone/kapibala-protocol/noise';
+import {
+  ed25519PublicKey,
+  formatFingerprintDigest,
+  sha256Hex,
+  x25519PublicKey,
+} from '@kiturone/kapibala-protocol/noise';
 import { PrivateRemoteFile } from './private-file.js';
 
 /** 本机远程身份：Noise 静态密钥（主机身份）与设备密钥（访问端身份）。 */
@@ -37,6 +42,15 @@ export function loadRemoteIdentity(homeDirectory: string): RemoteIdentity {
   } catch {
     // 文件系统错误可能携带本机绝对路径，禁止原样传给诊断日志或访问端。
     throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  }
+}
+
+/** 读取本机访问端 Ed25519 公钥指纹；身份文件不可用时返回 undefined，不阻断主机列表展示。 */
+export function loadLocalDeviceFingerprint(homeDirectory: string): string | undefined {
+  try {
+    return formatFingerprintDigest(loadRemoteIdentity(homeDirectory).deviceKey);
+  } catch {
+    return undefined;
   }
 }
 

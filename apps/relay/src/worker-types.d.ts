@@ -53,9 +53,8 @@ interface RelayDurableObjectNamespace {
   get(id: RelayDurableObjectId): RelayDurableObjectStub;
 }
 
-/** 旧部署可能只配置了主机注册密钥。访问令牌缺失时必须拒绝访问端升级。 */
+/** Worker 只读取主机注册密钥；访问端零配置，不携带任何共享令牌。 */
 interface RelayEnv {
   readonly TUNNEL: RelayDurableObjectNamespace;
   readonly RELAY_TOKEN: string;
-  readonly RELAY_ACCESS_TOKEN?: string;
 }

@@ -26,7 +26,11 @@ import {
   useComposerImageStaging,
 } from './ComposerAttachments.js';
 import type { ModelHarnessPickerProps } from './ModelHarnessPicker.js';
-import { OmniComposerBar, type OmniComposerBarProps } from './OmniComposerBar.js';
+import {
+  OmniComposerBar,
+  type OmniComposerBarProps,
+  type OmniComposerBranchProps,
+} from './OmniComposerBar.js';
 import {
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
@@ -56,6 +60,7 @@ export interface ComposerSendPayload {
  */
 export interface OmniComposerProps
   extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>>,
+    OmniComposerBranchProps,
     ComposerCompletionCatalogProps {
   readonly sessionKey?: string | null;
   readonly workspaceId?: string | null;
@@ -130,17 +135,15 @@ export function OmniComposer(props: OmniComposerProps) {
     activeSpace?.id ?? workspaceId,
     !props.selectedHarness,
   );
+  const store = useSessionStore.getState;
   const updateDraft = (next: string) =>
-    props.onDraftChange
-      ? props.onDraftChange(next)
-      : useSessionStore.getState().setDraft(scopeKey, next);
+    props.onDraftChange ? props.onDraftChange(next) : store().setDraft(scopeKey, next);
   const addImage =
     props.onAddImageAttachment ??
-    ((item: StagedImageAttachment) =>
-      useSessionStore.getState().addImageAttachment(scopeKey, item));
+    ((item: StagedImageAttachment) => store().addImageAttachment(scopeKey, item));
   const removeImage =
     props.onRemoveImageAttachment ??
-    ((sha: string) => useSessionStore.getState().removeImageAttachment(scopeKey, sha));
+    ((sha: string) => store().removeImageAttachment(scopeKey, sha));
 
   const isExternalHarness = Boolean(props.selectedHarness);
   const untrustedBlocked = Boolean(activeSpace && !activeSpace.trusted);
@@ -419,13 +422,9 @@ export function OmniComposer(props: OmniComposerProps) {
           wtEnabled={wtEnabled}
           wtBranch={wtBranch}
           onToggleWorktree={() =>
-            (props.onWorktreeEnabledChange ?? useSessionStore.getState().setWorktreeEnabled)(
-              !wtEnabled,
-            )
+            (props.onWorktreeEnabledChange ?? store().setWorktreeEnabled)(!wtEnabled)
           }
-          onWorktreeBranchChange={
-            props.onWorktreeBranchChange ?? useSessionStore.getState().setWorktreeBranchDraft
-          }
+          onWorktreeBranchChange={props.onWorktreeBranchChange ?? store().setWorktreeBranchDraft}
           onFilesSelected={(files) => void img.stageFiles(files)}
           onSubmit={submitNow}
         />

@@ -38,7 +38,9 @@ export {
   DEVICE_KEY_LENGTH,
   DEVICE_PROOF_LENGTH,
   deviceFingerprint,
+  formatFingerprintDigest,
   generateDeviceKey,
+  shortDeviceFingerprint,
   signDeviceProof,
   verifyDeviceProof,
 } from './proof.js';

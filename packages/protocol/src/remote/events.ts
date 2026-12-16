@@ -1,3 +1,17 @@
+import { z } from 'zod';
+import { isRelayRouteId, isRelayUrl } from './address.js';
+
+/** 认证后的直连通道可更新备用路由，空值撤销旧路径，未知字段或不完整地址一律拒绝。 */
+export const RelayRouteEvent = z
+  .object({
+    relayUrl: z.string().refine(isRelayUrl),
+    relayRouteId: z.string().refine(isRelayRouteId),
+  })
+  .strict()
+  .nullable();
+/** 仅用于访问端主进程持久化，不向会话窗口转发。 */
+export type RelayRouteEvent = z.infer<typeof RelayRouteEvent>;
+
 /**
  * 主机推送的事件方法名。
  * 前置约束：事件只由主机发出，访问端不得用同名方法反向请求；业务请求一律走 `REMOTE_METHODS`。
@@ -5,8 +19,12 @@
  * 两者在协议层用同一套 `emit` 承载，由名字区分归属，避免为「有没有订阅」再发明一种帧。
  */
 export const REMOTE_EVENTS = Object.freeze({
+  /** 直连授权后的备用中继路由。 */
+  relayRoute: 'relay.route',
   /** 会话展示增量；订阅级，带 `sessionEpoch` 与单调水位。 */
   sessionEvent: 'session.event',
+  /** 外部代理（ACP/CLI）会话快照更新；订阅级。 */
+  externalSnapshotChanged: 'external.snapshotChanged',
   /** 一条新的待审批；订阅级。 */
   approvalRequested: 'approval.requested',
   /** 审批已结算或过期；订阅级。 */
@@ -17,6 +35,8 @@ export const REMOTE_EVENTS = Object.freeze({
   runChanged: 'run.changed',
   /** 模型目录修订号变化；连接级，`workspaceId` 维度。 */
   modelChanged: 'model.changed',
+  /** 连接级目录变化不携带工作区标识，访问端重新请求授权范围内的列表。 */
+  workspaceListChanged: 'workspace.listChanged',
   /** 工作区摘要变化；连接级，不依赖是否附着了会话。 */
   workspaceSummaryChanged: 'workspace.summaryChanged',
   /** 服务换代；连接级，收到后必须重新认证。 */

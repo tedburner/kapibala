@@ -63,6 +63,8 @@ export const RemoteDeviceGrant = z
     deviceKey: z.string().regex(/^[0-9a-f]{64}$/),
     deviceName: z.string().min(1).max(120),
     grantGeneration: z.number().int().nonnegative(),
+    /** 全选时由宿主按实时登记和信任状态判定，禁止把通配符写入 ID 列表。 */
+    allWorkspaces: z.boolean().optional(),
     workspaces: z.array(z.string().min(1).max(256)).max(32),
     canSend: z.boolean(),
     canApprove: z.boolean(),
@@ -85,24 +87,50 @@ export const RemoteGrantsSync = z
   .strict();
 export type RemoteGrantsSync = z.infer<typeof RemoteGrantsSync>;
 
+/** 主机侧 Relay 隧道的实时连接状态。 */
+export type RemoteRelayState = 'disabled' | 'connecting' | 'connected' | 'error';
+
 /** 全局共享开关与能力上限；设备只能在此基础上再收窄，不能扩大。 */
 export interface RemoteSharingSettings {
   /** 设置后仅监听回环，由本机 Tailscale HTTPS 入口转发。清空恢复局域网。 */
   tailnetUrl?: string;
+  /** 自部署 Cloudflare Worker 中继基础地址（规范化为 `wss://<host>`）。 */
+  relayUrl?: string;
+  /** 本机在中继上的高熵路由标识（16–64 位小写字母与数字）；重置可立即作废旧路由。 */
+  relayRouteId?: string;
+  /** 是否已在主进程安全存储了主机注册密钥（`RELAY_TOKEN`）；绝不回传明文。 */
+  hasRelayToken?: boolean;
   enabled: boolean;
-  /** 允许访问的工作区 ID；空数组表示「尚未选择任何工作区」，而不是「全部」。 */
+  /** 开启后覆盖现在和今后加入的可信项目，保留手动列表供关闭后恢复。 */
+  allWorkspaces: boolean;
+  /** 手动选择的工作区 ID；手动模式下空列表不授予任何访问权限。 */
   workspaces: string[];
   canSend: boolean;
   canApprove: boolean;
 }
 
 /** 设置页可提交的共享设置补丁；未出现的字段保持不变。 */
-export type RemoteSharingPatch = Partial<RemoteSharingSettings>;
+export type RemoteSharingPatch = Partial<
+  Omit<RemoteSharingSettings, 'hasRelayToken' | 'relayRouteId'>
+> & {
+  /** 仅写入方向：设置或清空（空字符串）主机注册密钥 `RELAY_TOKEN`。 */
+  relayToken?: string;
+  /** 为真时重新生成一条新的 `relayRouteId`，旧路由上的连接随之失效。 */
+  resetRelayRoute?: boolean;
+};
+
+/** 设置页检测自部署 Relay `/healthz` 的结果。 */
+export interface RemoteRelayProbeResult {
+  readonly ok: boolean;
+  readonly version?: number;
+  readonly error?: string;
+}
 
 /** 设置页展示的一台已配对设备；不含任何密钥材料。 */
 export interface RemoteDeviceSummary {
   readonly deviceKey: string;
   readonly deviceName: string;
+  readonly allWorkspaces: boolean;
   readonly workspaces: string[];
   readonly canSend: boolean;
   readonly canApprove: boolean;
@@ -135,6 +163,10 @@ export interface RemoteStatus {
     readonly expiresAt: number;
   } | null;
   readonly connections: number;
+  /** 主机侧自部署 Relay 隧道状态；未配置或未开启时为 `disabled`。 */
+  readonly relayState: RemoteRelayState;
+  /** 最近一次 Relay 连接失败原因码（仅固定枚举，不含密钥或路由原文）。 */
+  readonly relayError?: string;
 }
 
 /** 主进程 → agent-host 远程专用端口上的全部请求体。 */ export const REMOTE_HOST_REQUEST =

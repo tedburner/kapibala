@@ -1,18 +1,56 @@
-import type { PresentationState, ViewMessage } from '@kiturone/kapibala-host/view-model';
+import {
+  type PresentationEvent,
+  type PresentationState,
+  type ViewMessage,
+  type ViewRetryStatus,
+  type ViewTodoState,
+  reducePresentation,
+} from '@kiturone/kapibala-host/view-model';
 import type {
   RemoteApproval,
+  RemoteExternalApproval,
+  RemoteExternalSessionSummary,
+  RemoteExternalSnapshot,
+  RemoteHarnessEntry,
+  RemoteHostTransport,
   RemoteLinkPhase,
   RemoteSnapshot,
   RemoteWindowBinding,
 } from '../../shared/remote-window.js';
 
+/** 选中的远程外部代理及其可选显式子模型、推理档位与运行模式（与本机 `SelectedExternalHarness` 同形）。 */
+export interface RemoteSelectedHarness {
+  readonly id: string;
+  readonly name: string;
+  readonly modelId?: string;
+  readonly modelName?: string;
+  readonly thoughtLevel?: string;
+  readonly thoughtLevelName?: string;
+  readonly modeId?: string;
+  readonly modeName?: string;
+}
+
+export {
+  projectRemotePickerOptions,
+  projectRemoteSidebar,
+  remoteSessionKey,
+} from './remote-projection.js';
+
 /** 模型目录条目：与协议 `model.list` 结果同形的渲染层收窄视图。 */
 export interface RemoteModelEntry {
   readonly id: string;
   readonly name: string;
+  readonly modelName?: string;
+  readonly providerKey?: string;
   readonly vendorName?: string;
   readonly supportsVision?: boolean;
   readonly supportsThinking?: boolean;
+}
+
+/** 厂商分组条目：与协议 `model.list.providers` 同形。 */
+export interface RemoteProviderEntry {
+  readonly key: string;
+  readonly name: string;
 }
 
 /** 远程窗口的会话条目；只保留列表渲染需要的字段，不复用本机会话树结构。 */
@@ -26,23 +64,52 @@ export interface RemoteSessionItem {
   readonly approvalCount: number;
 }
 
+/** 单个远程工作区的会话分页快照，供侧栏复用 `WorkspaceTree` 展开多个工作区。 */
+export interface RemoteWorkspaceSessions {
+  readonly items: RemoteSessionItem[];
+  readonly page: number;
+  readonly pages: number;
+  readonly total: number;
+}
+
 /** 远程窗口的全部可变状态；写入只发生在 hook 内，组件按只读方式消费。 */
 export interface RemoteClientState {
   binding?: RemoteWindowBinding;
   phase: RemoteLinkPhase;
+  transport?: RemoteHostTransport;
   reason?: string;
   workspaces: Array<{ id: string; name: string }>;
   workspaceId?: string;
   models: RemoteModelEntry[];
+  providers: RemoteProviderEntry[];
+  harnesses: RemoteHarnessEntry[];
   modelRevision?: string;
   defaultModelId?: string;
-  sessions: RemoteSessionItem[];
-  sessionPage: number;
-  sessionPages: number;
-  sessionTotal: number;
+  /** 用户在输入坞显式选中的原生模型；缺省时沿用主机默认或会话模型。 */
+  selectedModelId?: string;
+  /** 用户在输入坞显式选中的 ACP / CLI 外部代理配置。 */
+  selectedHarness?: RemoteSelectedHarness;
+  /** 按工作区缓存的原生会话分页，支撑侧栏同时展开多个工作区并独立翻页。 */
+  sessionsByWorkspace: Readonly<Record<string, RemoteWorkspaceSessions>>;
+  /** 按工作区缓存的外部代理（ACP / CLI）会话列表。 */
+  externalSessionsByWorkspace: Readonly<Record<string, readonly RemoteExternalSessionSummary[]>>;
+  /** 各工作区折叠/展开状态；未记录的工作区默认仅展开当前活跃工作区。 */
+  expandedWorkspaces: Readonly<Record<string, boolean>>;
+  /** 当前是否处于新建对话草稿态（未落盘前可在输入坞自由切换原生模型与 ACP 代理）。 */
+  draftMode: boolean;
+  /** 当前打开的会话类型。 */
+  activeSessionKind: 'native' | 'external';
   conversationId?: string;
+  externalSessionId?: string;
+  externalSession?: RemoteExternalSessionSummary;
+  externalApprovals: RemoteExternalApproval[];
+  externalConfigOptions?: RemoteExternalSnapshot['configOptions'];
   title?: string;
   messages: readonly ViewMessage[];
+  todos?: ViewTodoState;
+  retryStatus?: ViewRetryStatus;
+  worktreeBranch?: string;
+  permissionMode: 'Approval' | 'Plan';
   approvals: RemoteApproval[];
   running: boolean;
   historyCursor?: string;
@@ -54,14 +121,38 @@ export interface RemoteClientState {
   error?: string;
 }
 
+// 主窗口切换主机或设置会卸载视图。只在当前进程按主机隔离未确认的操作号，不保存正文。
+const pendingByHost = new Map<string, Map<string, string>>();
+
+/** 只在重新附着相同主机和会话后核对原操作，独立窗口的状态不与别的渲染进程共享。 */
+export function pendingOperations(hostId: string): Map<string, string> {
+  let operations = pendingByHost.get(hostId);
+  if (!operations) {
+    operations = new Map();
+    pendingByHost.set(hostId, operations);
+  }
+  return operations;
+}
+
+/** 成功移除配对才清理记录；旧异步回执只可能持有已移出的 Map。 */
+export function forgetPendingOperations(hostId: string): void {
+  pendingByHost.delete(hostId);
+}
+
+/** 首次绑定前禁用所有会话操作。 */
 export const INITIAL_REMOTE_STATE: RemoteClientState = {
   phase: 'connecting',
   workspaces: [],
   models: [],
-  sessions: [],
-  sessionPage: 1,
-  sessionPages: 1,
-  sessionTotal: 0,
+  providers: [],
+  harnesses: [],
+  sessionsByWorkspace: {},
+  externalSessionsByWorkspace: {},
+  expandedWorkspaces: {},
+  draftMode: false,
+  activeSessionKind: 'native',
+  externalApprovals: [],
+  permissionMode: 'Approval',
   messages: [],
   approvals: [],
   running: false,
@@ -96,6 +187,32 @@ export function describeError(error: unknown): string {
 }
 
 /**
+ * `openSession` 的附着结果。
+ * `attached` 为 false 时，`code` 是已向用户展示的错误码；`code` 缺省表示本次附着被更新的一次打开取代，界面没有报错。
+ */
+export interface RemoteOpenResult {
+  readonly attached: boolean;
+  readonly code?: string;
+}
+
+/** 明确表示目标会话在主机上已不存在的错误码。 */
+const SESSION_GONE_CODES: ReadonlySet<string> = new Set([
+  'SESSION_NOT_FOUND',
+  'NOT_FOUND',
+  'SESSION_DELETED',
+]);
+
+/**
+ * 附着失败后是否保留「已创建但尚未发出首句」的会话记录，供下次重试继续复用。
+ * 前置约束：`code` 取自 `RemoteOpenResult.code`。
+ * 失败边界：被取代（无错误码）、断线、授权类以及一切未知错误都保留记录，避免一次网络抖动就多建一个空会话；
+ *   只有会话确定已不存在时才丢弃，否则每次重试都会附着失败，草稿永远发不出去。
+ */
+export function keepCreatedSessionAfterAttachFailure(code: string | undefined): boolean {
+  return code === undefined || !SESSION_GONE_CODES.has(code);
+}
+
+/**
  * 把主机快照转成展示状态。
  * 前置约束：视图身份先留空——快照不携带分支与展示代际，必须由第一条增量补齐；
  *   在补齐之前到达的增量按「同一次附着」处理，补齐之后只接受同一分支。
@@ -114,4 +231,32 @@ export function toPresentation(snapshot: RemoteSnapshot): PresentationState {
     ...(snapshot.todos ? { todos: snapshot.todos } : {}),
     ...(snapshot.retryStatus ? { retryStatus: snapshot.retryStatus } : {}),
   };
+}
+
+/**
+ * 校验远程序列连续性并归约一条会话增量；跳号时返回 `'gap'` 提示调用方重新拉取权威快照。
+ */
+export function reduceRemoteEvent(
+  current: PresentationState,
+  params: unknown,
+): { status: 'gap' } | { status: 'ignored' } | { status: 'updated'; state: PresentationState } {
+  const payload = params as { seq?: number; event?: PresentationEvent };
+  const event = payload.event;
+  if (!event || typeof event !== 'object') return { status: 'ignored' };
+  const seq = typeof payload.seq === 'number' ? payload.seq : event.sequence;
+  if (seq <= current.sequence) return { status: 'ignored' };
+  if (seq > current.sequence + 1) return { status: 'gap' };
+  const base = !current.identity.branchId
+    ? {
+        ...current,
+        identity: {
+          conversationId: event.conversationId,
+          branchId: event.branchId,
+          viewEpoch: event.viewEpoch,
+        },
+      }
+    : current;
+  if (base.identity.branchId !== event.branchId) return { status: 'ignored' };
+  const next = reducePresentation(base, event);
+  return next === base ? { status: 'ignored' } : { status: 'updated', state: next };
 }

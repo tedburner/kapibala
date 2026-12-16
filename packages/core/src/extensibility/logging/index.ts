@@ -245,6 +245,7 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   'host.acp-server': ['acpClientName', 'acpMethod', 'acpMcpCount'],
   'host.remote': [
     'expiresInMs',
+    'workspaceScope',
     'transport',
     'deviceDigest',
     'connectionDigest',

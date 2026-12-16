@@ -1,3 +1,4 @@
+import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
 import { describe, expect, it } from 'vitest';
 import { buildPairingLink, parsePairingLink } from '../src/main/remote/pairing-link.js';
 
@@ -19,7 +20,25 @@ describe('配对链接', () => {
     expect(parsed.code).toEqual(code);
     expect(parsed.hostStaticKey).toEqual(key);
     expect(parsed.name).toBe('书房 Mac');
-    expect(parsed.fingerprint).toBe('ABCD 1234');
+    expect(parsed.fingerprint).toBe(deviceFingerprint(key));
+  });
+
+  it('忽略链接中伪造的 fp 参数，且拒绝重复的 key 或 code 参数', () => {
+    const link = buildPairingLink({
+      host: '192.168.1.20',
+      port: 47831,
+      code,
+      hostStaticKey: key,
+      fingerprint: 'FAKE 0000',
+      name: 'host',
+    });
+    expect(parsePairingLink(link).fingerprint).toBe(deviceFingerprint(key));
+    expect(() => parsePairingLink(`${link}&key=${Buffer.from(key).toString('base64url')}`)).toThrow(
+      'PAIRING_LINK_INVALID',
+    );
+    expect(() =>
+      parsePairingLink(`${link}&code=${Buffer.from(code).toString('base64url')}`),
+    ).toThrow('PAIRING_LINK_INVALID');
   });
 
   it.each([

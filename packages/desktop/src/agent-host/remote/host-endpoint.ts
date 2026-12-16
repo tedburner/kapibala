@@ -11,7 +11,7 @@ import {
   type RemoteHostRequest,
   type RemoteTransport,
 } from '../../shared/remote-contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
+import type { ControlIdentity, Lane } from '../../shared/transport.js';
 
 /** 远程专用端口的最小传输面；Electron MessagePort 与测试用的 Node MessagePort 都能适配。 */
 export interface RemotePortTransport {
@@ -129,9 +129,16 @@ export class RemoteHostEndpoint {
     this.channel?.close(reason);
   }
 
-  /** 向主进程推送一条远程事件；通道已关闭时静默丢弃。 */
-  emit(event: RemoteHostEvent): void {
-    void this.channel?.emit(event, 'data').catch(() => {});
+  /**
+   * 向主进程推送一条远程事件；返回是否成功入队发送。
+   * 失败边界：通道已关闭或数据窗口拥塞时返回 false，由业务层按控制通道使受影响订阅失效。
+   */
+  emit(event: RemoteHostEvent, lane: Lane = 'data'): Promise<boolean> {
+    if (!this.channel) return Promise.resolve(false);
+    return this.channel.emit(event, lane).then(
+      () => true,
+      () => false,
+    );
   }
 
   /** 读取一条已授权连接；未 bind 或已解绑返回 undefined。 */

@@ -1,7 +1,17 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopAPI, Method, Notification, Output, Params } from '../shared/contracts.js';
-import type { RemoteSharingPatch, RemoteStatus } from '../shared/remote-contracts.js';
-import type { RemoteHostList } from '../shared/remote-window.js';
+import type {
+  RemoteRelayProbeResult,
+  RemoteSharingPatch,
+  RemoteStatus,
+} from '../shared/remote-contracts.js';
+import type {
+  RemoteHostList,
+  RemotePhaseListener,
+  RemoteWindowBinding,
+  RemoteWindowMessage,
+  RemoteWindowPhase,
+} from '../shared/remote-window.js';
 import { RpcEndpoint } from '../shared/rpc.js';
 
 const bootstrapTheme: unknown = ipcRenderer.sendSync('kpbl:bootstrap-theme');
@@ -94,6 +104,123 @@ async function call<M extends Method>(method: M, params: Params<M>): Promise<Out
 async function done<M extends Method>(method: M, params: Params<M>): Promise<void> {
   await call(method, params);
 }
+/**
+ * 主窗口内嵌远端主机的专用 `MessagePort` 客户端（沙箱 preload 须保持单文件零 chunk 拆分）。
+ * 失败边界：切换主机或端口断开时立即清空在途请求，防止旧主机的迟到回复落入新主机视图。
+ */
+const remotePort = (() => {
+  interface PendingCall {
+    resolve: (result: unknown) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }
+  const pending = new Map<string, PendingCall>();
+  const eventListeners = new Set<(message: RemoteWindowMessage) => void>();
+  const phaseListeners = new Set<RemotePhaseListener>();
+  const portWaiters: Array<(delivered: MessagePort) => void> = [];
+  let remoteChannel: MessagePort | undefined;
+  let activeHost: string | undefined;
+  let seq = 0;
+
+  const rejectPending = (reason: string): void => {
+    for (const [id, waiting] of pending) {
+      pending.delete(id);
+      clearTimeout(waiting.timer);
+      waiting.reject(new Error(reason));
+    }
+  };
+
+  const whenPort = (): Promise<MessagePort> => {
+    if (remoteChannel) return Promise.resolve(remoteChannel);
+    return new Promise<MessagePort>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = portWaiters.indexOf(waiter);
+        if (index >= 0) portWaiters.splice(index, 1);
+        reject(new Error('SERVICE_INVALIDATED'));
+      }, 15_000);
+      const waiter = (delivered: MessagePort): void => {
+        clearTimeout(timer);
+        resolve(delivered);
+      };
+      portWaiters.push(waiter);
+    });
+  };
+
+  const receive = (raw: unknown): void => {
+    if (typeof raw !== 'object' || raw === null) return;
+    const message = raw as RemoteWindowMessage;
+    if (message.kind === 'reply') {
+      const waiting = pending.get(message.id);
+      if (!waiting) return;
+      pending.delete(message.id);
+      clearTimeout(waiting.timer);
+      if ('error' in message) waiting.reject(new Error(message.error));
+      else waiting.resolve(message.result);
+      return;
+    }
+    if (message.kind === 'phase') {
+      const phase = message as RemoteWindowPhase;
+      for (const listener of phaseListeners) listener(phase.phase, phase.reason, phase.transport);
+      return;
+    }
+    for (const listener of eventListeners) listener(message);
+  };
+
+  ipcRenderer.on('kpbl:remote.port', (event, binding: { hostId: string }) => {
+    const delivered = event.ports[0];
+    if (!delivered) return;
+    if (!activeHost || activeHost !== binding.hostId) return delivered.close();
+    remoteChannel?.close();
+    rejectPending('SERVICE_INVALIDATED');
+    remoteChannel = delivered;
+    delivered.onmessage = (message) => {
+      if (remoteChannel === delivered) receive(message.data);
+    };
+    delivered.start();
+    for (const waiter of portWaiters.splice(0)) waiter(delivered);
+  });
+
+  return {
+    async call(method: string, params: unknown): Promise<unknown> {
+      const host = activeHost;
+      const channel = await whenPort();
+      if (!host || activeHost !== host || remoteChannel !== channel)
+        throw new Error('SERVICE_INVALIDATED');
+      return await new Promise<unknown>((resolve, reject) => {
+        seq += 1;
+        const id = `${Date.now().toString(36)}-${seq.toString(36)}`;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error('HOST_UNAVAILABLE'));
+        }, 35_000);
+        pending.set(id, { resolve, reject, timer });
+        channel.postMessage({ kind: 'call', id, method, params });
+      });
+    },
+    reconnect(): void {
+      remoteChannel?.postMessage({ kind: 'reconnect' });
+    },
+    reset(hostId?: string): void {
+      activeHost = hostId;
+      remoteChannel?.close();
+      remoteChannel = undefined;
+      rejectPending('SERVICE_INVALIDATED');
+    },
+    onEvent(listener: (message: RemoteWindowMessage) => void): () => void {
+      eventListeners.add(listener);
+      return () => {
+        eventListeners.delete(listener);
+      };
+    },
+    onPhase(listener: RemotePhaseListener): () => void {
+      phaseListeners.add(listener);
+      return () => {
+        phaseListeners.delete(listener);
+      };
+    },
+  };
+})();
+
 const api: DesktopAPI = {
   initialTheme: () => initialMode,
   ready: () => ready,
@@ -103,7 +230,8 @@ const api: DesktopAPI = {
     downloadUpdate: () => call('app.downloadUpdate', {}),
     cancelUpdateDownload: () => done('app.cancelUpdateDownload', {}),
     requestQuit: () => done('app.requestQuit', {}),
-    reconnect: () => done('app.reconnect', {}),
+    // 断连后 MessagePort 已关闭，重连必须走独立 IPC 通道而不能经已关闭的 rpc 端口。
+    reconnect: () => ipcRenderer.invoke('kpbl:reconnect') as Promise<void>,
     reload: () => done('app.reload', {}),
     openExternal: (url) => done('app.openExternal', { url }),
   },
@@ -236,6 +364,7 @@ const api: DesktopAPI = {
   },
   worktree: {
     list: (arg) => call('worktree.list', typeof arg === 'string' ? { workspaceId: arg } : arg),
+    checkout: (params) => call('worktree.checkout', params),
     create: (params) => call('worktree.create', params),
     status: (params) => call('worktree.status', params),
     diff: (params) => call('worktree.diff', params),
@@ -363,6 +492,8 @@ const api: DesktopAPI = {
       (await ipcRenderer.invoke('kpbl:remote.revoke', deviceKey)) as RemoteStatus,
     updateSharing: async (patch: RemoteSharingPatch) =>
       (await ipcRenderer.invoke('kpbl:remote.update-sharing', patch)) as RemoteStatus,
+    probeRelay: async (url: string) =>
+      (await ipcRenderer.invoke('kpbl:remote.probe-relay', url)) as RemoteRelayProbeResult,
     onStatus(listener: (status: RemoteStatus) => void) {
       const handler = (_event: unknown, status: unknown): void => {
         listener(status as RemoteStatus);
@@ -381,6 +512,18 @@ const api: DesktopAPI = {
       (await ipcRenderer.invoke('kpbl:remote.forget-host', hostId)) as RemoteHostList,
     openWindow: async (hostId: string) =>
       (await ipcRenderer.invoke('kpbl:remote.open-window', hostId)) as RemoteHostList,
+    attachHost: async (hostId: string) => {
+      remotePort.reset(hostId);
+      return (await ipcRenderer.invoke('kpbl:remote.attach-host', hostId)) as RemoteWindowBinding;
+    },
+    detachHost: async () => {
+      remotePort.reset();
+      await ipcRenderer.invoke('kpbl:remote.detach-host');
+    },
+    callHost: (method, params) => remotePort.call(method, params),
+    reconnectHost: () => remotePort.reconnect(),
+    onHostEvent: (listener) => remotePort.onEvent(listener),
+    onHostPhase: (listener) => remotePort.onPhase(listener),
     onHosts(listener: (list: RemoteHostList) => void) {
       const handler = (_event: unknown, list: unknown): void => {
         listener(list as RemoteHostList);

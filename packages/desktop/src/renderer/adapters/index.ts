@@ -374,4 +374,8 @@ export function extractJsonStringProp(
   return undefined;
 }
 
-export { projectExternalThread, projectNativeThread } from './unified-thread.js';
+export {
+  buildUnifiedTurns,
+  projectExternalThread,
+  projectNativeThread,
+} from './unified-thread.js';

@@ -1,6 +1,7 @@
 import type { RemoteDeviceGrant, RemoteGrantsSync } from '../../shared/remote-contracts.js';
 import type { RemoteBindResult, RemoteConnectionBind } from '../../shared/remote-contracts.js';
 import type { ControlIdentity } from '../../shared/transport.js';
+import type { Workspaces } from '../workspaces.js';
 import type { RemoteAuthorizer } from './host-endpoint.js';
 
 /**
@@ -31,11 +32,24 @@ export class RemoteGrantStore implements RemoteAuthorizer {
    * 前置约束：修订号必须严格递增；重复或回退的快照被忽略，避免乱序推送把旧授权写回去。
    * 设计取舍：允许修订号跨代重置（宿主重启后主进程重新计数），但同一进程内只认递增。
    */
-  apply(snapshot: RemoteGrantsSync): void {
-    if (snapshot.revision <= this.revision) return;
+  apply(snapshot: RemoteGrantsSync): Set<string> {
+    // 最近活跃时间和其他设备的配对也会推进修订号，只通知目录确实改变的设备。
+    const changed = new Set<string>();
+    if (snapshot.revision <= this.revision) return changed;
+    for (const next of snapshot.devices) {
+      const previous = this.devices.get(next.deviceKey);
+      if (
+        previous &&
+        (previous.allWorkspaces !== next.allWorkspaces ||
+          previous.workspaces.length !== next.workspaces.length ||
+          next.workspaces.some((id) => !previous.workspaces.includes(id)))
+      )
+        changed.add(next.deviceKey);
+    }
     this.revision = snapshot.revision;
     this.sharingEnabled = snapshot.sharingEnabled;
     this.devices = new Map(snapshot.devices.map((device) => [device.deviceKey, device]));
+    return changed;
   }
 
   /** 按设备公钥指纹读取授权；未登记或已撤销返回 undefined。 */
@@ -43,19 +57,42 @@ export class RemoteGrantStore implements RemoteAuthorizer {
     return this.devices.get(deviceKey);
   }
 
-  /** 设备是否可以读写指定工作区；工作区不在授权集合内一律视为不存在。 */
-  allowsWorkspace(deviceKey: string, workspaceId: string): boolean {
-    return this.devices.get(deviceKey)?.workspaces.includes(workspaceId) === true;
+  /** 范围判定只检查授权快照，全选仍需由宿主复核物理根和信任。 */
+  private inScope(deviceKey: string, workspaceId: string): boolean {
+    const device = this.devices.get(deviceKey);
+    return (
+      this.sharingEnabled &&
+      !!device &&
+      (device.allWorkspaces === true || device.workspaces.includes(workspaceId))
+    );
   }
 
-  /** 设备是否可以发起运行；观察能力不受此限制。 */
+  /** 直接请求和摘要通知共用实时检查，禁止猜测未登记或未信任项目的标识来访问。 */
+  allowsWorkspace(deviceKey: string, workspaceId: string, spaces: Workspaces): boolean {
+    return this.inScope(deviceKey, workspaceId) && spaces.isShareable(workspaceId);
+  }
+
+  /** list 已复核物理根和信任，批量投影只传 ID 与显示名，不重复读取配置文件。 */
+  listWorkspaces(deviceKey: string, spaces: Workspaces) {
+    return {
+      workspaces: spaces
+        .list()
+        .filter((workspace) => workspace.trusted && this.inScope(deviceKey, workspace.id))
+        .map(({ id, name }) => ({ id, name })),
+    };
+  }
+
+  /**
+   * 设备是否可以发起运行；观察能力不受此限制。
+   * 前置约束：共享总开关在此显式判定，不依赖主进程在关闭时推送空设备快照的时序，避免快照延迟或异常时放行。
+   */
   allowsSend(deviceKey: string): boolean {
-    return this.devices.get(deviceKey)?.canSend === true;
+    return this.sharingEnabled && this.devices.get(deviceKey)?.canSend === true;
   }
 
-  /** 设备是否可以结算审批；关闭后只能在本机处理。 */
+  /** 设备是否可以结算审批；关闭后只能在本机处理。与 `allowsSend` 同样显式检查共享总开关。 */
   allowsApprove(deviceKey: string): boolean {
-    return this.devices.get(deviceKey)?.canApprove === true;
+    return this.sharingEnabled && this.devices.get(deviceKey)?.canApprove === true;
   }
 
   /**

@@ -52,6 +52,11 @@ export function useDesktopCatalogs(params: {
   }>();
   const [refreshingHarnessId, setRefreshingHarnessId] = useState<string>();
   const [managedWorktrees, setManagedWorktrees] = useState<Output<'worktree.list'>['items']>([]);
+  const [workspaceBranches, setWorkspaceBranches] = useState<{
+    readonly workspaceId: string;
+    readonly currentBranch?: string;
+    readonly branches: readonly string[];
+  }>();
   const [activeTerminalsCount, setActiveTerminalsCount] = useState(0);
 
   const [evidence, setEvidence] = useState<Output<'session.evidence'>>();
@@ -135,13 +140,46 @@ export function useDesktopCatalogs(params: {
     [api, reloadHarnessCatalog, setError, trustedWorkspaceId],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: archiveRevision 是工作树/分支变动后的手动重拉触发信号。
+  useEffect(() => {
+    if (!trustedWorkspaceId || workspace?.kind !== 'project' || activeSurface === 'settings') {
+      return;
+    }
+    let cancelled = false;
+    void api.worktree
+      .list(trustedWorkspaceId)
+      .then((res) => {
+        if (cancelled) return;
+        setWorkspaceBranches({
+          workspaceId: trustedWorkspaceId,
+          ...(res.currentBranch ? { currentBranch: res.currentBranch } : {}),
+          branches: res.branches ?? [],
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWorkspaceBranches({ workspaceId: trustedWorkspaceId, branches: [] });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSurface, api, archiveRevision, trustedWorkspaceId, workspace?.kind]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: archiveRevision 是工作树归档变动后的手动重拉触发信号。
   useEffect(() => {
     if (activeSurface !== 'settings') return;
     if (settingsTab === 'archives' && trustedWorkspaceId) {
       void api.worktree
         .list(trustedWorkspaceId)
-        .then((res) => setManagedWorktrees(res.items))
+        .then((res) => {
+          setManagedWorktrees(res.items);
+          setWorkspaceBranches({
+            workspaceId: trustedWorkspaceId,
+            ...(res.currentBranch ? { currentBranch: res.currentBranch } : {}),
+            branches: res.branches ?? [],
+          });
+        })
         .catch(() => setManagedWorktrees([]));
     }
     if (settingsTab === 'diagnostics' && trustedWorkspaceId) {
@@ -321,6 +359,30 @@ export function useDesktopCatalogs(params: {
     [api, spaces],
   );
 
+  const checkoutBranch = useCallback(
+    async (branch: string, create = false): Promise<boolean> => {
+      if (!trustedWorkspaceId) return false;
+      setError('');
+      try {
+        const res = await api.worktree.checkout({
+          workspaceId: trustedWorkspaceId,
+          branch,
+          ...(create ? { create: true } : {}),
+        });
+        setWorkspaceBranches({
+          workspaceId: trustedWorkspaceId,
+          ...(res.currentBranch ? { currentBranch: res.currentBranch } : {}),
+          branches: res.branches,
+        });
+        return true;
+      } catch (reason) {
+        setError(failureMessage(reason));
+        return false;
+      }
+    },
+    [api, setError, trustedWorkspaceId],
+  );
+
   return {
     harnessCatalog,
     reloadHarnessCatalog,
@@ -328,6 +390,9 @@ export function useDesktopCatalogs(params: {
     refreshHarnessModels,
     managedWorktrees,
     setManagedWorktrees,
+    workspaceBranches:
+      workspaceBranches?.workspaceId === trustedWorkspaceId ? workspaceBranches : undefined,
+    checkoutBranch,
     activeTerminalsCount,
     setActiveTerminalsCount,
     evidence,

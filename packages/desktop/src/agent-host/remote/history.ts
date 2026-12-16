@@ -17,8 +17,8 @@ interface CursorPayload {
   readonly conversationId: string;
   /** 历史代际：分支切换、重试或历史替换都会改变它，旧游标随之失效。 */
   readonly epoch: string;
-  /** 分页锚点：这是下一页的右开边界（此下标之前的消息属于更早的历史）。 */
-  readonly index: number;
+  /** 分页锚点：当前页最早一条消息的稳定展示 ID（下一页只取该消息之前的更早历史）。 */
+  readonly beforeMessageId: string;
   /** 到期时刻；到期后即使签名有效也拒绝。 */
   readonly expiresAt: number;
 }
@@ -145,13 +145,10 @@ export class RemoteHistory {
       redact,
       JSON.stringify([loaded.conversationId, loaded.branchId ?? 'main']),
     );
-    return this.slice(
-      workspaceId,
-      loaded,
-      projected,
-      this.verify(cursor, workspaceId, loaded, deviceKey).index,
-      deviceKey,
-    );
+    const payload = this.verify(cursor, workspaceId, loaded, deviceKey);
+    const endExclusive = projected.findIndex((message) => message.id === payload.beforeMessageId);
+    if (endExclusive < 0) throw new Error('HISTORY_STALE');
+    return this.slice(workspaceId, loaded, projected, endExclusive, deviceKey);
   }
 
   /** 从右开边界向前取一页。 */
@@ -178,18 +175,21 @@ export class RemoteHistory {
       start = index;
     }
     messages.reverse();
+    const anchor = messages[0]?.id;
     return {
       messages,
-      ...(start > 0 ? { nextCursor: this.sign(workspaceId, loaded, start, deviceKey) } : {}),
+      ...(start > 0 && anchor
+        ? { nextCursor: this.sign(workspaceId, loaded, anchor, deviceKey) }
+        : {}),
       truncated: start > 0,
     };
   }
 
-  /** 签发游标：绑定工作区、会话、历史代际与锚点，限时有效。 */
+  /** 签发游标：绑定工作区、会话、历史代际与稳定消息锚点，限时有效。 */
   private sign(
     workspaceId: string,
     loaded: LoadedHistory,
-    index: number,
+    beforeMessageId: string,
     deviceKey: string,
   ): string {
     const payload: CursorPayload = {
@@ -197,7 +197,7 @@ export class RemoteHistory {
       workspaceId,
       conversationId: loaded.conversationId,
       epoch: loaded.epoch,
-      index,
+      beforeMessageId,
       expiresAt: Date.now() + REMOTE_LIMITS.cursorTtlMs,
     };
     const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -220,7 +220,12 @@ export class RemoteHistory {
     } catch {
       throw new Error('HISTORY_STALE');
     }
-    if (payload.version !== 1 || !Number.isInteger(payload.index)) throw new Error('HISTORY_STALE');
+    if (
+      payload.version !== 1 ||
+      typeof payload.beforeMessageId !== 'string' ||
+      payload.beforeMessageId.length === 0
+    )
+      throw new Error('HISTORY_STALE');
     const expected = this.signature(body, deviceKey);
     const actual = Buffer.from(signature, 'base64url');
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
@@ -231,8 +236,6 @@ export class RemoteHistory {
       payload.conversationId !== loaded.conversationId ||
       payload.epoch !== loaded.epoch
     )
-      throw new Error('HISTORY_STALE');
-    if (payload.index < 0 || payload.index > loaded.messages.length)
       throw new Error('HISTORY_STALE');
     return payload;
   }

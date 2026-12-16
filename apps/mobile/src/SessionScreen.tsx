@@ -222,6 +222,27 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     [applySnapshot, detach, link, hostId],
   );
 
+  /** 仅刷新当前工作区的模型目录，清理已失效的模型选择，保留草稿供用户确认后重发。 */
+  const refreshModels = useCallback(
+    async (id: string) => {
+      try {
+        const catalog = (await link.request('model.list', { workspaceId: id })) as {
+          models: ModelView[];
+          revision: string;
+        };
+        if (workspaceRef.current !== id) return;
+        setModels(catalog.models);
+        setModelRevision(catalog.revision);
+        setModelId((current) =>
+          current && !catalog.models.some((item) => item.id === current) ? '' : current,
+        );
+      } catch {
+        // 刷新失败保留原错误提示，等待用户重试。
+      }
+    },
+    [link],
+  );
+
   const loadWorkspace = useCallback(
     async (id: string, requestedPage = 1) => {
       const listing = ++listTicket.current;
@@ -269,25 +290,45 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   useEffect(() => {
     let active = true;
-    void (async () => {
+    let revision = 0;
+    // 首次授权可能晚于连接。即使当前目录为空也订阅列表变化，保留仍可访问的会话。
+    const readDirectory = async () => {
+      const ticket = ++revision;
       try {
         const result = (await link.request('workspace.list', {})) as {
           workspaces: WorkspaceView[];
         };
-        if (!active) return;
+        if (!active || ticket !== revision) return;
         setWorkspaces(result.workspaces);
+        if (result.workspaces.some((item) => item.id === workspaceRef.current)) return;
         const first = result.workspaces[0];
         if (first) await loadWorkspace(first.id);
+        else if (workspaceRef.current) {
+          listTicket.current++;
+          workspaceRef.current = undefined;
+          setWorkspaceId(undefined);
+          setModels([]);
+          setSessions([]);
+          await detach();
+        }
       } catch (err) {
-        if (active) setError(messageOf(err));
+        if (active && ticket === revision) setError(messageOf(err));
       }
-    })();
+    };
+    const refresh = summaryRefresh(readDirectory);
+    const off = subscribe((event) => {
+      if (event.method === 'workspace.listChanged' && event.subscriptionId === null)
+        refresh.schedule();
+    });
+    void readDirectory();
     return () => {
       active = false;
+      refresh.dispose();
+      off();
       generation.current++;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
-  }, [link, loadWorkspace]);
+  }, [link, loadWorkspace, subscribe, detach]);
 
   /** 摘要是连接级事件。首页未附着时也要更新审批数，后台刷新不触碰草稿和活动订阅。 */
   useEffect(() => {
@@ -327,7 +368,12 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
   useEffect(() => {
     return subscribe((event) => {
-      if (event.method === 'workspace.summaryChanged') return;
+      if (event.method === 'model.changed') {
+        if (workspaceRef.current) void refreshModels(workspaceRef.current);
+        return;
+      }
+      if (event.method === 'workspace.summaryChanged' || event.method === 'workspace.listChanged')
+        return;
       const current = snapshotRef.current;
       if (!current) return;
       if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;
@@ -363,7 +409,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       };
       refreshTimer.current = setTimeout(refresh, wait);
     });
-  }, [openSession, subscribe, detach]);
+  }, [openSession, subscribe, detach, refreshModels]);
 
   // 审批倒计时只在存在待审批时运行。
   useEffect(() => {
@@ -455,6 +501,9 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         !['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code)
       )
         pending.delete(key);
+      if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {
+        void refreshModels(workspace);
+      }
       if (snapshotRef.current === current) setError(code);
     } finally {
       sending.current = false;

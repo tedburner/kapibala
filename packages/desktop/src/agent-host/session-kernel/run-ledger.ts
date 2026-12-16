@@ -93,7 +93,7 @@ export class RunLedger {
       throw new Error('PRESENTATION_STALE');
     if (options?.remote) this.reserveRemote();
     if (this.operations.size >= LIMITS.operations) {
-      this.evictSettledOperations();
+      this.evictSettledOperations(this.operations.size - LIMITS.operations + 1);
       if (this.operations.size >= LIMITS.operations) throw new Error('OPERATION_LIMIT');
     }
     if (this.kernel.counts().runs >= LIMITS.runs) throw new Error('RUN_LIMIT');
@@ -316,12 +316,42 @@ export class RunLedger {
     }
   }
 
-  /** 幂等记录只为拦截在途或结果未明的重放；已收口的终态收据按容量淘汰，
-   *  防止长期使用把记录累积到硬上限后所有新发送永久失败。被淘汰的旧 ID 重放等同新发送。 */
-  evictSettledOperations(): void {
-    for (const [operationId, entry] of this.operations)
-      if (entry.receipt.phase === 'idle' && entry.receipt.settledAt !== undefined)
-        this.operations.delete(operationId);
+  /**
+   * 回收已收口的终态回执以腾出新操作额度。
+   * 设计取舍：优先按最早结算顺序批量淘汰本地终态回执（单次至少回收四分之一容量上限，既为远程子预算留出余量、
+   *   避免本地占满后远程长期饥饿，又保留最近四分之三本地终态以维持本地幂等窗口），保留全部远程终态回执；
+   *   仅当本地可回收数量仍不足 `count` 时，才按需逐条淘汰最早结算的远程终态回执，绝不一次清空全部回执。
+   */
+  evictSettledOperations(count = 1): void {
+    if (count <= 0) return;
+    const localSettled: Array<{ key: string; settledAt: number }> = [];
+    for (const [operationId, entry] of this.operations) {
+      if (
+        !entry.remote &&
+        entry.receipt.phase === 'idle' &&
+        entry.receipt.settledAt !== undefined
+      ) {
+        localSettled.push({ key: operationId, settledAt: entry.receipt.settledAt });
+      }
+    }
+    localSettled.sort((left, right) => left.settledAt - right.settledAt);
+    const localBatch = Math.max(count, Math.floor(LIMITS.operations / 4));
+    const localToEvict = localSettled.slice(0, localBatch);
+    for (const candidate of localToEvict) {
+      this.operations.delete(candidate.key);
+    }
+    const needed = count - localToEvict.length;
+    if (needed <= 0) return;
+    const remoteSettled: Array<{ key: string; settledAt: number }> = [];
+    for (const [operationId, entry] of this.operations) {
+      if (entry.remote && entry.receipt.phase === 'idle' && entry.receipt.settledAt !== undefined) {
+        remoteSettled.push({ key: operationId, settledAt: entry.receipt.settledAt });
+      }
+    }
+    remoteSettled.sort((left, right) => left.settledAt - right.settledAt);
+    for (const candidate of remoteSettled.slice(0, needed)) {
+      this.operations.delete(candidate.key);
+    }
   }
 
   /** 运行态变化的统一出口：先推进运行时快照，再刷新检查面，最后发布收据副本。 */

@@ -1,6 +1,21 @@
 name: Verify
 
 on:
+  push:
+    branches:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'packages/*/README.md'
+      - 'AGENTS.md'
+      - '**/AGENTS.md'
+      - 'CLAUDE.md'
+      - '**/CLAUDE.md'
+      - 'docs/**'
+      - 'openspec/**'
+      - '.agents/**'
+      - '.claude/**'
+      - '.gitignore'
   pull_request:
     paths-ignore:
       - 'README.md'
@@ -111,6 +126,9 @@ jobs:
           node --version
           node -e "if (Number(process.versions.node.split('.')[0]) !== 20) process.exit(1)"
       - name: Build and verify on Node 20
+        env:
+          # Node 20 默认不暴露全局 WebSocket；桌面远程链路测试依赖它，显式开启以保持全量测试覆盖。
+          NODE_OPTIONS: --experimental-websocket
         run: pnpm dev --no-start
       - name: Node 20 automated checks (independent acceptance may remain pending)
         run: pnpm verify:platform --no-build --allow-pending

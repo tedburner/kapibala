@@ -76,6 +76,7 @@ export interface SessionStoreState {
   readonly stagedSelectionsByKey: Readonly<Record<string, StagedNextTurnSelection>>;
   readonly worktreeEnabled: boolean;
   readonly worktreeBranchDraft: string;
+  readonly worktreeBaseRef: string;
   readonly replyingApprovalIds: Readonly<Record<string, boolean>>;
   readonly answeringQuestionIds: Readonly<Record<string, boolean>>;
   setBridge: (bridge: SessionStoreBridge) => void;
@@ -97,6 +98,7 @@ export interface SessionStoreState {
   clearImageAttachments: (scopeKey: string) => void;
   setWorktreeEnabled: (enabled: boolean) => void;
   setWorktreeBranchDraft: (branch: string) => void;
+  setWorktreeBaseRef: (baseRef: string) => void;
   stageNextTurnSelection: (scopeKey: string, selection: StagedNextTurnSelection) => void;
   clearStagedSelection: (scopeKey: string) => void;
   replyApproval: (approvalId: string, actionId: string) => Promise<boolean>;
@@ -147,6 +149,7 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
     stagedSelectionsByKey: {},
     worktreeEnabled: false,
     worktreeBranchDraft: '',
+    worktreeBaseRef: '',
     replyingApprovalIds: {},
     answeringQuestionIds: {},
 
@@ -281,6 +284,8 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
     setWorktreeEnabled: (enabled) => set({ worktreeEnabled: enabled }),
 
     setWorktreeBranchDraft: (branch) => set({ worktreeBranchDraft: branch }),
+
+    setWorktreeBaseRef: (baseRef) => set({ worktreeBaseRef: baseRef }),
 
     stageNextTurnSelection: (scopeKey, selection) =>
       set((state) => ({

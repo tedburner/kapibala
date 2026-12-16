@@ -159,8 +159,10 @@ function mapBlocks(
 export function projectEvent(
   event: PresentationEvent,
   redact: (s: string) => string,
+  options?: { readonly sequence?: number; readonly appendText?: string },
 ): Record<string, unknown> | undefined {
-  const { conversationId, branchId, viewEpoch, sequence, operationId, change: c } = event;
+  const { conversationId, branchId, viewEpoch, operationId, change: c } = event;
+  const sequence = options?.sequence ?? event.sequence;
   const base = {
     conversationId,
     branchId,
@@ -184,7 +186,7 @@ export function projectEvent(
           messageId: c.messageId,
           blockId: c.blockId,
           kind: c.kind,
-          text: remoteText(redact(c.text)),
+          text: options?.appendText ?? remoteText(redact(c.text)),
         },
       };
     case 'block_stopped':

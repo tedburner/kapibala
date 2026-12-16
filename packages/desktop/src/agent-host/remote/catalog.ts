@@ -44,7 +44,8 @@ export function resolveTurnBinding(
 
 /**
  * 从当前工作区生效设置派生远程模型目录。
- * 前置约束：只投影启用且支持文本输入的模型；停用项与项目级只读项按同一规则过滤。
+ * 前置约束：当前仅投影已启用（`disabled !== true`）的模型，停用项与项目级只读项按同一规则过滤；
+ *   后续引入非文本输入模型时在此补充输入模态过滤。
  * 设计取舍：`revision` 取白名单投影的规范 JSON 摘要，而不是配置文件哈希——
  *   密文、密钥与端点变化不应让远端目录失效，而模型下架或改名必须让它变化。
  *   条目按稳定 ID 排序，保证同一投影在重启前后得到同一修订号。
@@ -56,16 +57,29 @@ export function modelCatalog(settings: SettingsService, workspaceId: string): Re
     .map((profile) => ({
       id: profile.id,
       name: profile.name,
+      ...(profile.modelName ? { modelName: profile.modelName } : {}),
+      ...(profile.providerKey ? { providerKey: profile.providerKey } : {}),
       ...(profile.vendorName ? { vendorName: profile.vendorName } : {}),
       ...(profile.supportsVision ? { supportsVision: true } : {}),
       ...(profile.supportsThinking ? { supportsThinking: true } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const usedProviders = new Set(
+    models.map((item) => item.providerKey).filter((key): key is string => Boolean(key)),
+  );
+  const providers = (read.providers ?? [])
+    .filter((provider) => usedProviders.has(provider.key))
+    .map((provider) => ({ key: provider.key, name: provider.name }));
   const defaultModelId = models.some((item) => item.id === read.defaultModel)
     ? read.defaultModel
     : undefined;
   const revision = createHash('sha256')
     .update(JSON.stringify({ defaultModelId: defaultModelId ?? null, models }))
     .digest('hex');
-  return { revision, ...(defaultModelId ? { defaultModelId } : {}), models };
+  return {
+    revision,
+    ...(defaultModelId ? { defaultModelId } : {}),
+    models,
+    ...(providers.length > 0 ? { providers } : {}),
+  };
 }

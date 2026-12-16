@@ -38,6 +38,10 @@ export const REMOTE_LIMITS = Object.freeze({
   pairingConfirmMs: 120_000,
   /** 邀请有效期。 */
   invitationTtlMs: 5 * 60_000,
+  /** 前台端点无有效入站帧后发送加密 ping 的空闲间隔。 */
+  heartbeatIdleMs: 30_000,
+  /** 从最后一次有效接收起未收到响应的断线判定超时。 */
+  heartbeatTimeoutMs: 75_000,
 });
 
 /** 远程错误码：只放固定枚举，响应里不夹带任何主机侧细节。 */
