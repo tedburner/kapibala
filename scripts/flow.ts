@@ -13,6 +13,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import {
+  checkRemoteBranchVerify,
+  formatBranchVerifyFailure,
+  planReleaseBranch,
+} from './flow-release-gate.js';
 import { resolvePnpmCommand, toolchainEnv } from './process-env.mjs';
 import {
   STABLE_VERSION_PATTERN,
@@ -495,6 +500,8 @@ interface ReleaseOptions {
   scaffold: boolean;
   /** 显式跳过移动端类型检查；仅限移动端本次未改动且其依赖未安装时使用。 */
   skipMobile: boolean;
+  /** 显式跳过开发分支远端 CI Verify 门禁查询（离线或应急时使用）。 */
+  skipCiVerify: boolean;
 }
 
 /** 移动端类型检查在发版流程中的处置结果；移动端不进根工作区，根门禁不会自动覆盖它。 */
@@ -524,24 +531,15 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
     return;
   }
 
-  if (currentBranch() !== 'main') throw new Error('release 只能在 main 分支上执行');
+  const branch = currentBranch();
   const dirty = dirtyFiles();
   if (dirty.length) {
     throw new Error(`工作区存在未提交改动，请先提交或暂存：\n  ${dirty.join('\n  ')}`);
   }
-  if (fetchOrigin()) {
-    const behind = Number(gitOut(['rev-list', '--count', 'main..origin/main']));
-    if (behind > 0)
-      throw new Error(`本地 main 落后 origin/main ${behind} 个提交，请先 git pull --ff-only`);
-    const ahead = Number(gitOut(['rev-list', '--count', 'origin/main..main']));
-    if (ahead > 0) console.log(`提示：本地 main 领先远端 ${ahead} 个提交，发布后需一并推送。`);
-  } else {
-    console.log('⚠️ 无法连接远端，跳过远端同步检查。');
-  }
-
   const current = readWorkspaceVersion(root);
   const version = parseTargetVersion(options.target, current);
   const tag = `v${version}`;
+  const branchPlan = planReleaseBranch(branch, tag);
   if (gitOk(['rev-parse', '-q', '--verify', `refs/tags/${tag}`])) {
     throw new Error(`Tag ${tag} already exists`);
   }
@@ -553,8 +551,25 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
   }
   validateReleaseNotes(fs.readFileSync(path.join(root, notesFile), 'utf8'));
 
+  if (branchPlan.mode === 'on-main') {
+    if (fetchOrigin()) {
+      const behind = Number(gitOut(['rev-list', '--count', 'main..origin/main']));
+      if (behind > 0)
+        throw new Error(`本地 main 落后 origin/main ${behind} 个提交，请先 git pull --ff-only`);
+      const ahead = Number(gitOut(['rev-list', '--count', 'origin/main..main']));
+      if (ahead > 0) console.log(`提示：本地 main 领先远端 ${ahead} 个提交，发布后需一并推送。`);
+    } else {
+      console.log('⚠️ 无法连接远端，跳过远端同步检查。');
+    }
+  }
+
   if (options.dryRun) {
     console.log(`[dry-run] 版本：${current} → ${version}（标签 ${tag}）`);
+    if (branchPlan.mode === 'from-dev-branch') {
+      console.log(
+        `[dry-run] 三段式发版：1) ${branchPlan.sourceBranch} 本地 verify → 2) ${branchPlan.sourceBranch} 远端 CI Verify（${options.skipCiVerify ? '按 --skip-ci-verify 跳过' : '校验当前 HEAD 通过'}）→ 3) 合并 main 后升版打标`,
+      );
+    }
     console.log(
       `[dry-run] 版本推进：${[...versionManifestFiles(root), CLI_VERSION_FILE].join(', ')}`,
     );
@@ -580,20 +595,9 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
     throw new Error('非交互环境需要显式传入 --yes 才会创建提交与标签');
   }
 
-  const changes = prepareVersionBump(root, version);
-  const rollback = (): void => {
-    const conflicts = restoreVersionBump(root, changes);
-    if (conflicts.length) {
-      throw new Error(`版本文件在校验期间发生其他修改，未覆盖：${conflicts.join(', ')}`);
-    }
-  };
-  let cancelled = false;
-  try {
-    for (const { file, updated } of changes) fs.writeFileSync(path.join(root, file), updated);
+  const runLocalVerification = (): void => {
     console.log('运行 pnpm verify（typecheck → test → lint）...');
     if (runPnpm(['verify'], root) !== 0) throw new Error('pnpm verify 未通过');
-
-    // 移动端被排除在根工作区之外，根门禁不会检查它的类型；发版前显式补上，避免带着类型错误发布。
     const mobilePlan = planMobileTypecheck(root, options.skipMobile);
     if (mobilePlan === 'skip') {
       console.log('⚠️ 已按 --skip-mobile 跳过移动端类型检查。');
@@ -606,14 +610,79 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
       if (runPnpm(['--dir', 'apps/mobile', 'typecheck'], root) !== 0)
         throw new Error('移动端类型检查未通过');
     }
+  };
 
+  if (branchPlan.mode === 'from-dev-branch') {
+    const src = branchPlan.sourceBranch;
+    const headSha = gitOut(['rev-parse', 'HEAD']);
+    console.log(`[1/3] 在开发分支 ${src} 执行本地 verify（不触碰 main）...`);
+    runLocalVerification();
+    if (options.skipCiVerify) {
+      console.log('⚠️ [2/3] 已按 --skip-ci-verify 跳过开发分支远端 CI Verify 校验。');
+    } else {
+      console.log(`[2/3] 校验开发分支 ${src}（${headSha.slice(0, 8)}）远端 CI Verify 状态...`);
+      if (fetchOrigin()) {
+        const remoteRef = `refs/remotes/origin/${src}`;
+        const remoteSha = gitOk(['rev-parse', '-q', '--verify', remoteRef])
+          ? gitOut(['rev-parse', remoteRef])
+          : '';
+        if (remoteSha !== headSha) {
+          throw new Error(
+            `开发分支 ${src} 本地 HEAD（${headSha.slice(0, 8)}）尚未推送到远端，请先执行 git push origin ${src} 并等待 Verify 通过后再发版`,
+          );
+        }
+      }
+      const verdict = checkRemoteBranchVerify(src, headSha);
+      if (!verdict.ok) throw new Error(formatBranchVerifyFailure(src, headSha, verdict));
+      console.log(
+        `✅ 开发分支远端 Verify 已通过（run #${verdict.runId}${verdict.url ? ` · ${verdict.url}` : ''}）。`,
+      );
+    }
     if (!options.yes) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       try {
-        const answer = await rl.question(`确认创建发布提交并打标签 ${tag}？[y/N] `);
-        cancelled = answer.trim().toLowerCase() !== 'y';
+        const answer = await rl.question(
+          `[3/3] 本地与开发分支 Verify 均已通过，确认合并 ${src} 到 main 并打标签 ${tag}？[y/N] `,
+        );
+        if (answer.trim().toLowerCase() !== 'y') {
+          console.log('已取消，未合并 main。');
+          return;
+        }
       } finally {
         rl.close();
+      }
+    }
+    syncMainForBranching();
+    gitRun(['switch', 'main']);
+    gitRun([
+      'merge',
+      '--no-ff',
+      src,
+      '-m',
+      `:twisted_rightwards_arrows: 合并 ${src} 准备发布 ${tag}`,
+    ]);
+  }
+
+  const changes = prepareVersionBump(root, version);
+  const rollback = (): void => {
+    const conflicts = restoreVersionBump(root, changes);
+    if (conflicts.length) {
+      throw new Error(`版本文件在校验期间发生其他修改，未覆盖：${conflicts.join(', ')}`);
+    }
+  };
+  let cancelled = false;
+  try {
+    for (const { file, updated } of changes) fs.writeFileSync(path.join(root, file), updated);
+    if (branchPlan.mode === 'on-main') {
+      runLocalVerification();
+      if (!options.yes) {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = await rl.question(`确认创建发布提交并打标签 ${tag}？[y/N] `);
+          cancelled = answer.trim().toLowerCase() !== 'y';
+        } finally {
+          rl.close();
+        }
       }
     }
   } catch (error) {
@@ -654,8 +723,8 @@ function printUsage(): void {
                                           省略参数时自动推演下一版本分支（如 v0.1.7；满 20 进一：0.1.20 → v0.2.0）
   pnpm flow feat|fix|chore|docs [topic]   先快进同步本地 main，再按前缀创建并切换主题分支
                                           topic 省略时自动生成「日期-时分」分支名
-  pnpm flow release [version] [--dry-run] [--yes] [--scaffold] [--skip-mobile]
-                                          在 main 上推进版本 → pnpm verify → 移动端类型检查 → 发布提交 → 打 tag
+  pnpm flow release [version] [--dry-run] [--yes] [--scaffold] [--skip-mobile] [--skip-ci-verify]
+                                          开发分支本地 verify → 远端 CI Verify 门禁 → 合并 main → 升版打 tag（兼容在 main 直接执行）
   pnpm release [version]                  等价于 pnpm flow release
 
 说明：
@@ -671,7 +740,10 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
   const unknown = [...flags].filter(
-    (flag) => !['--dry-run', '--yes', '--scaffold', '--skip-mobile', '--help'].includes(flag),
+    (flag) =>
+      !['--dry-run', '--yes', '--scaffold', '--skip-mobile', '--skip-ci-verify', '--help'].includes(
+        flag,
+      ),
   );
   if (unknown.length) throw new Error(`Unknown options: ${unknown.join(' ')}`);
   const [command] = argv;
@@ -689,6 +761,7 @@ async function main(): Promise<void> {
       yes: flags.has('--yes'),
       scaffold: flags.has('--scaffold'),
       skipMobile: flags.has('--skip-mobile'),
+      skipCiVerify: flags.has('--skip-ci-verify'),
     });
     return;
   }

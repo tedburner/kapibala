@@ -1,6 +1,21 @@
 name: Verify
 
 on:
+  push:
+    branches:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'packages/*/README.md'
+      - 'AGENTS.md'
+      - '**/AGENTS.md'
+      - 'CLAUDE.md'
+      - '**/CLAUDE.md'
+      - 'docs/**'
+      - 'openspec/**'
+      - '.agents/**'
+      - '.claude/**'
+      - '.gitignore'
   pull_request:
     paths-ignore:
       - 'README.md'
