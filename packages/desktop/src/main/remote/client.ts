@@ -1,6 +1,7 @@
 import {
   type AuthorizationResult,
   type ByteStream,
+  MAX_DEVICE_NAME_BYTES,
   RecordParser,
   type SecureChannel,
   initiateChannel,
@@ -150,7 +151,7 @@ export class RemoteHostClient {
         initiateChannel(stream, {
           hostStaticKey: this.options.hostStaticKey,
           deviceSecretKey: this.options.deviceSecretKey,
-          deviceName: this.options.deviceName,
+          deviceName: truncateDeviceName(this.options.deviceName),
           ...(this.options.invitationCode ? { invitationCode: this.options.invitationCode } : {}),
         }),
         CONNECT_TIMEOUT_MS,
@@ -283,6 +284,21 @@ export class RemoteHostClient {
     }
     this.options.onPhase('failed', reason);
   }
+}
+
+/**
+ * 把系统主机名裁剪为握手协议允许的设备名。
+ * 前置约束：`os.hostname()` 在不同平台可能为空或超过 64 字节 UTF-8，协议层会直接拒绝整个握手。
+ * 失败边界：只按码点截断，不产生半个多字节字符；空名回退为固定标识。
+ */
+function truncateDeviceName(raw: string): string {
+  const trimmed = raw.trim();
+  let name = '';
+  for (const character of trimmed) {
+    if (Buffer.byteLength(name + character) > MAX_DEVICE_NAME_BYTES) break;
+    name += character;
+  }
+  return name || 'kapibala';
 }
 
 /**

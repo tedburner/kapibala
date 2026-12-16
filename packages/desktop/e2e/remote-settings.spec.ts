@@ -76,6 +76,20 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await invite.click();
     const local = page.getByRole('dialog', { name: '邀请设备连接本机' });
     const sharing = local.getByRole('switch', { name: '允许远程接入' });
+    const statusProbe = await page.evaluate(async () => {
+      try {
+        const status = await Promise.race([
+          window.kapibala.remote.status(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('DEBUG_TIMEOUT')), 3000),
+          ),
+        ]);
+        return { ok: true, enabled: status.enabled, hasFingerprint: Boolean(status.fingerprint) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    console.log('DEBUG_REMOTE_STATUS', JSON.stringify(statusProbe));
     await expect(sharing).toBeEnabled();
     await expect(sharing).not.toBeChecked();
     await expect(local.getByRole('button', { name: '生成邀请码' })).toBeHidden();
@@ -194,7 +208,16 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
 
   try {
     const page = await firstWindow(app);
-    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+    try {
+      await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+    } catch (error) {
+      const snapshot = await page.evaluate(() => ({
+        url: location.href,
+        text: document.body.innerText.slice(0, 200),
+      }));
+      console.log('DEBUG_DESKTOP_START', JSON.stringify(snapshot));
+      throw error;
+    }
 
     const probe = () =>
       page.evaluate(async () => {
@@ -208,17 +231,20 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
     const panel = page.getByRole('region', { name: '主机', exact: true });
     const host = panel.getByRole('button', { name: new RegExp(guest.name) });
     // 启动后后台自动连接已配对主机，主机列表直接反映在线状态与传输路径。
+    const hostnameBytes = Buffer.byteLength(os.hostname());
     await expect
       .poll(
-        () =>
-          page.evaluate(async () => {
+        async () => {
+          const state = await page.evaluate(async () => {
             const list = await window.kapibala.remote.hosts();
             const item = list.hosts.find((entry) => entry.name === 'loopback');
             return item ? `${item.phase}:${item.reason ?? ''}` : 'missing';
-          }),
+          });
+          return `${state}|hostnameBytes=${hostnameBytes}`;
+        },
         { timeout: 5000 },
       )
-      .toBe('connected:');
+      .toBe(`connected:|hostnameBytes=${hostnameBytes}`);
     await expect(host).toContainText('已连接');
     await expect(host).toContainText('经由局域网');
     await page.screenshot({ path: path.resolve('../../.workbuddy/desktop-stage-e/host-menu.png') });
