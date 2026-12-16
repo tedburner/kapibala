@@ -62,6 +62,7 @@ if (!(Test-Hardened $acl $container)) {
 
 /** 本进程内已确认加固的目标；Windows 路径大小写不敏感，按小写归一。 */
 const verified = new Set<string>();
+let debugPinged = false;
 
 /**
  * 仅在 Windows 按需初始化身份时执行。
@@ -77,9 +78,55 @@ export function protectWindowsIdentity(target: string): void {
   if (verified.has(key)) return;
   const root = process.env.SystemRoot;
   if (!root) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+  const exe = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const env = { ...process.env, KPBL_ACL_TARGET: target };
+  const writeDebug = (record: Record<string, unknown>) => {
+    try {
+      appendFileSync(join(tmpdir(), 'kpbl-acl-debug.log'), `${JSON.stringify(record)}\n`);
+    } catch {
+      /* 临时诊断日志失败不影响主流程。 */
+    }
+  };
+  if (process.versions.electron && !debugPinged) {
+    debugPinged = true;
+    writeDebug({
+      ping: 'env',
+      envKeys: Object.keys(process.env).sort().join(','),
+      TEMP: process.env.TEMP,
+      ComSpec: process.env.ComSpec,
+    });
+    const variants: Array<[string, Record<string, unknown>]> = [
+      ['default', {}],
+      ['stdin-ignore', { stdio: ['ignore', 'pipe', 'pipe'] }],
+      ['visible', { windowsHide: false }],
+    ];
+    for (const [label, extra] of variants) {
+      const t0 = Date.now();
+      const ping = spawnSync(
+        exe,
+        ['-NoProfile', '-NonInteractive', '-Command', "Write-Output 'PING'"],
+        {
+          env,
+          windowsHide: true,
+          timeout: 2000,
+          encoding: 'utf8',
+          ...extra,
+        },
+      );
+      writeDebug({
+        ping: label,
+        elapsed: Date.now() - t0,
+        status: ping.status,
+        signal: ping.signal,
+        error: ping.error?.message,
+        stdout: ping.stdout?.slice(0, 80),
+        stderr: ping.stderr?.slice(0, 120),
+      });
+    }
+  }
   const started = Date.now();
   const result = spawnSync(
-    join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    exe,
     [
       '-NoProfile',
       '-NonInteractive',
@@ -87,28 +134,21 @@ export function protectWindowsIdentity(target: string): void {
       Buffer.from(protect, 'utf16le').toString('base64'),
     ],
     {
-      env: { ...process.env, KPBL_ACL_TARGET: target },
+      env,
       windowsHide: true,
       timeout: 5000,
       encoding: 'utf8',
     },
   );
-  try {
-    appendFileSync(
-      join(tmpdir(), 'kpbl-acl-debug.log'),
-      `${JSON.stringify({
-        target,
-        elapsed: Date.now() - started,
-        status: result.status,
-        signal: result.signal,
-        error: result.error?.message,
-        stdout: result.stdout?.slice(0, 80),
-        stderr: result.stderr?.slice(0, 200),
-      })}\n`,
-    );
-  } catch {
-    /* 临时诊断日志失败不影响主流程。 */
-  }
+  writeDebug({
+    target,
+    elapsed: Date.now() - started,
+    status: result.status,
+    signal: result.signal,
+    error: result.error?.message,
+    stdout: result.stdout?.slice(0, 80),
+    stderr: result.stderr?.slice(0, 200),
+  });
   if (result.status !== 0 || result.stdout !== 'OK')
     throw new Error(
       `REMOTE_STORAGE_UNAVAILABLE:${result.error?.message ?? 'exit'}:${String(result.status)}:${(result.stderr ?? '').trim().slice(0, 120)}`,
