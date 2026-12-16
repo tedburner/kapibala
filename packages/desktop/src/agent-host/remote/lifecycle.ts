@@ -191,8 +191,9 @@ export async function deleteRemoteSession(
   if (!ctx.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
   ctx.requireWorkspace(deviceKey, params.workspaceId);
   if (!ctx.host.deleteSession) throw new Error('UNSUPPORTED_METHOD');
-  ctx.invalidateConversation(params.workspaceId, params.conversationId);
+  // 删除成功后才释放订阅：删除失败时会话仍然存活，提前失效会让客户端在重连前收不到任何事件。
   await ctx.host.deleteSession(params.workspaceId, params.conversationId);
+  ctx.invalidateConversation(params.workspaceId, params.conversationId);
   ctx.bumpSummary(params.workspaceId);
   return {};
 }

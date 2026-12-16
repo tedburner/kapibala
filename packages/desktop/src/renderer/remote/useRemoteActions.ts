@@ -1,8 +1,37 @@
 import type { ViewImageAttachment, ViewMessage } from '@kiturone/kapibala-host/view-model';
-import { type RefObject, useCallback } from 'react';
+import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteExternalSnapshot } from '../../shared/remote-window.js';
 import type { RemoteWindowBridge } from './bridge.js';
-import type { RemoteClientState, RemoteSelectedHarness } from './remote-model.js';
+import {
+  type RemoteClientState,
+  type RemoteOpenResult,
+  type RemoteSelectedHarness,
+  type RemoteWorkspaceSessions,
+  keepCreatedSessionAfterAttachFailure,
+} from './remote-model.js';
+
+/** 已在主机落盘、但尚未成功发出首句的会话；仅供失败重试时复用。 */
+export interface PendingCreatedSession {
+  readonly workspaceId: string;
+  readonly conversationId: string;
+}
+
+/**
+ * 判断待复用会话能否用于本次草稿发送。
+ * 前置约束：必须与当前工作区一致。
+ * 失败边界：会话已出现在列表且含消息（用户已在别处使用）时返回 undefined，改为新建。
+ */
+export function reusableCreatedSession(
+  state: Pick<RemoteClientState, 'workspaceId' | 'sessionsByWorkspace'>,
+  pending: PendingCreatedSession | undefined,
+): PendingCreatedSession | undefined {
+  if (!pending || pending.workspaceId !== state.workspaceId) return undefined;
+  const listed: RemoteWorkspaceSessions | undefined =
+    state.sessionsByWorkspace[pending.workspaceId];
+  const item = listed?.items.find((entry) => entry.conversationId === pending.conversationId);
+  if (item && item.messageCount > 0) return undefined;
+  return pending;
+}
 
 function harnessFromSnapshot(snap: RemoteExternalSnapshot): RemoteSelectedHarness {
   const opts = snap.configOptions ?? [];
@@ -48,7 +77,7 @@ export function useRemoteActions({
   readonly patch: (next: Partial<RemoteClientState>) => void;
   readonly fail: (error: unknown) => void;
   readonly detach: () => Promise<void>;
-  readonly openSession: (conversationId: string, workspaceId?: string) => Promise<void>;
+  readonly openSession: (conversationId: string, workspaceId?: string) => Promise<RemoteOpenResult>;
   readonly refreshModels: (workspaceId?: string) => Promise<void>;
   readonly refreshAllSessions: () => Promise<void>;
   readonly sendNative: (
@@ -57,6 +86,8 @@ export function useRemoteActions({
     attachments?: readonly ViewImageAttachment[],
   ) => Promise<boolean>;
 }) {
+  /** 已创建但尚未成功发送的会话；见 `reusableCreatedSession`。 */
+  const createdSession = useRef<PendingCreatedSession | undefined>(undefined);
   /** 将主机返回的外部代理快照落入渲染态（同时服务首次附着与增量推送）。 */
   const applyExternalSnapshot = useCallback(
     (snap: RemoteExternalSnapshot, workspaceId?: string) => {
@@ -285,13 +316,37 @@ export function useRemoteActions({
         patch({ busy: true, error: undefined });
         try {
           const modelId = cur.selectedModelId;
-          const created = (await bridge.call('session.create', {
-            workspaceId: cur.workspaceId,
-            ...(modelId && cur.modelRevision ? { modelId, modelRevision: cur.modelRevision } : {}),
-          })) as { workspaceId: string; conversationId: string };
-          await openSession(created.conversationId, created.workspaceId);
-          const ok = await sendNative(trimmed || ' ', modelId, attachments);
+          // 复用上次「已创建但附着/发送失败」的空会话，避免用户重试一次就在主机上多留一个空会话。
+          const reusable = reusableCreatedSession(cur, createdSession.current);
+          let target = reusable;
+          if (reusable) {
+            // `openSession` 不抛错，只回报附着结果；失败原因已由它展示，这里只决定记录的去留。
+            const opened = await openSession(reusable.conversationId, reusable.workspaceId);
+            if (!opened.attached) {
+              // 断线、授权类失败或被更新的操作取代：保留记录并结束本次发送，避免再多建一个空会话。
+              if (keepCreatedSessionAfterAttachFailure(opened.code)) return false;
+              // 会话在主机上已不存在（例如被删除）：丢弃记录并在本次尝试里改为新建。
+              createdSession.current = undefined;
+              target = undefined;
+            }
+          }
+          if (!target) {
+            const created = (await bridge.call('session.create', {
+              workspaceId: cur.workspaceId,
+              ...(modelId && cur.modelRevision
+                ? { modelId, modelRevision: cur.modelRevision }
+                : {}),
+            })) as { workspaceId: string; conversationId: string };
+            target = { workspaceId: created.workspaceId, conversationId: created.conversationId };
+            createdSession.current = target;
+            // 新建后附着失败时保留记录：下一次重试直接复用该会话，不再新建。
+            const opened = await openSession(target.conversationId, target.workspaceId);
+            if (!opened.attached) return false;
+          }
           void refreshAllSessions();
+          const ok = await sendNative(trimmed || ' ', modelId, attachments);
+          // 发送失败时会话仍为空，保留记录供下次重试复用。
+          if (ok) createdSession.current = undefined;
           return ok;
         } catch (error) {
           fail(error);

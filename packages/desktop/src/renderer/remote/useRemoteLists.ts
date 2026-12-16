@@ -7,6 +7,7 @@ import type { RemoteWindowBridge } from './bridge.js';
 import type {
   RemoteClientState,
   RemoteModelEntry,
+  RemoteOpenResult,
   RemoteProviderEntry,
   RemoteSessionItem,
   RemoteWorkspaceSessions,
@@ -104,7 +105,7 @@ export function useRemoteLists(
     directory: RefObject<number>;
     generation: RefObject<number>;
     detach: () => Promise<void>;
-    openSession: (conversationId: string, workspaceId: string) => Promise<void>;
+    openSession: (conversationId: string, workspaceId: string) => Promise<RemoteOpenResult>;
   },
 ) {
   const workspaceTickets = useRef(new Map<string, number>());

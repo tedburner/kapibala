@@ -11,6 +11,7 @@ import { reconnectBackoff } from './reconnect.js';
 import {
   INITIAL_REMOTE_STATE,
   type RemoteClientState,
+  type RemoteOpenResult,
   describeError,
   pendingOperations,
   reduceRemoteEvent,
@@ -86,10 +87,16 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     await bridge.call('session.detach', { subscriptionId: id }).catch(() => {});
   }, [bridge]);
 
-  /** 附着会话：先释放旧订阅，再取回原子快照；跨工作区点选时同步切换活跃工作区并保持展开。 */
+  /**
+   * 附着会话：先释放旧订阅，再取回原子快照；跨工作区点选时同步切换活跃工作区并保持展开。
+   * 失败边界：不向外抛错，失败原因经 `fail` 展示后以 `attached: false` 回报，调用方据此决定后续动作。
+   */
   const openSession = useCallback(
-    async (conversationId: string, workspaceId = stateRef.current.workspaceId): Promise<void> => {
-      if (!bridge || !workspaceId) return;
+    async (
+      conversationId: string,
+      workspaceId = stateRef.current.workspaceId,
+    ): Promise<RemoteOpenResult> => {
+      if (!bridge || !workspaceId) return { attached: false };
       const ticket = ++generation.current;
       const switchedWorkspace = workspaceId !== stateRef.current.workspaceId;
       // 同步更新 ref，避免并发触发的 `refreshModels(workspaceId)` 在 React 提交前误判为过时工作区。
@@ -123,7 +130,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
       }));
       try {
         await detach();
-        if (ticket !== generation.current) return;
+        if (ticket !== generation.current) return { attached: false };
         const snapshot = (await bridge.call('session.attach', {
           workspaceId,
           conversationId,
@@ -132,7 +139,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
           await bridge
             .call('session.detach', { subscriptionId: snapshot.subscriptionId })
             .catch(() => {});
-          return;
+          return { attached: false };
         }
         install(snapshot);
         const key = JSON.stringify([workspaceId, conversationId]);
@@ -143,21 +150,23 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
             subscriptionId: snapshot.subscriptionId,
             operationId: op,
           })) as { status: string };
-          if (ticket !== generation.current) return;
+          if (ticket !== generation.current) return { attached: false };
           if (pending.get(key) !== op) {
             patch({ busy: false });
-            return;
+            return { attached: true };
           }
           pending.delete(key);
           if (result.status === 'accepted') {
             patch({ confirmed: stateRef.current.confirmed + 1, busy: false });
           } else patch({ error: 'OPERATION_UNKNOWN', busy: false });
         }
+        return { attached: true };
       } catch (error) {
-        if (ticket !== generation.current) return;
-        if (describeError(error) === 'FORBIDDEN')
-          pending.delete(JSON.stringify([workspaceId, conversationId]));
+        if (ticket !== generation.current) return { attached: false };
+        const code = describeError(error);
+        if (code === 'FORBIDDEN') pending.delete(JSON.stringify([workspaceId, conversationId]));
         fail(error);
+        return { attached: false, code };
       }
     },
     [bridge, detach, fail, install, patch, pending],

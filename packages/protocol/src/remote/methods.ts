@@ -318,11 +318,15 @@ export const SessionSetPermissionModeResult = z
   })
   .strict();
 
-/** `workspace.listFiles` / `workspace.readFile`：沙箱内只读浏览主机工作区文件。 */
+/**
+ * `workspace.listFiles` / `workspace.readFile`：沙箱内只读浏览主机工作区文件。
+ * 前置约束：`worktreeId` 与宿主契约同名可选字段对齐，传入时由宿主做归属与链接验真后再访问受管工作树。
+ */
 export const WorkspaceListFilesParams = z
   .object({
     workspaceId,
     query: z.string().max(256).optional(),
+    worktreeId: id.optional(),
   })
   .strict();
 export const WorkspaceListFilesResult = z
@@ -335,6 +339,7 @@ export const WorkspaceReadFileParams = z
   .object({
     workspaceId,
     path: z.string().min(1).max(512),
+    worktreeId: id.optional(),
   })
   .strict();
 export const WorkspaceReadFileResult = z
@@ -379,10 +384,15 @@ export const ReferenceSearchParams = z
   })
   .strict();
 
-/** `checkpoint.list` / `checkpoint.diff`：只读查看会话检查点与磁盘变更 Diff。 */
+/**
+ * `checkpoint.list` / `checkpoint.diff`：只读查看会话检查点与磁盘变更 Diff。
+ * 前置约束：参数字段必须与宿主 `desktop/shared/contracts.ts` 的同名契约保持一致（检查点以 `ordinal`
+ * 定位，不存在 `checkpointId`）；两端字段集合由契约一致性测试逐方法比对，新增字段须两端同步。
+ */
 export const CheckpointListParams = z
   .object({
     workspaceId,
+    sessionId: id.optional(),
     conversationId: id.optional(),
     externalSessionId: id.optional(),
   })
@@ -391,11 +401,13 @@ export const CheckpointListParams = z
 export const CheckpointDiffParams = z
   .object({
     workspaceId,
+    sessionId: id.optional(),
     conversationId: id.optional(),
     externalSessionId: id.optional(),
-    checkpointId: id.optional(),
-    fromCheckpointId: id.optional(),
-    toCheckpointId: id.optional(),
+    ordinal: z.number().int().nonnegative().optional(),
+    fromOrdinal: z.number().int().nonnegative().optional(),
+    toOrdinal: z.number().int().nonnegative().optional(),
+    includeLiveWorktree: z.boolean().optional(),
   })
   .strict();
 

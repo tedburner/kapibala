@@ -36,14 +36,14 @@ export function registerRemoteWorkbenchMethods(
   reg('workspace.listFiles', WorkspaceListFilesParams, (_c, p, key) => {
     ctx.requireWorkspace(key, p.workspaceId);
     if (!ctx.host.listFiles) throw new Error('UNSUPPORTED_METHOD');
-    const res = ctx.host.listFiles(p.workspaceId, p.query);
+    const res = ctx.host.listFiles(p.workspaceId, p.query, p.worktreeId);
     return { files: res.files.slice(0, 200) };
   });
 
   reg('workspace.readFile', WorkspaceReadFileParams, (_c, p, key) => {
     ctx.requireWorkspace(key, p.workspaceId);
     if (!ctx.host.readFile) throw new Error('UNSUPPORTED_METHOD');
-    const res = ctx.host.readFile(p.workspaceId, p.path);
+    const res = ctx.host.readFile(p.workspaceId, p.path, p.worktreeId);
     return {
       path: res.path,
       content: clampText(remoteText(res.content), 512 * 1024),
@@ -80,8 +80,9 @@ export function registerRemoteWorkbenchMethods(
     if (!ctx.host.grants.allowsSend(key)) throw new Error('FORBIDDEN');
     ctx.requireWorkspace(key, p.workspaceId);
     if (!ctx.host.archiveSession) throw new Error('UNSUPPORTED_METHOD');
-    ctx.invalidateConversation(p.workspaceId, p.conversationId);
     await ctx.host.archiveSession(p.workspaceId, p.conversationId);
+    // 写盘成功后才释放订阅：归档失败时会话仍然存活，提前失效会让客户端在重连前收不到任何事件。
+    ctx.invalidateConversation(p.workspaceId, p.conversationId);
     ctx.bumpSummary(p.workspaceId);
     return {};
   });
@@ -105,11 +106,19 @@ export function registerRemoteWorkbenchMethods(
     if (!ctx.host.diffCheckpoints) throw new Error('UNSUPPORTED_METHOD');
     const redact = ctx.host.settings.captureRedactor(p.workspaceId);
     const diff = await ctx.host.diffCheckpoints(p);
+    // 宿主契约的 Diff 只含逐文件 `files[].patch`；这里对路径与补丁再做一层远程展示脱敏，
+    // 与 `workspace.readFile` 的双重脱敏策略保持一致，不额外裁剪（截断已由宿主 `clampDesktopDiffFiles` 完成）。
     return {
-      ...diff,
-      ...(typeof diff.patch === 'string'
-        ? { patch: clampText(remoteText(redact(diff.patch)), 256 * 1024) }
-        : {}),
+      available: diff.available,
+      additions: diff.additions,
+      deletions: diff.deletions,
+      truncated: diff.truncated,
+      files: diff.files.map((file) => ({
+        ...file,
+        path: remoteText(redact(file.path)),
+        ...(file.originalPath ? { originalPath: remoteText(redact(file.originalPath)) } : {}),
+        patch: remoteText(redact(file.patch)),
+      })),
     };
   });
 

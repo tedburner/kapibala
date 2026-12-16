@@ -2,7 +2,12 @@ import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteApproval, RemoteRunReceipt } from '../../shared/remote-window.js';
 import type { RemoteWindowBridge } from './bridge.js';
-import { type RemoteClientState, describeError, operationId } from './remote-model.js';
+import {
+  type RemoteClientState,
+  type RemoteOpenResult,
+  describeError,
+  operationId,
+} from './remote-model.js';
 
 /**
  * 原生远程会话的幂等发送与单次审批结算 Hook。
@@ -27,7 +32,7 @@ export function useRemoteNativeTurn({
   readonly patch: (next: Partial<RemoteClientState>) => void;
   readonly fail: (error: unknown) => void;
   readonly detach: () => Promise<void>;
-  readonly openSession: (conversationId: string, workspaceId?: string) => Promise<void>;
+  readonly openSession: (conversationId: string, workspaceId?: string) => Promise<RemoteOpenResult>;
   readonly refreshModels: (workspaceId?: string) => Promise<void>;
   readonly refreshAllSessions: () => Promise<void>;
 }) {

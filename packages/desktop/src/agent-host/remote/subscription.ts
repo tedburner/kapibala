@@ -1,6 +1,7 @@
 import type { EventLogger } from '@kiturone/kapibala';
 import type { ExternalSessionService } from '@kiturone/kapibala-host/internal';
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
+import type { Output } from '../../shared/contracts.js';
 import type { RemoteHostEvent, RemoteTransport } from '../../shared/remote-contracts.js';
 import type { ControlIdentity, Lane } from '../../shared/transport.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
@@ -38,11 +39,16 @@ export interface RemoteServiceHost {
   readonly deleteSession?: (workspaceId: string, conversationId: string) => Promise<void>;
   /** 可选原生会话归档入口；缺省时回退到 `UNSUPPORTED_METHOD`。 */
   readonly archiveSession?: (workspaceId: string, conversationId: string) => Promise<void>;
-  /** 可选工作区文件清单与只读文件内容读取（已做沙箱与脱敏）。 */
-  readonly listFiles?: (workspaceId: string, query?: string) => { readonly files: string[] };
+  /** 可选工作区文件清单与只读文件内容读取（已做沙箱与脱敏）；`worktreeId` 存在时读取受管工作树。 */
+  readonly listFiles?: (
+    workspaceId: string,
+    query?: string,
+    worktreeId?: string,
+  ) => { readonly files: string[] };
   readonly readFile?: (
     workspaceId: string,
     targetPath: string,
+    worktreeId?: string,
   ) => { readonly path: string; readonly content: string; readonly truncated?: boolean };
   /** 可选图片附件暂存入口。 */
   readonly stageBlob?: (base64: string, name?: string) => Promise<Record<string, unknown>>;
@@ -57,20 +63,27 @@ export interface RemoteServiceHost {
     query: string,
     limit?: number,
   ) => Promise<unknown>;
-  /** 可选会话检查点列表与 Diff 对比。 */
+  /**
+   * 可选会话检查点列表与 Diff 对比。
+   * 前置约束：参数字段与 `@kiturone/kapibala-protocol/remote` 的 `CheckpointListParams` / `CheckpointDiffParams`
+   * 一一对应（检查点以 `ordinal` 定位）；返回值即宿主契约的 `Output`，Diff 只含 `files[].patch`，无顶层 `patch`。
+   */
   readonly listCheckpoints?: (params: {
     workspaceId: string;
+    sessionId?: string;
     conversationId?: string;
     externalSessionId?: string;
-  }) => Promise<unknown>;
+  }) => Promise<Output<'checkpoint.list'>>;
   readonly diffCheckpoints?: (params: {
     workspaceId: string;
+    sessionId?: string;
     conversationId?: string;
     externalSessionId?: string;
-    checkpointId?: string;
-    fromCheckpointId?: string;
-    toCheckpointId?: string;
-  }) => Promise<{ readonly patch?: string; readonly [key: string]: unknown }>;
+    ordinal?: number;
+    fromOrdinal?: number;
+    toOrdinal?: number;
+    includeLiveWorktree?: boolean;
+  }) => Promise<Output<'checkpoint.diff'>>;
   /** 当前服务代际；由端点接入时提供，事件与快照都绑定它。 */
   generation(): ControlIdentity;
   readonly logger: EventLogger | undefined;

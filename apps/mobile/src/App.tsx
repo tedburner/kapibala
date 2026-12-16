@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { type RemoteEvent, SessionScreen } from './SessionScreen';
 import { HostLink, type LinkPhase } from './link';
-import { parsePairingLink } from './pairing';
+import { describePairingError, parsePairingLink } from './pairing';
 import { type StoredHost, loadDeviceSecret, loadHosts, removeHost, saveHost } from './storage';
 
 type Screen =
@@ -166,7 +166,8 @@ export function App() {
         };
         await connect(host, target.invitationCode);
       } catch (err) {
-        setError(messageOf(err));
+        const code = messageOf(err);
+        setError(describePairingError(code) ?? code);
       }
     },
     [connect],

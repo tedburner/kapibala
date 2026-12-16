@@ -3,8 +3,8 @@
  *
  *   pnpm flow branch [vX.Y.Z|name]          先快进同步本地 main，再创建并切换分支（省略参数时自动推演下一版本 vX.Y.Z）
  *   pnpm flow feat|fix|chore|docs [topic]   先快进同步本地 main，再按前缀切出主题分支并切换
- *   pnpm flow release [version] [--dry-run] [--yes] [--scaffold]
- *                                           版本推进 → pnpm verify → 发布提交 → 打 tag
+ *   pnpm flow release [version] [--dry-run] [--yes] [--scaffold] [--skip-mobile]
+ *                                           版本推进 → pnpm verify → 移动端类型检查 → 发布提交 → 打 tag
  *
  * tag 推送到远端后由 Actions 完成验证、npm 发布与 GitHub Release（见 .github/workflows/release.yml）。
  */
@@ -493,6 +493,21 @@ interface ReleaseOptions {
   dryRun: boolean;
   yes: boolean;
   scaffold: boolean;
+  /** 显式跳过移动端类型检查；仅限移动端本次未改动且其依赖未安装时使用。 */
+  skipMobile: boolean;
+}
+
+/** 移动端类型检查在发版流程中的处置结果；移动端不进根工作区，根门禁不会自动覆盖它。 */
+export type MobileTypecheckPlan = 'run' | 'skip' | 'not-installed';
+
+/**
+ * 推导发版时如何处理 `apps/mobile` 的类型检查。
+ * 前置约束：移动端依赖独立安装，根 `pnpm verify` 的 typecheck 不包含它。
+ * 失败边界：`--skip-mobile` 返回 `skip`；依赖未安装时返回 `not-installed`，由调用方决定报错而非静默放过。
+ */
+export function planMobileTypecheck(root: string, skip: boolean): MobileTypecheckPlan {
+  if (skip) return 'skip';
+  return fs.existsSync(path.join(root, 'apps', 'mobile', 'node_modules')) ? 'run' : 'not-installed';
 }
 
 async function release(root: string, options: ReleaseOptions): Promise<void> {
@@ -545,6 +560,15 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
     );
     console.log(`[dry-run] 发布说明：${notesFile}（要求已存在）`);
     console.log('[dry-run] 校验：pnpm verify（失败自动回滚版本改动）');
+    console.log(
+      `[dry-run] 校验：移动端类型检查（${
+        planMobileTypecheck(root, options.skipMobile) === 'run'
+          ? 'pnpm --dir apps/mobile typecheck'
+          : options.skipMobile
+            ? '按 --skip-mobile 跳过'
+            : '依赖未安装，正式发布会在此中止'
+      }）`,
+    );
     console.log(`[dry-run] 提交：:bookmark: 发布 ${tag}`);
     console.log(`[dry-run] 标签：git tag -a ${tag} -m "Kapibala ${tag}"`);
     console.log(`[dry-run] 后续手动推送：git push origin main && git push origin refs/tags/${tag}`);
@@ -568,6 +592,20 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
     for (const { file, updated } of changes) fs.writeFileSync(path.join(root, file), updated);
     console.log('运行 pnpm verify（typecheck → test → lint）...');
     if (runPnpm(['verify'], root) !== 0) throw new Error('pnpm verify 未通过');
+
+    // 移动端被排除在根工作区之外，根门禁不会检查它的类型；发版前显式补上，避免带着类型错误发布。
+    const mobilePlan = planMobileTypecheck(root, options.skipMobile);
+    if (mobilePlan === 'skip') {
+      console.log('⚠️ 已按 --skip-mobile 跳过移动端类型检查。');
+    } else if (mobilePlan === 'not-installed') {
+      throw new Error(
+        '移动端依赖未安装（apps/mobile/node_modules 不存在），无法执行类型检查：请先运行 pnpm --dir apps/mobile install，或确认本次未改动移动端后显式传入 --skip-mobile。',
+      );
+    } else {
+      console.log('运行移动端类型检查（pnpm --dir apps/mobile typecheck）...');
+      if (runPnpm(['--dir', 'apps/mobile', 'typecheck'], root) !== 0)
+        throw new Error('移动端类型检查未通过');
+    }
 
     if (!options.yes) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -616,14 +654,15 @@ function printUsage(): void {
                                           省略参数时自动推演下一版本分支（如 v0.1.7；满 20 进一：0.1.20 → v0.2.0）
   pnpm flow feat|fix|chore|docs [topic]   先快进同步本地 main，再按前缀创建并切换主题分支
                                           topic 省略时自动生成「日期-时分」分支名
-  pnpm flow release [version] [--dry-run] [--yes] [--scaffold]
-                                          在 main 上推进版本 → pnpm verify → 发布提交 → 打 tag
+  pnpm flow release [version] [--dry-run] [--yes] [--scaffold] [--skip-mobile]
+                                          在 main 上推进版本 → pnpm verify → 移动端类型检查 → 发布提交 → 打 tag
   pnpm release [version]                  等价于 pnpm flow release
 
 说明：
   - 新版本立项（含梳理规划、编写 docs/design/ 技术方案与编码）一律先运行 pnpm flow branch 切出版本分支，不在 main 直接落盘
   - 默认按「满 20 升一级」递增：0.1.9 → 0.1.10 … → 0.1.19 → 0.1.20 → 0.2.0；亦可显式传参提前跨越次/主版本
   - 发布前必须先写好 docs/releases/vX.Y.Z.md（--scaffold 可生成骨架）
+  - 发布前会额外执行移动端类型检查（移动端不在根工作区内）；其依赖未安装时会中止，确认本次未改动移动端可传 --skip-mobile
   - 本工具从不推送远端：git push origin main && git push origin refs/tags/vX.Y.Z 由你手动执行
   - tag 推送后 Actions 自动完成 verify、npm 发布与 GitHub Release`);
 }
@@ -632,7 +671,7 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
   const unknown = [...flags].filter(
-    (flag) => !['--dry-run', '--yes', '--scaffold', '--help'].includes(flag),
+    (flag) => !['--dry-run', '--yes', '--scaffold', '--skip-mobile', '--help'].includes(flag),
   );
   if (unknown.length) throw new Error(`Unknown options: ${unknown.join(' ')}`);
   const [command] = argv;
@@ -649,6 +688,7 @@ async function main(): Promise<void> {
       dryRun: flags.has('--dry-run'),
       yes: flags.has('--yes'),
       scaffold: flags.has('--scaffold'),
+      skipMobile: flags.has('--skip-mobile'),
     });
     return;
   }

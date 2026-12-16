@@ -153,6 +153,25 @@
     min-width: 0;
   }
 
+  .kpbl-remote-workbench-body--scroll {
+    overflow-y: auto;
+  }
+
+  .kpbl-remote-workbench-file {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .kpbl-remote-diff-stat {
+    flex: 0 0 auto;
+    color: var(--kpbl-ink-subtle);
+    font-family: var(--kpbl-font-mono);
+    font-size: 11px;
+  }
+
   .kpbl-remote-code-pre {
     flex: 1 1 auto;
     margin: 0;

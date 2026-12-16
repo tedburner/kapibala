@@ -82,14 +82,17 @@ export class RemoteGrantStore implements RemoteAuthorizer {
     };
   }
 
-  /** 设备是否可以发起运行；观察能力不受此限制。 */
+  /**
+   * 设备是否可以发起运行；观察能力不受此限制。
+   * 前置约束：共享总开关在此显式判定，不依赖主进程在关闭时推送空设备快照的时序，避免快照延迟或异常时放行。
+   */
   allowsSend(deviceKey: string): boolean {
-    return this.devices.get(deviceKey)?.canSend === true;
+    return this.sharingEnabled && this.devices.get(deviceKey)?.canSend === true;
   }
 
-  /** 设备是否可以结算审批；关闭后只能在本机处理。 */
+  /** 设备是否可以结算审批；关闭后只能在本机处理。与 `allowsSend` 同样显式检查共享总开关。 */
   allowsApprove(deviceKey: string): boolean {
-    return this.devices.get(deviceKey)?.canApprove === true;
+    return this.sharingEnabled && this.devices.get(deviceKey)?.canApprove === true;
   }
 
   /**

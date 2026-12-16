@@ -1,12 +1,13 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { translateDesktop } from '../../shared/i18n/index.js';
 import { InboxSection, WorkspaceTree } from '../surfaces/shell/index.js';
-import { Badge, Button, EmptyState, IconButton, StatusDot, TextField } from '../ui/index.js';
+import { Badge, Button, EmptyState, IconButton, StatusDot } from '../ui/index.js';
 import { RemoteComposerDock } from './RemoteComposerDock.js';
-import type { RemoteTranslate } from './RemoteThreadView.js';
-import { RemoteThreadView } from './RemoteThreadView.js';
+import { RemoteHeaderActions } from './RemoteHeaderActions.js';
+import { RemoteRenameBar } from './RemoteRenameBar.js';
+import { RemoteThreadView, type RemoteTranslate } from './RemoteThreadView.js';
 import { RemoteWorkbenchDrawer } from './RemoteWorkbenchDrawer.js';
-import { createEmbeddedRemoteBridge, remoteWindowBridge } from './bridge.js';
+import { createEmbeddedRemoteBridge } from './bridge.js';
 import {
   projectRemotePickerOptions,
   projectRemoteSidebar,
@@ -263,34 +264,17 @@ export function RemoteWindowApp({
               {transportLabel ? `${phaseLabel} · ${transportLabel}` : phaseLabel}
             </span>
           </div>
-          <div className="kpbl-remote-header-actions">
-            {connected && state.workspaceId ? (
-              <Button
-                variant={workbenchOpen ? 'solid' : 'ghost'}
-                size="xs"
-                onClick={() => setWorkbenchOpen((prev) => !prev)}
-              >
-                工作台
-              </Button>
-            ) : null}
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={state.phase === 'connecting'}
-              onClick={client.retry}
-            >
-              {t('remote.window.retry')}
-            </Button>
-            {embedded ? (
-              <Button variant="ghost" size="xs" onClick={onBackToLocal}>
-                {t('remote.switchToLocal')}
-              </Button>
-            ) : (
-              <Button variant="ghost" size="xs" onClick={() => remoteWindowBridge()?.close()}>
-                {t('remote.window.close')}
-              </Button>
-            )}
-          </div>
+          <RemoteHeaderActions
+            t={t}
+            embedded={embedded}
+            connected={connected}
+            connecting={state.phase === 'connecting'}
+            workbenchAvailable={connected && Boolean(state.workspaceId)}
+            workbenchOpen={workbenchOpen}
+            onToggleWorkbench={() => setWorkbenchOpen((prev) => !prev)}
+            onRetry={client.retry}
+            onBackToLocal={onBackToLocal}
+          />
         </header>
 
         {banner ? (
@@ -305,47 +289,24 @@ export function RemoteWindowApp({
         ) : null}
 
         {renaming ? (
-          <div className="kpbl-remote-session-header">
-            <TextField
-              value={renaming.title}
-              aria-label={t('rail.rename')}
-              onValueChange={(value) =>
-                setRenaming((prev) => (prev ? { ...prev, title: value } : null))
-              }
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && renaming.title.trim()) {
-                  void client.renameSession(
-                    renaming.workspaceId,
-                    renaming.conversationId,
-                    renaming.title.trim(),
-                  );
-                  setRenaming(null);
-                } else if (event.key === 'Escape') {
-                  setRenaming(null);
-                }
-              }}
-            />
-            <div className="kpbl-remote-header-actions">
-              <Button
-                size="xs"
-                variant="solid"
-                disabled={!renaming.title.trim()}
-                onClick={() => {
-                  void client.renameSession(
-                    renaming.workspaceId,
-                    renaming.conversationId,
-                    renaming.title.trim(),
-                  );
-                  setRenaming(null);
-                }}
-              >
-                {t('remote.relaySave')}
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setRenaming(null)}>
-                {t('general.cancel')}
-              </Button>
-            </div>
-          </div>
+          <RemoteRenameBar
+            workspaceId={renaming.workspaceId}
+            conversationId={renaming.conversationId}
+            title={renaming.title}
+            t={t}
+            onTitleChange={(value) =>
+              setRenaming((prev) => (prev ? { ...prev, title: value } : null))
+            }
+            onConfirm={() => {
+              void client.renameSession(
+                renaming.workspaceId,
+                renaming.conversationId,
+                renaming.title.trim(),
+              );
+              setRenaming(null);
+            }}
+            onCancel={() => setRenaming(null)}
+          />
         ) : null}
 
         {hasOpenSession || isDraft ? (

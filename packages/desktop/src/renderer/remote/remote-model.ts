@@ -187,6 +187,32 @@ export function describeError(error: unknown): string {
 }
 
 /**
+ * `openSession` 的附着结果。
+ * `attached` 为 false 时，`code` 是已向用户展示的错误码；`code` 缺省表示本次附着被更新的一次打开取代，界面没有报错。
+ */
+export interface RemoteOpenResult {
+  readonly attached: boolean;
+  readonly code?: string;
+}
+
+/** 明确表示目标会话在主机上已不存在的错误码。 */
+const SESSION_GONE_CODES: ReadonlySet<string> = new Set([
+  'SESSION_NOT_FOUND',
+  'NOT_FOUND',
+  'SESSION_DELETED',
+]);
+
+/**
+ * 附着失败后是否保留「已创建但尚未发出首句」的会话记录，供下次重试继续复用。
+ * 前置约束：`code` 取自 `RemoteOpenResult.code`。
+ * 失败边界：被取代（无错误码）、断线、授权类以及一切未知错误都保留记录，避免一次网络抖动就多建一个空会话；
+ *   只有会话确定已不存在时才丢弃，否则每次重试都会附着失败，草稿永远发不出去。
+ */
+export function keepCreatedSessionAfterAttachFailure(code: string | undefined): boolean {
+  return code === undefined || !SESSION_GONE_CODES.has(code);
+}
+
+/**
  * 把主机快照转成展示状态。
  * 前置约束：视图身份先留空——快照不携带分支与展示代际，必须由第一条增量补齐；
  *   在补齐之前到达的增量按「同一次附着」处理，补齐之后只接受同一分支。

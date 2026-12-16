@@ -12,6 +12,7 @@ import {
   isGreaterVersion,
   parseTargetVersion,
   planMainSync,
+  planMobileTypecheck,
   prepareVersionBump,
   releaseNotesSkeleton,
   resolveTargetBranchName,
@@ -368,5 +369,18 @@ describe('main sync planning and version branch workflow', () => {
     const fromStaleBranch = execFlow(['branch']);
     expect(fromStaleBranch.status, fromStaleBranch.stderr || fromStaleBranch.stdout).toBe(0);
     expect(runGit(localDir, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('v0.1.8');
+  });
+});
+
+describe('release mobile typecheck plan', () => {
+  it('runs the mobile typecheck only when its dependencies are installed', () => {
+    const root = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-flow-mobile-')),
+    );
+    temporaryRoots.push(root);
+    expect(planMobileTypecheck(root, false)).toBe('not-installed');
+    expect(planMobileTypecheck(root, true)).toBe('skip');
+    fs.mkdirSync(path.join(root, 'apps', 'mobile', 'node_modules'), { recursive: true });
+    expect(planMobileTypecheck(root, false)).toBe('run');
   });
 });

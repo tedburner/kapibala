@@ -344,8 +344,9 @@ export class DesktopHost {
         this.mutateSession(workspaceId, conversationId, 'session.delete'),
       archiveSession: (workspaceId, conversationId) =>
         this.mutateSession(workspaceId, conversationId, 'session.archive'),
-      listFiles: (workspaceId, query) => this.listFiles(workspaceId, query),
-      readFile: (workspaceId, targetPath) => this.readFile(workspaceId, targetPath),
+      listFiles: (workspaceId, query, worktreeId) => this.listFiles(workspaceId, query, worktreeId),
+      readFile: (workspaceId, targetPath, worktreeId) =>
+        this.readFile(workspaceId, targetPath, worktreeId),
       stageBlob: async (base64, name) =>
         this.toImageAttachmentDto(
           await this.blobStore.stageBase64(base64, { ...(name ? { name } : {}) }),
@@ -362,18 +363,24 @@ export class DesktopHost {
       listCheckpoints: (p) =>
         this.listCheckpointsRpc({
           workspaceId: p.workspaceId,
+          ...(p.sessionId ? { sessionId: p.sessionId } : {}),
           ...(p.conversationId ? { conversationId: p.conversationId } : {}),
           ...(p.externalSessionId ? { externalSessionId: p.externalSessionId } : {}),
         }),
+      // 参数与返回值均直接采用宿主契约类型，不再经 `as` 断言中转：远程 schema 与宿主契约一旦漂移会在类型检查阶段暴露。
       diffCheckpoints: async (p) =>
-        (await this.diffCheckpointsRpc({
+        this.diffCheckpointsRpc({
           workspaceId: p.workspaceId,
+          ...(p.sessionId ? { sessionId: p.sessionId } : {}),
           ...(p.conversationId ? { conversationId: p.conversationId } : {}),
           ...(p.externalSessionId ? { externalSessionId: p.externalSessionId } : {}),
-          ...(p.checkpointId ? { checkpointId: p.checkpointId } : {}),
-          ...(p.fromCheckpointId ? { fromCheckpointId: p.fromCheckpointId } : {}),
-          ...(p.toCheckpointId ? { toCheckpointId: p.toCheckpointId } : {}),
-        })) as unknown as { readonly patch?: string; readonly [key: string]: unknown },
+          ...(p.ordinal !== undefined ? { ordinal: p.ordinal } : {}),
+          ...(p.fromOrdinal !== undefined ? { fromOrdinal: p.fromOrdinal } : {}),
+          ...(p.toOrdinal !== undefined ? { toOrdinal: p.toOrdinal } : {}),
+          ...(p.includeLiveWorktree !== undefined
+            ? { includeLiveWorktree: p.includeLiveWorktree }
+            : {}),
+        }),
       generation: () => this.remoteEndpoint?.generation ?? { hostInstanceId: '', controlEpoch: 0 },
       logger: this.observability.forDomain('host.remote', 'desktop-remote'),
       emit: (event, lane) => this.remoteEndpoint?.emit(event, lane) ?? Promise.resolve(false),

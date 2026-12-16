@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { Output } from '../../shared/contracts.js';
 import { Button, Icon, IconButton, SearchField } from '../ui/index.js';
 import type { RemoteWindowBridge } from './bridge.js';
 
-interface CheckpointSummary {
-  readonly id: string;
-  readonly label?: string;
-  readonly createdAt?: number;
-  readonly filesChanged?: number;
-}
+type CheckpointSummary = Output<'checkpoint.list'>['items'][number];
+type CheckpointFileDiff = Output<'checkpoint.diff'>['files'][number];
+type CheckpointDiff = Output<'checkpoint.diff'>;
 
 export interface RemoteWorkbenchDrawerProps {
   readonly bridge: RemoteWindowBridge | undefined;
@@ -17,9 +15,18 @@ export interface RemoteWorkbenchDrawerProps {
   readonly onClose: () => void;
 }
 
+const STATUS_LABEL: Record<CheckpointFileDiff['status'], string> = {
+  added: '新增',
+  modified: '修改',
+  deleted: '删除',
+  renamed: '重命名',
+};
+
 /**
  * 远程右侧工程工作台抽屉：提供主机工作区只读文件浏览与会话检查点 Diff 检视。
  * 前置约束：全部读取均经主进程白名单转发到主机沙箱并脱敏，不触碰访问端本地文件系统。
+ * 设计取舍：检查点以 `ordinal` 为稳定标识（宿主列表项不含 `id`），Diff 直接渲染宿主返回的逐文件
+ * `files[].patch`；返回值类型取自宿主契约 `Output`，与协议 schema 的字段一致性由契约测试保证。
  */
 export function RemoteWorkbenchDrawer({
   bridge,
@@ -34,9 +41,9 @@ export function RemoteWorkbenchDrawer({
   const [selectedPath, setSelectedPath] = useState<string>();
   const [fileContent, setFileContent] = useState<string>('');
   const [fileTruncated, setFileTruncated] = useState(false);
-  const [checkpoints, setCheckpoints] = useState<CheckpointSummary[]>([]);
-  const [selectedCheckpoint, setSelectedCheckpoint] = useState<string>();
-  const [diffPatch, setDiffPatch] = useState<string>('');
+  const [checkpoints, setCheckpoints] = useState<readonly CheckpointSummary[]>([]);
+  const [selectedOrdinal, setSelectedOrdinal] = useState<number>();
+  const [diff, setDiff] = useState<CheckpointDiff>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -80,7 +87,7 @@ export function RemoteWorkbenchDrawer({
   );
 
   const loadCheckpoints = useCallback(async () => {
-    if (!bridge || !workspaceId) return;
+    if (!bridge || !workspaceId || (!conversationId && !externalSessionId)) return;
     setLoading(true);
     setError(undefined);
     try {
@@ -88,23 +95,24 @@ export function RemoteWorkbenchDrawer({
         workspaceId,
         ...(conversationId ? { conversationId } : {}),
         ...(externalSessionId ? { externalSessionId } : {}),
-      })) as { items?: CheckpointSummary[] };
+      })) as { items?: readonly CheckpointSummary[] };
       const items = Array.isArray(res?.items) ? res.items : [];
       setCheckpoints(items);
-      if (items[0] && !selectedCheckpoint) {
-        setSelectedCheckpoint(items[0].id);
-      }
+      // 默认选中首项；已选中的序号在新列表里不存在时回退到首项，避免选中态指向已消失的检查点。
+      setSelectedOrdinal((prev) =>
+        items.some((cp) => cp.ordinal === prev) ? prev : items[0]?.ordinal,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'UNAVAILABLE');
     } finally {
       setLoading(false);
     }
-  }, [bridge, conversationId, externalSessionId, selectedCheckpoint, workspaceId]);
+  }, [bridge, conversationId, externalSessionId, workspaceId]);
 
   const loadDiff = useCallback(
-    async (checkpointId: string) => {
+    async (ordinal: number) => {
       if (!bridge || !workspaceId) return;
-      setSelectedCheckpoint(checkpointId);
+      setSelectedOrdinal(ordinal);
       setLoading(true);
       setError(undefined);
       try {
@@ -112,9 +120,9 @@ export function RemoteWorkbenchDrawer({
           workspaceId,
           ...(conversationId ? { conversationId } : {}),
           ...(externalSessionId ? { externalSessionId } : {}),
-          checkpointId,
-        })) as { patch?: string };
-        setDiffPatch(res?.patch ?? '');
+          ordinal,
+        })) as CheckpointDiff;
+        setDiff(res);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'UNAVAILABLE');
       } finally {
@@ -130,8 +138,10 @@ export function RemoteWorkbenchDrawer({
   }, [loadCheckpoints, loadFiles, tab]);
 
   useEffect(() => {
-    if (tab === 'diff' && selectedCheckpoint) void loadDiff(selectedCheckpoint);
-  }, [loadDiff, selectedCheckpoint, tab]);
+    if (tab === 'diff' && selectedOrdinal !== undefined) void loadDiff(selectedOrdinal);
+  }, [loadDiff, selectedOrdinal, tab]);
+
+  const selected = checkpoints.find((cp) => cp.ordinal === selectedOrdinal);
 
   return (
     <aside className="kpbl-remote-workbench" aria-label="远程工作台">
@@ -193,8 +203,10 @@ export function RemoteWorkbenchDrawer({
             </ul>
           )}
         </div>
+      ) : !conversationId && !externalSessionId ? (
+        <p className="kpbl-remote-empty-hint">打开一个会话后即可查看检查点变更</p>
       ) : (
-        <div className="kpbl-remote-workbench-body">
+        <div className="kpbl-remote-workbench-body kpbl-remote-workbench-body--scroll">
           {checkpoints.length === 0 ? (
             <p className="kpbl-remote-empty-hint">{loading ? '加载中…' : '暂无检查点变更'}</p>
           ) : (
@@ -202,18 +214,46 @@ export function RemoteWorkbenchDrawer({
               <div className="kpbl-remote-header-actions">
                 {checkpoints.slice(0, 8).map((cp) => (
                   <Button
-                    key={cp.id}
+                    key={cp.ordinal}
                     size="xs"
-                    variant={selectedCheckpoint === cp.id ? 'solid' : 'ghost'}
-                    onClick={() => void loadDiff(cp.id)}
+                    variant={selectedOrdinal === cp.ordinal ? 'solid' : 'ghost'}
+                    onClick={() => void loadDiff(cp.ordinal)}
                   >
-                    {cp.label ?? cp.id.slice(0, 8)}
+                    {cp.label ?? `#${cp.ordinal}`}
                   </Button>
                 ))}
               </div>
-              <pre className="kpbl-remote-code-pre">
-                {diffPatch || (loading ? '加载中…' : '无差异')}
-              </pre>
+              {selected ? (
+                <p className="kpbl-remote-empty-hint">
+                  检查点 #{selected.ordinal} · {selected.changedFilesCount} 个文件 · +
+                  {selected.additions} / -{selected.deletions}
+                </p>
+              ) : null}
+              {diff && !diff.available ? <p className="kpbl-remote-empty-hint">无差异</p> : null}
+              {diff?.files.map((file) => (
+                <div key={`${file.status}:${file.path}`} className="kpbl-remote-workbench-file">
+                  <div className="kpbl-remote-workbench-bar">
+                    <span className="truncate">
+                      {STATUS_LABEL[file.status]} {file.path}
+                      {file.status === 'renamed' && file.originalPath
+                        ? ` ← ${file.originalPath}`
+                        : ''}
+                    </span>
+                    <span className="kpbl-remote-diff-stat">
+                      +{file.additions} / -{file.deletions}
+                    </span>
+                  </div>
+                  {file.binary ? (
+                    <p className="kpbl-remote-empty-hint">二进制文件，无文本差异</p>
+                  ) : (
+                    <pre className="kpbl-remote-code-pre">{file.patch || '无差异'}</pre>
+                  )}
+                  {file.truncated ? <p className="kpbl-remote-empty-hint">内容已截断</p> : null}
+                </div>
+              ))}
+              {diff?.truncated ? (
+                <p className="kpbl-remote-empty-hint">变更文件过多，仅显示前若干个</p>
+              ) : null}
             </>
           )}
         </div>
