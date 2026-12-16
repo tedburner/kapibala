@@ -59,8 +59,10 @@ it.runIf(process.platform === 'win32')(
             '-NonInteractive',
             '-Command',
             `
-      $acl=Get-Acl -LiteralPath $env:KPBL_TEST_TARGET
-      $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+      $path=$env:KPBL_TEST_TARGET
+      $info=if ([System.IO.Directory]::Exists($path)) { New-Object System.IO.DirectoryInfo $path } else { New-Object System.IO.FileInfo $path }
+      $acl=$info.GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+      $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
       @{ protected=$acl.AreAccessRulesProtected; user=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ids=@($rules | ForEach-Object { $_.IdentityReference.Value }) } | ConvertTo-Json -Compress
     `,
           ],
