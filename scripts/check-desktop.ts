@@ -87,7 +87,8 @@ export function checkDesktop(artifacts = false): void {
           // 其余 @kiturone/* 属于执行域（会话、工具、运行），只能经 agent-host 端口访问。
           insist(
             (!specifier.includes('@kiturone/') ||
-              specifier.startsWith('@kiturone/kapibala-protocol')) &&
+              specifier.startsWith('@kiturone/kapibala-protocol') ||
+              specifier.startsWith('@kiturone/kapibala-client')) &&
               !specifier.includes('agent-host'),
             `${relative}: Main imports execution domain`,
           );
@@ -183,6 +184,8 @@ export function checkDesktop(artifacts = false): void {
     '@kiturone/kapibala-cli',
     // 远程访问的 wire 与加密原语：主进程是 Noise 终止点，只使用纯协议包，不触达执行域。
     '@kiturone/kapibala-protocol',
+    // 跨端共享客户端运行时：平台中立状态机，供渲染层消费。
+    '@kiturone/kapibala-client',
     '@phosphor-icons/react',
     '@tanstack/react-virtual',
     'node-pty',

@@ -3,7 +3,7 @@ import type { ExternalSessionService } from '@kiturone/kapibala-host/internal';
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
 import type { Output } from '../../shared/contracts.js';
 import type { RemoteHostEvent, RemoteTransport } from '../../shared/remote-contracts.js';
-import type { ControlIdentity, Lane } from '../../shared/transport.js';
+import type { ControlIdentity, Lane } from '../../shared/wire-peer.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
 import type { Slot } from '../session-kernel/types.js';
 import type { SettingsService } from '../settings-service.js';

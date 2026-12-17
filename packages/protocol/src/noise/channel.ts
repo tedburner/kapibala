@@ -6,6 +6,7 @@ import {
   type AuthorizationResult,
   type DeviceIntroduction,
   type LinkPreamble,
+  REMOTE_PROTOCOL_VERSION,
   decodeAuthorizationResult,
   decodeDeviceIntroduction,
   decodeLinkPreamble,
@@ -123,7 +124,7 @@ export async function initiateChannel(
   options: InitiatorOptions,
 ): Promise<InitiatorResult> {
   const local: LinkPreamble = {
-    version: 1,
+    version: REMOTE_PROTOCOL_VERSION,
     maxRecordPlaintext: Math.min(
       options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT,
       MAX_RECORD_PLAINTEXT,
@@ -166,7 +167,7 @@ export async function respondChannel(
   options: ResponderOptions,
 ): Promise<ResponderResult> {
   const local: LinkPreamble = {
-    version: 1,
+    version: REMOTE_PROTOCOL_VERSION,
     maxRecordPlaintext: Math.min(
       options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT,
       MAX_RECORD_PLAINTEXT,

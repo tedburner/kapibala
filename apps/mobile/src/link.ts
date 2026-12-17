@@ -1,4 +1,12 @@
 import {
+  NormalizedTransportError,
+  ROUTE_DIAL_TIMEOUT_MS,
+  type RouteTarget,
+  type TransportErrorCode,
+  classifyTransportFailure,
+  orderedRemoteTargets,
+} from '@kiturone/kapibala-client';
+import {
   type ByteStream,
   RecordParser,
   type SecureChannel,
@@ -6,82 +14,80 @@ import {
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
 import {
+  HostRoutesSnapshot,
   InboundQueue,
+  REMOTE_EVENTS,
   REMOTE_LIMITS,
   RemotePeer,
   type RemoteWire,
+  isPrivateIpv4,
+  isRelayUrl,
+  isRemoteUrl,
+  isTailnetUrl,
 } from '@kiturone/kapibala-protocol/remote';
-import { isRemoteUrl } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
 import { AndroidLanSocket } from './android-lan';
+import { openMobileWssSocket } from './native-wss';
+import { openMobileRelayChannel } from './relay-transport';
 
 /** 移动端连接阶段；`pairing` 表示主机正在等其本机用户确认。 */
 export type LinkPhase = 'connecting' | 'pairing' | 'connected' | 'failed';
 
-const CONNECT_TIMEOUT_MS = 10_000;
 /** 人工确认预算之外的宽限；与桌面访问端保持一致。 */
 const PAIRING_SLACK_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 export interface HostLinkOptions {
   readonly url: string;
+  readonly routes?: HostRoutesSnapshot;
   readonly hostStaticKey: Uint8Array;
   readonly deviceSecretKey: Uint8Array;
   readonly deviceName: string;
   readonly invitationCode?: Uint8Array;
   readonly onPhase: (phase: LinkPhase, reason?: string) => void;
   readonly onEvent: (method: string, subscriptionId: string | null, params: unknown) => void;
+  readonly onRoutesUpdated?: (routes: HostRoutesSnapshot) => void;
 }
 
-/** React Native 的 WebSocket 只保证 on* 回调；这里只声明实际用到的成员。 */
-interface SocketLike {
-  binaryType: string;
-  readyState: number;
-  send(data: Uint8Array): void;
-  close(code?: number, reason?: string): void;
-  onopen: (() => void) | null;
-  onmessage: ((event: { data: unknown }) => void) | null;
-  onerror: (() => void) | null;
-  onclose: (() => void) | null;
-}
-
-interface SocketConstructor {
-  new (url: string): SocketLike;
-  readonly OPEN: number;
+interface ActiveTransport {
+  readonly kind: RouteTarget['kind'];
+  send(frame: Uint8Array): void;
+  bufferedBytes?: () => number;
+  canAccept?: (bytes: number) => boolean;
+  onDrain?: (listener: () => void) => () => void;
+  close(): void;
 }
 
 /**
- * 移动端到一台主机的加密连接。
+ * 移动端到一台主机的多线路加密连接（支持 LAN / Tailscale 原生 WSS / 自部署 Relay）。
  *
  * 前置约束：
- * - 主机公钥必须来自本地配对记录（首次来自邀请链接），不能取自本次连接；
- * - 只有阶段为 `connected` 时才能发起业务请求。
- *
- * 失败边界：握手失败、记录认证失败与传输关闭都直接关闭整条连接并回报固定原因码；
- *   移动端没有后台重连，断线后由界面显式重试。
- *
- * 设计取舍：Noise 与协议驱动放在 JS 侧而非原生模块——协议是纯 TypeScript，
- *   在 Hermes 上跑同一份实现才能保证与桌面访问端的字节级行为一致。
+ * - 按 `LAN > Tailscale > Relay` 依次尝试已配置线路，复用共享 `classifyTransportFailure` 决策：
+ *   明确网络故障回退下一线路，TLS 证书异常/公钥不匹配/版本不兼容/未知 WSS 握手错误立即熔断；
+ * - 认证后接收 `routes.updated` 并回调上层持久化最新路由快照。
  */
 export class HostLink {
-  private socket?: SocketLike;
+  private transport?: ActiveTransport;
   private peer?: RemotePeer;
   private readonly inbound = new InboundQueue(() => this.fail('PAYLOAD_TOO_LARGE'));
   private phase: LinkPhase = 'connecting';
   private reason: string | undefined;
+  private activeRouteKind?: RouteTarget['kind'];
   private finished = false;
   private connecting?: Promise<void>;
 
   constructor(private readonly options: HostLinkOptions) {}
 
-  get state(): { phase: LinkPhase; reason?: string } {
-    return this.reason === undefined
-      ? { phase: this.phase }
-      : { phase: this.phase, reason: this.reason };
+  get state(): { phase: LinkPhase; reason?: string; routeKind?: RouteTarget['kind'] } {
+    return {
+      phase: this.phase,
+      ...(this.reason !== undefined ? { reason: this.reason } : {}),
+      ...(this.activeRouteKind ? { routeKind: this.activeRouteKind } : {}),
+    };
   }
 
-  /** 建立连接并完成握手；失败后需要新建实例才能重试。 */
+  /** 建立连接并完成多线路选路与 Noise v2 握手；失败后需要新建实例才能重试。 */
   async connect(): Promise<void> {
     if (this.phase === 'connected' || this.finished) return;
     if (this.connecting) return this.connecting;
@@ -104,30 +110,52 @@ export class HostLink {
     this.inbound.close('CLIENT_CLOSED');
     this.peer?.close('CLIENT_CLOSED');
     try {
-      this.socket?.close(1000, 'CLIENT_CLOSED');
+      this.transport?.close();
     } catch {
-      // 连接可能已进入关闭流程；关闭本身幂等。
+      // 关闭本身幂等。
     }
   }
 
   private async run(): Promise<void> {
     this.setPhase('connecting');
-    let socket: SocketLike;
-    try {
-      socket = await openSocket(this.options.url, (frame) => this.inbound.push(frame));
-    } catch (error) {
-      this.fail(codeOf(error, 'HOST_UNAVAILABLE'));
+    const targets = resolveCandidateTargets(this.options.url, this.options.routes);
+    if (targets.length === 0) {
+      this.fail('HOST_UNAVAILABLE');
+      return;
+    }
+
+    let opened: ActiveTransport | null = null;
+    let lastErrorCode = 'HOST_UNAVAILABLE';
+
+    for (const target of targets) {
+      if (this.finished) return;
+      try {
+        opened = await this.openTarget(target);
+        break;
+      } catch (error) {
+        const transportCode = toTransportErrorCode(error);
+        const action = classifyTransportFailure(transportCode);
+        lastErrorCode = transportCode.toUpperCase();
+        if (action === 'security_abort' || action === 'revoked_abort') {
+          this.fail(lastErrorCode);
+          return;
+        }
+      }
+    }
+
+    if (!opened) {
+      this.fail(lastErrorCode);
       return;
     }
     if (this.finished) {
-      socket.close(1000, 'CLIENT_CLOSED');
+      opened.close();
       return;
     }
-    this.socket = socket;
-    socket.onclose = () => this.fail('TRANSPORT_CLOSED');
-    socket.onerror = () => this.fail('TRANSPORT_CLOSED');
+    this.transport = opened;
+    this.activeRouteKind = opened.kind;
+
     const stream: ByteStream = {
-      send: (frame) => socket.send(frame),
+      send: (frame) => opened.send(frame),
       receive: () => this.inbound.receive(),
     };
     let channel: SecureChannel;
@@ -140,7 +168,7 @@ export class HostLink {
           deviceName: this.options.deviceName,
           ...(this.options.invitationCode ? { invitationCode: this.options.invitationCode } : {}),
         }),
-        CONNECT_TIMEOUT_MS,
+        REMOTE_LIMITS.handshakeMs,
       );
       channel = result.channel;
       if (result.authorization.status === 'pairing_pending') {
@@ -162,12 +190,12 @@ export class HostLink {
       return;
     }
     if (this.finished) return;
-    // 入站帧是「长度前缀 + 密文」，必须经 RecordParser 切分；直接当密文会每次都认证失败。
+
     const parser = new RecordParser(channel.maxRecordPlaintext);
     const wire: RemoteWire = {
       send: (frame) => {
         if (this.finished) throw new Error('SERVICE_INVALIDATED');
-        socket.send(frame);
+        opened.send(frame);
       },
       onRecord: (listener) =>
         this.inbound.listen((frame) => {
@@ -181,13 +209,22 @@ export class HostLink {
           for (const record of records) listener(record);
         }),
       close: (reason) => this.fail(reason),
+      ...(opened.bufferedBytes ? { bufferedBytes: opened.bufferedBytes } : {}),
+      ...(opened.canAccept ? { canAccept: opened.canAccept } : {}),
+      ...(opened.onDrain ? { onDrain: opened.onDrain } : {}),
     };
     this.peer = new RemotePeer(
       channel,
       wire,
       {
-        onEvent: (method, subscriptionId, _seq, params) =>
-          this.options.onEvent(method, subscriptionId, params),
+        onEvent: (method, subscriptionId, _seq, params) => {
+          if (method === REMOTE_EVENTS.routesUpdated) {
+            const parsed = HostRoutesSnapshot.safeParse(params);
+            if (parsed.success) this.options.onRoutesUpdated?.(parsed.data);
+            return;
+          }
+          this.options.onEvent(method, subscriptionId, params);
+        },
         onClose: (reason) => this.fail(reason),
       },
       {
@@ -197,6 +234,49 @@ export class HostLink {
       },
     );
     this.setPhase('connected');
+  }
+
+  private async openTarget(target: RouteTarget): Promise<ActiveTransport> {
+    const timeoutMs = ROUTE_DIAL_TIMEOUT_MS[target.kind];
+    if (target.kind === 'relay') {
+      if (!target.routeId) throw new NormalizedTransportError('wss_handshake_unknown');
+      const relay = await openMobileRelayChannel({
+        relayUrl: target.url,
+        routeId: target.routeId,
+        timeoutMs,
+        onFrame: (frame) => this.inbound.push(frame),
+      });
+      relay.onClose((code) => this.fail(code.toUpperCase()));
+      return {
+        kind: 'relay',
+        send: (frame) => relay.send(frame),
+        bufferedBytes: () => relay.bufferedBytes(),
+        canAccept: (bytes) => relay.canAccept(bytes),
+        onDrain: (listener) => relay.onDrain(listener),
+        close: () => relay.close(),
+      };
+    }
+
+    if (target.kind === 'tailscale') {
+      const wss = await openMobileWssSocket(target.url, timeoutMs);
+      wss.onBinary((frame) => this.inbound.push(frame));
+      wss.onClose((code) => this.fail(code.toUpperCase()));
+      return {
+        kind: 'tailscale',
+        send: (frame) => wss.sendBinary(frame),
+        close: () => wss.close(),
+      };
+    }
+
+    // LAN 明文 WS + Noise（Android 走专属模块，iOS 走标准 WebSocket）
+    const lan = await openLanSocket(target.url, timeoutMs, (frame) => this.inbound.push(frame));
+    lan.onclose = () => this.fail('TRANSPORT_CLOSED');
+    lan.onerror = () => this.fail('TRANSPORT_CLOSED');
+    return {
+      kind: 'lan',
+      send: (frame) => lan.send(frame),
+      close: () => lan.close(1000, 'CLIENT_CLOSED'),
+    };
   }
 
   private setPhase(phase: LinkPhase): void {
@@ -214,7 +294,7 @@ export class HostLink {
     this.phase = 'failed';
     this.reason = reason;
     try {
-      this.socket?.close(1000, 'CLIENT_FAILED');
+      this.transport?.close();
     } catch {
       // 同上：关闭幂等。
     }
@@ -222,15 +302,34 @@ export class HostLink {
   }
 }
 
-/** 打开一条 WebSocket 并把二进制消息交给 `push`；超时按主机不可用处理。 */
-async function openSocket(url: string, push: (frame: Uint8Array) => void): Promise<SocketLike> {
-  if (!isRemoteUrl(url)) throw new Error('HOST_UNAVAILABLE');
-  const Constructor: SocketConstructor | undefined =
-    Platform.OS === 'android' && url.startsWith('ws://')
+interface LanSocketLike {
+  binaryType: string;
+  readyState: number;
+  send(data: Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  onopen: (() => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onerror: (() => void) | null;
+  onclose: (() => void) | null;
+}
+
+interface LanSocketConstructor {
+  new (url: string): LanSocketLike;
+  readonly OPEN: number;
+}
+
+async function openLanSocket(
+  url: string,
+  timeoutMs: number,
+  push: (frame: Uint8Array) => void,
+): Promise<LanSocketLike> {
+  if (!isRemoteUrl(url)) throw new NormalizedTransportError('network_unreachable');
+  const Constructor: LanSocketConstructor | undefined =
+    Platform.OS === 'android'
       ? AndroidLanSocket
-      : (globalThis as { WebSocket?: SocketConstructor }).WebSocket;
-  if (!Constructor) throw new Error('TRANSPORT_UNAVAILABLE');
-  const socket: SocketLike = new Constructor(url);
+      : (globalThis as { WebSocket?: LanSocketConstructor }).WebSocket;
+  if (!Constructor) throw new NormalizedTransportError('network_unreachable');
+  const socket: LanSocketLike = new Constructor(url);
   socket.binaryType = 'arraybuffer';
   socket.onmessage = (event) => {
     const data = event.data;
@@ -246,10 +345,10 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
       try {
         socket.close(1000, 'CONNECT_TIMEOUT');
       } catch {
-        // 已关闭的连接不需要再处理。
+        // 忽略
       }
-      reject(new Error('HOST_UNAVAILABLE'));
-    }, CONNECT_TIMEOUT_MS);
+      reject(new NormalizedTransportError('dial_timeout'));
+    }, timeoutMs);
     socket.onopen = () => {
       if (settled) return;
       settled = true;
@@ -260,11 +359,33 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new Error('HOST_UNAVAILABLE'));
+      reject(new NormalizedTransportError('network_unreachable'));
     };
   });
-  if (socket.readyState !== Constructor.OPEN) throw new Error('HOST_UNAVAILABLE');
   return socket;
+}
+
+function resolveCandidateTargets(url: string, routes?: HostRoutesSnapshot): RouteTarget[] {
+  if (routes) {
+    const ordered = orderedRemoteTargets(routes);
+    if (ordered.length > 0) return ordered;
+  }
+  const lanMatch = /^ws:\/\/([0-9.]+):([1-9]\d{0,4})\/kapibala$/.exec(url);
+  if (lanMatch && isPrivateIpv4(lanMatch[1]!) && Number(lanMatch[2]) <= 65535) {
+    return [{ kind: 'lan', url }];
+  }
+  if (isTailnetUrl(url)) {
+    return [{ kind: 'tailscale', url }];
+  }
+  if (isRelayUrl(url)) {
+    return [];
+  }
+  return [];
+}
+
+function toTransportErrorCode(error: unknown): TransportErrorCode {
+  if (error instanceof NormalizedTransportError) return error.code;
+  return 'wss_handshake_unknown';
 }
 
 function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
@@ -279,7 +400,6 @@ function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
-/** 把异常收敛为固定错误码；未知异常不向界面泄漏内部措辞。 */
 function codeOf(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : '';
   return /^[A-Z][A-Z0-9_]{0,63}$/.test(message) ? message : fallback;

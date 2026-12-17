@@ -397,6 +397,13 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       .getByRole('button', { name: 'write-proof-project', exact: true })
       .click();
     await expect(page.getByText('本地链路验证完成。', { exact: true })).toBeVisible();
+    // 窗口刷新与常驻 Host 解耦后，未结算的审批运行继续存活；显式停止后再进入下一轮发送。
+    const stopPending = page.getByRole('button', { name: '停止', exact: true });
+    if (await stopPending.isVisible().catch(() => false)) {
+      await stopPending.click();
+      await expect(stopPending).toHaveCount(0);
+    }
+    expect(fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(false);
     // 首个产物自动打开文件工作区文档；后续图片/Markdown/SVG 通过工具行 chip 或正文链接切换文档。
     await send('html-proof');
     await approve();

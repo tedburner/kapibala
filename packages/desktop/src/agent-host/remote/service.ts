@@ -14,7 +14,7 @@ import {
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
 import type { Notification } from '../../shared/contracts.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { Slot } from '../session-kernel/types.js';
 import { modelCatalog, resolveTurnBinding } from './catalog.js';
 import { StreamingTextRedactor } from './display-text.js';

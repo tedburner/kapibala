@@ -20,7 +20,14 @@ import {
 import { type RemoteEvent, SessionScreen } from './SessionScreen';
 import { HostLink, type LinkPhase } from './link';
 import { describePairingError, parsePairingLink } from './pairing';
-import { type StoredHost, loadDeviceSecret, loadHosts, removeHost, saveHost } from './storage';
+import {
+  type StoredHost,
+  loadDeviceSecret,
+  loadHosts,
+  removeHost,
+  saveHost,
+  updateHostRoutes,
+} from './storage';
 
 type Screen =
   | { kind: 'hosts' }
@@ -103,6 +110,7 @@ export function App() {
         if (ticket !== attempt.current) return;
         const next = new HostLink({
           url: host.url,
+          ...(host.routes ? { routes: host.routes } : {}),
           hostStaticKey: base64Bytes(host.hostStaticKey),
           deviceSecretKey,
           deviceName: 'Kapibala Mobile',
@@ -118,6 +126,11 @@ export function App() {
           },
           onEvent: (method, subscriptionId, params) => {
             for (const listener of listeners.current) listener({ method, subscriptionId, params });
+          },
+          onRoutesUpdated: (routes) => {
+            void updateHostRoutes(host.hostId, routes)
+              .then(setHosts)
+              .catch(() => {});
           },
         });
         linkRef.current = next;
@@ -156,12 +169,29 @@ export function App() {
       if (connecting.current || linkRef.current) return;
       try {
         const target = parsePairingLink(invitation);
+        const now = Date.now();
         const host: StoredHost = {
           hostId: sha256Hex(target.hostStaticKey),
           name: target.name,
           url: target.url,
+          routes: {
+            revision: 0,
+            ...(target.routes.lan ? { lan: { url: target.routes.lan, updatedAt: now } } : {}),
+            ...(target.routes.tailscale
+              ? { tailscale: { url: target.routes.tailscale, updatedAt: now } }
+              : {}),
+            ...(target.routes.relay
+              ? {
+                  relay: {
+                    url: target.routes.relay.url,
+                    routeId: target.routes.relay.routeId,
+                    updatedAt: now,
+                  },
+                }
+              : {}),
+          },
           hostStaticKey: base64Url(target.hostStaticKey),
-          pairedAt: Date.now(),
+          pairedAt: now,
           lastSeenAt: null,
         };
         await connect(host, target.invitationCode);

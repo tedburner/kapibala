@@ -43,7 +43,11 @@ const baseVersionManifestFiles = [
 /** 版本同步与读取共用一份路径清单；历史检出没有协议包或桌面包时保留基础清单，存在时不可漏检。 */
 export function versionManifestFiles(root: string): string[] {
   const files = [...baseVersionManifestFiles];
-  for (const optional of ['packages/protocol/package.json', 'packages/desktop/package.json']) {
+  for (const optional of [
+    'packages/protocol/package.json',
+    'packages/client/package.json',
+    'packages/desktop/package.json',
+  ]) {
     if (fs.existsSync(path.join(root, optional))) files.push(optional);
   }
   return files;
@@ -68,7 +72,7 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
   }
   const version = tag.slice(1);
   if (
-    ![5, 6, 7].includes(manifests.length) ||
+    ![5, 6, 7, 8].includes(manifests.length) ||
     manifests.some((manifest) => manifest.version !== version)
   ) {
     throw new Error('Release tag and package versions must match');
@@ -78,14 +82,26 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
   if (manifests.length === 6) {
     if (
       manifests[5].name !== '@kiturone/kapibala-desktop' &&
-      manifests[5].name !== '@kiturone/kapibala-protocol'
+      manifests[5].name !== '@kiturone/kapibala-protocol' &&
+      manifests[5].name !== '@kiturone/kapibala-client'
     )
       throw new Error('Unexpected optional package name');
   }
   if (manifests.length === 7) {
     if (manifests[5].name !== '@kiturone/kapibala-protocol')
       throw new Error('Unexpected protocol package name');
-    if (manifests[6].name !== '@kiturone/kapibala-desktop')
+    if (
+      manifests[6].name !== '@kiturone/kapibala-desktop' &&
+      manifests[6].name !== '@kiturone/kapibala-client'
+    )
+      throw new Error('Unexpected desktop package name');
+  }
+  if (manifests.length === 8) {
+    if (manifests[5].name !== '@kiturone/kapibala-protocol')
+      throw new Error('Unexpected protocol package name');
+    if (manifests[6].name !== '@kiturone/kapibala-client')
+      throw new Error('Unexpected client package name');
+    if (manifests[7].name !== '@kiturone/kapibala-desktop')
       throw new Error('Unexpected desktop package name');
   }
   if (cliVersion !== version) throw new Error('CLI display version must match the release tag');

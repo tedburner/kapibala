@@ -59,3 +59,63 @@ export function fromUtf8(bytes: Uint8Array): string {
 export function sliceCopy(bytes: Uint8Array, start: number, end = bytes.length): Uint8Array {
   return bytes.slice(start, end);
 }
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function encodeBase64WithAlphabet(bytes: Uint8Array, alphabet: string, pad: boolean): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]!;
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1]! : 0;
+    const b2 = has2 ? bytes[i + 2]! : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += alphabet[(triple >> 18) & 0x3f];
+    out += alphabet[(triple >> 12) & 0x3f];
+    out += has1 ? alphabet[(triple >> 6) & 0x3f] : pad ? '=' : '';
+    out += has2 ? alphabet[triple & 0x3f] : pad ? '=' : '';
+  }
+  return out;
+}
+
+function decodeBase64WithAlphabet(value: string, alphabet: string): Uint8Array {
+  const clean = value.replace(/=+$/, '');
+  if (clean.length % 4 === 1) throw new Error('INVALID_BASE64');
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let buffer = 0;
+  let bits = 0;
+  let index = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const digit = alphabet.indexOf(clean[i]!);
+    if (digit < 0) throw new Error('INVALID_BASE64');
+    buffer = (buffer << 6) | digit;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[index++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return out.subarray(0, index);
+}
+
+/** 标准 Base64 编码；零平台依赖，可在 Node、Browser、Workers 与 Hermes 一致运行。 */
+export function toBase64(bytes: Uint8Array): string {
+  return encodeBase64WithAlphabet(bytes, BASE64_ALPHABET, true);
+}
+
+/** 标准 Base64 解码；非法字符或残缺长度直接抛 `INVALID_BASE64`。 */
+export function fromBase64(value: string): Uint8Array {
+  return decodeBase64WithAlphabet(value, BASE64_ALPHABET);
+}
+
+/** 无填充 Base64URL 编码；用于邀请链接参数与公钥指纹序列化。 */
+export function toBase64Url(bytes: Uint8Array): string {
+  return encodeBase64WithAlphabet(bytes, BASE64URL_ALPHABET, false);
+}
+
+/** 无填充 Base64URL 解码；非法字符直接抛 `INVALID_BASE64`。 */
+export function fromBase64Url(value: string): Uint8Array {
+  return decodeBase64WithAlphabet(value, BASE64URL_ALPHABET);
+}

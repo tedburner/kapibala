@@ -1,0 +1,40 @@
+{
+  "name": "@kiturone/kapibala-client",
+  "version": "0.1.12",
+  "private": true,
+  "description": "Platform-neutral Kapibala client runtime: OwnedSubscriptions, multi-route selector, and operation receipts",
+  "license": "MIT",
+  "author": "tedburner",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tedburner/kapibala.git",
+    "directory": "packages/client"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup --config tsup.config.ts",
+    "dev": "tsup --config tsup.config.ts --watch"
+  },
+  "peerDependencies": {
+    "@kiturone/kapibala-protocol": ">=0.1.0"
+  },
+  "devDependencies": {
+    "@kiturone/kapibala-protocol": "workspace:*",
+    "tsup": "^8.3.6",
+    "typescript": "^5.7.3"
+  }
+}

@@ -54,7 +54,7 @@ import {
   type RunReceipt,
 } from '../shared/contracts.js';
 import { isRemoteAudit } from '../shared/remote-audit.js';
-import type { Lane } from '../shared/transport.js';
+import type { Lane } from '../shared/wire-peer.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';

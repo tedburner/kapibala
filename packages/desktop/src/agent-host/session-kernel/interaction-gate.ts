@@ -7,7 +7,7 @@ import type {
 } from '@kiturone/kapibala';
 import { sanitizeDisplayText } from '@kiturone/kapibala-host/internal';
 import { LIMITS, type Notification, type Params } from '../../shared/contracts.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { Workspaces } from '../workspaces.js';
 import type { PendingApproval, PendingInteraction, PendingQuestionEntry, Slot } from './types.js';
 
@@ -191,7 +191,9 @@ export class InteractionGate {
           },
           'control',
         )
-        .catch(abort);
+        .catch(() => {
+          // 审批已由 Daemon 登记，单个窗口掉线投递失败不得取消待办；由超时或显式中止收口。
+        });
     });
   }
 
@@ -241,6 +243,7 @@ export class InteractionGate {
     return new Promise((resolve) => {
       const finish = (resolution: QuestionResolution, reason: 'resolved' | 'aborted') => {
         if (!this.pendingQuestions.delete(requestId)) return;
+        clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         if (!this.kernel.dead) {
           void this.host
@@ -250,6 +253,7 @@ export class InteractionGate {
         resolve(resolution);
       };
       const abort = () => finish({ status: 'skipped', answers: {} }, 'aborted');
+      const timer = setTimeout(abort, LIMITS.approvalTimeout);
       this.pendingQuestions.set(requestId, {
         slot,
         runId,
@@ -285,7 +289,9 @@ export class InteractionGate {
           },
           'control',
         )
-        .catch(abort);
+        .catch(() => {
+          // 提问已由 Daemon 登记，单个窗口掉线投递失败不得取消待办；由超时或显式中止收口。
+        });
     });
   }
 

@@ -43,7 +43,7 @@ import { RemoteRefreshCoalescer } from '../src/renderer/remote/useRemoteLists.js
 import { LIMITS } from '../src/shared/contracts.js';
 import { RemoteGrantsSync, type RemoteHostEvent } from '../src/shared/remote-contracts.js';
 import { formatShortFingerprint } from '../src/shared/remote-window.js';
-import type { Lane } from '../src/shared/transport.js';
+import type { Lane } from '../src/shared/wire-peer.js';
 
 const directories: string[] = [];
 

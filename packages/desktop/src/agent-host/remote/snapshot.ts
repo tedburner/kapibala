@@ -1,7 +1,7 @@
 import type { RemoteApproval, RemoteSnapshot } from '@kiturone/kapibala-protocol/remote';
 import { LIMITS } from '../../shared/contracts.js';
 import type { Notification } from '../../shared/contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
+import type { ControlIdentity } from '../../shared/wire-peer.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
 import type { Slot } from '../session-kernel/types.js';
 import { clampText, remoteText } from './display-text.js';

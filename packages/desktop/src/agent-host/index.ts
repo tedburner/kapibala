@@ -1,6 +1,6 @@
 import { detectShell } from '@kiturone/kapibala';
 import { RpcEndpoint, safeError } from '../shared/rpc.js';
-import type { ControlIdentity } from '../shared/transport.js';
+import type { ControlIdentity } from '../shared/wire-peer.js';
 import { DesktopHost } from './desktop-host.js';
 import type { RemoteHostEndpoint, RemotePortTransport } from './remote/host-endpoint.js';
 

@@ -14,7 +14,7 @@ import type {
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
 import type { Notification, RunReceipt } from '../../shared/contracts.js';
 import type { Inspection } from '../../shared/observations.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { LatestSnapshot } from '../latest-snapshot.js';
 import type { SettingsService } from '../settings-service.js';
 import type { TerminalService } from '../terminal-service.js';

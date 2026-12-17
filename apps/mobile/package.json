@@ -1,6 +1,6 @@
 {
   "name": "@kiturone/kapibala-mobile",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -11,6 +11,7 @@
     "verify": "pnpm typecheck && expo export --platform android --platform ios --max-workers 2"
   },
   "dependencies": {
+    "@kiturone/kapibala-client": "file:../../packages/client",
     "@kiturone/kapibala-protocol": "file:../../packages/protocol",
     "expo": "~54.0.0",
     "expo-build-properties": "~1.0.0",

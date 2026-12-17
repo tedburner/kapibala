@@ -1,6 +1,6 @@
 import type { RemoteDeviceGrant, RemoteGrantsSync } from '../../shared/remote-contracts.js';
 import type { RemoteBindResult, RemoteConnectionBind } from '../../shared/remote-contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
+import type { ControlIdentity } from '../../shared/wire-peer.js';
 import type { Workspaces } from '../workspaces.js';
 import type { RemoteAuthorizer } from './host-endpoint.js';
 

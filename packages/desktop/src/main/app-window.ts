@@ -9,10 +9,13 @@ import {
   nativeImage,
   nativeTheme,
 } from 'electron';
+import { APP_ORIGIN, LOCAL_WS_PATH } from '../shared/daemon-protocol.js';
 import type { ResolvedDesktopLocale } from '../shared/i18n/index.js';
 import { isAllowedLoopbackSubframeUrl } from '../shared/preview-url.js';
 import { PREVIEW_SCHEME } from '../shared/preview.js';
+import { appEntryUrl, installAppProtocol } from './app-protocol.js';
 import type { MainFallbackLogInput } from './main-logger.js';
+import { TicketSlotRegistry, registerWindowSessionPolicy } from './session-policy.js';
 import { isAllowedRemoteImageUrl, normalizeMainFrameUrl, normalizeUrl } from './url.js';
 import { ensureWindowsBrandIco } from './win-icon.js';
 import {
@@ -76,6 +79,10 @@ export interface AppWindowHost {
   onRendererGone(): void;
   /** 主框架发生真实跨页导航；由入口关闭对应控制通道。 */
   onMainFrameNavigated(): void;
+  /** 两步同步注票槽位仓库（可选；接入 Local Daemon 回环 WS 鉴权时传入）。 */
+  readonly ticketSlots?: TicketSlotRegistry;
+  /** 返回当前 Local Daemon 回环端点（如 `ws://127.0.0.1:43210`）。 */
+  readonly loopbackEndpoint?: () => string | null;
   /** 窗口已销毁；由入口注销它登记的状态。 */
   onWindowClosed(win: BrowserWindow): void;
   /** 把窗口带到用户面前；后台测试模式下由入口决定不显示。 */
@@ -172,6 +179,9 @@ export function createAppWindow(
     }
   });
   let expectedURL = '';
+  let navGen = 0;
+  const rendererDir = path.resolve(assets.directory, '../renderer');
+  installAppProtocol(rendererDir, win.webContents.session);
   // 复制使用标准剪贴板写接口；只放行当前主页面，拒绝读取与所有其它浏览器权限。
   win.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) =>
     callback(
@@ -190,46 +200,68 @@ export function createAppWindow(
       normalizeMainFrameUrl(details.requestingUrl ?? '') === expectedURL &&
       normalizeMainFrameUrl(contents.mainFrame.url) === expectedURL,
   );
-  win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
-    const url = normalizeUrl(details.url);
-    const allowedFile = url.startsWith(
-      normalizeUrl(pathToFileURL(path.resolve(assets.directory, '../renderer') + path.sep).href),
-    );
-    const isSubFrameNavigation = details.resourceType === 'subFrame';
-    const isMainFrameRequest =
-      !isSubFrameNavigation &&
-      (details.resourceType === 'mainFrame' || details.frame === win.webContents.mainFrame);
-    const allowedDevelopment =
-      Boolean(assets.developmentURL) &&
-      isMainFrameRequest &&
-      [
-        new URL(assets.developmentURL!).origin,
-        new URL(assets.developmentURL!.replace('http:', 'ws:')).origin,
-      ].includes(new URL(url).origin);
-    // 预览文档走独立协议；不在白名单里会被这里统一取消，表现为 iframe 空白。
-    const allowedPreview = url.startsWith(`${PREVIEW_SCHEME}:`);
-    // 工作台本地开发服务预览：仅允许非主帧（沙箱子帧 iframe 及其内部 HMR）访问非宿主端口的本机回环开发端口。
-    const allowedLoopbackPreview =
-      !isMainFrameRequest &&
-      isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: assets.developmentURL });
-    // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与公网 http(s)，
-    // 阻断本机回环、云元数据与内网段以防 SSRF，脚本/样式/字体等请求继续被取消。
-    const allowedRemoteImage = details.resourceType === 'image' && isAllowedRemoteImageUrl(url);
-    // `data:` 仅对图片与字体放行，纵深防御避免子帧或脚本借 `data:` 绕过外链约束。
-    const allowedDataUrl =
-      url.startsWith('data:') &&
-      (details.resourceType === 'image' || details.resourceType === 'font');
-    callback({
-      cancel:
-        !allowedFile &&
-        !allowedDevelopment &&
-        !allowedPreview &&
-        !allowedLoopbackPreview &&
-        !allowedRemoteImage &&
-        !url.startsWith('devtools://') &&
-        !allowedDataUrl,
-    });
-  });
+  const ticketSlots = host.ticketSlots ?? new TicketSlotRegistry();
+  const unregisterSessionPolicy = registerWindowSessionPolicy(
+    win.webContents.session,
+    {
+      webContentsId: win.webContents.id,
+      getMainFrameUrl: () => normalizeMainFrameUrl(win.webContents.mainFrame.url),
+      getNavGen: () => navGen,
+      isMainFrame: (details) =>
+        details.resourceType !== 'subFrame' &&
+        (details.resourceType === 'mainFrame' || details.frame === win.webContents.mainFrame),
+      loopbackEndpoint: host.loopbackEndpoint,
+      allowRequest: (details) => {
+        const url = normalizeUrl(details.url);
+        const allowedAppScheme = url.startsWith(`${APP_ORIGIN}/`);
+        const allowedFile = url.startsWith(
+          normalizeUrl(pathToFileURL(rendererDir + path.sep).href),
+        );
+        const isSubFrameNavigation = details.resourceType === 'subFrame';
+        const isMainFrameRequest =
+          !isSubFrameNavigation &&
+          (details.resourceType === 'mainFrame' || details.frame === win.webContents.mainFrame);
+        const allowedDevelopment =
+          Boolean(assets.developmentURL) &&
+          isMainFrameRequest &&
+          [
+            new URL(assets.developmentURL!).origin,
+            new URL(assets.developmentURL!.replace('http:', 'ws:')).origin,
+          ].includes(new URL(url).origin);
+        const endpoint = host.loopbackEndpoint?.();
+        const allowedLocalDaemonWs =
+          Boolean(endpoint) &&
+          isMainFrameRequest &&
+          details.resourceType === 'webSocket' &&
+          details.url === `${endpoint}${LOCAL_WS_PATH}`;
+        // 预览文档走独立协议；不在白名单里会被这里统一取消，表现为 iframe 空白。
+        const allowedPreview = url.startsWith(`${PREVIEW_SCHEME}:`);
+        // 工作台本地开发服务预览：仅允许非主帧（沙箱子帧 iframe 及其内部 HMR）访问非宿主端口的本机回环开发端口。
+        const allowedLoopbackPreview =
+          !isMainFrameRequest &&
+          isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: assets.developmentURL });
+        // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与公网 http(s)，
+        // 阻断本机回环、云元数据与内网段以防 SSRF，脚本/样式/字体等请求继续被取消。
+        const allowedRemoteImage = details.resourceType === 'image' && isAllowedRemoteImageUrl(url);
+        // `data:` 仅对图片与字体放行，纵深防御避免子帧或脚本借 `data:` 绕过外链约束。
+        const allowedDataUrl =
+          url.startsWith('data:') &&
+          (details.resourceType === 'image' || details.resourceType === 'font');
+        return (
+          allowedAppScheme ||
+          allowedFile ||
+          allowedDevelopment ||
+          allowedLocalDaemonWs ||
+          allowedPreview ||
+          allowedLoopbackPreview ||
+          allowedRemoteImage ||
+          url.startsWith('devtools://') ||
+          allowedDataUrl
+        );
+      },
+    },
+    ticketSlots,
+  );
   win.webContents.on('render-process-gone', (_event, details) => {
     host.recordMainEvent({
       level: 'error',
@@ -242,7 +274,11 @@ export function createAppWindow(
     if (!variant?.detached) host.onRendererGone();
   });
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-    // 页内锚点跳转（inPlace = true）不改变物理文档与安全上下文，只有真实跨页导航才关闭控制通道。
+    // 页内锚点跳转（inPlace = true）不改变物理文档与安全上下文，只有真实跨页导航才递增导航代际并撤销旧票。
+    if (mainFrame && !inPlace) {
+      navGen += 1;
+      ticketSlots.revoke(win.webContents.id);
+    }
     if (variant?.detached) return;
     if (mainFrame && !inPlace) host.onMainFrameNavigated();
   });
@@ -285,21 +321,14 @@ export function createAppWindow(
   });
   win.on('closed', () => {
     clearTimeout(resizeTimer);
+    unregisterSessionPolicy();
     host.onWindowClosed(win);
   });
-  const initial = new URL(assets.developmentURL ?? pathToFileURL(assets.rendererFile).href);
-  initial.searchParams.set('mode', currentDisplayMode());
-  for (const [key, value] of Object.entries(variant?.query ?? {}))
-    initial.searchParams.set(key, value);
-  // 与 Chromium 回读的帧 URL 对齐：pathToFileURL 会把 8.3 短名里的 ~ 编码成 %7E，
-  // 帧 URL 却保留字面 ~；两侧统一规范化后再做字面比较（见 url.ts）。
+  const query: Record<string, string> = { mode: currentDisplayMode() };
+  for (const [key, value] of Object.entries(variant?.query ?? {})) query[key] = value;
+  const initial = new URL(assets.developmentURL ?? appEntryUrl());
+  for (const [key, value] of Object.entries(query)) initial.searchParams.set(key, value);
   expectedURL = normalizeUrl(initial.href);
-  if (assets.developmentURL) void win.loadURL(expectedURL);
-  else {
-    // 打包态沿用只带 mode 的查询串；带变体参数的窗口把全部参数交给 loadFile，保证帧 URL 与 expectedURL 一致。
-    const query: Record<string, string> = { mode: currentDisplayMode() };
-    for (const [key, value] of Object.entries(variant?.query ?? {})) query[key] = value;
-    void win.loadFile(assets.rendererFile, { query });
-  }
+  void win.loadURL(expectedURL);
   return { win, expectedURL };
 }

@@ -20,6 +20,7 @@
     "@kiturone/kapibala-cli": "workspace:*",
     "@kiturone/kapibala-host": "workspace:*",
     "@kiturone/kapibala-protocol": "workspace:*",
+    "@kiturone/kapibala-client": "workspace:*",
     "node-pty": "^1.1.0",
     "zod": "4.6.7"
   },

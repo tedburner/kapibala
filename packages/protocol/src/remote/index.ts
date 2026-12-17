@@ -3,6 +3,7 @@ import { REMOTE_LIMITS } from './limits.js';
 
 export { InboundQueue } from './inbound-queue.js';
 export {
+  formatPairingLinkV2,
   isPrivateIpv4,
   isRelayRouteId,
   isRelayUrl,
@@ -10,8 +11,10 @@ export {
   isTailnetUrl,
   normalizeRelayUrl,
   pairingAddress,
+  parsePairingRoutes,
+  type PairingRoutes,
 } from './address.js';
-export const REMOTE_CONTRACT_VERSION = 1;
+export const REMOTE_CONTRACT_VERSION = 2;
 export { REMOTE_LIMITS, REMOTE_ERROR_CODES, type RemoteErrorCode } from './limits.js';
 export {
   FrameAssembler,
@@ -103,6 +106,31 @@ export {
 } from './methods.js';
 export { REMOTE_EVENTS, RelayRouteEvent, type RemoteEventName } from './events.js';
 export {
+  DirectRouteEntry,
+  HostRoutesSnapshot,
+  LanRouteEntry,
+  RelayRouteEntry,
+  RemoteCapabilitiesParams,
+  RemoteCapabilitiesResult,
+  TIMELINE_ITEM_KINDS,
+  TailscaleRouteEntry,
+  TimelineDeltaEvent,
+  TimelineFetchParams,
+  TimelineFetchResult,
+  TimelineHistoryParams,
+  TimelineHistoryResult,
+  TimelineInvalidatedEvent,
+  TimelineItem,
+  type TimelineItemKind,
+  TimelineResumeParams,
+  TimelineResumeResult,
+  TimelineResyncRequiredEvent,
+  TimelineSubscribeParams,
+  TimelineSubscribeResult,
+  TimelineUnsubscribeParams,
+  TimelineUnsubscribeResult,
+} from './timeline.js';
+export {
   type IdFactory,
   RemotePeer,
   type RemotePeerOptions,
@@ -130,7 +158,14 @@ export {
 /** 本端声明的能力：只列已实现的方法，未交付能力不出现在协商结果里。 */
 export const REMOTE_CAPABILITIES = Object.freeze({
   version: REMOTE_CONTRACT_VERSION,
+  features: ['timeline', 'operation_receipts', 'multi_route'],
   methods: [
+    'remote.capabilities',
+    'timeline.subscribe',
+    'timeline.unsubscribe',
+    'timeline.fetch',
+    'timeline.resume',
+    'timeline.history',
     'workspace.list',
     'workspace.listFiles',
     'workspace.readFile',

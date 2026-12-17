@@ -1,6 +1,13 @@
 import { join } from 'node:path';
 import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
-import { isRelayRouteId, isRelayUrl, isRemoteUrl } from '@kiturone/kapibala-protocol/remote';
+import {
+  HostRoutesSnapshot,
+  isPrivateIpv4,
+  isRelayRouteId,
+  isRelayUrl,
+  isRemoteUrl,
+  isTailnetUrl,
+} from '@kiturone/kapibala-protocol/remote';
 import { PrivateRemoteFile } from './private-file.js';
 
 /** 访问端视角的一台已配对主机；只持有主机公钥，不保存任何主机侧私钥或 Relay 令牌。 */
@@ -14,6 +21,8 @@ export interface PairedHost {
   readonly relayUrl?: string;
   /** 可选的自部署 Relay 路由标识。 */
   readonly relayRouteId?: string;
+  /** 多线路路由集合（含持久化递增 revision）。 */
+  readonly routes: HostRoutesSnapshot;
   readonly hostStaticKey: Uint8Array;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -25,13 +34,14 @@ interface StoredHost {
   readonly url: string;
   readonly relayUrl?: string;
   readonly relayRouteId?: string;
+  readonly routes?: HostRoutesSnapshot;
   readonly hostStaticKey: string;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
 }
 
 interface StoredHosts {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly hosts: StoredHost[];
 }
 
@@ -86,6 +96,8 @@ export class RemoteHostStore {
     const hostId = sha256Hex(input.hostStaticKey);
     const existing = this.state.hosts.find((host) => host.hostId === hostId);
     if (!existing && this.state.hosts.length >= MAX_HOSTS) throw new Error('REMOTE_HOST_LIMIT');
+    const pairedAt = existing?.pairedAt ?? input.at ?? Date.now();
+    const routes = deriveRoutesFromLegacy(input.url, input.relayUrl, input.relayRouteId, pairedAt);
     return {
       hostId,
       name: sanitizeName(input.name),
@@ -93,8 +105,9 @@ export class RemoteHostStore {
       ...(input.relayUrl && input.relayRouteId
         ? { relayUrl: input.relayUrl, relayRouteId: input.relayRouteId }
         : {}),
+      routes,
       hostStaticKey: input.hostStaticKey,
-      pairedAt: existing?.pairedAt ?? input.at ?? Date.now(),
+      pairedAt,
       lastSeenAt: existing?.lastSeenAt ?? null,
     };
   }
@@ -115,7 +128,7 @@ export class RemoteHostStore {
       lastSeenAt: input.lastSeenAt ?? host.lastSeenAt,
     };
     this.write({
-      version: 1,
+      version: 2,
       hosts: existing
         ? this.state.hosts.map((host) => (host.hostId === hostId ? record : host))
         : [...this.state.hosts, record],
@@ -123,12 +136,48 @@ export class RemoteHostStore {
     return this.decode(record);
   }
 
+  /**
+   * 仅当已认证主机通过 Noise 通道下发合法且 `revision` 严格递增的路由快照时更新；
+   * 缺失项表示对应线路已撤销，绝不修改 `hostStaticKey`。
+   */
+  updateRoutes(hostId: string, nextRoutes: HostRoutesSnapshot): PairedHost | null {
+    const parsed = HostRoutesSnapshot.safeParse(nextRoutes);
+    if (!parsed.success) return null;
+    const existing = this.state.hosts.find((host) => host.hostId === hostId);
+    if (!existing) return null;
+    const currentRoutes =
+      existing.routes ??
+      deriveRoutesFromLegacy(
+        existing.url,
+        existing.relayUrl,
+        existing.relayRouteId,
+        existing.pairedAt,
+      );
+    if (parsed.data.revision <= currentRoutes.revision) return null;
+
+    const primaryUrl =
+      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? existing.url;
+    const updated: StoredHost = {
+      ...existing,
+      url: primaryUrl,
+      ...(parsed.data.relay
+        ? { relayUrl: parsed.data.relay.url, relayRouteId: parsed.data.relay.routeId }
+        : { relayUrl: undefined, relayRouteId: undefined }),
+      routes: parsed.data,
+    };
+    this.write({
+      version: 2,
+      hosts: this.state.hosts.map((host) => (host.hostId === hostId ? updated : host)),
+    });
+    return this.decode(updated);
+  }
+
   /** 记录一次认证成功；只推进最近活跃时间，不影响配对本身。 */
   touch(hostId: string, at = Date.now()): void {
     const existing = this.state.hosts.find((host) => host.hostId === hostId);
     if (!existing) return;
     this.write({
-      version: 1,
+      version: 2,
       hosts: this.state.hosts.map((host) =>
         host.hostId === hostId ? { ...host, lastSeenAt: at } : host,
       ),
@@ -139,11 +188,14 @@ export class RemoteHostStore {
   remove(hostId: string): boolean {
     const next = this.state.hosts.filter((host) => host.hostId !== hostId);
     if (next.length === this.state.hosts.length) return false;
-    this.write({ version: 1, hosts: next });
+    this.write({ version: 2, hosts: next });
     return true;
   }
 
   private decode(host: StoredHost): PairedHost {
+    const routes =
+      host.routes ??
+      deriveRoutesFromLegacy(host.url, host.relayUrl, host.relayRouteId, host.pairedAt);
     return {
       hostId: host.hostId,
       name: host.name,
@@ -151,6 +203,7 @@ export class RemoteHostStore {
       ...(host.relayUrl && host.relayRouteId
         ? { relayUrl: host.relayUrl, relayRouteId: host.relayRouteId }
         : {}),
+      routes,
       hostStaticKey: new Uint8Array(Buffer.from(host.hostStaticKey, 'base64url')),
       pairedAt: host.pairedAt,
       lastSeenAt: host.lastSeenAt,
@@ -159,10 +212,14 @@ export class RemoteHostStore {
 
   private read(): StoredHosts {
     const raw = this.file.read();
-    if (raw === undefined) return { version: 1, hosts: [] };
+    if (raw === undefined) return { version: 2, hosts: [] };
     try {
       const parsed = JSON.parse(raw) as StoredHosts;
-      if (parsed.version !== 1 || !Array.isArray(parsed.hosts) || parsed.hosts.length > MAX_HOSTS)
+      if (
+        (parsed.version !== 1 && parsed.version !== 2) ||
+        !Array.isArray(parsed.hosts) ||
+        parsed.hosts.length > MAX_HOSTS
+      )
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       const seen = new Set<string>();
       const hosts: StoredHost[] = [];
@@ -170,9 +227,12 @@ export class RemoteHostStore {
         if (!isValidStoredHost(host) || seen.has(host.hostId))
           throw new Error('REMOTE_STORAGE_UNAVAILABLE');
         seen.add(host.hostId);
-        hosts.push(host);
+        const routes =
+          host.routes ??
+          deriveRoutesFromLegacy(host.url, host.relayUrl, host.relayRouteId, host.pairedAt);
+        hosts.push({ ...host, routes });
       }
-      return { version: 1, hosts };
+      return { version: 2, hosts };
     } catch {
       throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     }
@@ -226,6 +286,31 @@ function isValidStoredHost(host: unknown): host is StoredHost {
   }
   const keyBytes = new Uint8Array(Buffer.from(candidate.hostStaticKey, 'base64url'));
   return keyBytes.length === 32 && sha256Hex(keyBytes) === candidate.hostId;
+}
+
+/** 从旧版单 `url` + 可选 Relay 字段无损派生 v2 `HostRoutesSnapshot`。 */
+function deriveRoutesFromLegacy(
+  url: string,
+  relayUrl: string | undefined,
+  relayRouteId: string | undefined,
+  updatedAt: number,
+): HostRoutesSnapshot {
+  const lanMatch = /^ws:\/\/([0-9.]+):([1-9]\d{0,4})\/kapibala$/.exec(url);
+  const lan =
+    lanMatch && isPrivateIpv4(lanMatch[1]!) && Number(lanMatch[2]) <= 65535
+      ? { url, updatedAt }
+      : undefined;
+  const tailscale = isTailnetUrl(url) ? { url, updatedAt } : undefined;
+  const relay =
+    relayUrl && relayRouteId && isRelayUrl(relayUrl) && isRelayRouteId(relayRouteId)
+      ? { url: relayUrl, routeId: relayRouteId, updatedAt }
+      : undefined;
+  return {
+    revision: 0,
+    ...(lan ? { lan } : {}),
+    ...(tailscale ? { tailscale } : {}),
+    ...(relay ? { relay } : {}),
+  };
 }
 
 /** 主机名只用于展示；去掉换行并截断，避免把超长文本带进窗口标题。 */

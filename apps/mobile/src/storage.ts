@@ -1,12 +1,14 @@
+import { HostRoutesSnapshot } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { base64UrlDecode, base64UrlEncode } from './pairing';
 
-/** 一台已配对主机；只保存连接参数与显示名，不保存任何主机侧私钥。 */
+/** 一台已配对主机；只保存连接参数、多线路路由与显示名，不保存任何主机侧私钥。 */
 export interface StoredHost {
   readonly hostId: string;
   readonly name: string;
   readonly url: string;
+  readonly routes?: HostRoutesSnapshot;
   readonly hostStaticKey: string;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -111,6 +113,37 @@ export function saveHost(next: StoredHost): Promise<StoredHost[]> {
     const merged = [next, ...hosts];
     await writeIndex(merged);
     return merged;
+  });
+}
+
+/** 仅接受来自当前已验证主机且 `revision` 严格递增的多线路路由更新，绝不替换主机公钥。 */
+export function updateHostRoutes(
+  hostId: string,
+  nextRoutes: HostRoutesSnapshot,
+): Promise<StoredHost[]> {
+  return serialize(async () => {
+    const parsed = HostRoutesSnapshot.safeParse(nextRoutes);
+    const hosts = await readHosts();
+    if (!parsed.success) return hosts;
+    const existing = hosts.find((h) => h.hostId === hostId);
+    if (!existing) return hosts;
+    const currentRev = existing.routes?.revision ?? -1;
+    if (parsed.data.revision <= currentRev) return hosts;
+
+    const primaryUrl =
+      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? existing.url;
+    const updated: StoredHost = {
+      ...existing,
+      url: primaryUrl,
+      routes: parsed.data,
+    };
+    const encoded = JSON.stringify(updated);
+    await SecureStore.setItemAsync(hostKey(hostId), encoded);
+    // 写入后回读核对，防写入中断导致路由丢失
+    if ((await SecureStore.getItemAsync(hostKey(hostId))) !== encoded) {
+      throw new Error('HOST_STORAGE_INVALID');
+    }
+    return hosts.map((h) => (h.hostId === hostId ? updated : h));
   });
 }
 

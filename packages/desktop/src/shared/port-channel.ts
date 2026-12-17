@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { LIMITS, encodedBytes } from './contracts.js';
-import { BoundedPeer, type ControlIdentity, type Lane } from './transport.js';
+import { type ControlIdentity, DirectPeer, type Lane } from './wire-peer.js';
 
 const envelopeSchema = z.discriminatedUnion('kind', [
   z
@@ -75,13 +75,13 @@ export function portChannelErrorCode(error: unknown): string {
 }
 
 /**
- * 建立在 `BoundedPeer` 之上的命名请求/回复/事件通道。
+ * 建立在 `DirectPeer` 之上的命名请求/回复/事件通道。
  * 前置约束：身份为当前服务代际；两端必须使用同一组业务体 schema；postMessage 自身没有背压，额度由 ACK 释放。
  * 失败边界：非法信封、未知字段或业务体不通过校验即关闭通道；单条回复超过帧预算时改回 SNAPSHOT_TOO_LARGE。
  * 设计取舍：与本地控制 RPC 分离——本地契约绑定渲染层方法表，本通道只提供信封与相关性，方法白名单由各端口自行掌握。
  */
 export class PortChannel<TRequest, TEvent = never> {
-  readonly peer: BoundedPeer;
+  readonly peer: DirectPeer;
   private readonly pending = new Map<string, Pending>();
   private inFlight = 0;
   private closed = false;
@@ -92,7 +92,7 @@ export class PortChannel<TRequest, TEvent = never> {
     private readonly handlers: PortChannelHandlers<TRequest, TEvent>,
     private readonly options: PortChannelOptions = {},
   ) {
-    this.peer = new BoundedPeer(
+    this.peer = new DirectPeer(
       identity,
       post,
       (body, lane) => this.receive(body, lane),

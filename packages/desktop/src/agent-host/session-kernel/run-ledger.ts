@@ -5,7 +5,7 @@ import { withTurnModelBinding } from '@kiturone/kapibala-host/internal';
 import { REMOTE_LIMITS } from '@kiturone/kapibala-protocol/remote';
 import { LIMITS, type Notification, type RunReceipt } from '../../shared/contracts.js';
 import { safeError } from '../../shared/rpc.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { SettingsService } from '../settings-service.js';
 import type { Workspaces } from '../workspaces.js';
 import type { OperationEntry, Scope, Slot, StartRequest } from './types.js';

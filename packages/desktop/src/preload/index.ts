@@ -544,4 +544,8 @@ const api: DesktopAPI = {
   },
 };
 contextBridge.exposeInMainWorld('kapibala', api);
+contextBridge.exposeInMainWorld('kapibalaDaemon', {
+  prepareLocalConnect: () =>
+    ipcRenderer.invoke('kpbl:daemon.prepare-local-connect') as Promise<{ readonly url: string }>,
+});
 ipcRenderer.send('kpbl:ready');

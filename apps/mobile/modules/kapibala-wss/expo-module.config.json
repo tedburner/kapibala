@@ -1,0 +1,5 @@
+{
+  "platforms": ["android", "ios"],
+  "android": { "modules": ["app.kapibala.wss.WssModule"] },
+  "ios": { "modules": ["WssModule"] }
+}

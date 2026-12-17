@@ -14,7 +14,14 @@
     "target": "ESNext",
     "strict": true,
     "noUncheckedIndexedAccess": true,
-    "types": ["react"]
+    "types": ["react"],
+    "paths": {
+      "@kiturone/kapibala-protocol": ["../../packages/protocol/dist/index"],
+      "@kiturone/kapibala-protocol/noise": ["../../packages/protocol/dist/noise/index"],
+      "@kiturone/kapibala-protocol/remote": ["../../packages/protocol/dist/remote/index"],
+      "@kiturone/kapibala-protocol/relay": ["../../packages/protocol/dist/relay/index"],
+      "@kiturone/kapibala-client": ["../../packages/client/dist/index"]
+    }
   },
   "include": ["index.js", "src/**/*.ts", "src/**/*.tsx"]
 }

@@ -30,6 +30,7 @@ import { HTML_PREVIEW_LIMIT } from '../shared/preview.js';
 import type { RemoteSharingPatch, RemoteStatus } from '../shared/remote-contracts.js';
 import type { RemoteHostSummary } from '../shared/remote-window.js';
 import { RpcEndpoint, safeError } from '../shared/rpc.js';
+import { installAppProtocol, registerAppProtocolScheme } from './app-protocol.js';
 import {
   type AppWindowHost,
   type AppWindowVariant,
@@ -39,10 +40,11 @@ import {
 } from './app-window.js';
 import { readBuildInfo, testPaths } from './build-info.js';
 import {
-  ControlLifetime,
+  LocalDaemonManager,
+  isWindowOnlyCloseReason,
   reconnectErrorCopy,
   shouldAutoReconnectControl,
-} from './control-lifetime.js';
+} from './daemon-manager.js';
 import { HostGuard } from './guard.js';
 import {
   type MainFallbackLogInput,
@@ -70,7 +72,7 @@ import {
   readImageDataUrl,
   resolveLocalImagePath,
 } from './preview-file.js';
-import { installPreviewProtocol, previewUrl, registerPreviewScheme } from './preview-protocol.js';
+import { installPreviewProtocol, previewUrl } from './preview-protocol.js';
 import { RemoteGrantStore } from './remote/grants.js';
 import { RemoteHostStore } from './remote/hosts.js';
 import { loadLocalDeviceFingerprint, loadRemoteIdentity } from './remote/identity.js';
@@ -86,9 +88,10 @@ import { resolveWindowsAppId } from './win-icon.js';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 app.setName('Kapibala');
-// 预览协议必须在 ready 前声明特权，否则拿不到独立来源，沙箱 iframe 会被页面 CSP 拦住。
-registerPreviewScheme();
+// 应用自定义协议与预览协议必须在 ready 前一次性声明特权（Electron 仅允许调用一次 registerSchemesAsPrivileged）。
+registerAppProtocolScheme();
 const previews = new PreviewDocuments();
+let daemonManager: LocalDaemonManager | undefined;
 // 离线降级期渲染进程异常上报与在线期保持一致的 20 条/分钟滑动窗口限流，防异常风暴打满磁盘日志。
 const offlineClientErrorTimestamps: number[] = [];
 const OFFLINE_CLIENT_ERROR_WINDOW_MS = 60_000;
@@ -347,6 +350,7 @@ async function requestQuit(): Promise<void> {
     // 先关闭远程入口：远端不得在宿主清理期间继续提交请求或结算审批。
     remoteWindows?.closeAll();
     await remoteAccess?.stop().catch(() => {});
+    await daemonManager?.stop().catch(() => {});
     // blocked 且 Host 已退出 = 既有清理未知场景；shutdown 超时或失败会另行置位。
     let unconfirmed = supervisor ? blocked && supervisor.hasExited() : false;
     if (supervisor && !supervisor.hasExited()) {
@@ -400,12 +404,7 @@ async function requestQuit(): Promise<void> {
   });
   return quitTask;
 }
-async function handle(
-  method: Method,
-  params: unknown,
-  source: RpcEndpoint,
-  lifetime: ControlLifetime,
-): Promise<unknown> {
+async function handle(method: Method, params: unknown, source: RpcEndpoint): Promise<unknown> {
   switch (method) {
     // 更新检查只由用户动作触发：不做启动时自动联网，也不进入宿主子进程。
     // 任何网络 / 响应异常都在 update-check 内降级为 unknown，不抛出到这里。
@@ -643,11 +642,14 @@ async function handle(
   if (scope.workspaceId && !registry.has(scope.workspaceId)) throw new Error('FORBIDDEN');
   if (renderer !== source || backend !== targetBackend || blocked)
     throw new Error('HOST_UNAVAILABLE');
-  const resourceCurrent = () => backend === targetBackend && !blocked;
-  const result = await lifetime.wait(
-    () => targetBackend.call(method, params as never, selection),
-    resourceCurrent,
-  );
+  const assertCurrent = () => {
+    if (renderer !== source || backend !== targetBackend || blocked) {
+      throw new Error('HOST_UNAVAILABLE');
+    }
+  };
+  assertCurrent();
+  const result = await targetBackend.call(method, params as never, selection);
+  assertCurrent();
   if (
     [
       'workspace.openDefault',
@@ -663,18 +665,16 @@ async function handle(
       const previous = preferences.read().recent.find((item) => item.root === workspace.root);
       const alias = ProjectNameSchema.safeParse(previous?.name);
       if (method !== 'workspace.addProject' && alias.success) {
-        if (workspace.trusted && method !== 'workspace.pick')
-          workspace = (await lifetime.wait(
-            () =>
-              targetBackend.call('workspace.addProject', {
-                workspaceId: workspace.id,
-                name: alias.data,
-                trustToken: workspace.trustToken,
-                acceptTrust: false,
-              }),
-            resourceCurrent,
-          )) as Workspace;
-        else workspace.name = alias.data;
+        if (workspace.trusted && method !== 'workspace.pick') {
+          assertCurrent();
+          workspace = (await targetBackend.call('workspace.addProject', {
+            workspaceId: workspace.id,
+            name: alias.data,
+            trustToken: workspace.trustToken,
+            acceptTrust: false,
+          })) as Workspace;
+          assertCurrent();
+        } else workspace.name = alias.data;
       }
       if (method !== 'workspace.pick' && workspace.trusted)
         preferences.recent(workspace.root, workspace.name);
@@ -714,60 +714,56 @@ async function connect(): Promise<void> {
     const epoch = ++controlEpoch;
     const { port1, port2 } = new MessageChannelMain();
     const targetWindow = window;
-    const lifetime = new ControlLifetime(
-      () => renderer === rpc && !blocked,
-      () => notices.reset(),
-    );
     const rpc: RpcEndpoint = new RpcEndpoint(
       { hostInstanceId, controlEpoch: epoch },
       (frame) => port1.postMessage(frame),
       () => {},
       (method, params) => {
         if (renderer !== rpc) throw new Error('HOST_UNAVAILABLE');
-        return handle(method, params, rpc, lifetime);
+        return handle(method, params, rpc);
       },
       (reason) => {
         port1.close();
         if (renderer !== rpc) return;
         const pending = rpc.peer.pendingBytes('data');
         recordMainControlClosed(homeDirectory, epoch, reason, pending, hostInstanceId);
-        lifetime.detach();
+        notices.reset();
         renderer = undefined;
-        remoteLink.invalidate('SERVICE_INVALIDATED');
-        cleanup =
-          supervisor?.detach().catch(() => {
-            unavailable();
-            throw new Error('SESSION_CLEANUP_FAILED');
-          }) ?? Promise.resolve();
-        const alive = Boolean(supervisor && !supervisor.hasExited());
-        const retry = shouldAutoReconnectControl(reason, Boolean(quitTask), blocked, alive);
-        void cleanup.then(() => retry && triggerReconnect()).catch(() => {});
+        if (!isWindowOnlyCloseReason(reason)) {
+          backend = undefined;
+          remoteLink.invalidate('SERVICE_INVALIDATED');
+          cleanup =
+            supervisor?.detach().catch(() => {
+              unavailable();
+              throw new Error('SESSION_CLEANUP_FAILED');
+            }) ?? Promise.resolve();
+          const alive = Boolean(supervisor && !supervisor.hasExited());
+          const retry = shouldAutoReconnectControl(reason, Boolean(quitTask), blocked, alive);
+          void cleanup.then(() => retry && triggerReconnect()).catch(() => {});
+        }
       },
     );
     renderer = rpc;
     let attachFailed = false;
-    if (supervisor && !blocked)
+    if (supervisor && !blocked && !backend)
       try {
         const attached = await supervisor.attach(epoch, async (notification) => {
           notices.observe(notification);
-          if (renderer !== rpc) return;
+          const activeRenderer = renderer;
+          if (!activeRenderer) return;
           const lane = notificationLane(notification.type);
           try {
-            await rpc.sendEvent(notification, lane);
+            await activeRenderer.sendEvent(notification, lane);
           } catch (error) {
             const code = extractMainErrorCode(error, 'OUTPUT_CONGESTED');
-            // 数据通道瞬时拥塞（如后台窗口节流）时丢弃该条非关键增量，不拆毁 Host 与远程连接。
             if (lane === 'data' && code === 'OUTPUT_CONGESTED') return;
-            rpc.peer.close(code);
+            activeRenderer.peer.close(code);
           }
         });
         backend = attached.rpc;
-        // 远程端口与本地控制端口同代交付；共享是否开放由远程服务另行判定，端口就绪本身不开放网络入口。
         remoteLink.attach({ hostInstanceId, controlEpoch: epoch }, attached.remotePort);
         recordMainEpochConnected(homeDirectory, epoch, hostInstanceId);
       } catch {
-        // attach 失败（握手超时、Host 退出）不能吞掉连接投递：不发 kpbl:connected，renderer 的
-        // ready 会永远等待；这里先置位 blocked 并待端口交付后再发送单条准确故障通知。
         attachFailed = true;
         notices.reset();
         blocked = true;
@@ -934,6 +930,8 @@ function createWindow(variant?: AppWindowVariant): ReturnType<typeof createAppWi
     onMainFrameNavigated: () => {
       if (renderer) renderer.peer.close('RENDERER_NAVIGATED');
     },
+    ticketSlots: daemonManager?.ticketSlots,
+    loopbackEndpoint: () => daemonManager?.loopbackEndpoint() ?? null,
     onWindowClosed: (target) => {
       if (window === target) window = undefined;
     },
@@ -1003,21 +1001,18 @@ else {
   void app.whenReady().then(async () => {
     preferences = new Preferences(app.getPath('userData'));
     guard = new HostGuard(app.getPath('userData'));
+    daemonManager = LocalDaemonManager.boot(directory, app.getPath('userData'), developmentURL);
     blocked = guard.inspect().blocked;
     syncNativeMenus();
-    /** 统一校验 IPC 来源是否为主窗口的主框架且 URL 与预期入口一致。 */
     const isTrustedMainFrameEvent = (
       event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
-    ): boolean => {
-      if (
+    ): boolean =>
+      !(
         !window ||
         event.sender !== window.webContents ||
         event.senderFrame !== window.webContents.mainFrame ||
         normalizeMainFrameUrl(event.senderFrame.url) !== expectedURL
-      )
-        return false;
-      return true;
-    };
+      );
     // 首帧同步读取已在内存中的主题枚举；不读取配置，不开放通用同步 RPC。
     ipcMain.on('kpbl:bootstrap-theme', (event) => {
       event.returnValue = isTrustedMainFrameEvent(event) ? displayMode() : 'light';
@@ -1026,6 +1021,7 @@ else {
       if (!isTrustedMainFrameEvent(event) || renderer || connecting) return;
       void connect().catch(unavailable);
     });
+    daemonManager.registerPrepareIpc(isTrustedMainFrameEvent);
     ipcMain.handle('kpbl:reconnect', (event) => {
       if (!isTrustedMainFrameEvent(event)) throw new Error('FORBIDDEN');
       triggerReconnect();
@@ -1088,6 +1084,7 @@ else {
         tray = undefined;
       }
     }
+    installAppProtocol(path.resolve(directory, '../renderer'));
     installPreviewProtocol(previews);
     createMainWindow();
     if (backgroundTest) {

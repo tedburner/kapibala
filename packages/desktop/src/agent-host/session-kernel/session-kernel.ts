@@ -8,7 +8,7 @@ import {
   InspectionSchema,
   type RuntimeSnapshot,
 } from '../../shared/observations.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import { LatestSnapshot } from '../latest-snapshot.js';
 import { InteractionGate } from './interaction-gate.js';
 import { PresentationViews } from './presentation-views.js';

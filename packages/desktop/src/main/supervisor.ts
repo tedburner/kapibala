@@ -6,7 +6,7 @@ import {
 } from 'electron';
 import type { Notification } from '../shared/contracts.js';
 import { RpcEndpoint } from '../shared/rpc.js';
-import type { ControlIdentity } from '../shared/transport.js';
+import type { ControlIdentity } from '../shared/wire-peer.js';
 import { withShutdownDeadline } from './deadline.js';
 import type { HostGuard } from './guard.js';
 import { appendMainFallbackLog, digestMainValue } from './main-logger.js';

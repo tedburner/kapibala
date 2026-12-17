@@ -547,6 +547,12 @@ export const RunChangedEvent = z.object({ receipt: RemoteRunReceipt }).strict();
 
 /** 远程方法名；主机白名单与访问端能力协商共用这一份字面量。 */
 export const REMOTE_METHODS = Object.freeze({
+  remoteCapabilities: 'remote.capabilities',
+  timelineSubscribe: 'timeline.subscribe',
+  timelineUnsubscribe: 'timeline.unsubscribe',
+  timelineFetch: 'timeline.fetch',
+  timelineResume: 'timeline.resume',
+  timelineHistory: 'timeline.history',
   workspaceList: 'workspace.list',
   workspaceListFiles: 'workspace.listFiles',
   workspaceReadFile: 'workspace.readFile',

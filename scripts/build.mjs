@@ -30,8 +30,9 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 const BUILD_PACKAGES = [
   '@kiturone/kapibala',
   '@kiturone/kapibala-mcp',
-  // 私有协议包不是发布包，但桌面与其余运行时都以产物方式消费它的子路径，所以随根构建产出。
+  // 私有协议包与跨端客户端包不是发布包，但桌面与其余运行时都以产物方式消费它们的子路径，所以随根构建产出。
   '@kiturone/kapibala-protocol',
+  '@kiturone/kapibala-client',
   '@kiturone/kapibala-host',
   '@kiturone/kapibala-cli',
 ];
