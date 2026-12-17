@@ -14,6 +14,7 @@ import {
   validateNpmVersion,
   validateRelease,
   validateReleaseNotes,
+  versionManifestFiles,
 } from '../release.js';
 
 const manifests: Manifest[] = [
@@ -332,7 +333,7 @@ describe('public registry lookup', () => {
     await expect(readRegistry(expected.name, fetcher)).rejects.toThrow(/connection reset/);
   });
 });
-it('工作区版本检查包含桌面清单，拒绝 SDK 与客户端版本漂移', () => {
+it('工作区版本检查包含协议与桌面清单，且覆盖仓库内所有 packages/* 包', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-release-desktop-'));
   try {
     for (const file of [
@@ -341,6 +342,7 @@ it('工作区版本检查包含桌面清单，拒绝 SDK 与客户端版本漂�
       'packages/mcp/package.json',
       'packages/cli/package.json',
       'packages/host/package.json',
+      'packages/protocol/package.json',
       'packages/desktop/package.json',
     ]) {
       fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -355,7 +357,33 @@ it('工作区版本检查包含桌面清单，拒绝 SDK 与客户端版本漂�
       "export const CLI_VERSION = '0.0.10';",
     );
     expect(() => readWorkspaceVersion(root)).toThrow(/inconsistent/i);
+
+    fs.writeFileSync(
+      path.join(root, 'packages/desktop/package.json'),
+      JSON.stringify({ version: '0.0.10' }),
+    );
+    fs.writeFileSync(
+      path.join(root, 'packages/protocol/package.json'),
+      JSON.stringify({ version: '0.0.0' }),
+    );
+    expect(() => readWorkspaceVersion(root)).toThrow(/inconsistent/i);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+
+  // 防止未来在 packages/ 下新增工作区包却漏进 versionManifestFiles，导致桌面打包报 WORKSPACE_VERSION_MISMATCH。
+  const repoRoot = path.resolve(import.meta.dirname, '../..');
+  const tracked = new Set(versionManifestFiles(repoRoot));
+  const actualPackages = fs
+    .readdirSync(path.join(repoRoot, 'packages'), { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        fs.existsSync(path.join(repoRoot, 'packages', entry.name, 'package.json')),
+    )
+    .map((entry) => `packages/${entry.name}/package.json`);
+  for (const manifest of actualPackages) {
+    expect(tracked.has(manifest)).toBe(true);
+  }
+  expect(readWorkspaceVersion(repoRoot)).toMatch(/^\d+\.\d+\.\d+$/);
 });

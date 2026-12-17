@@ -40,11 +40,12 @@ const baseVersionManifestFiles = [
   'packages/host/package.json',
 ];
 
-/** 版本同步与读取共用一份路径清单；历史检出没有桌面包时保留三包流程，桌面存在时不可漏检。 */
+/** 版本同步与读取共用一份路径清单；历史检出没有协议包或桌面包时保留基础清单，存在时不可漏检。 */
 export function versionManifestFiles(root: string): string[] {
   const files = [...baseVersionManifestFiles];
-  if (fs.existsSync(path.join(root, 'packages/desktop/package.json')))
-    files.push('packages/desktop/package.json');
+  for (const optional of ['packages/protocol/package.json', 'packages/desktop/package.json']) {
+    if (fs.existsSync(path.join(root, optional))) files.push(optional);
+  }
   return files;
 }
 

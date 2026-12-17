@@ -155,7 +155,7 @@ describe('version bumping', () => {
     expect(() => bumpCliVersionSource('export const x = 1;\n', '0.0.4')).toThrow(/CLI_VERSION/i);
   });
 });
-it('版本事务同步桌面版本但不扩大 npm 发布包集合', () => {
+it('版本事务同步协议与桌面版本但不扩大 npm 发布包集合', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-flow-desktop-'));
   temporaryRoots.push(root);
   for (const file of [
@@ -164,6 +164,7 @@ it('版本事务同步桌面版本但不扩大 npm 发布包集合', () => {
     'packages/mcp/package.json',
     'packages/cli/package.json',
     'packages/host/package.json',
+    'packages/protocol/package.json',
     'packages/desktop/package.json',
   ]) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -175,7 +176,10 @@ it('版本事务同步桌面版本但不扩大 npm 发布包集合', () => {
     "export const CLI_VERSION = '0.0.10';\n",
   );
   const changes = prepareVersionBump(root, '0.1.0');
-  expect(changes).toHaveLength(7);
+  expect(changes).toHaveLength(8);
+  expect(changes.find((item) => item.file === 'packages/protocol/package.json')?.updated).toContain(
+    '0.1.0',
+  );
   expect(changes.find((item) => item.file === 'packages/desktop/package.json')?.updated).toContain(
     '0.1.0',
   );
