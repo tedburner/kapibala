@@ -385,5 +385,11 @@ it('工作区版本检查包含协议与桌面清单，且覆盖仓库内所有 
   for (const manifest of actualPackages) {
     expect(tracked.has(manifest)).toBe(true);
   }
-  expect(readWorkspaceVersion(repoRoot)).toMatch(/^\d+\.\d+\.\d+$/);
+  const currentVersion = readWorkspaceVersion(repoRoot);
+  expect(currentVersion).toMatch(/^\d+\.\d+\.\d+$/);
+  // validateRelease 必须与 versionManifestFiles 同步演进，直接校验真实仓库的全部清单。
+  const realManifests = versionManifestFiles(repoRoot).map(
+    (file) => JSON.parse(fs.readFileSync(path.join(repoRoot, file), 'utf8')) as Manifest,
+  );
+  expect(validateRelease(`v${currentVersion}`, realManifests, currentVersion)).toBe(currentVersion);
 });
