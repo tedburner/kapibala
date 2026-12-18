@@ -43,9 +43,12 @@ export function LaunchpadView({
   onWorktreeEnabledChange,
   onWorktreeBranchChange,
 }: LaunchpadViewProps) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const activeSpace = spaces.find((s) => s.id === activeWorkspaceId) ?? spaces[0];
   const showWorktreeToggle = Boolean(activeSpace && activeSpace.kind === 'project');
+  const greetingParts = activeSpace
+    ? t('launchpad.greetingWorkspace', { name: '\0' }).split('\0')
+    : null;
   return (
     <section aria-label={t('launchpad.landmark')} className="kpbl-launchpad">
       <div className="kpbl-settings-titlebar kpbl-drag" aria-hidden="true" />
@@ -54,19 +57,12 @@ export function LaunchpadView({
         <h1 className="kpbl-launchpad-title">
           {greeting ? (
             greeting
-          ) : activeSpace ? (
-            locale === 'en' ? (
-              <>
-                <span>Start a new task in </span>
-                <span className="kpbl-launchpad-space-chip">{activeSpace.name}</span>
-              </>
-            ) : (
-              <>
-                <span>在</span>
-                <span className="kpbl-launchpad-space-chip">{activeSpace.name}</span>
-                <span>开始新任务</span>
-              </>
-            )
+          ) : activeSpace && greetingParts && greetingParts.length === 2 ? (
+            <>
+              {greetingParts[0] ? <span>{greetingParts[0]}</span> : null}
+              <span className="kpbl-launchpad-space-chip">{activeSpace.name}</span>
+              {greetingParts[1] ? <span>{greetingParts[1]}</span> : null}
+            </>
           ) : (
             t('launchpad.greetingDefault')
           )}

@@ -47,6 +47,22 @@ interface LoadedComposerModule {
   readonly ReferencePopover: FunctionComponent<Record<string, unknown>>;
   readonly sanitizeApprovalDisplayText: (raw: string) => string;
   readonly extractLocalhostPreviewUrl: (raw: string | undefined) => string | undefined;
+  readonly stepQueueFlushTracker: (
+    prev: {
+      readonly scopeKey: string;
+      readonly isRunning: boolean;
+      readonly pendingFlush: boolean;
+    },
+    next: { readonly scopeKey: string; readonly isRunning: boolean; readonly busy: boolean },
+  ) => {
+    readonly tracker: {
+      readonly scopeKey: string;
+      readonly isRunning: boolean;
+      readonly pendingFlush: boolean;
+    };
+    readonly shouldFlush: boolean;
+  };
+  readonly dispatchComposerPayload: (params: Record<string, unknown>) => Promise<boolean>;
   readonly resolveActiveTrigger: (
     draft: string,
     allowSlashCommands: boolean,
@@ -1180,5 +1196,70 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
     } finally {
       await useSettingsStore.getState().resetGeneralPreferences();
     }
+  });
+
+  it('运行中 FIFO 排队不覆盖、切会话不误发、瞬态 busy 不卡死、取消与拒发均可恢复', async () => {
+    const { createSessionStore } = await import('../src/renderer/stores/session-store.js');
+
+    const store = createSessionStore();
+    store.getState().enqueueQueuedSend('s1', { text: '第一条追问', references: [] });
+    store.getState().enqueueQueuedSend('s1', { text: '第二条追问', references: [] });
+    expect(store.getState().queuedSendByKey.s1?.map((item) => item.text)).toEqual([
+      '第一条追问',
+      '第二条追问',
+    ]);
+    expect(store.getState().shiftQueuedSend('s1')?.text).toBe('第一条追问');
+    expect(store.getState().shiftQueuedSend('s1')?.text).toBe('第二条追问');
+    expect(store.getState().queuedSendByKey.s1).toBeUndefined();
+
+    store.getState().markScopeCancelled('s1');
+    expect(store.getState().consumeScopeCancelled('s1')).toBe(true);
+    expect(store.getState().consumeScopeCancelled('s1')).toBe(false);
+
+    /* 跨会话切换：从运行中的 s1 切到空闲的 s2 绝不触发 flush。 */
+    const switched = composerMod.stepQueueFlushTracker(
+      { scopeKey: 's1', isRunning: true, pendingFlush: false },
+      { scopeKey: 's2', isRunning: false, busy: false },
+    );
+    expect(switched.shouldFlush).toBe(false);
+    expect(switched.tracker.pendingFlush).toBe(false);
+
+    /* 瞬态 busy：运行刚结束时 busy 为 true 先挂起 pendingFlush，待 busy 解除立即触发。 */
+    const busyEnd = composerMod.stepQueueFlushTracker(
+      { scopeKey: 's1', isRunning: true, pendingFlush: false },
+      { scopeKey: 's1', isRunning: false, busy: true },
+    );
+    expect(busyEnd.shouldFlush).toBe(false);
+    expect(busyEnd.tracker.pendingFlush).toBe(true);
+    const afterBusy = composerMod.stepQueueFlushTracker(busyEnd.tracker, {
+      scopeKey: 's1',
+      isRunning: false,
+      busy: false,
+    });
+    expect(afterBusy.shouldFlush).toBe(true);
+    expect(afterBusy.tracker.pendingFlush).toBe(false);
+
+    /* 下游拒绝或抛错返回 false，确保调用方能够回填草稿不丢字。 */
+    const rejected = await composerMod.dispatchComposerPayload({
+      scopeKey: 's1',
+      payload: { text: '待发消息', references: [] },
+      isExternalHarness: false,
+      controlledDraft: false,
+      clearDraftAfter: false,
+      onSend: async () => false,
+    });
+    expect(rejected).toBe(false);
+
+    const threw = await composerMod.dispatchComposerPayload({
+      scopeKey: 's1',
+      payload: { text: '待发消息', references: [] },
+      isExternalHarness: false,
+      controlledDraft: false,
+      clearDraftAfter: false,
+      onSend: async () => {
+        throw new Error('network');
+      },
+    });
+    expect(threw).toBe(false);
   });
 });

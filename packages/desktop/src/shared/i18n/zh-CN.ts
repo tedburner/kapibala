@@ -97,7 +97,7 @@ export const ZH_CN_MESSAGES = {
   'launchpad.greetingDefault': '今天想构建什么？',
   'launchpad.setupModelHint': '尚未配置可用模型与 API 密钥，先完成配置即可开始对话',
   'launchpad.setupModelBtn': '配置模型',
-  'launchpad.greetingWorkspace': '在 {name} 开始新任务',
+  'launchpad.greetingWorkspace': '在{name}开始新任务',
   'launchpad.needTrust': '需信任授权',
 
   'composer.sendAria': '发送消息',

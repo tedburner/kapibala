@@ -6,7 +6,43 @@ import {
   selectReferenceChips,
   useSessionStore,
 } from '../../stores/index.js';
-import { Button, Icon, IconButton } from '../../ui/index.js';
+import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
+
+/** 排队状态机跟踪快照：绑定 `scopeKey` 与瞬态 `busy` 挂起标志，防止跨会话误发或卡死。 */
+export interface QueueFlushTracker {
+  readonly scopeKey: string;
+  readonly isRunning: boolean;
+  readonly pendingFlush: boolean;
+}
+
+/**
+ * 纯函数推进排队发送状态机：
+ * - `scopeKey` 切换时仅重置跟踪基线，绝不把旧会话的运行结束误判为新会话的触发条件；
+ * - 同一会话从 `isRunning: true -> false` 时置位 `pendingFlush`，若当下 `busy` 为真则保留待刷标志直至 `busy` 解除。
+ */
+export function stepQueueFlushTracker(
+  prev: QueueFlushTracker,
+  next: { readonly scopeKey: string; readonly isRunning: boolean; readonly busy: boolean },
+): { readonly tracker: QueueFlushTracker; readonly shouldFlush: boolean } {
+  if (prev.scopeKey !== next.scopeKey) {
+    return {
+      tracker: { scopeKey: next.scopeKey, isRunning: next.isRunning, pendingFlush: false },
+      shouldFlush: false,
+    };
+  }
+  const justFinished = prev.isRunning && !next.isRunning;
+  const pending = next.isRunning ? false : prev.pendingFlush || justFinished;
+  if (pending && !next.isRunning && !next.busy) {
+    return {
+      tracker: { scopeKey: next.scopeKey, isRunning: false, pendingFlush: false },
+      shouldFlush: true,
+    };
+  }
+  return {
+    tracker: { scopeKey: next.scopeKey, isRunning: next.isRunning, pendingFlush: pending },
+    shouldFlush: false,
+  };
+}
 
 /** 将排队追问回填到当前草稿、引用胶囊与图片附件托盘，供用户修订。 */
 export function restoreQueuedPayloadToDraft(
@@ -21,7 +57,7 @@ export function restoreQueuedPayloadToDraft(
     cur.addImageAttachment(scopeKey, { attachment: att });
 }
 
-/** 将当前输入载荷加入运行中发送队列并清空草稿与附件托盘。 */
+/** 将当前输入载荷追加到运行中 FIFO 发送队列并清空草稿与附件托盘（不覆盖前序排队消息）。 */
 export function enqueueFollowUpPayload(
   scopeKey: string,
   payload: QueuedFollowUp,
@@ -29,13 +65,13 @@ export function enqueueFollowUpPayload(
   updateDraft: (next: string) => void,
 ): void {
   const cur = useSessionStore.getState();
-  cur.setQueuedSend(scopeKey, payload);
+  cur.enqueueQueuedSend(scopeKey, payload);
   updateDraft('');
   cur.clearReferenceChips(scopeKey);
   if (!payload.text.startsWith('/') && !isExternalHarness) cur.clearImageAttachments(scopeKey);
 }
 
-/** 统一派发输入载荷并在非受控草稿模式下清理提交后的草稿与附件。 */
+/** 统一派发输入载荷并在非受控草稿模式下清理提交后的草稿与附件，返回发送是否被下游接受。 */
 export function dispatchComposerPayload(params: {
   readonly scopeKey: string;
   readonly payload: QueuedFollowUp;
@@ -43,16 +79,22 @@ export function dispatchComposerPayload(params: {
   readonly controlledDraft: boolean;
   readonly clearDraftAfter: boolean;
   readonly onSend: (payload: QueuedFollowUp) => void | boolean | Promise<boolean> | Promise<void>;
-}): void {
-  const finish = (accepted: unknown) => {
-    if (accepted === false || params.controlledDraft || !params.clearDraftAfter) return;
-    finalizeSubmittedDraft(params.scopeKey, params.payload.text, params.isExternalHarness);
+}): Promise<boolean> {
+  const finish = (accepted: unknown): boolean => {
+    if (accepted === false) return false;
+    if (!params.controlledDraft && params.clearDraftAfter) {
+      finalizeSubmittedDraft(params.scopeKey, params.payload.text, params.isExternalHarness);
+    }
+    return true;
   };
-  const outcome = params.onSend(params.payload);
-  if (outcome && typeof (outcome as PromiseLike<unknown>).then === 'function') {
-    void Promise.resolve(outcome).then(finish, () => {});
-  } else {
-    finish(outcome);
+  try {
+    const outcome = params.onSend(params.payload);
+    if (outcome && typeof (outcome as PromiseLike<unknown>).then === 'function') {
+      return Promise.resolve(outcome).then(finish, () => false);
+    }
+    return Promise.resolve(finish(outcome));
+  } catch {
+    return Promise.resolve(false);
   }
 }
 
@@ -78,45 +120,57 @@ export function finalizeSubmittedDraft(
   }
 }
 
-/** 运行中排队追问预览条：展示待发送摘要并提供「编辑」回填草稿与「取消」移除。 */
+/** 运行中排队追问预览条：展示队首摘要与剩余条数，提供「编辑」回填草稿与「取消」移除；发送被拒时自动回填草稿防丢字。 */
 export function QueuedSendBar(props: {
   readonly scopeKey: string;
   readonly isRunning: boolean;
   readonly busy: boolean;
-  readonly onDispatch: (payload: QueuedFollowUp) => void;
+  readonly onDispatch: (payload: QueuedFollowUp) => Promise<boolean>;
   readonly onRestoreToDraft: (payload: QueuedFollowUp) => void;
-  readonly cancelTokenRef: { current: boolean };
 }) {
   const { t } = useI18n();
-  const { scopeKey, isRunning, busy, onDispatch, onRestoreToDraft, cancelTokenRef } = props;
-  const queued = useSessionStore((s) => s.queuedSendByKey[scopeKey]);
-  const prevRunningRef = useRef(isRunning);
+  const { scopeKey, isRunning, busy, onDispatch, onRestoreToDraft } = props;
+  const queue = useSessionStore((s) => s.queuedSendByKey[scopeKey]);
+  const trackerRef = useRef<QueueFlushTracker>({
+    scopeKey,
+    isRunning,
+    pendingFlush: false,
+  });
 
   useEffect(() => {
-    const wasRunning = prevRunningRef.current;
-    prevRunningRef.current = isRunning;
-    if (isRunning) return;
-    if (!wasRunning || busy || !queued) {
-      cancelTokenRef.current = false;
+    const { tracker, shouldFlush } = stepQueueFlushTracker(trackerRef.current, {
+      scopeKey,
+      isRunning,
+      busy,
+    });
+    trackerRef.current = tracker;
+    if (!shouldFlush) return;
+    const store = useSessionStore.getState();
+    const wasCancelled = store.consumeScopeCancelled(scopeKey);
+    const head = store.shiftQueuedSend(scopeKey);
+    if (!head) return;
+    if (wasCancelled) {
+      onRestoreToDraft(head);
       return;
     }
-    const wasCancelled = cancelTokenRef.current;
-    cancelTokenRef.current = false;
-    useSessionStore.getState().clearQueuedSend(scopeKey);
-    if (wasCancelled) onRestoreToDraft(queued);
-    else onDispatch(queued);
-  }, [busy, cancelTokenRef, isRunning, onDispatch, onRestoreToDraft, queued, scopeKey]);
+    void onDispatch(head).then((accepted) => {
+      if (!accepted) onRestoreToDraft(head);
+    });
+  }, [busy, isRunning, onDispatch, onRestoreToDraft, scopeKey]);
 
-  if (!queued) return null;
+  const head = queue?.[0];
+  if (!head) return null;
+  const extraCount = (queue?.length ?? 1) - 1;
   const preview =
-    queued.text.trim() ||
-    (queued.attachments && queued.attachments.length > 0
-      ? `[${queued.attachments.length} ${t('composer.queuedImages')}]`
+    head.text.trim() ||
+    (head.attachments && head.attachments.length > 0
+      ? `[${head.attachments.length} ${t('composer.queuedImages')}]`
       : '');
   return (
     <output className="kpbl-queued-bar">
       <Icon name="alarm" size={13} />
       <span className="kpbl-queued-label">{t('composer.queuedLabel')}</span>
+      {extraCount > 0 ? <Badge tone="neutral">{`+${extraCount}`}</Badge> : null}
       <span className="kpbl-queued-text" title={preview}>
         {preview}
       </span>
@@ -125,8 +179,8 @@ export function QueuedSendBar(props: {
           size="xs"
           variant="ghost"
           onClick={() => {
-            useSessionStore.getState().clearQueuedSend(scopeKey);
-            onRestoreToDraft(queued);
+            const shifted = useSessionStore.getState().shiftQueuedSend(scopeKey);
+            if (shifted) onRestoreToDraft(shifted);
           }}
         >
           {t('composer.queuedEdit')}
@@ -135,7 +189,9 @@ export function QueuedSendBar(props: {
           size="xs"
           icon="x"
           aria-label={t('composer.queuedCancelAria')}
-          onClick={() => useSessionStore.getState().clearQueuedSend(scopeKey)}
+          onClick={() => {
+            useSessionStore.getState().shiftQueuedSend(scopeKey);
+          }}
         />
       </div>
     </output>

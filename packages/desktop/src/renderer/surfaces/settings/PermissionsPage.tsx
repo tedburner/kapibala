@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type KeyboardEvent, useRef, useState } from 'react';
 import type { Workspace } from '../../../shared/contracts.js';
 import { useI18n } from '../../i18n.js';
 import { useWorkspaceStore } from '../../stores/index.js';
@@ -105,6 +105,7 @@ export function PermissionsPage({
   const [fullAccessBusy, setFullAccessBusy] = useState(false);
   const [fullAccessError, setFullAccessError] = useState('');
   const [notice, setNotice] = useState('');
+  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const activeDefaultMode = catalog?.permissionMode ?? 'Approval';
   const activeRulesWorkspaceId = activeSessionScope?.workspaceId ?? workspaceId;
@@ -197,17 +198,46 @@ export function PermissionsPage({
           role="radiogroup"
           aria-label={t('perm.defaultModeTitle')}
           className="kpbl-perm-radio-group"
+          onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+            if (savingMode || hostDown) return;
+            const currentIdx = Math.max(
+              0,
+              DEFAULT_MODES.findIndex((m) => m.mode === activeDefaultMode),
+            );
+            let nextIdx = -1;
+            if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+              nextIdx = (currentIdx + 1) % DEFAULT_MODES.length;
+            } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+              nextIdx = (currentIdx - 1 + DEFAULT_MODES.length) % DEFAULT_MODES.length;
+            } else if (event.key === 'Home') {
+              nextIdx = 0;
+            } else if (event.key === 'End') {
+              nextIdx = DEFAULT_MODES.length - 1;
+            }
+            if (nextIdx >= 0) {
+              event.preventDefault();
+              const target = DEFAULT_MODES[nextIdx];
+              radioRefs.current[nextIdx]?.focus();
+              if (target && target.mode !== activeDefaultMode) {
+                void selectDefaultMode(target.mode);
+              }
+            }
+          }}
         >
-          {DEFAULT_MODES.map((option) => {
+          {DEFAULT_MODES.map((option, idx) => {
             const isCurrent = activeDefaultMode === option.mode;
             return (
               <button
                 key={option.mode}
+                ref={(node) => {
+                  radioRefs.current[idx] = node;
+                }}
                 type="button"
                 // biome-ignore lint/a11y/useSemanticElements: 单选卡行需完整承载标题、说明与当前徽章，采用 WAI-ARIA radio 模式。
                 role="radio"
                 aria-checked={isCurrent}
                 aria-label={option.label}
+                tabIndex={isCurrent ? 0 : -1}
                 data-selected={isCurrent ? 'true' : undefined}
                 disabled={savingMode || hostDown}
                 className="kpbl-perm-radio-row"

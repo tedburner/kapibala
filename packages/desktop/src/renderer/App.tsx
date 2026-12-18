@@ -199,6 +199,7 @@ export function App() {
         worktreeId: rt.activeWorktreeId ?? null,
         spaces: wsSpaces,
         busy: rt.busy || isReadonlyExternalArchive,
+        hideMissingKeyGuidance: !rt.activeThread,
         placeholder: isReadonlyExternalArchive
           ? t('composer.readonlyArchivePlaceholder')
           : undefined,

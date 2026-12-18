@@ -88,6 +88,8 @@ export interface OmniComposerProps
   readonly worktreeEnabled?: boolean;
   readonly worktreeBranchDraft?: string;
   readonly missingApiKey?: boolean;
+  /** 启动台已有独立首屏配置引导时隐藏输入卡底部重复的缺密钥提示。 */
+  readonly hideMissingKeyGuidance?: boolean;
   readonly quotaExhausted?: boolean;
   /** 使用输入框已选代理的额度来源，缺省时不展示查询入口。 */
   readonly queryQuota?: OmniComposerBarProps['queryQuota'];
@@ -135,7 +137,6 @@ export function OmniComposer(props: OmniComposerProps) {
   const wtBranch = props.worktreeBranchDraft ?? storeWtBranch;
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const cancelTokenRef = useRef(false);
   const activeSpace = spaces.find((s) => s.id === workspaceId) ?? spaces[0];
   const pop = useCompletionPopoverState(
     props,
@@ -246,11 +247,10 @@ export function OmniComposer(props: OmniComposerProps) {
     pop.setHighlightIdx(0);
     updateDraft(e.currentTarget.value);
   };
-
   const stepHistory = (dir: -1 | 1) => {
     let nextVal: string | undefined;
     flushSync(() => {
-      const res = useSessionStore.getState().recallPromptHistory(scopeKey, dir);
+      const res = store().recallPromptHistory(scopeKey, dir);
       if (!res.consumed || res.value === undefined) return;
       nextVal = res.value;
       props.onDraftChange?.(res.value);
@@ -321,10 +321,10 @@ export function OmniComposer(props: OmniComposerProps) {
           sendShortcut,
           locale,
         });
-  const guidance = pickOmniGuidance(untrustedBlocked, missingKeyBlocked, props, locale);
+  const showMissingKey = !props.hideMissingKeyGuidance && missingKeyBlocked;
+  const guidance = pickOmniGuidance(untrustedBlocked, showMissingKey, props, locale);
   const removeChip =
-    props.onRemoveReferenceChip ??
-    ((id: string) => useSessionStore.getState().removeReferenceChip(scopeKey, id));
+    props.onRemoveReferenceChip ?? ((id: string) => store().removeReferenceChip(scopeKey, id));
 
   return (
     <div className="kpbl-omni-shell">
@@ -390,7 +390,6 @@ export function OmniComposer(props: OmniComposerProps) {
           scopeKey={scopeKey}
           isRunning={isRunning}
           busy={busy}
-          cancelTokenRef={cancelTokenRef}
           onDispatch={(q) => dispatchPayload(q, false)}
           onRestoreToDraft={restoreQueuedToDraft}
         />
@@ -424,7 +423,7 @@ export function OmniComposer(props: OmniComposerProps) {
           onWorktreeBranchChange={props.onWorktreeBranchChange ?? store().setWorktreeBranchDraft}
           onFilesSelected={(files) => void img.stageFiles(files)}
           onCancel={() => {
-            cancelTokenRef.current = true;
+            store().markScopeCancelled(scopeKey);
             props.onCancel?.();
           }}
           onSubmit={submitNow}

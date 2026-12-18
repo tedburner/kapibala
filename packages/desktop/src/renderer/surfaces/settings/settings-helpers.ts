@@ -334,3 +334,42 @@ export async function copyTextSafe(value: string): Promise<boolean> {
     return false;
   }
 }
+
+const PERMISSION_RISK_DEFS = [
+  { value: 'read', zh: '只读 (read)', en: 'Read-only (read)' },
+  {
+    value: 'workspace-write',
+    zh: '工作区写入 (workspace-write)',
+    en: 'Workspace write (workspace-write)',
+  },
+  { value: 'vcs-write', zh: '版本库写入 (vcs-write)', en: 'VCS write (vcs-write)' },
+  { value: 'network', zh: '网络访问 (network)', en: 'Network (network)' },
+  { value: 'destructive', zh: '破坏性操作 (destructive)', en: 'Destructive (destructive)' },
+  { value: 'escape', zh: '越界访问 (escape)', en: 'Escape (escape)' },
+] as const;
+
+const PERMISSION_ACTION_DEFS = [
+  { value: 'run_command', zh: '运行命令 (run_command)', en: 'Run command (run_command)' },
+  { value: 'write_file', zh: '写入文件 (write_file)', en: 'Write file (write_file)' },
+  { value: 'edit_file', zh: '编辑文件 (edit_file)', en: 'Edit file (edit_file)' },
+  { value: 'multi_edit', zh: '批量编辑 (multi_edit)', en: 'Multi-edit (multi_edit)' },
+  { value: 'apply_patch', zh: '应用补丁 (apply_patch)', en: 'Apply patch (apply_patch)' },
+  { value: 'web_fetch', zh: '访问网页 (web_fetch)', en: 'Web fetch (web_fetch)' },
+] as const;
+
+/** 按界面语言生成权限规则的风险上限下拉选项（项目级 allow 封顶为 `workspace-write`）。 */
+export function buildPermissionRiskOptions(
+  locale: ResolvedDesktopLocale,
+  projectAllowCapped: boolean,
+) {
+  const list = projectAllowCapped ? PERMISSION_RISK_DEFS.slice(0, 2) : PERMISSION_RISK_DEFS;
+  return list.map((item) => ({ value: item.value, label: locale === 'en' ? item.en : item.zh }));
+}
+
+/** 按界面语言生成权限规则的工具动作下拉选项。 */
+export function buildPermissionActionOptions(locale: ResolvedDesktopLocale) {
+  return PERMISSION_ACTION_DEFS.map((item) => ({
+    value: item.value,
+    label: locale === 'en' ? item.en : item.zh,
+  }));
+}

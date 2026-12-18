@@ -41,6 +41,10 @@
     height: env(titlebar-area-height, 38px);
   }
 
+  :root[data-platform="darwin"] .kpbl-settings-titlebar {
+    height: var(--kpbl-header-height);
+  }
+
   .kpbl-drawer-scrim {
     position: fixed;
     inset: 0;

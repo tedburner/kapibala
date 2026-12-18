@@ -79,7 +79,8 @@ export interface SessionStoreState {
   readonly draftsByKey: Readonly<Record<string, string>>;
   readonly referencesByKey: Readonly<Record<string, readonly ReferenceChip[]>>;
   readonly attachmentsByKey: Readonly<Record<string, readonly StagedImageAttachment[]>>;
-  readonly queuedSendByKey: Readonly<Record<string, QueuedFollowUp>>;
+  readonly queuedSendByKey: Readonly<Record<string, readonly QueuedFollowUp[]>>;
+  readonly cancelledScopes: Readonly<Record<string, boolean>>;
   readonly promptHistoryByKey: Readonly<Record<string, PromptHistoryState>>;
   readonly stagedSelectionsByKey: Readonly<Record<string, StagedNextTurnSelection>>;
   readonly worktreeEnabled: boolean;
@@ -109,8 +110,11 @@ export interface SessionStoreState {
   setWorktreeBaseRef: (baseRef: string) => void;
   stageNextTurnSelection: (scopeKey: string, selection: StagedNextTurnSelection) => void;
   clearStagedSelection: (scopeKey: string) => void;
-  setQueuedSend: (scopeKey: string, payload: QueuedFollowUp) => void;
+  enqueueQueuedSend: (scopeKey: string, payload: QueuedFollowUp) => void;
+  shiftQueuedSend: (scopeKey: string) => QueuedFollowUp | undefined;
   clearQueuedSend: (scopeKey: string) => void;
+  markScopeCancelled: (scopeKey: string) => void;
+  consumeScopeCancelled: (scopeKey: string) => boolean;
   replyApproval: (approvalId: string, actionId: string) => Promise<boolean>;
   answerQuestion: (requestId: string, resolution: ViewQuestionResolution) => Promise<boolean>;
 }
@@ -156,6 +160,7 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
     referencesByKey: {},
     attachmentsByKey: {},
     queuedSendByKey: {},
+    cancelledScopes: {},
     promptHistoryByKey: {},
     stagedSelectionsByKey: {},
     worktreeEnabled: false,
@@ -311,10 +316,26 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         return { stagedSelectionsByKey: next };
       }),
 
-    setQueuedSend: (scopeKey, payload) =>
-      set((state) => ({
-        queuedSendByKey: { ...state.queuedSendByKey, [scopeKey]: payload },
-      })),
+    enqueueQueuedSend: (scopeKey, payload) =>
+      set((state) => {
+        const current = state.queuedSendByKey[scopeKey] ?? [];
+        return {
+          queuedSendByKey: { ...state.queuedSendByKey, [scopeKey]: [...current, payload] },
+        };
+      }),
+
+    shiftQueuedSend: (scopeKey) => {
+      const current = get().queuedSendByKey[scopeKey];
+      if (!current || current.length === 0) return undefined;
+      const [head, ...rest] = current;
+      set((state) => {
+        const next = { ...state.queuedSendByKey };
+        if (rest.length === 0) delete next[scopeKey];
+        else next[scopeKey] = rest;
+        return { queuedSendByKey: next };
+      });
+      return head;
+    },
 
     clearQueuedSend: (scopeKey) =>
       set((state) => {
@@ -323,6 +344,21 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         delete next[scopeKey];
         return { queuedSendByKey: next };
       }),
+
+    markScopeCancelled: (scopeKey) =>
+      set((state) => ({
+        cancelledScopes: { ...state.cancelledScopes, [scopeKey]: true },
+      })),
+
+    consumeScopeCancelled: (scopeKey) => {
+      if (!get().cancelledScopes[scopeKey]) return false;
+      set((state) => {
+        const next = { ...state.cancelledScopes };
+        delete next[scopeKey];
+        return { cancelledScopes: next };
+      });
+      return true;
+    },
 
     replyApproval: async (approvalId, actionId) => {
       const state = get();

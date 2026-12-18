@@ -311,6 +311,11 @@ export function ApprovalDeck({
                           ? 'danger'
                           : 'outline';
                     const actionText = localizeActionLabel(action);
+                    const shortcutPrefix =
+                      typeof document !== 'undefined' &&
+                      document.documentElement.dataset.platform === 'darwin'
+                        ? '⌘⇧'
+                        : 'Ctrl+Shift+';
                     return (
                       <Button
                         key={action.id}
@@ -319,7 +324,7 @@ export function ApprovalDeck({
                         aria-label={actionText}
                         title={
                           action.shortcutHint
-                            ? `${actionText}（Alt+${action.shortcutHint}）`
+                            ? `${actionText}（${shortcutPrefix}${action.shortcutHint}）`
                             : actionText
                         }
                         disabled={effectiveReplying || isExpired}

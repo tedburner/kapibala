@@ -25,6 +25,7 @@ import {
   dispatchAppShellShortcut,
   isEditableElement,
   isInsideApprovalDeckElement,
+  isTerminalElement,
   resolveViewportTier,
 } from './shell-shortcuts.js';
 
@@ -198,12 +199,14 @@ export function AppShell({
       dispatchAppShellShortcut(
         {
           key: event.key,
+          code: event.code,
           metaKey: event.metaKey,
           ctrlKey: event.ctrlKey,
           altKey: event.altKey,
           shiftKey: event.shiftKey,
           defaultPrevented: event.defaultPrevented,
           isEditableTarget: isEditableElement(event.target),
+          isTerminalTarget: isTerminalElement(event.target),
           isInsideApprovalDeck: isInsideApprovalDeckElement(event.target),
           hasOpenNativeModalOrPopover,
           preventDefault: () => event.preventDefault(),

@@ -40,6 +40,12 @@ export {
 } from './OmniComposer.js';
 export { QuestionDeck, type QuestionDeckProps } from './QuestionDeck.js';
 export {
+  type QueueFlushTracker,
+  QueuedSendBar,
+  dispatchComposerPayload,
+  stepQueueFlushTracker,
+} from './QueuedSendBar.js';
+export {
   type AtReferenceTab,
   buildCompletionEntries,
   type ComposerCompletionCatalogProps,

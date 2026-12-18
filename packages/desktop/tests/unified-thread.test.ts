@@ -44,11 +44,13 @@ interface LoadedSurfaces {
   readonly dispatchAppShellShortcut: (
     event: {
       readonly key: string;
+      readonly code?: string;
       readonly metaKey?: boolean;
       readonly ctrlKey?: boolean;
       readonly altKey?: boolean;
       readonly shiftKey?: boolean;
       readonly isEditableTarget?: boolean;
+      readonly isTerminalTarget?: boolean;
       readonly isInsideApprovalDeck?: boolean;
       readonly hasOpenNativeModalOrPopover?: boolean;
       preventDefault?: () => void;
@@ -862,7 +864,7 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
     await settingsStore.getState().probeHarness('claude-cli');
     expect(settingsStore.getState().harnesses[0]?.probe?.status).toBe('ready');
 
-    /* 验证仅审批卡聚焦时单键 Y/N 或全局 Alt+Y/N 触发批准，输入框内与页面主体散焦按 Y/S 均不误触。 */
+    /* 验证审批快捷键：审批卡内单键 Y/N 与非终端全局 Ctrl/Cmd+Shift+Y/N（按 code 匹配）生效，Alt/S/终端/散焦单键均不误触。 */
     const onApproval = vi.fn();
     const ctx = {
       viewportWidth: 1280,
@@ -901,6 +903,25 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
         ctx,
       ),
     ).toBe(false);
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        { key: 'y', altKey: true, isEditableTarget: false, isInsideApprovalDeck: false },
+        ctx,
+      ),
+    ).toBe(false);
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        {
+          key: 'Y',
+          code: 'KeyY',
+          ctrlKey: true,
+          shiftKey: true,
+          isEditableTarget: true,
+          isTerminalTarget: true,
+        },
+        ctx,
+      ),
+    ).toBe(false);
     expect(onApproval).not.toHaveBeenCalled();
 
     expect(
@@ -913,7 +934,14 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
 
     expect(
       surfaces.dispatchAppShellShortcut(
-        { key: 'n', altKey: true, isEditableTarget: false, isInsideApprovalDeck: false },
+        {
+          key: 'Dead',
+          code: 'KeyN',
+          metaKey: true,
+          shiftKey: true,
+          isEditableTarget: true,
+          isTerminalTarget: false,
+        },
         ctx,
       ),
     ).toBe(true);
