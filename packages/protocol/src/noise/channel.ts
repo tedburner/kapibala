@@ -180,7 +180,17 @@ export async function respondChannel(
     // 同上：主机侧同样必须取到 CSPRNG，缺少随机源时由调用方关闭远程入口。
     random: options.random ?? platformRandom(),
   });
-  const remote = decodeLinkPreamble(handshake.readFirstMessage(await stream.receive()));
+  // 仅对已通过 NK 验证的首帧响应。版本不同也先返回本端加密前导，使发起方能明确提示升级。
+  const first = handshake.readFirstMessage(await stream.receive());
+  let remote: LinkPreamble;
+  try {
+    remote = decodeLinkPreamble(first);
+  } catch (error) {
+    if (error instanceof ProtocolError && error.message === 'PROTOCOL_VERSION_MISMATCH') {
+      stream.send(handshake.writeSecondMessage(encodeLinkPreamble(local)).message);
+    }
+    throw error;
+  }
   const { message, complete } = handshake.writeSecondMessage(encodeLinkPreamble(local));
   stream.send(message);
   const channel = toChannel(complete, negotiate(local, remote));

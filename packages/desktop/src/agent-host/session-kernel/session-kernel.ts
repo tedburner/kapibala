@@ -460,6 +460,7 @@ export class DesktopSessionKernel {
       await slot.running;
       slot.view?.unsubscribe();
       slot.inspectionStream?.close();
+      slot.stopTimeline?.();
       slot.stopInspection?.();
       slot.stopWatches?.();
       await this.host.terminals.closeBySession(

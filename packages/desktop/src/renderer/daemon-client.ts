@@ -158,3 +158,28 @@ export function createDesktopLocalRuntime(
     randomId: () => crypto.randomUUID(),
   });
 }
+
+/** 只在第一次安装完成后的追赶结束时刷新宿主视图。禁止从有损增量直接构造交互卡片或重放请求。 */
+export function followTimeline(
+  runtime: ClientRuntime,
+  scope: { sessionId: string; workspaceId: string },
+  recover: () => void,
+): () => void {
+  let live = false;
+  let recovering = false;
+  return runtime.subscribeTimeline(
+    scope.sessionId,
+    {
+      onStateChange(view) {
+        if (live && (view.status === 'resyncing' || view.status === 'syncing')) recovering = true;
+        if (view.status !== 'live') return;
+        live = true;
+        if (recovering) {
+          recovering = false;
+          recover();
+        }
+      },
+    },
+    { workspaceId: scope.workspaceId },
+  );
+}

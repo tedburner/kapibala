@@ -320,11 +320,25 @@ export class RemoteExternalCoordinator {
     return this.subscribe(context, params.workspaceId, ws.root, snap, deviceKey);
   }
 
+  /** 核对外部代理受理状态，不跨授权范围读取结果正文。 */
+  lookupOperation(
+    context: RemoteCallContext,
+    id: string,
+    operationId: string,
+  ): { status: 'accepted' | 'unknown' } | undefined {
+    if (!this.subscriptions.has(id)) return;
+    const sub = this.requireSubscription(id, context);
+    if (!this.host.grants.allowsSend(sub.deviceKey)) throw new Error('FORBIDDEN');
+    const record = this.host.ledger?.lookup(externalScope(sub), operationId);
+    return { status: record?.status === 'completed' ? 'accepted' : 'unknown' };
+  }
+
   /** 向已附着的外部代理会话发送一轮文字输入。 */
   async prompt(
     context: RemoteCallContext,
     params: {
       subscriptionId: string;
+      operationId?: string;
       text: string;
       configOverrides?: { modelId?: string; modeId?: string; thoughtLevel?: string };
     },
@@ -333,12 +347,37 @@ export class RemoteExternalCoordinator {
     if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const external = this.requireExternal();
     const sub = this.requireSubscription(params.subscriptionId, context);
-    const next = await external.dispatchPrompt({
-      sessionId: sub.sessionId,
-      text: params.text,
-      expectedWorkspaceRoot: sub.workspaceRoot,
-      ...(params.configOverrides ? { configOverrides: params.configOverrides } : {}),
-    });
+    const ledger = this.host.ledger;
+    const intent = params.operationId
+      ? ledger?.register({
+          ...externalScope(sub),
+          operationId: params.operationId,
+          method: 'external.prompt',
+          params,
+        })
+      : undefined;
+    if (intent?.duplicate) {
+      if (intent.receipt.status !== 'completed')
+        throw new Error(intent.receipt.errorCode ?? 'OPERATION_UNKNOWN');
+      return projectExternalSnapshot(
+        external.getSnapshot(sub.sessionId, sub.workspaceRoot),
+        this.host.settings.captureRedactor(sub.workspaceId),
+        sub.id,
+      );
+    }
+    const next = await external
+      .dispatchPrompt({
+        sessionId: sub.sessionId,
+        text: params.text,
+        expectedWorkspaceRoot: sub.workspaceRoot,
+        ...(params.configOverrides ? { configOverrides: params.configOverrides } : {}),
+      })
+      .catch((error) => {
+        if (intent)
+          ledger?.settle(intent.receipt.key, { status: 'failed', errorCode: 'OPERATION_FAILED' });
+        throw error;
+      });
+    if (intent) ledger?.settle(intent.receipt.key, { status: 'completed' });
     this.onSummaryBump(sub.workspaceId);
     const redact = this.host.settings.captureRedactor(sub.workspaceId);
     return projectExternalSnapshot(next, redact, sub.id);
@@ -540,4 +579,13 @@ export class RemoteExternalCoordinator {
     sub.pending = undefined;
     sub.unsubscribe();
   }
+}
+
+function externalScope(sub: ExternalSubscription) {
+  return {
+    subject: JSON.stringify([sub.deviceKey, 'external']),
+    workspaceId: sub.workspaceId,
+    sessionId: sub.sessionId,
+    epoch: 0,
+  };
 }

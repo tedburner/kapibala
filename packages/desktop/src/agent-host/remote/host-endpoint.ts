@@ -255,6 +255,8 @@ export class RemoteHostEndpoint {
       return {
         hostInstanceId: this.generation.hostInstanceId,
         controlEpoch: this.generation.controlEpoch,
+        version: 2,
+        features: this.methods.has('timeline.subscribe') ? ['timeline'] : [],
         methods: this.methods.names(),
       };
     return await handler!({ generation: this.generation, connection, params: call.params });

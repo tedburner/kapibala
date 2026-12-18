@@ -79,6 +79,8 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   const paging = useRef<string | undefined>(undefined);
   const listTicket = useRef(0);
+  const restoredLink = useRef(link);
+  const selectedConversation = useRef<string | undefined>(undefined);
   const workspaceRef = useRef<string | undefined>(undefined);
   const snapshotRef = useRef<SnapshotView | undefined>(undefined);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -100,6 +102,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       replying.current = undefined;
       setBusy(false);
       if (!refresh) {
+        selectedConversation.current = undefined;
         pendingDraft.current = undefined;
         setDraft('');
         setModelId('');
@@ -123,6 +126,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       const workspace = workspaceRef.current;
       if (!workspace) return;
       const released = detach(refresh);
+      selectedConversation.current = conversationId;
       const ticket = generation.current;
       if (!refresh) {
         setBusy(true);
@@ -300,7 +304,19 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         };
         if (!active || ticket !== revision) return;
         setWorkspaces(result.workspaces);
-        if (result.workspaces.some((item) => item.id === workspaceRef.current)) return;
+        const changed = restoredLink.current !== link;
+        restoredLink.current = link;
+        const current = workspaceRef.current;
+        if (current && result.workspaces.some((item) => item.id === current)) {
+          if (changed) {
+            const conversation = selectedConversation.current;
+            if (conversation) {
+              await openSession(conversation, true, true);
+              if (active) await refreshModels(current);
+            } else await loadWorkspace(current);
+          }
+          return;
+        }
         const first = result.workspaces[0];
         if (first) await loadWorkspace(first.id);
         else if (workspaceRef.current) {
@@ -328,7 +344,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       generation.current++;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
-  }, [link, loadWorkspace, subscribe, detach]);
+  }, [link, loadWorkspace, subscribe, detach, openSession, refreshModels]);
 
   /** 摘要是连接级事件。首页未附着时也要更新审批数，后台刷新不触碰草稿和活动订阅。 */
   useEffect(() => {
@@ -498,7 +514,14 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       const code = messageOf(err);
       if (
         pending.get(key) === id &&
-        !['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code)
+        ![
+          'HOST_UNAVAILABLE',
+          'SERVICE_INVALIDATED',
+          'TRANSPORT_CLOSED',
+          'CLIENT_CLOSED',
+          'HEARTBEAT_TIMEOUT',
+          'REQUEST_TIMEOUT',
+        ].includes(code)
       )
         pending.delete(key);
       if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {

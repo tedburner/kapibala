@@ -131,7 +131,7 @@ export function updateHostRoutes(
     if (parsed.data.revision <= currentRev) return hosts;
 
     const primaryUrl =
-      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? existing.url;
+      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? '';
     const updated: StoredHost = {
       ...existing,
       url: primaryUrl,
@@ -163,6 +163,7 @@ function isStoredHost(value: unknown): value is StoredHost {
     typeof host?.hostId === 'string' &&
     /^[0-9a-f]{64}$/.test(host.hostId) &&
     typeof host.url === 'string' &&
+    (host.routes === undefined || HostRoutesSnapshot.safeParse(host.routes).success) &&
     typeof host.hostStaticKey === 'string'
   );
 }

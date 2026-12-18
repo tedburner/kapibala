@@ -16,6 +16,8 @@ import { projectEvent } from './projection.js';
 
 /** 远程业务层用到的宿主服务；不持有 DesktopHost，避免反向依赖。 */
 export interface RemoteServiceHost {
+  readonly ledger?: import('../../daemon/operation-ledger.js').OperationLedger;
+  readonly timeline?: import('../../daemon/timeline/source.js').TimelineSource;
   readonly workspaces: Workspaces;
   readonly settings: SettingsService;
   readonly kernel: DesktopSessionKernel;
@@ -162,18 +164,19 @@ export async function ensureRemoteSlot(
   return kernel.slot({ workspaceId: opened.workspaceId, sessionId: opened.sessionId });
 }
 
-/** 订阅和槽位都可能因断线而更换，回执仅在同设备、同宿主与同历史代际内可重查。 */
-export function operationScope(ctx: RemoteCallContext, sub: Subscription, id: string): string {
-  return JSON.stringify([
-    ctx.generation.hostInstanceId,
-    ctx.generation.controlEpoch,
-    sub.deviceKey,
-    sub.workspaceId,
-    sub.conversationId,
-    sub.history.epoch,
-    sub.sessionEpoch,
-    id,
-  ]);
+/** 只用已授权设备、工作区、会话和持久分支代际定位回执。禁止按瞬态连接身份查询。 */
+export function receiptScope(sub: Subscription) {
+  return {
+    subject: JSON.stringify([sub.deviceKey, sub.history.epoch]),
+    workspaceId: sub.workspaceId,
+    sessionId: sub.conversationId,
+    epoch: 0,
+  };
+}
+
+/** 内存和磁盘采用相同的稳定作用域，重连后仍需先通过当前订阅的授权检查。 */
+export function operationScope(_ctx: RemoteCallContext, sub: Subscription, id: string): string {
+  return JSON.stringify([receiptScope(sub), id]);
 }
 
 /**

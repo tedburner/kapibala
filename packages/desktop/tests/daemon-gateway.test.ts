@@ -296,3 +296,20 @@ describe('M1 Local Daemon 实例锁、两步同步注票与回环网关隔离', 
     ).toBe(true);
   });
 });
+
+it('并发回收时旧判死结果不得删除已替换的新实例锁', () => {
+  const dir = makeTempDir();
+  const stale = acquireDaemonInstanceLock(dir);
+  let winner: ReturnType<typeof acquireDaemonInstanceLock> | undefined;
+  expect(() =>
+    acquireDaemonInstanceLock(dir, {
+      isPidAlive: () => {
+        winner = acquireDaemonInstanceLock(dir, { isPidAlive: () => false });
+        return false;
+      },
+    }),
+  ).toThrow('DAEMON_ALREADY_RUNNING');
+  stale.release();
+  expect(() => acquireDaemonInstanceLock(dir)).toThrow('DAEMON_ALREADY_RUNNING');
+  winner?.release();
+});

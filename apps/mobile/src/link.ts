@@ -120,7 +120,7 @@ export class HostLink {
     this.setPhase('connecting');
     const targets = resolveCandidateTargets(this.options.url, this.options.routes);
     if (targets.length === 0) {
-      this.fail('HOST_UNAVAILABLE');
+      this.fail(this.options.routes ? 'NO_ROUTES' : 'HOST_UNAVAILABLE');
       return;
     }
 
@@ -367,8 +367,7 @@ async function openLanSocket(
 
 function resolveCandidateTargets(url: string, routes?: HostRoutesSnapshot): RouteTarget[] {
   if (routes) {
-    const ordered = orderedRemoteTargets(routes);
-    if (ordered.length > 0) return ordered;
+    return orderedRemoteTargets(routes);
   }
   const lanMatch = /^ws:\/\/([0-9.]+):([1-9]\d{0,4})\/kapibala$/.exec(url);
   if (lanMatch && isPrivateIpv4(lanMatch[1]!) && Number(lanMatch[2]) <= 65535) {

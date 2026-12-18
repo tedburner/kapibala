@@ -92,7 +92,9 @@ export type RemoteRelayState = 'disabled' | 'connecting' | 'connected' | 'error'
 
 /** 全局共享开关与能力上限；设备只能在此基础上再收窄，不能扩大。 */
 export interface RemoteSharingSettings {
-  /** 设置后仅监听回环，由本机 Tailscale HTTPS 入口转发。清空恢复局域网。 */
+  /** 已有 Tailscale 端点默认只监听回环，明确开启后才额外绑定私网网卡。 */
+  allowLanAlongsideTailnet?: boolean;
+  /** 由本机 Tailscale HTTPS 入口转发。清空恢复局域网。 */
   tailnetUrl?: string;
   /** 自部署 Cloudflare Worker 中继基础地址（规范化为 `wss://<host>`）。 */
   relayUrl?: string;

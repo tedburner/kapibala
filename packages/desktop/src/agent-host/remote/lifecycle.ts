@@ -18,10 +18,16 @@ import {
   type Subscription,
   operationScope,
   projectSessionItem,
+  receiptScope,
 } from './subscription.js';
 
 /** 远程原生会话生命周期操作（创建、取消、重命名、置顶、删除）的公共上下文。 */
 export interface RemoteLifecycleContext {
+  readonly externalOperation?: (
+    ctx: RemoteCallContext,
+    id: string,
+    op: string,
+  ) => { status: 'accepted' | 'unknown' } | undefined;
   readonly host: RemoteServiceHost;
   readonly requireWorkspace: (deviceKey: string, workspaceId: string) => void;
   readonly requireSubscription: (
@@ -80,12 +86,21 @@ export function readRemoteOperation(
   context: RemoteCallContext,
   params: { subscriptionId: string; operationId: string },
 ) {
+  const external = ctx.externalOperation?.(context, params.subscriptionId, params.operationId);
+  if (external) return external;
   const sub = ctx.requireSubscription(params.subscriptionId, context);
+  const rec = ctx.host.ledger?.lookup(receiptScope(sub), params.operationId);
+  if (rec?.method === 'approval.reply') {
+    if (!ctx.host.grants.allowsApprove(sub.deviceKey)) throw new Error('FORBIDDEN');
+    return { status: rec.status === 'completed' ? 'accepted' : 'unknown' };
+  }
   if (!ctx.host.grants.allowsSend(sub.deviceKey)) throw new Error('FORBIDDEN');
   const receipt = ctx.host.kernel.runs.findRemote(operationScope(context, sub, params.operationId));
   return receipt
     ? { status: 'accepted' as const, receipt: toRemoteReceipt(receipt) }
-    : { status: 'unknown' as const };
+    : rec?.status === 'completed'
+      ? { status: 'accepted' as const, receipt: rec.result }
+      : { status: 'unknown' as const };
 }
 
 /** 分页列出授权工作区内的原生会话摘要。 */

@@ -31,6 +31,10 @@ import { RemoteService, type RemoteServiceHost } from '../src/agent-host/remote/
 import { RunLedger, type RunLedgerHost } from '../src/agent-host/session-kernel/run-ledger.js';
 import type { Slot } from '../src/agent-host/session-kernel/types.js';
 import type { Workspaces } from '../src/agent-host/workspaces.js';
+import { TimelineAuditLogger } from '../src/daemon/timeline/audit.js';
+import { TimelineSubscriptionHub } from '../src/daemon/timeline/hub.js';
+import { TimelineSource } from '../src/daemon/timeline/source.js';
+import { TimelineStore } from '../src/daemon/timeline/store.js';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import { RemoteHostStore } from '../src/main/remote/hosts.js';
 import { startWebSocketServer } from '../src/main/remote/websocket.js';
@@ -86,6 +90,7 @@ describe('P1-1: 流式消息跨片段本机路径与凭据脱敏', () => {
 
 describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一致性', () => {
   function setupRemoteService(options: {
+    timeline?: TimelineSource;
     shareable: () => boolean;
     emitResult?: (event: RemoteHostEvent, lane?: Lane) => Promise<boolean>;
   }) {
@@ -109,6 +114,7 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
     });
     let listener: ((event: PresentationEvent) => void) | undefined;
     const slot = {
+      redact: (s: string) => s,
       scope: { workspaceId: 'ws-1', sessionId: 'slot-1' },
       handle: {
         conversationId: 'conv-1',
@@ -127,6 +133,7 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
       },
     } as unknown as Slot;
     const service = new RemoteService({
+      timeline: options.timeline,
       workspaces: {
         isShareable: () => options.shareable(),
         get: () => ({ id: 'ws-1', name: 'Demo', root: '/tmp/ws', trusted: options.shareable() }),
@@ -166,6 +173,7 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
       params: { workspaceId: 'ws-1', conversationId: 'conv-1' },
     };
     return {
+      slot,
       service,
       table,
       context,
@@ -173,6 +181,52 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
       pushEvent: (event: PresentationEvent) => listener?.(event),
     };
   }
+
+  it('真实方法表按已附着会话提供时间线并在断开时撤销', async () => {
+    const store = new TimelineStore();
+    const hub = new TimelineSubscriptionHub(store);
+    const timeline = new TimelineSource(store, hub, new TimelineAuditLogger());
+    const { service, slot, table, context } = setupRemoteService({
+      shareable: () => true,
+      timeline,
+    });
+    const detach = timeline.attach(slot);
+    try {
+      await table.get('session.attach')!(context);
+      const subscribe = (sessionId: string) =>
+        table.get('timeline.subscribe')!({
+          ...context,
+          params: { sessionId, workspaceId: 'ws-1' },
+        });
+      await expect(subscribe('other')).rejects.toThrow('FORBIDDEN');
+      const { subscriptionId } = (await subscribe('conv-1')) as { subscriptionId: string };
+      timeline.push({
+        sessionId: 'slot-1',
+        turnId: 'turn',
+        kind: 'user_message',
+        text: 'hello /Users/demo/private.txt',
+        terminal: true,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const fetchPage = async () =>
+        table.get('timeline.fetch')!({
+          ...context,
+          params: { subscriptionId, sessionId: 'conv-1' },
+        });
+      const page = await fetchPage();
+      expect(page).toMatchObject({
+        headSeq: 1,
+        items: [{ sessionId: 'conv-1', text: expect.stringContaining('hello') }],
+      });
+      expect(JSON.stringify(page)).not.toContain('/Users/demo');
+      service.releaseConnection(context.connection.connectionId);
+      await expect(fetchPage()).rejects.toThrow();
+    } finally {
+      detach();
+      await timeline.close();
+      hub.close();
+    }
+  });
 
   it('工作区失去信任后，已有订阅立即终止且不再投递 session.event 与 run.changed', async () => {
     let trusted = true;

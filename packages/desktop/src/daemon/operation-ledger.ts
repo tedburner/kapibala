@@ -27,7 +27,16 @@ export interface OperationReceipt {
 
 /** 计算方法与规范化业务参数的稳定 SHA-256 摘要（排除连接、订阅等瞬态字段）。 */
 export function computeOperationDigest(method: string, params: unknown): string {
-  const canonical = canonicalJson(params);
+  const canonical = canonicalJson(
+    params && typeof params === 'object' && !Array.isArray(params)
+      ? Object.fromEntries(
+          Object.entries(params).filter(
+            ([key]) =>
+              !['subscriptionId', 'connectionId', 'controlEpoch', 'hostInstanceId'].includes(key),
+          ),
+        )
+      : params,
+  );
   return createHash('sha256').update(`${method}\0${canonical}`).digest('hex');
 }
 
@@ -49,8 +58,9 @@ function canonicalJson(value: unknown): string {
  * - 未决记录（`accepted`）绝不因容量淘汰；若全部已满且无已结算记录可淘汰，则拒绝新请求（`OPERATION_LIMIT`）。
  */
 export class OperationLedger {
-  private readonly records = new Map<string, OperationReceipt>();
-  private readonly byOperationId = new Map<string, OperationReceipt>();
+  private records = new Map<string, OperationReceipt>();
+
+  private unavailable = false;
   private readonly capacity: number;
   private readonly persistFile: string | null;
 
@@ -76,6 +86,7 @@ export class OperationLedger {
     readonly method: string;
     readonly params: unknown;
   }): { readonly duplicate: boolean; readonly receipt: OperationReceipt } {
+    if (this.unavailable) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     const key = buildScopeKey(input);
     const paramsDigest = computeOperationDigest(input.method, input.params);
     const existing = this.records.get(key);
@@ -86,9 +97,10 @@ export class OperationLedger {
       return { duplicate: true, receipt: existing };
     }
 
-    if (this.records.size >= this.capacity) {
-      this.evictOldestSettled();
-      if (this.records.size >= this.capacity) {
+    const records = new Map(this.records);
+    if (records.size >= this.capacity) {
+      this.evictOldestSettled(records);
+      if (records.size >= this.capacity) {
         throw new Error('OPERATION_LIMIT');
       }
     }
@@ -107,9 +119,9 @@ export class OperationLedger {
       createdAt: now,
       updatedAt: now,
     };
-    this.records.set(key, receipt);
-    this.byOperationId.set(receipt.operationId, receipt);
-    this.persist();
+    records.set(key, receipt);
+    this.persist(records);
+    this.records = records;
     return { duplicate: false, receipt };
   }
 
@@ -130,20 +142,29 @@ export class OperationLedger {
         : { errorCode: outcome.errorCode }),
       updatedAt: Date.now(),
     };
-    this.records.set(key, next);
-    this.byOperationId.set(next.operationId, next);
-    this.persist();
+    const records = new Map(this.records);
+    records.set(key, next);
+    this.persist(records);
+    this.records = records;
     return next;
+  }
+
+  /** 只有当前授权主体与稳定会话身份完全一致才返回持久回执，同一设备跨会话复用 ID 不可串读。 */
+  lookup(scope: OperationScope, operationId: string): OperationReceipt | undefined {
+    if (this.unavailable) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    return this.records.get(buildScopeKey({ ...scope, operationId }));
   }
 
   /** 按 `operationId` 与授权主体查询回执（供 `operation.get` 调用）。 */
   get(operationId: string, subject: string): OperationReceipt | null {
-    const receipt = this.byOperationId.get(operationId);
-    if (!receipt || receipt.subject !== subject) return null;
-    return receipt;
+    if (this.unavailable) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    const matches = [...this.records.values()].filter(
+      (rec) => rec.operationId === operationId && rec.subject === subject,
+    );
+    return matches.length === 1 ? matches[0]! : null;
   }
 
-  private evictOldestSettled(): void {
+  private evictOldestSettled(records: Map<string, OperationReceipt>): void {
     let victim: OperationReceipt | null = null;
     for (const rec of this.records.values()) {
       // 未决记录严禁淘汰
@@ -152,18 +173,13 @@ export class OperationLedger {
         victim = rec;
       }
     }
-    if (victim) {
-      this.records.delete(victim.key);
-      if (this.byOperationId.get(victim.operationId)?.key === victim.key) {
-        this.byOperationId.delete(victim.operationId);
-      }
-    }
+    if (victim) records.delete(victim.key);
   }
 
-  private persist(): void {
+  private persist(records: Map<string, OperationReceipt>): void {
     if (!this.persistFile) return;
     const tmp = `${this.persistFile}.${randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, records: [...this.records.values()] }), {
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, records: [...records.values()] }), {
       encoding: 'utf8',
       mode: 0o600,
     });
@@ -171,23 +187,40 @@ export class OperationLedger {
   }
 
   private load(): void {
-    if (!this.persistFile || !fs.existsSync(this.persistFile)) return;
+    if (!this.persistFile) return;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.persistFile, 'utf8')) as {
         version?: number;
         records?: OperationReceipt[];
       };
-      if (parsed.version !== 1 || !Array.isArray(parsed.records)) return;
+      if (parsed.version !== 1 || !Array.isArray(parsed.records)) throw new Error('INVALID_LEDGER');
       for (const rec of parsed.records) {
-        if (typeof rec?.key === 'string' && typeof rec?.operationId === 'string') {
-          this.records.set(rec.key, rec);
-          this.byOperationId.set(rec.operationId, rec);
-        }
+        if (
+          !rec ||
+          typeof rec.operationId !== 'string' ||
+          rec.key !== buildScopeKey(rec) ||
+          typeof rec.paramsDigest !== 'string' ||
+          !['accepted', 'completed', 'failed'].includes(rec.status) ||
+          this.records.has(rec.key)
+        )
+          throw new Error('INVALID_LEDGER');
+        this.records.set(rec.key, rec);
       }
-    } catch {
-      // 损坏持久化文件按空账本启动，不中断 Daemon
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      // 无法排除既有操作已受理时，保留原文件并隔离远程写入，本地会话仍可用。
+      this.records.clear();
+      this.unavailable = true;
     }
   }
+}
+
+/** 操作身份不包含短命的进程、连接或订阅编号，代际来自持久的会话分支与授权上下文。 */
+export interface OperationScope {
+  readonly subject: string;
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly epoch: number;
 }
 
 function buildScopeKey(input: {
@@ -197,5 +230,11 @@ function buildScopeKey(input: {
   readonly epoch: number;
   readonly operationId: string;
 }): string {
-  return `${input.subject}\0${input.workspaceId}\0${input.sessionId}\0${input.epoch}\0${input.operationId}`;
+  return JSON.stringify([
+    input.subject,
+    input.workspaceId,
+    input.sessionId,
+    input.epoch,
+    input.operationId,
+  ]);
 }

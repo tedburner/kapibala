@@ -154,6 +154,7 @@ const DESKTOP_UNHANDLED_COMMANDS: ReadonlyMap<string, string> = new Map([
   ['external', '桌面端请在新对话输入框选择外部代理，或在设置面板「外部代理」中管理配置。'],
 ]);
 
+import { OperationLedger } from '../daemon/operation-ledger.js';
 import { RemoteGrantStore } from './remote/grants.js';
 import { RemoteHistory } from './remote/history.js';
 import {
@@ -216,6 +217,7 @@ export class DesktopHost {
     private readonly notify: (event: Notification, lane?: Lane) => Promise<void>,
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
+    timeline?: import('../daemon/timeline/source.js').TimelineSource,
   ) {
     this.workspaces = new Workspaces(home, (id) => this.remoteService?.workspaceListChanged(id));
     this.observability = new HostObservabilityHub({
@@ -281,6 +283,7 @@ export class DesktopHost {
       worktrees: this.worktrees,
       executionCoordinator: this.executionCoordinator,
       eventLogger: this.observability.forDomain('host.external', 'desktop-external'),
+      onDelta: timeline ? (delta) => timeline.push(delta) : undefined,
       onAttentionEvent: (evt) => {
         if (this.kernel.dead) return;
         const ownerRoot = evt.session.worktree?.projectRoot ?? evt.session.workspaceRoot;
@@ -318,6 +321,7 @@ export class DesktopHost {
     this.kernel = new DesktopSessionKernel(
       {
         workspaces: this.workspaces,
+        timeline,
         settings: this.settings,
         terminals: this.terminals,
         checkpoints: this.checkpoints,
@@ -332,6 +336,10 @@ export class DesktopHost {
     );
     // 远程业务层在装配阶段一次性登记白名单；事件出口交给端点，未接入端口时调用会被端点静默丢弃。
     this.remoteService = new RemoteService({
+      timeline,
+      ledger: new OperationLedger({
+        persistFile: path.join(home, '.kapibala', 'remote', 'operations.json'),
+      }),
       workspaces: this.workspaces,
       settings: this.settings,
       kernel: this.kernel,
@@ -649,7 +657,10 @@ export class DesktopHost {
       }
       case 'session.runtimeSubscribe': {
         const p = this.validatedParams(method, params);
-        return this.kernel.subscribeRuntime(p.subscriptionId);
+        const snapshot = this.kernel.subscribeRuntime(p.subscriptionId);
+        // 刷新仅补发给本地视图，不能让已连接的远端再次收到审批请求。
+        this.kernel.interactions.replayPending(this.notify);
+        return snapshot;
       }
       case 'session.runtimeUnsubscribe':
         this.kernel.unsubscribeRuntime(this.validatedParams(method, params).subscriptionId);

@@ -167,6 +167,7 @@ export class TimelineSubscriptionHub {
       const estimatedBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
 
       if (
+        projectedItems.length > 40 ||
         sub.peer.bufferedBytes() + estimatedBytes > highWater ||
         !sub.peer.canAccept(estimatedBytes)
       ) {
@@ -178,6 +179,29 @@ export class TimelineSubscriptionHub {
 
       sub.peer.emit(REMOTE_EVENTS.timelineDelta, sub.subscriptionId, input.seq, payload);
     }
+  }
+
+  /** 每个连接拥有独立的订阅集合。断开时同步移除排水回调，迟到的旧连接无法操作新订阅。 */
+  disconnect(peer: TimelineDeliveryPeer): void {
+    for (const sub of this.subs.values())
+      if (sub.peer === peer) this.unsubscribe(sub.subscriptionId);
+  }
+
+  /** 先验证连接、会话与投影归属，再允许取页、恢复或取消，避免订阅标识被当作访问凭据。 */
+  authorize(
+    peer: TimelineDeliveryPeer,
+    id: string,
+    sessionId?: string,
+    projectionId?: string,
+  ): void {
+    const sub = this.subs.get(id);
+    if (
+      !sub ||
+      sub.peer !== peer ||
+      (sessionId !== undefined && sub.sessionId !== sessionId) ||
+      (projectionId !== undefined && sub.projectionId !== projectionId)
+    )
+      throw new Error('SUBSCRIPTION_UNKNOWN');
   }
 
   /** 客户端追页后调用 `timeline.resume`，在同一串行边界判断是否追平并切回 `live`。 */

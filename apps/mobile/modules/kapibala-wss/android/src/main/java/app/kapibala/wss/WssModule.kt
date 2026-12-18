@@ -27,6 +27,7 @@ class WssModule : Module() {
   private val sockets = ConcurrentHashMap<String, WebSocket>()
   private val client = OkHttpClient.Builder()
     .connectTimeout(10, TimeUnit.SECONDS)
+    .followRedirects(false)
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
 
@@ -79,7 +80,7 @@ class WssModule : Module() {
     }
 
     Function("close") { id: String ->
-      sockets.remove(id)?.close(1000, "CLIENT_CLOSED")
+      sockets.remove(id)?.cancel()
     }
 
     OnDestroy {

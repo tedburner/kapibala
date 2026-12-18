@@ -1,5 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { loadDeviceSecret, loadHosts, removeHost, saveHost } from '../src/storage';
+import {
+  loadDeviceSecret,
+  loadHosts,
+  removeHost,
+  saveHost,
+  updateHostRoutes,
+} from '../src/storage';
 
 const { items, put } = vi.hoisted(() => {
   const items = new Map<string, string>();
@@ -20,7 +26,11 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async (key: string) => items.delete(key),
 }));
 vi.mock('@kiturone/kapibala-protocol/noise', () => ({}));
-vi.mock('@kiturone/kapibala-protocol/remote', () => ({}));
+vi.mock(
+  '@kiturone/kapibala-protocol/remote',
+  () => import('../../../packages/protocol/src/remote/timeline.js'),
+);
+
 beforeEach(() => {
   items.clear();
   put.mockClear();
@@ -67,4 +77,19 @@ it('旧主机列表在索引提交后才迁移完成，并发新增和移除不�
   const added = { ...host, hostId: 'b'.repeat(64) };
   await Promise.all([saveHost(added), removeHost(host.hostId)]);
   expect(await loadHosts()).toEqual([added]);
+});
+
+it('已认证主机撤下所有线路后重启仍不恢复旧地址，迟到修订也不能覆盖', async () => {
+  const host = {
+    name: 'one',
+    hostId: 'a'.repeat(64),
+    url: 'ws://10.0.0.1:47831/kapibala',
+    hostStaticKey: 'key',
+    pairedAt: 1,
+    lastSeenAt: 2,
+  };
+  await saveHost(host);
+  await updateHostRoutes(host.hostId, { revision: 3 });
+  await updateHostRoutes(host.hostId, { revision: 2, lan: { url: host.url, updatedAt: 2 } });
+  expect(await loadHosts()).toEqual([{ ...host, url: '', routes: { revision: 3 } }]);
 });

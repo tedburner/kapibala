@@ -68,7 +68,18 @@ function openViaNativeModule(
     let opened = false;
     let closed = false;
 
+    const timer = setTimeout(() => {
+      if (opened || closed) return;
+      cleanup();
+      try {
+        native.close(id);
+      } catch {
+        // 原生模块已卸载时仍须结算拨号，关闭异常不能逃逸计时器回调。
+      }
+      reject(new NormalizedTransportError('dial_timeout'));
+    }, timeoutMs);
     const cleanup = () => {
+      clearTimeout(timer);
       if (closed) return;
       closed = true;
       sub.remove();
@@ -104,6 +115,7 @@ function openViaNativeModule(
       if (ev.id !== id || closed) return;
       if (ev.kind === 'open' && !opened) {
         opened = true;
+        clearTimeout(timer);
         resolve(socket);
         return;
       }

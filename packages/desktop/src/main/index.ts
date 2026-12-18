@@ -302,9 +302,10 @@ async function startHost(): Promise<void> {
   supervisor = new HostSupervisor(
     guard,
     hostInstanceId,
-    path.join(directory, 'agent-host.js'),
+    path.join(directory, 'daemon.js'),
     homeDirectory,
     unavailable,
+    (child) => daemonManager!.bind(child),
   );
   await supervisor.start();
   blocked = false;
@@ -350,7 +351,7 @@ async function requestQuit(): Promise<void> {
     // 先关闭远程入口：远端不得在宿主清理期间继续提交请求或结算审批。
     remoteWindows?.closeAll();
     await remoteAccess?.stop().catch(() => {});
-    await daemonManager?.stop().catch(() => {});
+
     // blocked 且 Host 已退出 = 既有清理未知场景；shutdown 超时或失败会另行置位。
     let unconfirmed = supervisor ? blocked && supervisor.hasExited() : false;
     if (supervisor && !supervisor.hasExited()) {
@@ -486,8 +487,8 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
         name: 'Kapibala',
         version: app.getVersion(),
         testBuild: ['development', 'test'].includes(buildInfo.kind),
-        hostInstanceId,
-        controlEpoch,
+        hostInstanceId: source.identity.hostInstanceId,
+        controlEpoch: source.identity.controlEpoch,
         platform: process.platform,
         runtimes: {
           electron: process.versions.electron,
@@ -894,6 +895,7 @@ function parseSharingPatch(input: unknown): RemoteSharingPatch {
     'canApprove',
     'allWorkspaces',
     'resetRelayRoute',
+    'allowLanAlongsideTailnet',
   ] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== 'boolean') throw new Error('INVALID_REQUEST');
@@ -931,6 +933,7 @@ function createWindow(variant?: AppWindowVariant): ReturnType<typeof createAppWi
       if (renderer) renderer.peer.close('RENDERER_NAVIGATED');
     },
     ticketSlots: daemonManager?.ticketSlots,
+    revokeWindow: (id) => daemonManager?.revokeWindow(id),
     loopbackEndpoint: () => daemonManager?.loopbackEndpoint() ?? null,
     onWindowClosed: (target) => {
       if (window === target) window = undefined;
@@ -1001,7 +1004,11 @@ else {
   void app.whenReady().then(async () => {
     preferences = new Preferences(app.getPath('userData'));
     guard = new HostGuard(app.getPath('userData'));
-    daemonManager = LocalDaemonManager.boot(directory, app.getPath('userData'), developmentURL);
+    daemonManager = new LocalDaemonManager(
+      homeDirectory,
+      app.getPath('userData'),
+      developmentURL ? new URL(developmentURL).origin : undefined,
+    );
     blocked = guard.inspect().blocked;
     syncNativeMenus();
     const isTrustedMainFrameEvent = (

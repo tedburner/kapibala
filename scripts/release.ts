@@ -47,6 +47,7 @@ export function versionManifestFiles(root: string): string[] {
     'packages/protocol/package.json',
     'packages/client/package.json',
     'packages/desktop/package.json',
+    'apps/mobile/package.json',
   ]) {
     if (fs.existsSync(path.join(root, optional))) files.push(optional);
   }
@@ -72,7 +73,7 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
   }
   const version = tag.slice(1);
   if (
-    ![5, 6, 7, 8].includes(manifests.length) ||
+    ![5, 6, 7, 8, 9].includes(manifests.length) ||
     manifests.some((manifest) => manifest.version !== version)
   ) {
     throw new Error('Release tag and package versions must match');
@@ -96,7 +97,9 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
     )
       throw new Error('Unexpected desktop package name');
   }
-  if (manifests.length === 8) {
+  if (manifests.length === 9 && manifests[8].name !== '@kiturone/kapibala-mobile')
+    throw new Error('Unexpected mobile package name');
+  if (manifests.length >= 8) {
     if (manifests[5].name !== '@kiturone/kapibala-protocol')
       throw new Error('Unexpected protocol package name');
     if (manifests[6].name !== '@kiturone/kapibala-client')

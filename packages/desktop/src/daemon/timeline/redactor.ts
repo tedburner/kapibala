@@ -27,7 +27,7 @@ export function redactRemoteText(text: string): {
   for (const pattern of SECRET_PATTERNS) {
     const next = out.replace(pattern, (match, group1?: string) => {
       changed = true;
-      if (group1 && match.endsWith(group1)) {
+      if (typeof group1 === 'string' && match.endsWith(group1)) {
         return `${match.slice(0, match.length - group1.length)}[REDACTED_PATH]`;
       }
       if (/^[A-Za-z]:\\/.test(match)) return '[REDACTED_PATH]';
@@ -38,16 +38,9 @@ export function redactRemoteText(text: string): {
   return { text: out, redacted: changed };
 }
 
-/**
- * 块级有状态跨片脱敏器。
- *
- * 设计取舍：流式文本可能把一个密钥或路径切在两个相邻的 `assistant_delta` 分片边界
- * （例如前片结尾 `sk-1234`，后片开头 `567890abcdef`）。本脱敏器按 `(sessionId, messageId, blockId)`
- * 累计原文并在完整累计上下文中执行确定性脱敏，再按新旧脱敏结果的偏移切出本次增量，
- * 既杜绝敏感残片泄露，又保证实时流与补页重建产出完全一致的脱敏文本。
- */
+/** 每块只保留尚不能确认安全的词元。不可撤回的增量绝不先发送敏感前缀，超长词元吞至分隔符。 */
 export class StatefulBlockRedactor {
-  private readonly blocks = new Map<string, { raw: string; emittedRedacted: string }>();
+  private readonly blocks = new Map<string, { tail: string; discard: boolean }>();
 
   /** 清理某个会话的脱敏块状态（换代或权限变更时调用）。 */
   clearSession(sessionId: string): void {
@@ -68,19 +61,35 @@ export class StatefulBlockRedactor {
         item.messageId &&
         item.blockId
       ) {
-        const key = `${item.sessionId}:${item.messageId}:${item.blockId}`;
-        const state = this.blocks.get(key) ?? { raw: '', emittedRedacted: '' };
-        state.raw += text;
-        const fullRedacted = redactRemoteText(state.raw).text;
-        // 如果本片拼接后使前片尾部被命中脱敏，直接返回安全的差量或脱敏占位
-        if (fullRedacted.startsWith(state.emittedRedacted)) {
-          text = fullRedacted.slice(state.emittedRedacted.length);
-        } else {
-          // 跨片命中导致前片尾部回溯改写：返回完整脱敏串并由上游/客户端按块替换
-          text = fullRedacted;
+        const key = `${item.sessionId}:${JSON.stringify([item.epoch, item.messageId, item.blockId])}`;
+        const state = this.blocks.get(key) ?? { tail: '', discard: false };
+        let raw = state.tail + text;
+        if (state.discard) {
+          const end = raw.search(/\s/u);
+          if (end === -1) raw = '';
+          else {
+            raw = raw.slice(end);
+            state.discard = false;
+          }
         }
-        state.emittedRedacted = fullRedacted;
-        this.blocks.set(key, state);
+        // 完整多行私钥先整体替换，起始标记不完整时保留到后续块。过长密钥宁可截断后续内容。
+        raw = raw.replace(
+          /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+          '[REDACTED]',
+        );
+        const pem = raw.indexOf('-----BEGIN');
+        const tail = raw.match(/(?:\bBearer\s+)?[^\s"'<>，。；）)]*$/iu)?.[0] ?? '';
+        const split = pem >= 0 ? pem : item.terminal ? raw.length : raw.length - tail.length;
+        text = redactRemoteText(raw.slice(0, split)).text;
+        state.tail = raw.slice(split);
+        if (state.tail.length > 4096) {
+          text += '[REDACTED]';
+          state.tail = pem >= 0 ? '-----BEGIN' : '';
+          state.discard = pem < 0;
+          truncated = true;
+        }
+        if (item.terminal || (!state.tail && !state.discard)) this.blocks.delete(key);
+        else this.blocks.set(key, state);
       } else {
         text = redactRemoteText(text).text;
       }

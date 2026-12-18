@@ -4,7 +4,16 @@ import { LIMITS, encodedBytes } from './contracts.js';
 const frameSchema = z.discriminatedUnion('kind', [
   z
     .object({
+      kind: z.literal('ack'),
+      hostInstanceId: z.string(),
+      controlEpoch: z.number().int(),
+      id: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
       kind: z.literal('payload'),
+      id: z.number().int().positive(),
       hostInstanceId: z.string(),
       controlEpoch: z.number().int(),
       lane: z.enum(['data', 'control']),
@@ -33,16 +42,13 @@ export interface ControlIdentity {
 /** 正文与控制各有独立接收串行链，停止与审批不会排在正文快照后面。 */
 export type Lane = 'data' | 'control';
 
-/**
- * 轻量直通 JSON 传输对端（替代已移除的 `BoundedPeer` 熔断器）。
- *
- * 设计取舍：不再对整条通道实施 4 MiB 全局 ACK 窗口与 `ACK_TIMEOUT` 熔断，
- * 避免单个慢端或长时输出把整条控制通道连坐打断为 `CONTROL_CLOSED`；
- * 流量与水位背压统一交由各连接/订阅层的 `TimelineSubscriptionHub` 隔离处理。
- */
+/** 按通道独立记账，消费完成才归还额度。满窗只拒绝当前发送，避免慢读者拖垮控制面。 */
 export class DirectPeer {
   private readonly chains = { data: Promise.resolve(), control: Promise.resolve() };
   private closed = false;
+  private nextId = 0;
+  private readonly outstanding = new Map<number, { lane: Lane; bytes: number }>();
+  private readonly pending = { data: 0, control: 0 };
 
   constructor(
     private readonly identity: ControlIdentity,
@@ -52,30 +58,41 @@ export class DirectPeer {
     private readonly options: { readonly carryCloseReason?: boolean } = {},
   ) {}
 
-  /** 发送一帧逻辑载荷；仅校验单帧硬上限，不等待远端 ACK 窗口。 */
+  /** 发送一帧逻辑载荷；无需等到远端完成处理才返回，超限由上游按订阅恢复。 */
   send(body: unknown, lane: Lane = 'data'): Promise<void> {
     if (this.closed) return Promise.reject(new Error('CONTROL_CLOSED'));
+    const id = ++this.nextId;
     const frame = JSON.stringify({
       ...this.identity,
       kind: 'payload',
+      id,
       lane,
       body,
     });
-    return this.postFrame(frame, lane);
+    return this.postFrame(frame, lane, id);
   }
 
   /** 发送已预序列化的 JSON 字符串载荷，避免重复序列化。 */
   sendRawBody(serializedBody: string, lane: Lane = 'data'): Promise<void> {
     if (this.closed) return Promise.reject(new Error('CONTROL_CLOSED'));
-    const prefix = JSON.stringify({ ...this.identity, kind: 'payload', lane });
-    return this.postFrame(`${prefix.slice(0, -1)},"body":${serializedBody}}`, lane);
+    const id = ++this.nextId;
+    const prefix = JSON.stringify({ ...this.identity, kind: 'payload', id, lane });
+    return this.postFrame(`${prefix.slice(0, -1)},"body":${serializedBody}}`, lane, id);
   }
 
-  private postFrame(frame: string, lane: Lane): Promise<void> {
+  private postFrame(frame: string, lane: Lane, id: number): Promise<void> {
     const bytes = encodedBytes(frame);
     const maxBytes = lane === 'data' ? LIMITS.frame : LIMITS.controlWindow;
-    if (bytes > maxBytes) return Promise.reject(new Error('OUTPUT_CONGESTED'));
+    const budget = lane === 'data' ? LIMITS.dataWindow : LIMITS.controlWindow;
+    if (
+      bytes > maxBytes ||
+      this.pending[lane] + bytes > budget ||
+      (this.outstanding.size >= 16384 && lane === 'data')
+    )
+      return Promise.reject(new Error('OUTPUT_CONGESTED'));
     try {
+      this.outstanding.set(id, { lane, bytes });
+      this.pending[lane] += bytes;
       this.post(frame);
       return Promise.resolve();
     } catch {
@@ -98,6 +115,14 @@ export class DirectPeer {
       ) {
         return;
       }
+      if (frame.kind === 'ack') {
+        const sent = this.outstanding.get(frame.id);
+        if (sent) {
+          this.outstanding.delete(frame.id);
+          this.pending[sent.lane] -= sent.bytes;
+        }
+        return;
+      }
       if (frame.kind === 'close') {
         this.close(
           frame.reason && this.options.carryCloseReason ? frame.reason : 'PEER_CLOSED',
@@ -110,6 +135,8 @@ export class DirectPeer {
         .then(async () => {
           if (this.closed) return;
           await this.consume(frame.body, lane);
+          if (!this.closed)
+            this.post(JSON.stringify({ ...this.identity, kind: 'ack', id: frame.id }));
         })
         .catch(() => this.close('INVALID_PAYLOAD'));
       await this.chains[lane];
@@ -118,15 +145,17 @@ export class DirectPeer {
     }
   }
 
-  /** 无全局 ACK 堆积窗口，固定返回 0 以兼容诊断日志口径。 */
-  pendingBytes(_lane: Lane): number {
-    return 0;
+  /** 统计尚未消费的完整帧字节数。 */
+  pendingBytes(lane: Lane): number {
+    return this.pending[lane];
   }
 
   /** 幂等关闭通道并向对端发送显式关闭帧。 */
   close(reason = 'CONTROL_CLOSED', notifyPeer = true): void {
     if (this.closed) return;
     this.closed = true;
+    this.outstanding.clear();
+    this.pending.data = this.pending.control = 0;
     if (notifyPeer) {
       try {
         this.post(

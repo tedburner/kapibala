@@ -152,8 +152,9 @@ describe('M2 Timeline Coalescer、有状态跨片脱敏、分页背压与操作�
       blockId: 'b1',
       text: '567890abcdef at C:\\Users\\a\\secret.txt',
       createdAt: 2,
+      terminal: true,
     });
-    expect(p1.text).toBe('key=sk-1234');
+    expect(p1.text).not.toContain('sk-1234');
     expect(p2.text).toContain('[REDACTED]');
     expect(p2.text).toContain('[REDACTED_PATH]');
     expect(p2.text).not.toContain('567890abcdef');
@@ -334,4 +335,145 @@ describe('M2 Timeline Coalescer、有状态跨片脱敏、分页背压与操作�
     const reloaded = new OperationLedger({ persistFile: file, capacity: 2 });
     expect(reloaded.get('op-1', 'dev-1')?.status).toBe('completed');
   });
+});
+
+it('压缩移动数组起点时按已读水位续页，首条超大 JSON 退化为有界摘要', () => {
+  const store = new TimelineStore();
+  const request = { sessionId: 's', subject: 'local', projectionId: 'local', limit: 1 };
+  const item = {
+    sessionId: 's',
+    turnId: 't',
+    epoch: 1,
+    kind: 'user_message' as const,
+    text: 'ok',
+    createdAt: 1,
+  };
+  store.commit('s', Array(10000).fill(item));
+  const first = store.fetch(request);
+  store.commit('s', [item]);
+  const next = store.fetch({ ...request, pageToken: first.nextPageToken });
+  expect(next.items[0]?.seq).toBe(2);
+  store.commit('big', [{ ...item, sessionId: 'big', text: '\n'.repeat(256 * 1024) }]);
+  const result = store.fetch({ ...request, sessionId: 'big' });
+  expect(result.items[0]?.truncated).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(MAX_LOGICAL_PAGE_BYTES);
+});
+
+it('目标无法原子替换时内存水位、代际和回执均保持不变，解除故障后可重新登记', () => {
+  const persistDir = makeTempDir();
+  const db = new TimelineStore({ persistDir });
+  const ledger = new OperationLedger({ persistFile: path.join(persistDir, 'ledger.json') });
+  const input = {
+    subject: 'device',
+    workspaceId: 'ws',
+    sessionId: 's',
+    epoch: 1,
+    method: 'message.send',
+    params: { subscriptionId: 'before', text: 'test' },
+    operationId: 'op',
+  };
+  const target = path.join(persistDir, `${Buffer.from('s').toString('base64url')}.json`);
+  fs.mkdirSync(target);
+  fs.mkdirSync(path.join(persistDir, 'ledger.json'));
+  expect(() =>
+    db.commit('s', [{ sessionId: 's', epoch: 1, kind: 'user_message', turnId: 't', createdAt: 1 }]),
+  ).toThrow();
+  expect(() => db.bumpEpoch('s')).toThrow();
+  expect(db.headOf('s')).toEqual({ epoch: 1, headSeq: 0 });
+  expect(() => ledger.register(input)).toThrow();
+  expect(ledger.get('op', 'device')).toBeNull();
+  fs.rmdirSync(path.join(persistDir, 'ledger.json'));
+  expect(ledger.register(input).duplicate).toBe(false);
+  expect(
+    ledger.register({ ...input, params: { ...input.params, subscriptionId: 'after' } }).duplicate,
+  ).toBe(true);
+});
+
+it('订阅随连接释放，即使窗口身份相同也不能跨连接使用', () => {
+  const hub = new TimelineSubscriptionHub(new TimelineStore());
+  const first = new MockDeliveryPeer('local');
+  try {
+    const sub = hub.subscribe({ sessionId: 's', subject: 'local', projectionId: 'p', peer: first });
+    expect(() => hub.authorize(new MockDeliveryPeer('local'), sub.subscriptionId)).toThrow(
+      'SUBSCRIPTION_UNKNOWN',
+    );
+    expect(() => hub.authorize(first, sub.subscriptionId, 'other')).toThrow('SUBSCRIPTION_UNKNOWN');
+    hub.disconnect(first);
+    expect(hub.activeSessionCount()).toBe(0);
+  } finally {
+    hub.close();
+  }
+});
+
+it('账本损坏时保留原文件并拒绝重新受理可能已经执行的操作', () => {
+  const persistFile = path.join(makeTempDir(), 'operations.json');
+  fs.writeFileSync(persistFile, '{');
+  const ledger = new OperationLedger({ persistFile });
+  expect(() =>
+    ledger.register({
+      subject: 'device',
+      workspaceId: 'ws',
+      sessionId: 's',
+      epoch: 1,
+      method: 'message.send',
+      params: { text: 'test' },
+      operationId: 'op',
+    }),
+  ).toThrow('REMOTE_STORAGE_UNAVAILABLE');
+  expect(fs.readFileSync(persistFile, 'utf8')).toBe('{');
+});
+
+it('冷会话被淘汰后不可用空视图确认成功，重启后从权威历史换代重建', () => {
+  const persistDir = makeTempDir();
+  const store = new TimelineStore({ persistDir, globalQuotaBytes: 300 });
+  const row = {
+    sessionId: 's',
+    turnId: 't',
+    epoch: 1,
+    kind: 'user_message' as const,
+    text: 'a'.repeat(100),
+    createdAt: 1,
+  };
+  store.commit('s', [row]);
+  store.commit('other', [{ ...row, sessionId: 'other' }]);
+  const request = { sessionId: 's', subject: 'window', projectionId: 'local' };
+  const reloaded = new TimelineStore({ persistDir });
+  expect(() => reloaded.fetch(request)).toThrow('TIMELINE_REBUILD_REQUIRED');
+  const clear = reloaded.registerRebuilder('s', () => {
+    reloaded.commit('s', [{ ...row, epoch: 2, text: 'restored' }]);
+  });
+  expect(reloaded.fetch(request)).toMatchObject({
+    mode: 'reset',
+    epoch: 2,
+    items: [{ text: 'restored' }],
+  });
+  clear();
+});
+
+it('增量在检查点后追加，重启丢弃半个字符的残尾并能继续写入和换代', () => {
+  const persistDir = makeTempDir();
+  const store = new TimelineStore({ persistDir });
+  const target = path.join(persistDir, `${Buffer.from('s').toString('base64url')}.json`);
+  const row = {
+    sessionId: 's',
+    turnId: 't',
+    epoch: 1,
+    kind: 'user_message' as const,
+    text: '你好',
+    createdAt: 1,
+  };
+  store.commit('s', [row]);
+  const checkpoint = fs.readFileSync(target);
+  store.commit('s', [row, row]);
+  expect(fs.readFileSync(target).subarray(0, checkpoint.length)).toEqual(checkpoint);
+  fs.appendFileSync(target, Buffer.from('未完整').subarray(0, 4));
+  const restored = new TimelineStore({ persistDir });
+  expect(restored.headOf('s')).toEqual({ epoch: 1, headSeq: 3 });
+  restored.commit('s', [row]);
+  const again = new TimelineStore({ persistDir });
+  expect(
+    again.fetch({ sessionId: 's', subject: 'local', projectionId: 'p' }).items.map((it) => it.seq),
+  ).toEqual([1, 2, 3, 4]);
+  again.bumpEpoch('s');
+  expect(new TimelineStore({ persistDir }).headOf('s')).toEqual({ epoch: 2, headSeq: 0 });
 });

@@ -100,6 +100,7 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     const host = deps.hosts().prepare({
       name: invitation.name,
       url: invitation.url,
+      routes: invitation.routes,
       ...(invitation.relayUrl && invitation.relayRouteId
         ? { relayUrl: invitation.relayUrl, relayRouteId: invitation.relayRouteId }
         : {}),

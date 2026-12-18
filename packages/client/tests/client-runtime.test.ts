@@ -1,4 +1,8 @@
-import type { TimelineItem } from '@kiturone/kapibala-protocol/remote';
+import {
+  MessageSendParams,
+  OperationGetParams,
+  type TimelineItem,
+} from '@kiturone/kapibala-protocol/remote';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ClientRuntime,
@@ -417,8 +421,9 @@ describe('ClientRuntime 多线路选路、切回与操作回执', () => {
     let reconnectCount = 0;
     const firstConn = new FakeConnection(
       { kind: 'local', url: 'ws://127.0.0.1:1/local' },
-      async (method) => {
+      async (method, params) => {
         if (method === 'message.send') {
+          MessageSendParams.parse(params);
           sendCalls();
           throw new NormalizedTransportError('transport_closed');
         }
@@ -427,9 +432,13 @@ describe('ClientRuntime 多线路选路、切回与操作回执', () => {
     );
     const secondConn = new FakeConnection(
       { kind: 'local', url: 'ws://127.0.0.1:1/local' },
-      async (method) => {
+      async (method, params) => {
         if (method === 'operation.get') {
-          return { status: 'completed' };
+          expect(OperationGetParams.parse(params)).toEqual({
+            subscriptionId: 'f417a9fb-c616-4e88-8cbe-da9f7c83a469',
+            operationId: '62627e12-c20c-45eb-be4f-d54108bf6aec',
+          });
+          return { status: 'accepted' };
         }
         return {};
       },
@@ -442,14 +451,20 @@ describe('ClientRuntime 多线路选路、切回与操作回执', () => {
           return reconnectCount === 1 ? firstConn : secondConn;
         },
       },
-      randomId: () => 'op-lost-ack',
+      randomId: () => '62627e12-c20c-45eb-be4f-d54108bf6aec',
+      restoreOperationSubscription: async () => 'f417a9fb-c616-4e88-8cbe-da9f7c83a469',
       routeConfig: { mode: 'local', localUrl: 'ws://127.0.0.1:1/local' },
     });
 
     runtime.start();
     await flushMicrotasks();
 
-    await expect(runtime.submitOperation('message.send', { text: 'hello' })).rejects.toThrow();
+    await expect(
+      runtime.submitOperation('message.send', {
+        text: 'hello',
+        subscriptionId: 'e9ebc9f8-0078-42e8-87c5-cc77d80451f9',
+      }),
+    ).rejects.toThrow();
     expect(runtime.state.pendingOperations[0]?.status).toBe('uncertain');
     expect(sendCalls).toHaveBeenCalledTimes(1);
 
@@ -459,7 +474,107 @@ describe('ClientRuntime 多线路选路、切回与操作回执', () => {
     await flushMicrotasks();
 
     expect(sendCalls).toHaveBeenCalledTimes(1);
-    expect(runtime.state.pendingOperations[0]?.status).toBe('completed');
+    expect(runtime.state.pendingOperations[0]?.status).toBe('accepted');
     runtime.stop();
   });
+});
+
+it.each(['grant_narrowed', 'resyncRequired'])('首次取页未完成时处理 %s', async (reason) => {
+  const subscriptionId = '11111111-1111-4111-8111-111111111111';
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let fetches = 0;
+  const resume = vi.fn();
+  const connection = new FakeConnection(
+    { kind: 'local', url: 'ws://127.0.0.1:1/local' },
+    async (method) => {
+      if (method === 'timeline.subscribe')
+        return { subscriptionId, projectionId: 'p', sessionId: 'sess-1', epoch: 1, headSeq: 1 };
+      if (method === 'timeline.resume') {
+        resume();
+        return { status: 'live', headSeq: 2 };
+      }
+      if (method === 'timeline.fetch') {
+        fetches++;
+        await gate;
+        return {
+          mode: 'reset',
+          reason: 'initial',
+          epoch: 1,
+          projectionId: 'p',
+          headSeq: fetches,
+          items: [makeItem(fetches)],
+          hasMore: false,
+        };
+      }
+      return {};
+    },
+  );
+  const subs = new OwnedSubscriptions();
+  subs.subscribe('sess-1', { onStateChange: () => {} });
+  const gen = subs.attachConnection(connection);
+  await flushMicrotasks();
+  expect(fetches).toBe(1);
+  if (reason === 'grant_narrowed')
+    subs.handleEvent(gen, 'timeline.invalidated', subscriptionId, {
+      sessionId: 'sess-1',
+      epoch: 1,
+      projectionId: 'p',
+      reason,
+    });
+  else
+    subs.handleEvent(gen, 'timeline.resyncRequired', subscriptionId, {
+      sessionId: 'sess-1',
+      epoch: 1,
+      latestSeq: 2,
+    });
+  release();
+  await vi.waitFor(() =>
+    expect(subs.getState('sess-1')).toMatchObject(
+      reason === 'grant_narrowed'
+        ? { status: 'revoked', items: [], lastSeq: 0 }
+        : { status: 'live', lastSeq: 2 },
+    ),
+  );
+  expect(resume).toHaveBeenCalledTimes(reason === 'grant_narrowed' ? 0 : 1);
+});
+
+it('候选认证失败时保留健康中继，并在网络恢复后继续阻止后台试拨', async () => {
+  const relay = new FakeConnection(
+    { kind: 'relay', url: 'wss://relay.example.com', routeId: 'abcdef1234567890' },
+    async () => ({}),
+  );
+  let attempts = 0;
+  const runtime = new ClientRuntime({
+    transport: {
+      connect: async (target) => {
+        if (target.kind === 'lan')
+          throw new NormalizedTransportError(
+            ++attempts === 1 ? 'network_unreachable' : 'tls_error',
+          );
+        return relay;
+      },
+    },
+    routeConfig: {
+      mode: 'remote',
+      routes: {
+        revision: 1,
+        lan: { url: 'ws://192.168.1.5:4000/kapibala', updatedAt: 1 },
+        relay: { url: 'wss://relay.example.com', routeId: 'abcdef1234567890', updatedAt: 1 },
+      },
+    },
+    randomId: () => crypto.randomUUID(),
+    probeIntervalMs: 0,
+  });
+  runtime.start();
+  await flushMicrotasks();
+  expect(await runtime.probeHigherPriorityRoute()).toBe(false);
+  runtime.onNetworkResumed();
+  await flushMicrotasks();
+  expect(attempts).toBe(2);
+  expect(runtime.state.activeRoute).toBe('relay');
+  expect(relay.closed).toBe(false);
+  runtime.stop();
 });

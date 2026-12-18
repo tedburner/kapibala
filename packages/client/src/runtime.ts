@@ -28,6 +28,11 @@ import {
 /** `ClientRuntime` 构造选项。 */
 export interface ClientRuntimeOptions {
   readonly transport: DaemonTransport;
+  /** 已重新授权的业务会话订阅。与时间线订阅分开，禁止把上一条连接的订阅号用于新连接。 */
+  readonly restoreOperationSubscription?: (
+    conn: DaemonConnection,
+    operation: TrackedOperation,
+  ) => Promise<string | undefined>;
   readonly routeConfig: RouteConfig;
   /** UUID 生成器；Hermes 无 `crypto.randomUUID` 时由平台适配器注入。 */
   readonly randomId: () => string;
@@ -71,6 +76,7 @@ export class ClientRuntime {
   private backoffAttempt = 0;
   private stopped = true;
   private probing = false;
+  private probeBlocked = false;
   private connecting = false;
   private readonly operations = new Map<string, TrackedOperation>();
   private readonly stateListeners = new Set<(state: ClientRuntimeState) => void>();
@@ -144,6 +150,11 @@ export class ClientRuntime {
   retryAfterAbort(): void {
     if (this.stopped) return;
     this.lastError = null;
+    this.probeBlocked = false;
+    if (this.phase === 'connected') {
+      void this.probeHigherPriorityRoute();
+      return;
+    }
     this.backoffAttempt = 0;
     this.phase = 'reconnecting';
     this.emitState();
@@ -213,10 +224,7 @@ export class ClientRuntime {
     this.operations.set(operationId, record);
     this.emitState();
 
-    const wireParams =
-      method === REMOTE_METHODS.messageSend || method === REMOTE_METHODS.externalPrompt
-        ? { ...params, operationId, clientMessageId: operationId }
-        : { ...params, operationId };
+    const wireParams = { ...params, operationId };
 
     try {
       const result = await this.connection.request<T>(method, wireParams);
@@ -265,6 +273,7 @@ export class ClientRuntime {
     if (
       this.stopped ||
       this.probing ||
+      this.probeBlocked ||
       this.phase !== 'connected' ||
       !this.activeRoute ||
       this.routeConfig.mode !== 'remote'
@@ -279,6 +288,8 @@ export class ClientRuntime {
     if (candidates.length === 0) return false;
 
     this.probing = true;
+    const generation = this.connectionGeneration;
+    const config = this.routeConfig;
     try {
       for (const candidate of candidates) {
         if (this.stopped || this.phase !== 'connected' || this.hasInflightOperations()) {
@@ -298,6 +309,7 @@ export class ClientRuntime {
           }
           // 候选安全失败保留已认证的健康原连接，仅告警并停止继续探测更高优先级候选
           if (action === 'security_abort') {
+            this.probeBlocked = true;
             this.lastError = code;
             this.emitState();
             return false;
@@ -307,6 +319,14 @@ export class ClientRuntime {
 
         // 在候选连接上预热当前已订阅会话（mode = 'readonly'）并追平水位
         let prewarmed: Map<string, PrewarmedSubscription>;
+        // 候选产生新帧或失联时取消本轮，在健康旧连接上继续消费，避免预热窗口漏帧。
+        let changed = false;
+        const off = conn.onEvent(() => {
+          changed = true;
+        });
+        const offClose = conn.onClose(() => {
+          changed = true;
+        });
         try {
           prewarmed = await prewarmCandidateSubscriptions(
             conn,
@@ -316,10 +336,36 @@ export class ClientRuntime {
         } catch {
           conn.close('CANDIDATE_PREWARM_FAILED');
           continue;
+        } finally {
+          off();
+          offClose();
         }
+        const ids = this.subscriptions.sessionIds();
+        const stale =
+          ids.length !== prewarmed.size ||
+          ids.some((id) => {
+            const view = this.subscriptions.getState(id);
+            const next = prewarmed.get(id);
+            return (
+              !view ||
+              view.status !== 'live' ||
+              !next ||
+              next.epoch !== view.epoch ||
+              next.projectionId !== view.projectionId ||
+              next.headSeq < view.lastSeq
+            );
+          });
 
         // 切线前二次复查：若期间产生了新的在途写入或活跃连接已断开，则放弃本次切回
-        if (this.stopped || this.phase !== 'connected' || this.hasInflightOperations()) {
+        if (
+          changed ||
+          stale ||
+          config !== this.routeConfig ||
+          generation !== this.connectionGeneration ||
+          this.stopped ||
+          this.phase !== 'connected' ||
+          this.hasInflightOperations()
+        ) {
           conn.close('SWITCH_DEFERRED');
           return false;
         }
@@ -449,7 +495,12 @@ export class ClientRuntime {
       if (op.status !== 'uncertain') continue;
       if (gen !== this.connectionGeneration) return;
       try {
-        const res = (await conn.request(REMOTE_METHODS.operationGet, { operationId })) as {
+        const subscriptionId = await this.options.restoreOperationSubscription?.(conn, op);
+        if (!subscriptionId || gen !== this.connectionGeneration) return;
+        const res = (await conn.request(REMOTE_METHODS.operationGet, {
+          subscriptionId,
+          operationId,
+        })) as {
           readonly status?: string;
         };
         if (gen !== this.connectionGeneration) return;

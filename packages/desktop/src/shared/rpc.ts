@@ -45,7 +45,7 @@ export class RpcEndpoint {
   private inFlight = 0;
   private dataInFlight = 0;
   constructor(
-    identity: ControlIdentity,
+    readonly identity: ControlIdentity,
     post: (frame: string) => void,
     private readonly notify: (event: Notification) => void | Promise<void>,
     private readonly handle?: (

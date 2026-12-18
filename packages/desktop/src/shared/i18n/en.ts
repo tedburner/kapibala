@@ -612,8 +612,9 @@ export const EN_MESSAGES = {
   'remote.bridgeMissing':
     'This client build exposes no remote access bridge, so sharing settings cannot be read or changed.',
   'remote.tailnet': 'Tailscale WSS address',
+  'remote.lanAlongside': 'Also allow LAN devices to connect over a private address',
   'remote.tailnetDesc':
-    'Turn off sharing to edit and save. Leave blank for LAN. With Tailscale, forward HTTPS to 127.0.0.1 on port 47831. Only loopback will listen. Issue a new invitation after saving.',
+    'Turn off sharing to edit and save. Leave blank for LAN. With Tailscale, forward HTTPS to 127.0.0.1 on port 47831. Only loopback listens by default. Issue a new invitation after saving.',
   'remote.saveEndpoint': 'Save address',
   'remote.scan': 'Scan this invitation with your phone',
   'remote.localSection': 'This Machine',
@@ -774,6 +775,7 @@ export const EN_MESSAGES = {
   'remote.window.retry': 'Reconnect',
   'remote.window.close': 'Close window',
   'remote.window.dismiss': 'Dismiss',
+  'remote.window.versionMismatch': 'Protocol versions differ. Update both devices and reconnect.',
   'remote.window.failed': 'Connection failed: {reason}',
   'remote.window.error': 'Action failed: {code}',
   'remote.window.pairing': 'Confirm this pairing on the other computer within 120 seconds.',

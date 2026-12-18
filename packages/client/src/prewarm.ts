@@ -53,6 +53,16 @@ export async function prewarmCandidateSubscriptions(
       const page = TimelineFetchResult.parse(
         await conn.request(REMOTE_METHODS.timelineFetch, params),
       );
+      if (page.hasMore && !page.nextPageToken) throw new Error('INVALID_PAGE');
+      if (
+        page.mode === 'reset' &&
+        (!reset ||
+          page.reason !== 'initial' ||
+          page.epoch !== epoch ||
+          page.projectionId !== projectionId ||
+          page.headSeq !== headSeq)
+      )
+        collected.length = 0;
       epoch = page.epoch;
       projectionId = page.projectionId;
       headSeq = page.mode === 'reset' ? page.headSeq : Math.max(headSeq, page.throughSeq);

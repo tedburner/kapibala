@@ -9,6 +9,7 @@ import type {
 } from '../shared/contracts.js';
 import type { Inspection, RuntimeSnapshot } from '../shared/observations.js';
 import { SnapshotAssembler } from '../shared/snapshots.js';
+import { createDesktopLocalRuntime, followTimeline } from './daemon-client.js';
 
 type Scope = { workspaceId: string; sessionId: string; subscriptionId: string };
 /** 外部事实快照只由 Host 通知更新，React 订阅它，不在 Zustand 复制会话状态。 */
@@ -34,6 +35,8 @@ export class ViewClient {
     interactions: [],
   };
   private scope?: Scope;
+  private timeline?: ReturnType<typeof createDesktopLocalRuntime>;
+  private stopTimeline?: () => void;
   private runtimeSubscription?: string;
   private inspectionHalted = false;
   private installation = 0;
@@ -66,6 +69,16 @@ export class ViewClient {
       subscriptionId: crypto.randomUUID(),
     };
     this.scope = next;
+    this.stopTimeline?.();
+    if (typeof window !== 'undefined' && window.kapibalaDaemon && window.kapibala === this.api) {
+      if (!this.timeline) {
+        this.timeline = createDesktopLocalRuntime(window.kapibalaDaemon, 'local');
+        this.timeline.start();
+      }
+      this.stopTimeline = followTimeline(this.timeline, next, () => {
+        if (this.scope === next) void this.resync().catch(() => {});
+      });
+    }
     this.inspectionHalted = false;
     this.assembler.reset();
     this.update({
@@ -94,6 +107,7 @@ export class ViewClient {
   /** 空间切换只停止观察旧会话；工具仍由 Host 管理，不把旧正文带入新空间。 */
   async clear(): Promise<void> {
     const previous = this.scope;
+    this.stopTimeline?.();
     this.scope = undefined;
     this.installation++;
     this.assembler.reset();
@@ -214,6 +228,9 @@ export class ViewClient {
   }
   /** 页面退出释放通知回调；不会把关闭详情当作 Session 销毁。 */
   close(): void {
+    this.stopTimeline?.();
+    this.timeline?.stop();
+    this.timeline = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     if (this.runtimeSubscription) {

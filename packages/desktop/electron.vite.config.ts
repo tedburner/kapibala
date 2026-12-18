@@ -50,7 +50,6 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: path.join(root, 'src/main/index.ts'),
-          'agent-host': path.join(root, 'src/agent-host/index.ts'),
           daemon: path.join(root, 'src/daemon/index.ts'),
         },
         external: ['node-pty'],

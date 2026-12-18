@@ -591,8 +591,9 @@ export const ZH_CN_MESSAGES = {
   'remote.unknownError': '未知错误，请重试。',
   'remote.bridgeMissing': '当前客户端未提供远程访问桥接，无法读取或修改共享设置。',
   'remote.tailnet': 'Tailscale WSS 地址',
+  'remote.lanAlongside': '同时允许局域网设备通过私网地址连接',
   'remote.tailnetDesc':
-    '关闭共享后可修改并保存。留空使用局域网，填写后仅监听本机回环地址。请将 Tailscale HTTPS 入口转发至 127.0.0.1 的 47831 端口，变更后重新签发邀请。',
+    '关闭共享后可修改并保存。留空使用局域网，填写后默认仅监听本机回环地址。请将 Tailscale HTTPS 入口转发至 127.0.0.1 的 47831 端口，变更后重新签发邀请。',
   'remote.saveEndpoint': '保存地址',
   'remote.scan': '用手机扫描邀请二维码',
   'remote.localSection': '本机信息',
@@ -741,6 +742,7 @@ export const ZH_CN_MESSAGES = {
   'remote.window.retry': '重新连接',
   'remote.window.close': '关闭窗口',
   'remote.window.dismiss': '知道了',
+  'remote.window.versionMismatch': '两端协议版本不一致，请将两端更新到相同版本后重新连接。',
   'remote.window.failed': '连接失败：{reason}',
   'remote.window.error': '操作失败：{code}',
   'remote.window.pairing': '等待对方在其电脑上确认这次配对，最长 120 秒。',

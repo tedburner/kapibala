@@ -36,6 +36,7 @@ export class HostSupervisor {
   private rpc?: RpcEndpoint;
   private readonly waiters = new Map<string, Waiter>();
   private exitPromise?: Promise<void>;
+  private boot?: Promise<void>;
   private shutdownTask?: Promise<void>;
   private cleaned = false;
   private normalExit = false;
@@ -50,6 +51,7 @@ export class HostSupervisor {
     private readonly entry: string,
     private readonly homeDirectory: string,
     private readonly unavailable: () => void,
+    private readonly bindDaemon: (child: UtilityProcess) => Promise<void>,
   ) {}
 
   /** guard 成功建立后才 fork；生产和开发都忽略原始 stdout/stderr，防止旁路泄漏。 */
@@ -58,7 +60,7 @@ export class HostSupervisor {
     const ready = this.wait('host.ready', HOST_HANDSHAKE_TIMEOUT_MS);
     this.child = utilityProcess.fork(this.entry, [], {
       stdio: 'ignore',
-      serviceName: 'Kapibala Agent Host',
+      serviceName: 'Kapibala Local Daemon',
     });
     appendMainFallbackLog(this.homeDirectory, {
       level: 'info',
@@ -136,7 +138,8 @@ export class HostSupervisor {
       });
     });
     void this.exitPromise.catch(() => {});
-    await ready;
+    this.boot = Promise.all([ready, this.bindDaemon(this.child)]).then(() => {});
+    await this.boot;
   }
   /**
    * 每个 Renderer 控制代次独立建端口，旧连接清理完成后调用方才可重新连接。
@@ -241,8 +244,12 @@ export class HostSupervisor {
       this.cleanupFailure = reject;
     });
     try {
-      this.child.postMessage({ kind: 'shutdown' });
-      await withShutdownDeadline(Promise.race([this.exitPromise, failure]), SHUTDOWN_GRACE_MS);
+      // 新进程安装宿主消息处理器前可能已经收到退出请求。就绪与清理共用同一超时预算。
+      const shutdown = this.boot!.then(() => {
+        if (!this.exited) this.child!.postMessage({ kind: 'shutdown' });
+        return this.exitPromise!;
+      });
+      await withShutdownDeadline(Promise.race([shutdown, failure]), SHUTDOWN_GRACE_MS);
     } finally {
       this.cleanupFailure = undefined;
     }

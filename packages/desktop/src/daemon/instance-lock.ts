@@ -69,17 +69,22 @@ export function acquireDaemonInstanceLock(
 
   if (!tryCreate()) {
     const existing = readLockRecord(lockPath);
-    if (existing && isPidAlive(existing.pid)) {
-      throw new Error('DAEMON_ALREADY_RUNNING');
-    }
-    // 仅在确认原进程已不存在时回收陈旧锁，随后再次原子抢占，防并发双写。
+    if (!existing || isPidAlive(existing.pid)) throw new Error('DAEMON_ALREADY_RUNNING');
+    // 多个回收者可能同时判死。只允许一个进入二次核验区，旧记录已变化时绝不删除。
+    const recovery = `${lockPath}.recovery`;
     try {
-      fs.unlinkSync(lockPath);
+      fs.mkdirSync(recovery);
     } catch {
-      // 可能已被竞争者移除，交由下一轮 wx 裁决。
-    }
-    if (!tryCreate()) {
       throw new Error('DAEMON_ALREADY_RUNNING');
+    }
+    try {
+      const latest = readLockRecord(lockPath);
+      if (!latest || latest.instanceId !== existing.instanceId || latest.pid !== existing.pid)
+        throw new Error('DAEMON_ALREADY_RUNNING');
+      fs.unlinkSync(lockPath);
+      if (!tryCreate()) throw new Error('DAEMON_ALREADY_RUNNING');
+    } finally {
+      fs.rmdirSync(recovery);
     }
   }
 
@@ -171,6 +176,6 @@ function defaultIsPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }

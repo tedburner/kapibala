@@ -127,6 +127,13 @@ export class TimelineCoalescer {
     this.pending = null;
   }
 
+  /** 换代后的完整历史在同一事务编号，避免逐块重写整个缓存。仅在新代初始边界使用。 */
+  seed(inputs: readonly CoalescerInput[]): void {
+    if (this.closed || !inputs.length) return;
+    this.setEpoch(inputs[0]!.epoch);
+    this.enqueueCommit(inputs.map((input) => this.normalize(input)));
+  }
+
   /** 推入一条源增量事件；按合并规则决定立即提交还是窗口内合并。 */
   push(input: CoalescerInput): void {
     if (this.closed) return;
@@ -247,7 +254,8 @@ export class TimelineCoalescer {
     };
   }
 
-  private normalize(input: CoalescerInput): CoalescedRecord {
+  /** 从权威历史同步重建时与实时增量使用相同的裁剪和时间戳规则。 */
+  normalize(input: CoalescerInput): CoalescedRecord {
     const isTool = input.kind === 'tool_call';
     const textBudget = isTool ? MAX_LOCAL_TOOL_BYTES : MAX_LOCAL_MESSAGE_BYTES;
     const clampedText =

@@ -1,5 +1,9 @@
 import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
-import { isRelayRouteId, isRelayUrl, pairingAddress } from '@kiturone/kapibala-protocol/remote';
+import {
+  type HostRoutesSnapshot,
+  formatPairingLinkV2,
+  parsePairingRoutes,
+} from '@kiturone/kapibala-protocol/remote';
 /** 邀请码与主机公钥的固定长度；与协议层的常量保持一致，多一个字节都拒绝。 */
 const SECRET_BYTES = 32;
 /** 允许粘贴的最大链接长度；超出视为误粘贴而不是超长邀请。 */
@@ -10,6 +14,7 @@ export interface PairingInvitation {
   readonly name: string;
   /** 主连接地址：直连优先（LAN 或 Tailscale），纯 Relay 邀请时为 Relay 基础地址。 */
   readonly url: string;
+  readonly routes: HostRoutesSnapshot;
   readonly relayUrl?: string;
   readonly relayRouteId?: string;
   readonly hostStaticKey: Uint8Array;
@@ -39,11 +44,18 @@ export function parsePairingLink(raw: string): PairingInvitation {
   }
   if (url.protocol !== 'kapibala:' || url.hostname !== 'pair')
     throw new Error('PAIRING_LINK_INVALID');
-  const relay = parseRelayParams(url.searchParams);
-  const hasDirect =
-    url.searchParams.has('wss') || url.searchParams.has('host') || url.searchParams.has('port');
-  if (!hasDirect && !relay) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
-  const address = hasDirect ? pairingAddress(url.searchParams) : relay!.relayUrl;
+  const parsed = parsePairingRoutes(url.searchParams);
+  const address = parsed.lan ?? parsed.tailscale ?? parsed.relay!.url;
+  const relay = parsed.relay
+    ? { relayUrl: parsed.relay.url, relayRouteId: parsed.relay.routeId }
+    : undefined;
+  const updatedAt = Date.now();
+  const routes: HostRoutesSnapshot = {
+    revision: 0,
+    ...(parsed.lan ? { lan: { url: parsed.lan, updatedAt } } : {}),
+    ...(parsed.tailscale ? { tailscale: { url: parsed.tailscale, updatedAt } } : {}),
+    ...(parsed.relay ? { relay: { ...parsed.relay, updatedAt } } : {}),
+  };
   const key = decodeSecret(singleParam(url.searchParams, 'key', true), 'PAIRING_LINK_INVALID');
   const code = decodeSecret(singleParam(url.searchParams, 'code', true), 'PAIRING_LINK_INVALID');
   const name = sanitizeName(singleParam(url.searchParams, 'name', false));
@@ -51,6 +63,7 @@ export function parsePairingLink(raw: string): PairingInvitation {
   return {
     name,
     url: address,
+    routes,
     ...(relay ? relay : {}),
     hostStaticKey: key,
     code,
@@ -71,37 +84,21 @@ export function buildPairingLink(input: {
   fingerprint: string;
   name: string;
 }): string {
-  const entries: Record<string, string> = {};
-  if (input.tailnetUrl) {
-    entries.wss = input.tailnetUrl;
-  } else if (input.host && input.port) {
-    entries.host = input.host;
-    entries.port = String(input.port);
-  }
-  if (input.relayUrl && input.relayRouteId) {
-    entries.relay = input.relayUrl;
-    entries.route = input.relayRouteId;
-  }
-  entries.code = Buffer.from(input.code).toString('base64url');
-  entries.key = Buffer.from(input.hostStaticKey).toString('base64url');
-  entries.fp = input.fingerprint;
-  entries.name = input.name;
-  const params = new URLSearchParams(entries);
-  return `kapibala://pair?${params.toString()}`;
-}
-
-function parseRelayParams(
-  params: URLSearchParams,
-): { readonly relayUrl: string; readonly relayRouteId: string } | undefined {
-  const relayAll = params.getAll('relay');
-  const routeAll = params.getAll('route');
-  if (relayAll.length === 0 && routeAll.length === 0) return undefined;
-  if (relayAll.length !== 1 || routeAll.length !== 1) throw new Error('PAIRING_LINK_INVALID');
-  const relayUrl = relayAll[0] ?? '';
-  const relayRouteId = routeAll[0] ?? '';
-  if (!isRelayUrl(relayUrl)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
-  if (!isRelayRouteId(relayRouteId)) throw new Error('PAIRING_LINK_INVALID');
-  return { relayUrl, relayRouteId };
+  return formatPairingLinkV2({
+    routes: {
+      ...(input.host && input.host !== '127.0.0.1' && input.port
+        ? { lan: `ws://${input.host}:${input.port}/kapibala` }
+        : {}),
+      ...(input.tailnetUrl ? { tailscale: input.tailnetUrl } : {}),
+      ...(input.relayUrl && input.relayRouteId
+        ? { relay: { url: input.relayUrl, routeId: input.relayRouteId } }
+        : {}),
+    },
+    keyBase64Url: Buffer.from(input.hostStaticKey).toString('base64url'),
+    codeBase64Url: Buffer.from(input.code).toString('base64url'),
+    fingerprint: input.fingerprint,
+    name: input.name,
+  });
 }
 
 function singleParam(params: URLSearchParams, name: string, required: boolean): string | null {

@@ -54,6 +54,11 @@ export function App() {
   const [localFingerprint, setLocalFingerprint] = useState<string>();
   const listeners = useRef(new Set<(event: RemoteEvent) => void>());
   const attempt = useRef(0);
+  const foreground = useRef(AppState.currentState !== 'background');
+  const resumeHost = useRef<StoredHost | undefined>(undefined);
+  const [recovering, setRecovering] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const retryCount = useRef(0);
   const connecting = useRef(false);
   const linkRef = useRef<HostLink | undefined>(undefined);
 
@@ -71,22 +76,30 @@ export function App() {
   }, []);
 
   /** 关闭当前连接；离开会话或切到后台都走这一条路径。 */
-  const closeLink = useCallback(() => {
+  const closeLink = useCallback((resume = false) => {
     attempt.current++;
     connecting.current = false;
     setBusy(false);
     linkRef.current?.close();
     linkRef.current = undefined;
-    setLink(undefined);
+    if (!resume) {
+      setLink(undefined);
+      resumeHost.current = undefined;
+      retryCount.current = 0;
+    }
+    setRecovering(resume);
     setPhase(undefined);
   }, []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
-      if (next !== 'background' || (!linkRef.current && !connecting.current)) return;
-      closeLink();
-      setScreen({ kind: 'hosts' });
-      setError('APP_BACKGROUND');
+      if (next === 'active') {
+        foreground.current = true;
+        if (resumeHost.current && !linkRef.current) setRetry((n) => n + 1);
+      } else if (next === 'background') {
+        foreground.current = false;
+        if (linkRef.current || connecting.current) closeLink(Boolean(resumeHost.current));
+      }
     });
     return () => subscription.remove();
   }, [closeLink]);
@@ -108,6 +121,7 @@ export function App() {
           shortDeviceFingerprint(deviceFingerprint(ed25519PublicKey(deviceSecretKey))),
         );
         if (ticket !== attempt.current) return;
+        let latest = host;
         const next = new HostLink({
           url: host.url,
           ...(host.routes ? { routes: host.routes } : {}),
@@ -119,32 +133,72 @@ export function App() {
             if (linkRef.current !== next) return;
             setPhase(reason ? { phase: nextPhase, reason } : { phase: nextPhase });
             if (nextPhase === 'failed') {
+              if (
+                resumeHost.current &&
+                [
+                  'TRANSPORT_CLOSED',
+                  'HOST_UNAVAILABLE',
+                  'HOST_OFFLINE',
+                  'HEARTBEAT_TIMEOUT',
+                  'NETWORK_UNREACHABLE',
+                  'DIAL_TIMEOUT',
+                  'DNS_FAILED',
+                ].includes(reason ?? '')
+              ) {
+                closeLink(true);
+                retryCount.current++;
+                setRetry((n) => n + 1);
+                return;
+              }
               closeLink();
               setScreen({ kind: 'hosts' });
-              setError(reason ?? 'HOST_UNAVAILABLE');
+              setError(
+                reason === 'PROTOCOL_VERSION_MISMATCH'
+                  ? '与主机协议版本不兼容，请升级两端应用后重试。'
+                  : (reason ?? 'HOST_UNAVAILABLE'),
+              );
             }
           },
           onEvent: (method, subscriptionId, params) => {
+            if (linkRef.current !== next) return;
             for (const listener of listeners.current) listener({ method, subscriptionId, params });
           },
           onRoutesUpdated: (routes) => {
+            if (linkRef.current !== next || routes.revision <= (latest.routes?.revision ?? -1))
+              return;
+            latest = {
+              ...latest,
+              routes,
+              url: routes.lan?.url ?? routes.tailscale?.url ?? routes.relay?.url ?? '',
+            };
+            if (resumeHost.current) resumeHost.current = latest;
+            if (invitationCode && !resumeHost.current) return;
             void updateHostRoutes(host.hostId, routes)
               .then(setHosts)
               .catch(() => {});
           },
         });
         linkRef.current = next;
-        setLink(next);
         await next.connect();
         if (linkRef.current !== next) return;
         if (next.state.phase === 'connected') {
-          const connected = { ...host, lastSeenAt: Date.now() };
+          const connected = { ...latest, lastSeenAt: Date.now() };
           // 首次配对必须持久化；重连仅更新时间，写入失败不打断已认证的连接。
           const updated = invitationCode
             ? await saveHost(connected)
             : await saveHost(connected).catch(() => undefined);
           if (ticket !== attempt.current || linkRef.current !== next) return;
           if (updated) setHosts(updated);
+          resumeHost.current = latest;
+          // 首次安全存储写入期间仍可能收到撤销快照。此后回调会直接排队，低修订不会覆盖新记录。
+          if (invitationCode && latest.routes && latest.routes !== connected.routes) {
+            const refreshed = await updateHostRoutes(host.hostId, latest.routes);
+            if (ticket !== attempt.current || linkRef.current !== next) return;
+            setHosts(refreshed);
+          }
+          setLink(next);
+          retryCount.current = 0;
+          setRecovering(false);
           setScreen({ kind: 'session', host: connected });
         } else {
           setError(next.state.reason ?? 'HOST_UNAVAILABLE');
@@ -162,6 +216,18 @@ export function App() {
     },
     [closeLink],
   );
+
+  // 后台不持有套接字。只有已认证的主机可恢复，授权失败时清除旧界面，绝不重放写入。
+  useEffect(() => {
+    if (!recovering || !foreground.current || !resumeHost.current || !retry) return;
+    const timer = setTimeout(
+      () => {
+        if (foreground.current && resumeHost.current) void connect(resumeHost.current);
+      },
+      retryCount.current ? Math.min(30000, 500 * 2 ** Math.min(retryCount.current, 6)) : 0,
+    );
+    return () => clearTimeout(timer);
+  }, [recovering, retry, connect]);
 
   /** 首次配对：解析邀请链接，配对成功后立即写入本地记录。 */
   const pair = useCallback(
@@ -205,16 +271,37 @@ export function App() {
 
   if (screen.kind === 'session' && link)
     return (
-      <SessionScreen
-        link={link}
-        hostId={screen.host.hostId}
-        hostName={screen.host.name}
-        subscribe={subscribe}
-        onBack={() => {
-          closeLink();
-          setScreen({ kind: 'hosts' });
-        }}
-      />
+      <View style={{ flex: 1 }}>
+        <SessionScreen
+          link={link}
+          hostId={screen.host.hostId}
+          hostName={screen.host.name}
+          subscribe={subscribe}
+          onBack={() => {
+            closeLink();
+            setScreen({ kind: 'hosts' });
+          }}
+        />
+        {recovering && (
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', gap: 20 },
+            ]}
+          >
+            <ActivityIndicator />
+            <Text>正在重新连接主机…</Text>
+            <Pressable
+              onPress={() => {
+                closeLink();
+                setScreen({ kind: 'hosts' });
+              }}
+            >
+              <Text>返回主机列表</Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
     );
 
   if (screen.kind === 'pair')

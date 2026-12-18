@@ -98,17 +98,20 @@ export function RemoteWindowApp({
           ? 'warning'
           : 'running';
 
-  const banner = state.error
-    ? t('remote.window.error', { code: state.error })
-    : state.phase === 'failed'
-      ? state.reason === 'INVITATION_INVALID' ||
-        state.reason === 'DEVICE_REVOKED' ||
-        state.reason === 'REMOTE_UNAUTHORIZED'
-        ? t('remote.pairAgain')
-        : t('remote.window.failed', { reason: state.reason ?? 'HOST_UNAVAILABLE' })
-      : state.phase === 'pairing'
-        ? t('remote.window.pairing')
-        : undefined;
+  const banner =
+    state.reason === 'PROTOCOL_VERSION_MISMATCH'
+      ? t('remote.window.versionMismatch')
+      : state.error
+        ? t('remote.window.error', { code: state.error })
+        : state.phase === 'failed'
+          ? state.reason === 'INVITATION_INVALID' ||
+            state.reason === 'DEVICE_REVOKED' ||
+            state.reason === 'REMOTE_UNAUTHORIZED'
+            ? t('remote.pairAgain')
+            : t('remote.window.failed', { reason: state.reason ?? 'HOST_UNAVAILABLE' })
+          : state.phase === 'pairing'
+            ? t('remote.window.pairing')
+            : undefined;
 
   const transportLabel =
     state.phase === 'connected' && state.transport

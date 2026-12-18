@@ -1,7 +1,7 @@
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { expect, it } from 'vitest';
 import { fromHex, fromUtf8, toHex, utf8 } from '../src/bytes.js';
-import { DEFAULT_HANDSHAKE_PROLOGUE } from '../src/noise/channel.js';
+import { DEFAULT_HANDSHAKE_PROLOGUE, respondChannel } from '../src/noise/channel.js';
 import { NkHandshake } from '../src/noise/handshake.js';
 import {
   REMOTE_PROTOCOL_VERSION,
@@ -89,4 +89,31 @@ it('跨端轮廓向量 v2：握手、设备身份、授权与首尾两条数据�
 it('旧版 v1 链路前言在握手期直接返回 PROTOCOL_VERSION_MISMATCH', () => {
   const v1Preamble = encodeLinkPreamble({ version: 1, maxRecordPlaintext: MAX_RECORD_PLAINTEXT });
   expect(() => decodeLinkPreamble(v1Preamble)).toThrow('PROTOCOL_VERSION_MISMATCH');
+});
+
+it('旧端在断开前收到可解密的本端版本，且不会进入设备授权', async () => {
+  const staticKey = fromHex(KEYS.hostStatic);
+  const client = new NkHandshake({
+    role: 'initiator',
+    remoteStatic: x25519.getPublicKey(staticKey),
+    ephemeralKey: fromHex(KEYS.clientEphemeral),
+    prologue: DEFAULT_HANDSHAKE_PROLOGUE,
+  });
+  const first = client.writeFirstMessage(
+    encodeLinkPreamble({ version: 1, maxRecordPlaintext: MAX_RECORD_PLAINTEXT }),
+  );
+  const replies: Uint8Array[] = [];
+  await expect(
+    respondChannel(
+      { send: (bytes) => replies.push(bytes), receive: async () => first },
+      {
+        staticKey,
+        authorize() {
+          throw new Error('unexpected authorization');
+        },
+      },
+    ),
+  ).rejects.toThrow('PROTOCOL_VERSION_MISMATCH');
+  expect(replies).toHaveLength(1);
+  expect(decodeLinkPreamble(client.readSecondMessage(replies[0]!).payload).version).toBe(2);
 });

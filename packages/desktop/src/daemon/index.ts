@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { HostObservabilityHub } from '@kiturone/kapibala-host/host';
 import {
   REMOTE_METHODS,
   TimelineFetchParams,
@@ -6,6 +8,7 @@ import {
   TimelineSubscribeParams,
   TimelineUnsubscribeParams,
 } from '@kiturone/kapibala-protocol/remote';
+import { installHost } from '../agent-host/index.js';
 import { APP_ORIGIN, type GatewayWindowRole } from '../shared/daemon-protocol.js';
 import { DaemonAuditLogger } from './audit.js';
 import { type DaemonLockHandle, acquireDaemonInstanceLock } from './instance-lock.js';
@@ -13,6 +16,7 @@ import { type LocalGatewaySession, LoopbackGateway } from './loopback-gateway.js
 import { DaemonTicketStore } from './ticket-store.js';
 import { TimelineAuditLogger } from './timeline/audit.js';
 import { type TimelineDeliveryPeer, TimelineSubscriptionHub } from './timeline/hub.js';
+import { TimelineSource } from './timeline/source.js';
 import { TimelineStore } from './timeline/store.js';
 
 const parent = process.parentPort;
@@ -24,13 +28,11 @@ let tickets: DaemonTicketStore | null = null;
 let store: TimelineStore | null = null;
 let hub: TimelineSubscriptionHub | null = null;
 const sessionPeers = new WeakMap<LocalGatewaySession, TimelineDeliveryPeer>();
-const audit = new DaemonAuditLogger();
-const timelineAudit = new TimelineAuditLogger();
 
 function peerForSession(session: LocalGatewaySession): TimelineDeliveryPeer {
   let peer = sessionPeers.get(session);
   if (!peer) {
-    const peerId = `local:${session.ticket.windowId}:${session.ticket.navGen}`;
+    const peerId = `local:${session.ticket.windowId}:${session.ticket.navGen}:${randomUUID()}`;
     peer = {
       peerId,
       bufferedBytes: () => session.bufferedBytes(),
@@ -57,6 +59,7 @@ async function handleGatewayRequest(
       role: session.ticket.role,
     };
   }
+  if (session.ticket.role !== 'local') throw new Error('FORBIDDEN');
   if (!store || !hub) throw new Error('DAEMON_NOT_READY');
 
   if (method === REMOTE_METHODS.timelineSubscribe) {
@@ -71,12 +74,19 @@ async function handleGatewayRequest(
   }
   if (method === REMOTE_METHODS.timelineUnsubscribe) {
     const parsed = TimelineUnsubscribeParams.parse(params);
+    hub.authorize(peerForSession(session), parsed.subscriptionId);
     return { unsubscribed: hub.unsubscribe(parsed.subscriptionId) };
   }
   if (method === REMOTE_METHODS.timelineFetch) {
     const parsed = TimelineFetchParams.parse(params);
+    hub.authorize(
+      peerForSession(session),
+      parsed.subscriptionId,
+      parsed.sessionId,
+      parsed.projectionId,
+    );
     return store.fetch({
-      subject: `local:${session.ticket.windowId}`,
+      subject: parsed.subscriptionId,
       sessionId: parsed.sessionId,
       projectionId: parsed.projectionId ?? 'local:default',
       ...(parsed.epoch !== undefined ? { epoch: parsed.epoch } : {}),
@@ -87,6 +97,7 @@ async function handleGatewayRequest(
   }
   if (method === REMOTE_METHODS.timelineResume) {
     const parsed = TimelineResumeParams.parse(params);
+    hub.authorize(peerForSession(session), parsed.subscriptionId);
     return hub.resume(parsed);
   }
   throw new Error('UNSUPPORTED_METHOD');
@@ -102,6 +113,10 @@ parent.on('message', (event) => {
     void (async () => {
       try {
         lock = acquireDaemonInstanceLock(dataDir);
+        const logs = new HostObservabilityHub({ homeDir: String(msg.homeDir), process: 'daemon' });
+        const logger = logs.forDomain('desktop.host', 'daemon');
+        const audit = new DaemonAuditLogger(logger);
+        const timelineAudit = new TimelineAuditLogger(logger);
         tickets = new DaemonTicketStore(lock.instanceId);
         store = new TimelineStore({ persistDir: path.join(dataDir, 'timeline') });
         hub = new TimelineSubscriptionHub(store, { audit: timelineAudit });
@@ -112,10 +127,24 @@ parent.on('message', (event) => {
           allowedOrigins,
           audit,
           onRequest: handleGatewayRequest,
+          onClose: (conn) => {
+            const peer = sessionPeers.get(conn);
+            if (peer) hub?.disconnect(peer);
+            sessionPeers.delete(conn);
+          },
         });
         const port = await gateway.start();
         lock.writeDiscovery(port);
         audit.recordLifecycle('started', lock.instanceId);
+        const source = new TimelineSource(store, hub, timelineAudit);
+        installHost(source, async () => {
+          audit.recordLifecycle('stopping', lock!.instanceId);
+          await source.close();
+          hub?.close();
+          await gateway?.stop();
+          lock?.release();
+          audit.recordLifecycle('stopped', lock!.instanceId);
+        });
         parent.postMessage({
           kind: 'daemon.ready',
           instanceId: lock.instanceId,
@@ -169,18 +198,6 @@ parent.on('message', (event) => {
       typeof msg.maxNavGen === 'number' ? msg.maxNavGen : undefined,
     );
     return;
-  }
-
-  if (msg.kind === 'daemon.shutdown') {
-    void (async () => {
-      if (lock) audit.recordLifecycle('stopping', lock.instanceId);
-      hub?.close();
-      await gateway?.stop();
-      lock?.release();
-      if (lock) audit.recordLifecycle('stopped', lock.instanceId);
-      parent.postMessage({ kind: 'daemon.stopped' });
-      process.exit(0);
-    })();
   }
 });
 

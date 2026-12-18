@@ -25,6 +25,7 @@ import type { Workspaces } from '../workspaces.js';
  * 设计取舍：内核只拿服务引用与通知函数，不反向引用 DesktopHost，远程处理器因此可以与本地处理器共用同一内核。
  */
 export interface SessionKernelHost {
+  readonly timeline?: import('../../daemon/timeline/source.js').TimelineSource;
   readonly workspaces: Workspaces;
   readonly settings: SettingsService;
   readonly terminals: TerminalService;
@@ -73,6 +74,7 @@ export interface Slot {
   inspectionRevision: number;
   inspectionScheduled?: boolean;
   inspectionStream?: LatestSnapshot<Inspection>;
+  stopTimeline?: () => void;
   stopInspection?: () => void;
   /** 监视状态订阅；用于把徽标数量并入运行快照。 */
   stopWatches?: () => void;

@@ -28,7 +28,8 @@ vi.mock('../src/main/remote/client.js', () => ({
     constructor(options: RemoteHostClientOptions) {
       clients.push(options);
     }
-    transport = clients.length ? 'relay' : 'lan';
+    transport = clients.length === 1 ? 'relay' : 'lan';
+    state = { phase: 'connected' };
     request = request;
     async connect() {}
     close() {}
@@ -37,12 +38,20 @@ vi.mock('../src/main/remote/client.js', () => ({
 
 /** 只替换网络与 Electron 端口，按实际回调时序验证后台重试和视图解绑。 */
 function manager() {
-  const host = { hostId: 'saved', name: 'desktop', hostStaticKey: new Uint8Array(32) };
+  const url = 'ws://10.0.0.1:47831/kapibala';
+  const host = {
+    hostId: 'saved',
+    url,
+    routes: { revision: 1, lan: { url, updatedAt: 1 } },
+    name: 'desktop',
+    hostStaticKey: new Uint8Array(32),
+  };
   return new RemoteWindowManager({
     hosts: { get: () => host, list: () => [host], touch() {} },
     identity: () => ({}),
     locale: () => 'zh-CN',
     notifyMain() {},
+    audit() {},
   } as unknown as RemoteWindowManagerDeps);
 }
 
@@ -145,5 +154,22 @@ it('外部代理打开与附着会登记订阅并转发实时快照，切离后�
   resolveLate({ subscriptionId: 'ext-late' });
   await Promise.resolve();
   expect(request).toHaveBeenLastCalledWith('session.detach', { subscriptionId: 'ext-late' });
+  windows.closeAll();
+});
+
+it('桌面后台从中继切回私网前先认证并完成只读请求，切线后忽略上一代失败事件', async () => {
+  vi.useFakeTimers();
+  const windows = manager();
+  windows.attachMain({ id: 1, postMessage() {} } as unknown as WebContents, 'saved');
+  clients[0]!.onPhase('connected');
+  windows.reconnect('saved');
+  clients[1]!.onPhase('connected');
+  request.mockResolvedValue({ workspaces: [] });
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(clients).toHaveLength(3);
+  expect(request).toHaveBeenCalledWith('workspace.list', {});
+  expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ transport: 'lan' }));
+  clients[1]!.onPhase('failed', 'TRANSPORT_CLOSED');
+  expect(windows.summaries()[0]?.phase).toBe('connected');
   windows.closeAll();
 });

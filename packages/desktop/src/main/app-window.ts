@@ -81,6 +81,7 @@ export interface AppWindowHost {
   onMainFrameNavigated(): void;
   /** 两步同步注票槽位仓库（可选；接入 Local Daemon 回环 WS 鉴权时传入）。 */
   readonly ticketSlots?: TicketSlotRegistry;
+  readonly revokeWindow?: (id: number) => void;
   /** 返回当前 Local Daemon 回环端点（如 `ws://127.0.0.1:43210`）。 */
   readonly loopbackEndpoint?: () => string | null;
   /** 窗口已销毁；由入口注销它登记的状态。 */
@@ -262,7 +263,14 @@ export function createAppWindow(
     },
     ticketSlots,
   );
+  const windowId = win.webContents.id;
+  const revoke = () => {
+    ticketSlots.revoke(windowId);
+    host.revokeWindow?.(windowId);
+  };
+  win.webContents.once('destroyed', revoke);
   win.webContents.on('render-process-gone', (_event, details) => {
+    revoke();
     host.recordMainEvent({
       level: 'error',
       event: 'main.renderer_gone',
@@ -277,7 +285,7 @@ export function createAppWindow(
     // 页内锚点跳转（inPlace = true）不改变物理文档与安全上下文，只有真实跨页导航才递增导航代际并撤销旧票。
     if (mainFrame && !inPlace) {
       navGen += 1;
-      ticketSlots.revoke(win.webContents.id);
+      revoke();
     }
     if (variant?.detached) return;
     if (mainFrame && !inPlace) host.onMainFrameNavigated();

@@ -72,6 +72,7 @@ import {
   buildViewExternalSession,
   pickCachedHarnessConfigOptions,
 } from './harness-cache.js';
+import { type ExternalIncrementalDelta, mapExternalEventToDelta } from './incremental.js';
 import { ACP_REGISTRY_TEMPLATES } from './presets.js';
 import { findExternalQuotaAdapter } from './quota.js';
 import { type ExternalSessionRecord, ExternalSessionRegistry } from './registry.js';
@@ -139,6 +140,8 @@ interface LiveSessionSlot {
  * 所有目录与环境注入均保持可显式覆写，供桌面主进程、本地守护进程与隔离单测共享同一套编排状态机。
  */
 export interface ExternalSessionServiceOptions {
+  /** 仅传输展示增量。没有注册消费者时保留原有命令行快照流程。 */
+  readonly onDelta?: (delta: ExternalIncrementalDelta) => void;
   /** 用户状态根目录（缺省取 `os.homedir()`，外部配置与快照落于其下 `.kapibala/external`）。 */
   readonly homeDir?: string;
   /** 注入给可执行文件查找与 `envFrom` 转发的宿主环境变量快照（缺省读 `process.env`）。 */
@@ -1184,6 +1187,13 @@ export class ExternalSessionService {
       const frozenTurnMeta = this.buildSlotTurnMeta(activeSlot);
       const opId = `extop_${randomUUID().slice(0, 8)}`;
       activeSlot.operation = { id: opId, phase: 'running' };
+      this.options.onDelta?.({
+        sessionId: activeSlot.record.id,
+        turnId: opId,
+        kind: 'user_message',
+        messageId: `${opId}:user`,
+        text: redactText(promptText, activeSlot.secrets),
+      });
       activeSlot.launching = false;
       this.updateSlotRecord(activeSlot, {
         title: updatedTitle,
@@ -1958,6 +1968,19 @@ export class ExternalSessionService {
     ) {
       if (event.type === 'approval_requested') event.respond({ outcome: 'cancelled' });
       return;
+    }
+    if (this.options.onDelta && slot.operation) {
+      const turnId = slot.operation.id;
+      const delta = mapExternalEventToDelta(
+        { sessionId: slot.record.id, turnId, messageId: `${turnId}:assistant` },
+        event,
+      );
+      if (delta)
+        this.options.onDelta({
+          ...delta,
+          ...(delta.text !== undefined ? { text: redactText(delta.text, slot.secrets) } : {}),
+          ...(delta.payload ? { payload: { status: delta.payload.status } } : {}),
+        });
     }
     switch (event.type) {
       case 'text_delta':

@@ -272,6 +272,8 @@ export const RemoteCapabilitiesParams = z.object({}).strict();
 export const RemoteCapabilitiesResult = z
   .object({
     version: z.literal(2),
+    hostInstanceId: id.optional(),
+    controlEpoch: nonNegInt.optional(),
     features: z.array(z.string().min(1).max(64)).max(64),
     methods: z.array(z.string().min(3).max(64)).max(128),
   })

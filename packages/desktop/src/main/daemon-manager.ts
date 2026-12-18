@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { type IpcMainInvokeEvent, type UtilityProcess, ipcMain, utilityProcess } from 'electron';
+import { type IpcMainInvokeEvent, type UtilityProcess, ipcMain } from 'electron';
 import { APP_ORIGIN, type GatewayWindowRole, LOCAL_WS_PATH } from '../shared/daemon-protocol.js';
 import { TicketSlotRegistry, getWindowNavGen } from './session-policy.js';
 import { normalizeMainFrameUrl } from './url.js';
@@ -23,53 +23,41 @@ export class LocalDaemonManager {
   readonly ticketSlots = new TicketSlotRegistry();
   private child: UtilityProcess | null = null;
   private loopbackPort = 0;
-  private instanceId = '';
+  private readonly requests = new Map<number, string>();
   private readyPromise: Promise<void> | null = null;
   private readonly ticketWaiters = new Map<string, TicketWaiter>();
 
   constructor(
-    private readonly entryFile: string,
+    private readonly homeDir: string,
     private readonly dataDir: string,
     private readonly devOrigin?: string,
   ) {}
-
-  /** 构造并立即启动 Local Daemon 守护管理器。 */
-  static boot(directory: string, userData: string, devUrl?: string): LocalDaemonManager {
-    const manager = new LocalDaemonManager(
-      path.join(directory, 'daemon.js'),
-      userData,
-      devUrl ? new URL(devUrl).origin : undefined,
-    );
-    void manager.start().catch(() => {});
-    return manager;
-  }
 
   /** 当前回环端点（如 `ws://127.0.0.1:43210`）；未就绪返回 `null`。 */
   loopbackEndpoint(): string | null {
     return this.loopbackPort > 0 ? `ws://127.0.0.1:${this.loopbackPort}` : null;
   }
 
-  /** 启动独立 Local Daemon 进程并等待其回环网关就绪。 */
-  start(): Promise<void> {
-    if (this.readyPromise) return this.readyPromise;
+  /** 与受 guard 监管的宿主共享单一进程。新实例只能由监管器在旧实例退出后绑定。 */
+  bind(child: UtilityProcess): Promise<void> {
+    if (this.child) throw new Error('DAEMON_ALREADY_RUNNING');
     this.readyPromise = new Promise<void>((resolve, reject) => {
-      const child = utilityProcess.fork(this.entryFile, [], {
-        stdio: 'ignore',
-        serviceName: 'Kapibala Local Daemon',
-      });
       this.child = child;
       let settled = false;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
           reject(new Error('DAEMON_START_TIMEOUT'));
+          child.kill();
         }
       }, 15_000);
 
       child.on('message', (msg: Record<string, unknown>) => {
+        if (this.child !== child) return;
         if (msg.kind === 'daemon.booted') {
           child.postMessage({
             kind: 'daemon.start',
+            homeDir: this.homeDir,
             dataDir: path.join(this.dataDir, 'daemon'),
             ...(this.devOrigin ? { devOrigin: this.devOrigin } : {}),
           });
@@ -77,7 +65,7 @@ export class LocalDaemonManager {
         }
         if (msg.kind === 'daemon.ready') {
           this.loopbackPort = Number(msg.port ?? 0);
-          this.instanceId = String(msg.instanceId ?? '');
+
           if (!settled) {
             settled = true;
             clearTimeout(timer);
@@ -90,6 +78,7 @@ export class LocalDaemonManager {
             settled = true;
             clearTimeout(timer);
             reject(new Error(String(msg.code ?? 'DAEMON_START_FAILED')));
+            child.kill();
           }
           return;
         }
@@ -111,6 +100,11 @@ export class LocalDaemonManager {
       });
 
       child.once('exit', () => {
+        if (this.child !== child) return;
+        clearTimeout(timer);
+        if (!settled) reject(new Error('DAEMON_EXITED'));
+        this.readyPromise = null;
+        this.requests.clear();
         this.child = null;
         this.loopbackPort = 0;
         for (const w of this.ticketWaiters.values()) {
@@ -134,14 +128,16 @@ export class LocalDaemonManager {
     readonly role: GatewayWindowRole;
     readonly allowedHostId?: string;
   }): Promise<{ readonly url: string }> {
-    await this.start();
+    const reqId = randomUUID();
+    this.requests.set(input.webContentsId, reqId);
+    await this.readyPromise;
+    if (this.requests.get(input.webContentsId) !== reqId) throw new Error('TICKET_REVOKED');
     const endpoint = this.loopbackEndpoint();
     if (!this.child || !endpoint) throw new Error('DAEMON_NOT_READY');
 
     const origin =
       this.devOrigin && input.mainFrameUrl.startsWith(this.devOrigin) ? this.devOrigin : APP_ORIGIN;
 
-    const reqId = randomUUID();
     const issued = await new Promise<{ readonly token: string; readonly expiresAt: number }>(
       (resolve, reject) => {
         const timer = setTimeout(() => {
@@ -161,6 +157,7 @@ export class LocalDaemonManager {
       },
     );
 
+    if (this.requests.get(input.webContentsId) !== reqId) throw new Error('TICKET_REVOKED');
     this.ticketSlots.stage({
       token: issued.token,
       webContentsId: input.webContentsId,
@@ -174,6 +171,7 @@ export class LocalDaemonManager {
 
   /** 撤销指定窗口在 Main 侧和 Daemon 侧的票据与活跃连接。 */
   revokeWindow(webContentsId: number): void {
+    this.requests.delete(webContentsId);
     this.ticketSlots.revoke(webContentsId);
     this.child?.postMessage({ kind: 'window.revoke', windowId: webContentsId });
   }
@@ -188,27 +186,6 @@ export class LocalDaemonManager {
         mainFrameUrl: normalizeMainFrameUrl(event.senderFrame!.url),
         role: 'local',
       });
-    });
-  }
-
-  /** 优雅停机并释放 Daemon 互斥锁。 */
-  async stop(): Promise<void> {
-    const child = this.child;
-    if (!child) return;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          // 忽略已退出
-        }
-        resolve();
-      }, 3_000);
-      child.once('exit', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      child.postMessage({ kind: 'daemon.shutdown' });
     });
   }
 }

@@ -146,7 +146,7 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await expect(address).toBeDisabled();
     await page.getByRole('button', { name: '生成邀请码', exact: true }).click();
     await expect(page.getByRole('img', { name: '用手机扫描邀请二维码' })).toBeVisible();
-    await expect(page.getByText(/kapibala:\/\/pair\?wss=/)).toBeVisible();
+    await expect(page.getByText(/kapibala:\/\/pair\?v=2&wss=/)).toBeVisible();
     await shareToggle.click();
     await expect(shareToggle).not.toBeChecked();
 
@@ -292,7 +292,14 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
 async function loopback(home: string) {
   const host = path.join(home, 'host');
   fs.mkdirSync(host, { recursive: true });
-  const grants = new RemoteGrantStore(host);
+  // 此夹具没有真实的 Tailscale 代理，仅在回环上验证订阅重连。下发同修订快照，
+  // 确保客户端不会将本地测试地址改成占位域名或尝试访问外网。
+  class LoopbackGrants extends RemoteGrantStore {
+    override get routeRevision(): number {
+      return 0;
+    }
+  }
+  const grants = new LoopbackGrants(host);
   grants.updateSharing({
     workspaces: ['ws'],
     canSend: true,

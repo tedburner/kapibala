@@ -87,6 +87,7 @@ export class RemoteHostStore {
   prepare(input: {
     name: string;
     url: string;
+    routes?: HostRoutesSnapshot;
     relayUrl?: string;
     relayRouteId?: string;
     hostStaticKey: Uint8Array;
@@ -97,7 +98,9 @@ export class RemoteHostStore {
     const existing = this.state.hosts.find((host) => host.hostId === hostId);
     if (!existing && this.state.hosts.length >= MAX_HOSTS) throw new Error('REMOTE_HOST_LIMIT');
     const pairedAt = existing?.pairedAt ?? input.at ?? Date.now();
-    const routes = deriveRoutesFromLegacy(input.url, input.relayUrl, input.relayRouteId, pairedAt);
+    const routes = input.routes
+      ? HostRoutesSnapshot.parse(input.routes)
+      : deriveRoutesFromLegacy(input.url, input.relayUrl, input.relayRouteId, pairedAt);
     return {
       hostId,
       name: sanitizeName(input.name),
@@ -115,6 +118,7 @@ export class RemoteHostStore {
   /** 仅在握手授权后写入；重配失败保留原地址，首次成功直接记录连接时间。 */
   upsert(
     input: Pick<PairedHost, 'name' | 'url' | 'relayUrl' | 'relayRouteId' | 'hostStaticKey'> & {
+      routes?: HostRoutesSnapshot;
       at?: number;
       lastSeenAt?: number;
     },
@@ -156,7 +160,7 @@ export class RemoteHostStore {
     if (parsed.data.revision <= currentRoutes.revision) return null;
 
     const primaryUrl =
-      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? existing.url;
+      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? '';
     const updated: StoredHost = {
       ...existing,
       url: primaryUrl,
@@ -262,7 +266,9 @@ function isValidStoredHost(host: unknown): host is StoredHost {
     typeof candidate.name !== 'string' ||
     candidate.name.length > 120 ||
     typeof candidate.url !== 'string' ||
-    !isValidStoredUrl(candidate.url) ||
+    (candidate.routes !== undefined && !HostRoutesSnapshot.safeParse(candidate.routes).success) ||
+    (!isValidStoredUrl(candidate.url) &&
+      !(candidate.url === '' && candidate.routes && Object.keys(candidate.routes).length === 1)) ||
     typeof candidate.hostStaticKey !== 'string' ||
     !/^[A-Za-z0-9_-]{43}$/.test(candidate.hostStaticKey) ||
     typeof candidate.pairedAt !== 'number' ||

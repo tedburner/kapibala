@@ -69,122 +69,137 @@ function isAttachMessage(data: unknown): data is AttachMessage {
     typeof message.homeDirectory === 'string'
   );
 }
-parent.on('message', (event) => {
-  const data = event.data as {
-    kind?: string;
-    hostInstanceId?: string;
-    controlEpoch?: number;
-    homeDirectory?: string;
-  };
-  if (data?.kind === 'attach') {
-    // 端口顺序是 Main 侧 attach 的隐式契约：先本地控制端口，后远程专用端口。
-    // 形状或端口数量不符、已有存活实例都必须显式拒绝：静默忽略会让 Main 干等到握手超时才报告不可用。
-    const shaped = isAttachMessage(data);
-    if (!shaped || event.ports.length !== 2 || current || cleaned) {
-      if (shaped)
-        parent.postMessage({ kind: 'host.attachFailed', controlEpoch: data.controlEpoch });
-      for (const extra of event.ports) extra.close();
-      return;
-    }
-    const port = event.ports[0];
-    const remotePort = event.ports[1];
-    const identity: ControlIdentity = {
-      hostInstanceId: data.hostInstanceId,
-      controlEpoch: data.controlEpoch,
+/**
+ * 仅在守护进程取得单写锁后装配宿主。退出顺序保持会话清理、时间线刷盘、释放发现锁。
+ */
+export function installHost(
+  timeline: import('../daemon/timeline/source.js').TimelineSource | undefined,
+  stop: () => Promise<void>,
+): void {
+  parent!.on('message', (event) => {
+    const data = event.data as {
+      kind?: string;
+      hostInstanceId?: string;
+      controlEpoch?: number;
+      homeDirectory?: string;
     };
-    try {
-      const service = new DesktopHost(
-        data.homeDirectory,
-        (notification, lane) => rpc.sendEvent(notification, lane),
-        undefined,
-        externalHostEnv,
-      );
-      const rpc: RpcEndpoint = new RpcEndpoint(
-        identity,
-        (frame) => port.postMessage(frame),
-        () => {},
-        (method, params, selection) => service.dispatch(method, params, selection),
-        () => {
-          port.close();
-          void cleanup(identity.controlEpoch).then(
-            () =>
-              parent.postMessage({
-                kind: 'host.detached',
-                controlEpoch: identity.controlEpoch,
-                ok: true,
-              }),
-            () =>
-              parent.postMessage({
-                kind: 'host.detached',
-                controlEpoch: identity.controlEpoch,
-                ok: false,
-              }),
-          );
-        },
-        true,
-      );
-      // 远程端点复用同一个 DesktopHost：远程端口失联只关闭共享入口，不触发本地控制连接的清理。
-      const remote = service.createRemoteEndpoint(identity, {
-        onClosed: (reason) => {
-          if (current?.remote !== remote) return;
-          parent.postMessage({
-            kind: 'host.remoteDetached',
-            controlEpoch: identity.controlEpoch,
-            reason,
-          });
-        },
-        // 远程端点自己维护连接与授权对照表，入口不再复制一份；授权快照由主进程单独通道推送。
-        onGrants: () => {},
-        onUnbound: () => {},
-      });
-      const remoteTransport: RemotePortTransport = {
-        post: (frame) => remotePort.postMessage(frame),
-        listen: (receive) => {
-          remotePort.on('message', (message: { data: unknown }) => receive(message.data));
-          remotePort.start();
-        },
-        close: () => remotePort.close(),
+    if (data?.kind === 'attach') {
+      // 端口顺序是 Main 侧 attach 的隐式契约：先本地控制端口，后远程专用端口。
+      // 形状或端口数量不符、已有存活实例都必须显式拒绝：静默忽略会让 Main 干等到握手超时才报告不可用。
+      const shaped = isAttachMessage(data);
+      if (!shaped || event.ports.length !== 2 || current || cleaned) {
+        if (shaped)
+          parent!.postMessage({ kind: 'host.attachFailed', controlEpoch: data.controlEpoch });
+        for (const extra of event.ports) extra.close();
+        return;
+      }
+      const port = event.ports[0];
+      const remotePort = event.ports[1];
+      const identity: ControlIdentity = {
+        hostInstanceId: data.hostInstanceId,
+        controlEpoch: data.controlEpoch,
       };
-      current = { epoch: identity.controlEpoch, service, rpc, remote };
-      remote.attach(remoteTransport);
-      remotePort.on('close', () => remote.detach('REMOTE_PORT_CLOSED'));
-      port.on('message', (message) => {
-        void rpc.peer.receive(message.data);
-      });
-      port.on('close', () => rpc.peer.close());
-      port.start();
-      parent.postMessage({ kind: 'host.connected', controlEpoch: identity.controlEpoch });
-      // 连接就绪后空闲预热一次默认解释器探针缓存，使首屏用户输完问题按 Enter 新建会话时零阻塞命中缓存。
-      const homeDir = data.homeDirectory;
-      setTimeout(() => {
-        if (!current || cleaned) return;
-        try {
-          detectShell({ cwd: homeDir });
-        } catch {
-          /* 无可用解释器时保持原降级语义，不阻断宿主空闲态。 */
-        }
-      }, 250).unref();
-    } catch {
-      port.close();
-      remotePort.close();
-      current = undefined;
-      parent.postMessage({ kind: 'host.attachFailed', controlEpoch: identity.controlEpoch });
-    }
-  } else if (data?.kind === 'detach') {
-    void cleanup(data.controlEpoch).then(
-      () =>
-        parent.postMessage({ kind: 'host.detached', controlEpoch: data.controlEpoch, ok: true }),
-      () =>
-        parent.postMessage({ kind: 'host.detached', controlEpoch: data.controlEpoch, ok: false }),
-    );
-  } else if (data?.kind === 'shutdown') {
-    void cleanup().then(
-      () => {
-        cleaned = true;
-        parent.postMessage({ kind: 'host.cleaned' });
-      },
-      (error) => parent.postMessage({ kind: 'host.cleanupFailed', error: safeError(error) }),
-    );
-  } else if (data?.kind === 'exit' && cleaned) process.exit(0);
-});
-parent.postMessage({ kind: 'host.ready' });
+      try {
+        const service = new DesktopHost(
+          data.homeDirectory,
+          (notification, lane) => rpc.sendEvent(notification, lane),
+          undefined,
+          externalHostEnv,
+          timeline,
+        );
+        const rpc: RpcEndpoint = new RpcEndpoint(
+          identity,
+          (frame) => port.postMessage(frame),
+          () => {},
+          (method, params, selection) => service.dispatch(method, params, selection),
+          () => {
+            port.close();
+            void cleanup(identity.controlEpoch).then(
+              () =>
+                parent!.postMessage({
+                  kind: 'host.detached',
+                  controlEpoch: identity.controlEpoch,
+                  ok: true,
+                }),
+              () =>
+                parent!.postMessage({
+                  kind: 'host.detached',
+                  controlEpoch: identity.controlEpoch,
+                  ok: false,
+                }),
+            );
+          },
+          true,
+        );
+        // 远程端点复用同一个 DesktopHost：远程端口失联只关闭共享入口，不触发本地控制连接的清理。
+        const remote = service.createRemoteEndpoint(identity, {
+          onClosed: (reason) => {
+            if (current?.remote !== remote) return;
+            parent!.postMessage({
+              kind: 'host.remoteDetached',
+              controlEpoch: identity.controlEpoch,
+              reason,
+            });
+          },
+          // 远程端点自己维护连接与授权对照表，入口不再复制一份；授权快照由主进程单独通道推送。
+          onGrants: () => {},
+          onUnbound: () => {},
+        });
+        const remoteTransport: RemotePortTransport = {
+          post: (frame) => remotePort.postMessage(frame),
+          listen: (receive) => {
+            remotePort.on('message', (message: { data: unknown }) => receive(message.data));
+            remotePort.start();
+          },
+          close: () => remotePort.close(),
+        };
+        current = { epoch: identity.controlEpoch, service, rpc, remote };
+        remote.attach(remoteTransport);
+        remotePort.on('close', () => remote.detach('REMOTE_PORT_CLOSED'));
+        port.on('message', (message) => {
+          void rpc.peer.receive(message.data);
+        });
+        port.on('close', () => rpc.peer.close());
+        port.start();
+        parent!.postMessage({ kind: 'host.connected', controlEpoch: identity.controlEpoch });
+        // 连接就绪后空闲预热一次默认解释器探针缓存，使首屏用户输完问题按 Enter 新建会话时零阻塞命中缓存。
+        const homeDir = data.homeDirectory;
+        setTimeout(() => {
+          if (!current || cleaned) return;
+          try {
+            detectShell({ cwd: homeDir });
+          } catch {
+            /* 无可用解释器时保持原降级语义，不阻断宿主空闲态。 */
+          }
+        }, 250).unref();
+      } catch {
+        port.close();
+        remotePort.close();
+        current = undefined;
+        parent!.postMessage({ kind: 'host.attachFailed', controlEpoch: identity.controlEpoch });
+      }
+    } else if (data?.kind === 'detach') {
+      void cleanup(data.controlEpoch).then(
+        () =>
+          parent!.postMessage({ kind: 'host.detached', controlEpoch: data.controlEpoch, ok: true }),
+        () =>
+          parent!.postMessage({
+            kind: 'host.detached',
+            controlEpoch: data.controlEpoch,
+            ok: false,
+          }),
+      );
+    } else if (data?.kind === 'shutdown') {
+      void cleanup()
+        .then(stop)
+        .then(
+          () => {
+            cleaned = true;
+            parent!.postMessage({ kind: 'host.cleaned' });
+          },
+          (error) => parent!.postMessage({ kind: 'host.cleanupFailed', error: safeError(error) }),
+        );
+    } else if (data?.kind === 'exit' && cleaned) process.exit(0);
+  });
+  parent!.postMessage({ kind: 'host.ready' });
+}

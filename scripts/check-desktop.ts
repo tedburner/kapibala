@@ -31,6 +31,8 @@ export function checkDesktop(artifacts = false): void {
   )) {
     const source = fs.readFileSync(file, 'utf8');
     const relative = path.relative(path.join(desktop, 'src'), file).replaceAll('\\', '/');
+    // daemon.js 同时装配会话内核与回环网关，两者共享一个受监管的 utility 进程。
+    const utility = /^(?:agent-host|daemon)\//.test(relative);
     const browser = /^(renderer|shared)\//.test(relative);
     if (relative.startsWith('renderer/') && /\.[jt]sx?$/.test(file)) {
       const lineCount = source.split(/\r?\n/).length;
@@ -71,7 +73,9 @@ export function checkDesktop(artifacts = false): void {
             .replaceAll('\\', '/');
           const area = relative.split('/')[0];
           insist(
-            target.startsWith(`${area}/`) || target.startsWith('shared/'),
+            target.startsWith(`${area}/`) ||
+              target.startsWith('shared/') ||
+              (utility && /^(?:agent-host|daemon)\//.test(target)),
             `${relative}: relative import crosses process boundary: ${specifier}`,
           );
         }
@@ -108,12 +112,12 @@ export function checkDesktop(artifacts = false): void {
             `${relative}: surfaces must consume icons through renderer/ui/Icon`,
           );
         }
-        if (relative.startsWith('agent-host/') && specifier.startsWith('@kiturone/kapibala-cli'))
+        if (utility && specifier.startsWith('@kiturone/kapibala-cli'))
           insist(
             specifier === '@kiturone/kapibala-cli/commands',
             `${relative}: private CLI import（命令系统子路径是唯一例外；宿主层已迁至 @kiturone/kapibala-host）`,
           );
-        if (relative.startsWith('agent-host/') && specifier.startsWith('@kiturone/kapibala-host'))
+        if (utility && specifier.startsWith('@kiturone/kapibala-host'))
           insist(
             specifier === '@kiturone/kapibala-host/host' ||
               specifier === '@kiturone/kapibala-host/view-model' ||
@@ -322,7 +326,7 @@ export function checkDesktop(artifacts = false): void {
     for (const file of [
       'out/main/icon.png',
       'out/main/index.js',
-      'out/main/agent-host.js',
+      'out/main/daemon.js',
       'out/renderer/index.html',
       'out/renderer/boot-theme.js',
     ])

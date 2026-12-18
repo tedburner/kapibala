@@ -204,6 +204,19 @@ export function RemoteAdvancedSection({
           </div>
         </SettingRow>
 
+        {savedEndpoint && (
+          <SettingRow title={t('remote.lanAlongside')}>
+            <input
+              type="checkbox"
+              aria-label={t('remote.lanAlongside')}
+              disabled={sharingDisabled || enabled}
+              checked={sharing?.allowLanAlongsideTailnet === true}
+              onChange={(event) =>
+                void onUpdate({ allowLanAlongsideTailnet: event.currentTarget.checked })
+              }
+            />
+          </SettingRow>
+        )}
         <SettingRow align="start" title={t('remote.tailnet')} description={t('remote.tailnetDesc')}>
           <div className="kpbl-remote-copy-field">
             <TextField

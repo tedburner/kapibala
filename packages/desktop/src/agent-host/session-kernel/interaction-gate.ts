@@ -33,6 +33,19 @@ export interface InteractionGateHost {
  * 设计取舍：三类待办分表存放，键空间互不重叠，避免一张表的清理误伤另一张表的在途请求。
  */
 export class InteractionGate {
+  private readonly cards = new Map<string, Notification>();
+
+  /** 仅向重新订阅的本地控制端重放已脱敏卡片，沿用原身份和截止时间。关闭事件与重放同走控制通道。 */
+  replayPending(deliver: (event: Notification, lane: Lane) => Promise<void>): void {
+    for (const card of this.cards.values()) void deliver(card, 'control').catch(() => {});
+  }
+
+  /** 先保存最终投影，再尝试通知。窗口离线不会影响宿主已有的超时和取消处理。 */
+  private announce(id: string, card: Notification): void {
+    this.cards.set(id, card);
+    void this.host.notify(card, 'control').catch(() => {});
+  }
+
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
   private readonly interactions = new Map<string, PendingInteraction>();
@@ -64,7 +77,7 @@ export class InteractionGate {
   /**
    * 把模型侧的一次权限请求挂起为待审批。
    * 前置约束：槽位仍在内核登记中且未在关闭；总量到达上限时直接拒绝而不是排队。
-   * 失败边界：超时、中止或通知投递失败都按 `deny_once` 收口，绝不出现无人处理的悬空请求。
+   * 失败边界：超时或中止都按 `deny_once` 收口，绝不出现无人处理的悬空请求。
    */
   approve(slot: Slot, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalChoice> {
     this.kernel.settleIfDone(slot);
@@ -99,6 +112,7 @@ export class InteractionGate {
     return new Promise((resolve) => {
       const finish = (choice: ApprovalChoice, reason: 'resolved' | 'timeout' | 'aborted') => {
         if (!this.approvals.delete(approvalId)) return;
+        this.cards.delete(approvalId);
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         this.kernel.runtimeChanged();
@@ -146,54 +160,46 @@ export class InteractionGate {
           maxClass: request.suggestedRule.maxClass,
         };
       })();
-      void this.host
-        .notify(
-          {
-            type: 'approval.requested',
-            workspaceName: ws.name,
-            workspaceRoot: ws.root,
-            conversationId: slot.handle.conversationId,
-            ...slot.scope,
-            runId,
-            approvalId,
-            toolName: slot.redact(request.toolName),
-            capabilities: [...(request.capabilities ?? [])],
-            description: slot.redact(JSON.stringify(request.input ?? {})).slice(0, 10_000),
-            sessionAllowed: request.sessionAllowed === true,
-            projectRuleAllowed,
-            ...(request.riskClass ? { riskClass: request.riskClass } : {}),
-            ...(safeSuggestedRule ? { suggestedRule: safeSuggestedRule } : {}),
-            ...(request.impact
-              ? {
-                  impact: {
-                    writes: clampWrites(request.impact.writes),
-                    network: request.impact.network,
-                  },
-                }
-              : {}),
-            ...(request.batchItems && request.batchItems.length > 0
-              ? {
-                  batchItems: request.batchItems.slice(0, 32).map((item) => ({
-                    id: item.id,
-                    toolName: slot.redact(item.toolName),
-                    summary:
-                      sanitizeDisplayText(slot.redact(item.summary), 400) ||
-                      slot.redact(item.toolName),
-                    impact: {
-                      writes: clampWrites(item.impact.writes),
-                      network: item.impact.network,
-                    },
-                  })),
-                }
-              : {}),
-            expiresAt,
-            ...(subagentOrigin ? { subagentOrigin } : {}),
-          },
-          'control',
-        )
-        .catch(() => {
-          // 审批已由 Daemon 登记，单个窗口掉线投递失败不得取消待办；由超时或显式中止收口。
-        });
+      this.announce(approvalId, {
+        type: 'approval.requested',
+        workspaceName: ws.name,
+        workspaceRoot: ws.root,
+        conversationId: slot.handle.conversationId,
+        ...slot.scope,
+        runId,
+        approvalId,
+        toolName: slot.redact(request.toolName),
+        capabilities: [...(request.capabilities ?? [])],
+        description: slot.redact(JSON.stringify(request.input ?? {})).slice(0, 10_000),
+        sessionAllowed: request.sessionAllowed === true,
+        projectRuleAllowed,
+        ...(request.riskClass ? { riskClass: request.riskClass } : {}),
+        ...(safeSuggestedRule ? { suggestedRule: safeSuggestedRule } : {}),
+        ...(request.impact
+          ? {
+              impact: {
+                writes: clampWrites(request.impact.writes),
+                network: request.impact.network,
+              },
+            }
+          : {}),
+        ...(request.batchItems && request.batchItems.length > 0
+          ? {
+              batchItems: request.batchItems.slice(0, 32).map((item) => ({
+                id: item.id,
+                toolName: slot.redact(item.toolName),
+                summary:
+                  sanitizeDisplayText(slot.redact(item.summary), 400) || slot.redact(item.toolName),
+                impact: {
+                  writes: clampWrites(item.impact.writes),
+                  network: item.impact.network,
+                },
+              })),
+            }
+          : {}),
+        expiresAt,
+        ...(subagentOrigin ? { subagentOrigin } : {}),
+      });
     });
   }
 
@@ -243,6 +249,7 @@ export class InteractionGate {
     return new Promise((resolve) => {
       const finish = (resolution: QuestionResolution, reason: 'resolved' | 'aborted') => {
         if (!this.pendingQuestions.delete(requestId)) return;
+        this.cards.delete(requestId);
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         if (!this.kernel.dead) {
@@ -260,38 +267,28 @@ export class InteractionGate {
         finish,
       });
       signal?.addEventListener('abort', abort, { once: true });
-      void this.host
-        .notify(
-          {
-            type: 'question.requested',
-            ...slot.scope,
-            conversationId: slot.handle.conversationId,
-            runId,
-            requestId,
-            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-            questions: request.questions.map((q) => ({
-              id: q.id,
-              ...(q.header
-                ? { header: sanitizeDisplayText(slot.redact(q.header), 120) ?? q.id }
-                : {}),
-              question: sanitizeDisplayText(slot.redact(q.question), 1_000) ?? q.id,
-              ...(q.multiSelect ? { multiSelect: true } : {}),
-              options: q.options.map((opt) => ({
-                label: sanitizeDisplayText(slot.redact(opt.label), 240) ?? opt.label.slice(0, 240),
-                ...(opt.description
-                  ? {
-                      description:
-                        sanitizeDisplayText(slot.redact(opt.description), 800) ?? undefined,
-                    }
-                  : {}),
-              })),
-            })),
-          },
-          'control',
-        )
-        .catch(() => {
-          // 提问已由 Daemon 登记，单个窗口掉线投递失败不得取消待办；由超时或显式中止收口。
-        });
+      this.announce(requestId, {
+        type: 'question.requested',
+        ...slot.scope,
+        conversationId: slot.handle.conversationId,
+        runId,
+        requestId,
+        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        questions: request.questions.map((q) => ({
+          id: q.id,
+          ...(q.header ? { header: sanitizeDisplayText(slot.redact(q.header), 120) ?? q.id } : {}),
+          question: sanitizeDisplayText(slot.redact(q.question), 1_000) ?? q.id,
+          ...(q.multiSelect ? { multiSelect: true } : {}),
+          options: q.options.map((opt) => ({
+            label: sanitizeDisplayText(slot.redact(opt.label), 240) ?? opt.label.slice(0, 240),
+            ...(opt.description
+              ? {
+                  description: sanitizeDisplayText(slot.redact(opt.description), 800) ?? undefined,
+                }
+              : {}),
+          })),
+        })),
+      });
     });
   }
 

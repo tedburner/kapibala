@@ -7,6 +7,7 @@ import {
   type TimelineItem,
 } from '@kiturone/kapibala-protocol/remote';
 import type { CoalescedRecord } from './coalescer.js';
+import { TimelineJournal } from './journal.js';
 
 /** 单会话保留的增量行数硬上限。 */
 export const MAX_SESSION_TIMELINE_ROWS = 10_000;
@@ -29,6 +30,7 @@ interface SessionLedger {
   items: TimelineItem[];
   approxBytes: number;
   lastAccessAt: number;
+  evicted?: boolean;
 }
 
 interface StoredPageToken {
@@ -39,7 +41,7 @@ interface StoredPageToken {
   readonly mode: 'delta' | 'reset';
   readonly afterSeq: number;
   readonly upperSeq: number;
-  readonly nextIndex: number;
+  readonly throughSeq: number;
   readonly expiresAt: number;
 }
 
@@ -52,6 +54,8 @@ interface StoredPageToken {
  * - 单逻辑页严格满足 `<= 40 项` 且序列化 UTF-8 `<= 512 KiB`，超大单回合自动拆页，绝不以空页死循环。
  */
 export class TimelineStore {
+  private readonly rebuilders = new Map<string, () => void>();
+  private readonly journal = new TimelineJournal();
   private readonly sessions = new Map<string, SessionLedger>();
   private readonly tokens = new Map<string, StoredPageToken>();
   private readonly globalQuotaBytes: number;
@@ -72,6 +76,14 @@ export class TimelineStore {
     }
   }
 
+  /** 仅活跃槽位可以从权威历史重建。槽位释放后不得继续持有会话或复用旧授权。 */
+  registerRebuilder(sessionId: string, restore: () => void): () => void {
+    this.rebuilders.set(sessionId, restore);
+    return () => {
+      if (this.rebuilders.get(sessionId) === restore) this.rebuilders.delete(sessionId);
+    };
+  }
+
   /** 读取会话当前 `(epoch, headSeq)`；不存在时初始化为 `(1, 0)`。 */
   headOf(sessionId: string): { readonly epoch: number; readonly headSeq: number } {
     const ledger = this.ensureSession(sessionId);
@@ -90,14 +102,18 @@ export class TimelineStore {
     readonly seq: number;
     readonly items: TimelineItem[];
   } {
-    const ledger = this.ensureSession(sessionId);
-    const prevSeq = ledger.headSeq;
+    const current = this.ensureSession(sessionId);
+    const ledger = { ...current, items: current.items.slice() };
+    let prevSeq = ledger.headSeq;
     const committed: TimelineItem[] = [];
 
     for (const rec of records) {
       if (rec.epoch < ledger.epoch) continue;
       if (rec.epoch > ledger.epoch) {
         ledger.epoch = rec.epoch;
+        ledger.evicted = false;
+        committed.length = 0;
+        prevSeq = 0;
         ledger.headSeq = 0;
         ledger.baseSeq = 0;
         ledger.items = [];
@@ -120,7 +136,7 @@ export class TimelineStore {
         ...(rec.terminal !== undefined ? { terminal: rec.terminal } : {}),
         createdAt: rec.createdAt,
       };
-      committed.push(item);
+      committed.push(fitItem(item));
     }
 
     if (committed.length === 0) {
@@ -135,8 +151,9 @@ export class TimelineStore {
 
     // 超出单会话上限时落盘新检查点后再淘汰旧增量
     this.compactSessionIfNeeded(ledger);
-    this.persistSession(ledger);
-    this.enforceGlobalQuota(sessionId);
+    this.enforceGlobalQuota(ledger);
+    this.persistSession(ledger, ledger.epoch === current.epoch ? committed : undefined);
+    this.sessions.set(sessionId, ledger);
 
     return {
       epoch: ledger.epoch,
@@ -148,15 +165,17 @@ export class TimelineStore {
 
   /** 重置、回滚或切换分支时递增 `epoch` 并从新基线重建，立即作废旧游标与分页令牌。 */
   bumpEpoch(sessionId: string): { readonly epoch: number; readonly headSeq: number } {
-    const ledger = this.ensureSession(sessionId);
+    const ledger = { ...this.ensureSession(sessionId) };
     ledger.epoch += 1;
+    ledger.evicted = false;
     ledger.headSeq = 0;
     ledger.baseSeq = 0;
     ledger.items = [];
     ledger.approxBytes = 0;
     ledger.lastAccessAt = this.now();
-    this.invalidateTokensForSession(sessionId);
     this.persistSession(ledger);
+    this.sessions.set(sessionId, ledger);
+    this.invalidateTokensForSession(sessionId);
     return { epoch: ledger.epoch, headSeq: ledger.headSeq };
   }
 
@@ -174,10 +193,16 @@ export class TimelineStore {
     readonly projectItem?: (item: TimelineItem) => TimelineItem;
   }): TimelineFetchResult {
     this.pruneExpiredTokens();
-    const ledger = this.ensureSession(input.sessionId);
+    let ledger = this.ensureSession(input.sessionId);
+    if (ledger.evicted) {
+      // 后续到达的增量无法代替已淘汰的基线。缺少权威历史时明确拒绝，不将空页确认为已追平。
+      this.rebuilders.get(input.sessionId)?.();
+      ledger = this.ensureSession(input.sessionId);
+      if (ledger.evicted) throw new Error('TIMELINE_REBUILD_REQUIRED');
+    }
     ledger.lastAccessAt = this.now();
-    const maxItems = Math.min(input.limit ?? MAX_PAGE_ITEMS, MAX_PAGE_ITEMS);
-    const project = input.projectItem ?? ((item: TimelineItem) => item);
+    const maxItems = Math.max(1, Math.min(input.limit ?? MAX_PAGE_ITEMS, MAX_PAGE_ITEMS));
+    const project = input.projectItem ?? identity;
 
     // 续页路径：严格校验 token 绑定主体、会话、代际与投影
     if (input.pageToken) {
@@ -187,12 +212,13 @@ export class TimelineStore {
         tok.subject === input.subject &&
         tok.sessionId === input.sessionId &&
         tok.epoch === ledger.epoch &&
+        tok.throughSeq >= ledger.baseSeq &&
         tok.projectionId === input.projectionId &&
         tok.expiresAt > this.now()
       ) {
         this.tokens.delete(input.pageToken);
         const scoped = ledger.items.filter(
-          (it) => (tok.mode === 'delta' ? it.seq > tok.afterSeq : true) && it.seq <= tok.upperSeq,
+          (it) => it.seq > tok.throughSeq && it.seq <= tok.upperSeq,
         );
         return this.slicePage({
           subject: input.subject,
@@ -203,11 +229,10 @@ export class TimelineStore {
           afterSeq: tok.afterSeq,
           upperSeq: tok.upperSeq,
           scoped,
-          startIndex: tok.nextIndex,
+          startIndex: 0,
           maxItems,
           project,
-          prevSeq:
-            tok.nextIndex > 0 ? (scoped[tok.nextIndex - 1]?.seq ?? tok.afterSeq) : tok.afterSeq,
+          prevSeq: tok.throughSeq,
         });
       }
       // 过期或失效令牌：回退为权威 reset
@@ -337,7 +362,15 @@ export class TimelineStore {
     let cursor = args.startIndex;
 
     while (cursor < args.scoped.length && pageItems.length < args.maxItems) {
-      const projected = args.project(args.scoped[cursor]!);
+      // 先用未投影的最坏预算判定，避免下一页的首项被有状态投影器提前消费。
+      const raw = args.scoped[cursor]!;
+      if (
+        args.project !== identity &&
+        pageItems.length > 0 &&
+        usedBytes + Buffer.byteLength(JSON.stringify(raw)) + 2 > budgetBytes
+      )
+        break;
+      const projected = fitItem(args.project(raw));
       const itemBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8') + 2;
       if (pageItems.length > 0 && usedBytes + itemBytes > budgetBytes) {
         break;
@@ -359,7 +392,7 @@ export class TimelineStore {
         mode: args.mode,
         afterSeq: args.afterSeq ?? 0,
         upperSeq: args.upperSeq,
-        nextIndex: cursor,
+        throughSeq: pageItems.at(-1)!.seq,
         expiresAt: this.now() + PAGE_TOKEN_TTL_MS,
       });
     }
@@ -425,8 +458,9 @@ export class TimelineStore {
     }
   }
 
-  private enforceGlobalQuota(keepSessionId: string): void {
-    let total = 0;
+  private enforceGlobalQuota(next: SessionLedger): void {
+    const keepSessionId = next.sessionId;
+    let total = next.approxBytes - this.ensureSession(keepSessionId).approxBytes;
     for (const s of this.sessions.values()) total += s.approxBytes;
     if (total <= this.globalQuotaBytes) return;
 
@@ -437,31 +471,23 @@ export class TimelineStore {
     for (const victim of candidates) {
       if (total <= this.globalQuotaBytes) break;
       total -= victim.approxBytes;
-      victim.items = [];
-      victim.baseSeq = victim.headSeq;
-      victim.approxBytes = 0;
-      this.persistSession(victim);
+      const evicted = {
+        ...victim,
+        evicted: true,
+        items: [],
+        baseSeq: victim.headSeq,
+        approxBytes: 0,
+      };
+      this.persistSession(evicted);
+      this.sessions.set(victim.sessionId, evicted);
+      this.invalidateTokensForSession(victim.sessionId);
     }
   }
 
-  private persistSession(ledger: SessionLedger): void {
+  private persistSession(ledger: SessionLedger, delta?: readonly TimelineItem[]): void {
     if (!this.persistDir) return;
     const safeName = Buffer.from(ledger.sessionId, 'utf8').toString('base64url');
-    const target = path.join(this.persistDir, `${safeName}.json`);
-    const tmp = `${target}.${randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(
-      tmp,
-      JSON.stringify({
-        version: 1,
-        sessionId: ledger.sessionId,
-        epoch: ledger.epoch,
-        headSeq: ledger.headSeq,
-        baseSeq: ledger.baseSeq,
-        items: ledger.items,
-      }),
-      { encoding: 'utf8', mode: 0o600 },
-    );
-    fs.renameSync(tmp, target);
+    this.journal.write(path.join(this.persistDir, `${safeName}.json`), ledger, delta);
   }
 
   private loadPersisted(): void {
@@ -469,18 +495,7 @@ export class TimelineStore {
     for (const entry of fs.readdirSync(this.persistDir)) {
       if (!entry.endsWith('.json')) continue;
       try {
-        const parsed = JSON.parse(
-          fs.readFileSync(path.join(this.persistDir, entry), 'utf8'),
-        ) as Partial<SessionLedger> & { version?: number };
-        if (
-          parsed.version !== 1 ||
-          typeof parsed.sessionId !== 'string' ||
-          typeof parsed.epoch !== 'number' ||
-          typeof parsed.headSeq !== 'number' ||
-          !Array.isArray(parsed.items)
-        ) {
-          continue;
-        }
+        const parsed = this.journal.read(path.join(this.persistDir, entry));
         const approxBytes = parsed.items.reduce(
           (sum, it) => sum + Buffer.byteLength(JSON.stringify(it), 'utf8'),
           0,
@@ -490,6 +505,7 @@ export class TimelineStore {
           epoch: parsed.epoch,
           headSeq: parsed.headSeq,
           baseSeq: parsed.baseSeq ?? 0,
+          evicted: parsed.evicted === true || (parsed.headSeq > 0 && parsed.items.length === 0),
           items: parsed.items,
           approxBytes,
           lastAccessAt: this.now(),
@@ -512,4 +528,19 @@ export class TimelineStore {
       if (tok.expiresAt <= t) this.tokens.delete(k);
     }
   }
+}
+
+function identity(item: TimelineItem): TimelineItem {
+  return item;
+}
+
+/** 以实际 JSON 字节限制首项，转义膨胀时仅保留身份和截断标记，避免整页或单帧永久无法发送。 */
+function fitItem(item: TimelineItem): TimelineItem {
+  const limit = MAX_LOGICAL_PAGE_BYTES - 4098;
+  if (Buffer.byteLength(JSON.stringify(item)) <= limit) return item;
+  const { text, payload, ...rest } = item;
+  const summary = { ...rest, truncated: true, text: '[truncated]' };
+  if (Buffer.byteLength(JSON.stringify(summary)) > limit)
+    throw new Error('TIMELINE_ITEM_TOO_LARGE');
+  return summary;
 }

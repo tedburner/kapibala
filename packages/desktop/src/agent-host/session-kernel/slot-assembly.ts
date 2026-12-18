@@ -169,6 +169,7 @@ export class SlotAssembler {
             .catch(() => {});
       },
     );
+    slot.stopTimeline = this.host.timeline?.attach(slot);
     slot.stopInspection = handle.subscribeInspection(() => this.hooks.inspectionChanged(owned));
     slot.stopWatches = handle.subscribeWatches(() => this.hooks.runtimeChanged());
     return slot;

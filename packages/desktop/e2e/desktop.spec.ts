@@ -397,13 +397,51 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       .getByRole('button', { name: 'write-proof-project', exact: true })
       .click();
     await expect(page.getByText('本地链路验证完成。', { exact: true })).toBeVisible();
-    // 窗口刷新与常驻 Host 解耦后，未结算的审批运行继续存活；显式停止后再进入下一轮发送。
-    const stopPending = page.getByRole('button', { name: '停止', exact: true });
-    if (await stopPending.isVisible().catch(() => false)) {
-      await stopPending.click();
-      await expect(stopPending).toHaveCount(0);
-    }
-    expect(fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(false);
+    // 重新进入同一会话须能处理原审批，且回环读取必须包含真实回合。
+    await expect(queue).toBeVisible();
+    const observed = await page.evaluate(async () => {
+      const { items } = await window.kapibala.session.runtimeSubscribe(crypto.randomUUID());
+      const active = items.find((item) => item.approvals > 0);
+      if (!active) throw new Error('PENDING_APPROVAL_NOT_FOUND');
+      const { url } = await (
+        window as unknown as { kapibalaDaemon: { prepareLocalConnect(): Promise<{ url: string }> } }
+      ).kapibalaDaemon.prepareLocalConnect();
+      const ws = new WebSocket(url);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          ws.onopen = () => resolve();
+          ws.onerror = () => reject(new Error('WS_FAILED'));
+        });
+        const rpc = <T>(method: string, params: unknown) =>
+          new Promise<T>((resolve, reject) => {
+            const id = crypto.randomUUID();
+            ws.onmessage = (event) => {
+              const msg = JSON.parse(event.data);
+              if (msg.id === id) {
+                if (msg.ok) resolve(msg.result);
+                else reject(new Error(msg.code));
+              }
+            };
+            ws.send(JSON.stringify({ id, method, params }));
+          });
+        const { sessionId, workspaceId } = active;
+        const { subscriptionId } = await rpc<{ subscriptionId: string }>('timeline.subscribe', {
+          sessionId,
+          workspaceId,
+        });
+        const page = await rpc<{ items: { text?: string }[] }>('timeline.fetch', {
+          subscriptionId,
+          sessionId,
+        });
+        return page.items.some((item) => item.text?.includes('write-proof-pending'));
+      } finally {
+        ws.close();
+      }
+    });
+    expect(observed).toBe(true);
+    await approve();
+    await expect.poll(() => fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(true);
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
     // 首个产物自动打开文件工作区文档；后续图片/Markdown/SVG 通过工具行 chip 或正文链接切换文档。
     await send('html-proof');
     await approve();
@@ -764,7 +802,7 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     const record = fs.readFileSync(path.join(userData, 'host-guard.json'), 'utf8');
     await app.evaluate(({ app }) => {
-      const host = app.getAppMetrics().find((item) => item.name === 'Kapibala Agent Host');
+      const host = app.getAppMetrics().find((item) => item.name === 'Kapibala Local Daemon');
       if (!host) throw new Error('Missing utility Host');
       process.kill(host.pid, 'SIGKILL');
     });
@@ -780,7 +818,7 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
     expect(
       await app.evaluate(
         ({ app }) =>
-          app.getAppMetrics().filter((item) => item.name === 'Kapibala Agent Host').length,
+          app.getAppMetrics().filter((item) => item.name === 'Kapibala Local Daemon').length,
       ),
     ).toBe(0);
     expect(fs.readFileSync(path.join(userData, 'host-guard.json'), 'utf8')).toBe(record);
@@ -820,7 +858,7 @@ test('Host 端口失联后可清理旧进程并重新连接', async () => {
     await expect(page.getByRole('alert')).toContainText('Host 已断开');
     expect(
       await app.evaluate(({ app }) =>
-        app.getAppMetrics().some((item) => item.name === 'Kapibala Agent Host'),
+        app.getAppMetrics().some((item) => item.name === 'Kapibala Local Daemon'),
       ),
     ).toBe(true);
     await page.getByRole('button', { name: '核查并重新连接' }).click();

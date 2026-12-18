@@ -8,6 +8,7 @@ import {
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
 import {
+  HostRoutesSnapshot,
   InboundQueue,
   REMOTE_EVENTS,
   REMOTE_LIMITS,
@@ -45,6 +46,8 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** 访问端只信任已配对公钥，路由更新仅来自该公钥认证的直连通道。 */
 export interface RemoteHostClientOptions {
   readonly url: string;
+  readonly routes?: HostRoutesSnapshot;
+  readonly onRoutesUpdated?: (snapshot: HostRoutesSnapshot) => void;
   readonly relayUrl?: string;
   readonly relayRouteId?: string;
   readonly relaySocketFactory?: RelaySocketFactory;
@@ -204,6 +207,17 @@ export class RemoteHostClient {
       wire,
       {
         onEvent: (method, subscriptionId, seq, params) => {
+          if (method === REMOTE_EVENTS.routesUpdated) {
+            if (this.finished || subscriptionId !== null || seq !== null) return;
+            const snapshot = HostRoutesSnapshot.safeParse(params);
+            if (!snapshot.success) return this.fail('PROTOCOL_ERROR');
+            try {
+              this.options.onRoutesUpdated?.(snapshot.data);
+            } catch {
+              this.fail('REMOTE_STORAGE_UNAVAILABLE');
+            }
+            return;
+          }
           if (method !== REMOTE_EVENTS.relayRoute)
             return this.options.onEvent(method, subscriptionId, params);
           if (this.viaRelay || this.finished || subscriptionId !== null || seq !== null) return;
@@ -228,39 +242,48 @@ export class RemoteHostClient {
    */
   private async openTransport(): Promise<ClientBinarySocket> {
     const push = (frame: Uint8Array) => this.inbound.push(frame);
-    const hasDirect =
-      isRemoteUrl(this.options.url) ||
-      /^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/kapibala$/.test(this.options.url);
-    const hasRelay = Boolean(this.options.relayUrl && this.options.relayRouteId);
-
-    if (hasDirect) {
+    const routes = this.options.routes;
+    if (
+      routes &&
+      this.options.url !== (routes.lan?.url ?? routes.tailscale?.url ?? routes.relay?.url ?? '')
+    )
+      throw new Error('PAIRING_LINK_INVALID');
+    const directUrls = routes
+      ? [routes.lan?.url, routes.tailscale?.url]
+      : [
+          isRemoteUrl(this.options.url) || this.options.url.startsWith('ws://127.0.0.1:')
+            ? this.options.url
+            : undefined,
+        ];
+    for (const url of directUrls) {
+      if (!url) continue;
       try {
-        const direct = await openSocket(this.options.url, push);
-        this.activeTransport = this.options.url.startsWith('wss:') ? 'tailnet' : 'lan';
+        const direct = await openSocket(url, push);
+        this.activeTransport = url.startsWith('wss:') ? 'tailnet' : 'lan';
         return direct;
       } catch (error) {
-        if (
-          this.finished ||
-          !hasRelay ||
-          !(error instanceof Error) ||
-          error.message !== 'HOST_UNAVAILABLE'
-        )
+        if (this.finished || !(error instanceof Error) || error.message !== 'HOST_UNAVAILABLE')
           throw error;
       }
     }
-
-    if (hasRelay) {
+    const relayUrl = routes ? routes.relay?.url : this.options.relayUrl;
+    const routeId = routes ? routes.relay?.routeId : this.options.relayRouteId;
+    if (relayUrl && routeId) {
       this.viaRelay = true;
       this.activeTransport = 'relay';
       return await openRelaySocket({
-        relayUrl: this.options.relayUrl!,
-        routeId: this.options.relayRouteId!,
+        relayUrl,
+        routeId,
         push,
         socketFactory: this.options.relaySocketFactory,
       });
     }
 
-    throw new Error('HOST_UNAVAILABLE');
+    throw new Error(
+      routes && !routes.lan && !routes.tailscale && !routes.relay
+        ? 'NO_ROUTES'
+        : 'HOST_UNAVAILABLE',
+    );
   }
 
   private setPhase(phase: RemoteLinkPhase): void {
