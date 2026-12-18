@@ -53,38 +53,80 @@ export function acquireDaemonInstanceLock(
   });
 
   const tryCreate = (): boolean => {
+    // 先写同目录临时文件再原子硬链接（回退 wx 写入），消除 openSync 与 writeFileSync 之间崩溃留下 0 字节锁文件的窗口。
+    const tmpPath = `${lockPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
       try {
-        fs.writeFileSync(fd, payload, 'utf8');
-      } finally {
-        fs.closeSync(fd);
+        fs.linkSync(tmpPath, lockPath);
+        return true;
+      } catch (linkError) {
+        const code = (linkError as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') return false;
+        // 某些文件系统不支持硬链接时回退到 O_CREAT|O_EXCL 独占写。
+        const fd = fs.openSync(lockPath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, payload, 'utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+        return true;
       }
-      return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
       throw error;
+    } finally {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // 忽略临时文件清理失败
+      }
+    }
+  };
+
+  const STALE_ARTIFACT_MS = 10_000;
+  const isStaleArtifact = (target: string): boolean => {
+    try {
+      return Date.now() - fs.statSync(target).mtimeMs >= STALE_ARTIFACT_MS;
+    } catch {
+      return false;
     }
   };
 
   if (!tryCreate()) {
     const existing = readLockRecord(lockPath);
-    if (!existing || isPidAlive(existing.pid)) throw new Error('DAEMON_ALREADY_RUNNING');
-    // 多个回收者可能同时判死。只允许一个进入二次核验区，旧记录已变化时绝不删除。
+    if (existing && isPidAlive(existing.pid)) throw new Error('DAEMON_ALREADY_RUNNING');
+    if (!existing && !isStaleArtifact(lockPath)) throw new Error('DAEMON_ALREADY_RUNNING');
+    // 多个回收者可能同时判死。只允许一个进入二次核验区，旧记录已变化时绝不删除；
+    // 若先前回收者崩溃留下超时的 .recovery 目录，按 mtime 阈值自愈清理。
     const recovery = `${lockPath}.recovery`;
     try {
       fs.mkdirSync(recovery);
     } catch {
-      throw new Error('DAEMON_ALREADY_RUNNING');
+      if (!isStaleArtifact(recovery)) throw new Error('DAEMON_ALREADY_RUNNING');
+      try {
+        fs.rmdirSync(recovery);
+        fs.mkdirSync(recovery);
+      } catch {
+        throw new Error('DAEMON_ALREADY_RUNNING');
+      }
     }
     try {
       const latest = readLockRecord(lockPath);
-      if (!latest || latest.instanceId !== existing.instanceId || latest.pid !== existing.pid)
+      if (existing) {
+        if (!latest || latest.instanceId !== existing.instanceId || latest.pid !== existing.pid)
+          throw new Error('DAEMON_ALREADY_RUNNING');
+      } else if (latest && isPidAlive(latest.pid)) {
         throw new Error('DAEMON_ALREADY_RUNNING');
+      }
       fs.unlinkSync(lockPath);
       if (!tryCreate()) throw new Error('DAEMON_ALREADY_RUNNING');
     } finally {
-      fs.rmdirSync(recovery);
+      try {
+        fs.rmdirSync(recovery);
+      } catch {
+        // 忽略回收目录清理失败
+      }
     }
   }
 

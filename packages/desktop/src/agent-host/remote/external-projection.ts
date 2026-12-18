@@ -77,20 +77,28 @@ export function projectExternalSessionSummary(
 }
 
 /**
- * 判断外部代理待审批项的目标或告警在远程投影中是否发生了脱敏或截断。
+ * 判断外部代理待审批项在远程投影中是否发生了脱敏或截断（含上游预脱敏产生的 `[REDACTED]`）。
  * 前置约束：与 `projectExternalSnapshot` 复用相同的截断阈值与脱敏管线，避免展示与服务端拒批口径漂移。
  */
 export function isExternalApprovalObscured(
-  approval: { readonly target?: string; readonly warning?: string },
+  approval: {
+    readonly toolTitle?: string;
+    readonly target?: string;
+    readonly warning?: string;
+    readonly options?: readonly { readonly label: string }[];
+  },
   redact: (text: string) => string,
 ): boolean {
-  const targetObscured =
-    approval.target !== undefined &&
-    clampText(remoteText(redact(approval.target)), 512) !== approval.target;
-  const warningObscured =
-    approval.warning !== undefined &&
-    clampText(remoteText(redact(approval.warning)), 1_024) !== approval.warning;
-  return targetObscured || warningObscured;
+  const isFieldObscured = (value: string | undefined, maxBytes: number): boolean => {
+    if (value === undefined) return false;
+    if (value.includes('[REDACTED]')) return true;
+    return clampText(remoteText(redact(value)), maxBytes) !== value;
+  };
+  if (isFieldObscured(approval.toolTitle, 256)) return true;
+  if (isFieldObscured(approval.target, 512)) return true;
+  if (isFieldObscured(approval.warning, 1_024)) return true;
+  if (approval.options?.some((opt) => isFieldObscured(opt.label, 256))) return true;
+  return false;
 }
 
 /** 投影外部代理完整快照（消息、运行态、审批项与可切换配置目录），全文经脱敏管线处理。 */

@@ -85,12 +85,28 @@ function openViaNativeModule(
       sub.remove();
     };
 
+    const earlyText: string[] = [];
+    const earlyBinary: Uint8Array[] = [];
+    let closedCode: TransportErrorCode | null = null;
+
     const socket: MobileWssSocket = {
       sendText(text) {
-        if (!closed) native.sendText(id, text);
+        if (!closed) {
+          try {
+            native.sendText(id, text);
+          } catch {
+            // 原生句柄在跨线程关闭窗口失效时由 close/error 事件收敛。
+          }
+        }
       },
       sendBinary(bytes) {
-        if (!closed) native.sendBinary(id, toBase64(bytes));
+        if (!closed) {
+          try {
+            native.sendBinary(id, toBase64(bytes));
+          } catch {
+            // 原生句柄在跨线程关闭窗口失效时由 close/error 事件收敛。
+          }
+        }
       },
       close() {
         if (closed) return;
@@ -99,13 +115,26 @@ function openViaNativeModule(
       },
       onText(listener) {
         textListeners.add(listener);
+        if (earlyText.length > 0) {
+          const pending = earlyText.splice(0, earlyText.length);
+          for (const msg of pending) listener(msg);
+        }
         return () => textListeners.delete(listener);
       },
       onBinary(listener) {
         binaryListeners.add(listener);
+        if (earlyBinary.length > 0) {
+          const pending = earlyBinary.splice(0, earlyBinary.length);
+          for (const frame of pending) listener(frame);
+        }
         return () => binaryListeners.delete(listener);
       },
       onClose(listener) {
+        if (closed && closedCode) {
+          const code = closedCode;
+          queueMicrotask(() => listener(code));
+          return () => {};
+        }
         closeListeners.add(listener);
         return () => closeListeners.delete(listener);
       },
@@ -120,16 +149,25 @@ function openViaNativeModule(
         return;
       }
       if (ev.kind === 'text') {
+        if (textListeners.size === 0) {
+          earlyText.push(ev.data);
+          return;
+        }
         for (const l of [...textListeners]) l(ev.data);
         return;
       }
       if (ev.kind === 'binary') {
         const bytes = fromBase64(ev.data);
+        if (binaryListeners.size === 0) {
+          earlyBinary.push(bytes);
+          return;
+        }
         for (const l of [...binaryListeners]) l(bytes);
         return;
       }
       if (ev.kind === 'error' || ev.kind === 'close') {
         const code = normalizeNativeErrorCode(ev.errorCode);
+        closedCode = code;
         cleanup();
         if (!opened) {
           reject(new NormalizedTransportError(code));
@@ -167,6 +205,10 @@ function openViaFallbackWebSocket(url: string, timeoutMs: number): Promise<Mobil
       }
     }, timeoutMs);
 
+    const earlyText: string[] = [];
+    const earlyBinary: Uint8Array[] = [];
+    let closedCode: TransportErrorCode | null = null;
+
     const socket: MobileWssSocket = {
       sendText(text) {
         if (!closed && ws.readyState === WebSocket.OPEN) ws.send(text);
@@ -182,13 +224,26 @@ function openViaFallbackWebSocket(url: string, timeoutMs: number): Promise<Mobil
       },
       onText(listener) {
         textListeners.add(listener);
+        if (earlyText.length > 0) {
+          const pending = earlyText.splice(0, earlyText.length);
+          for (const msg of pending) listener(msg);
+        }
         return () => textListeners.delete(listener);
       },
       onBinary(listener) {
         binaryListeners.add(listener);
+        if (earlyBinary.length > 0) {
+          const pending = earlyBinary.splice(0, earlyBinary.length);
+          for (const frame of pending) listener(frame);
+        }
         return () => binaryListeners.delete(listener);
       },
       onClose(listener) {
+        if (closed && closedCode) {
+          const code = closedCode;
+          queueMicrotask(() => listener(code));
+          return () => {};
+        }
         closeListeners.add(listener);
         return () => closeListeners.delete(listener);
       },
@@ -203,9 +258,17 @@ function openViaFallbackWebSocket(url: string, timeoutMs: number): Promise<Mobil
     ws.onmessage = (ev) => {
       if (closed) return;
       if (typeof ev.data === 'string') {
+        if (textListeners.size === 0) {
+          earlyText.push(ev.data);
+          return;
+        }
         for (const l of [...textListeners]) l(ev.data);
       } else if (ev.data instanceof ArrayBuffer) {
         const bytes = new Uint8Array(ev.data);
+        if (binaryListeners.size === 0) {
+          earlyBinary.push(bytes);
+          return;
+        }
         for (const l of [...binaryListeners]) l(bytes);
       }
     };
@@ -226,6 +289,7 @@ function openViaFallbackWebSocket(url: string, timeoutMs: number): Promise<Mobil
       }
       if (!closed) {
         closed = true;
+        closedCode = 'transport_closed';
         for (const l of [...closeListeners]) l('transport_closed');
       }
     };

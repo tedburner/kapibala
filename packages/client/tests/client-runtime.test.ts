@@ -578,3 +578,134 @@ it('候选认证失败时保留健康中继，并在网络恢复后继续阻止�
   expect(relay.closed).toBe(false);
   runtime.stop();
 });
+
+it('未决操作核对跳过无订阅项而不阻断后续操作，且换代 reset 预热可完成切回', async () => {
+  const reconciled: string[] = [];
+  let relayCount = 0;
+  const subRelayId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const subLanId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const makeRelay = () =>
+    new FakeConnection(
+      { kind: 'relay', url: 'wss://relay.example.com', routeId: 'abcdef1234567890' },
+      async (method, params) => {
+        if (method === 'timeline.subscribe') {
+          return {
+            subscriptionId: subRelayId,
+            sessionId: (params as { sessionId: string }).sessionId,
+            epoch: 1,
+            projectionId: 'p1',
+            headSeq: 1,
+          };
+        }
+        if (method === 'timeline.fetch') {
+          return {
+            mode: 'reset',
+            reason: 'initial',
+            epoch: 1,
+            projectionId: 'p1',
+            headSeq: 1,
+            items: [],
+            hasMore: false,
+          };
+        }
+        if (method === 'message.send') {
+          throw new NormalizedTransportError('transport_closed');
+        }
+        if (method === 'operation.get') {
+          const opId = (params as { operationId: string }).operationId;
+          reconciled.push(opId);
+          return { status: 'completed' };
+        }
+        return {};
+      },
+    );
+  const relay1 = makeRelay();
+  const relay2 = makeRelay();
+  const lan = new FakeConnection(
+    { kind: 'lan', url: 'ws://192.168.1.5:4000/kapibala' },
+    async (method, params) => {
+      if (method === 'timeline.subscribe') {
+        return {
+          subscriptionId: subLanId,
+          sessionId: (params as { sessionId: string }).sessionId,
+          epoch: 2,
+          projectionId: 'p2',
+          headSeq: 2,
+        };
+      }
+      if (method === 'timeline.fetch') {
+        return {
+          mode: 'reset',
+          reason: 'epoch_mismatch',
+          epoch: 2,
+          projectionId: 'p2',
+          headSeq: 2,
+          items: [],
+          hasMore: false,
+        };
+      }
+      if (method === 'timeline.resume') {
+        return { status: 'live', headSeq: 2 };
+      }
+      return {};
+    },
+  );
+  let lanReady = false;
+  let seqId = 0;
+  const opIds = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+  const runtime = new ClientRuntime({
+    transport: {
+      connect: async (target) => {
+        if (target.kind === 'lan') {
+          if (!lanReady) throw new NormalizedTransportError('network_unreachable');
+          return lan;
+        }
+        relayCount += 1;
+        return relayCount === 1 ? relay1 : relay2;
+      },
+    },
+    routeConfig: {
+      mode: 'remote',
+      routes: {
+        revision: 1,
+        lan: { url: 'ws://192.168.1.5:4000/kapibala', updatedAt: 1 },
+        relay: { url: 'wss://relay.example.com', routeId: 'abcdef1234567890', updatedAt: 1 },
+      },
+    },
+    randomId: () => opIds[seqId++] ?? crypto.randomUUID(),
+    probeIntervalMs: 0,
+    restoreOperationSubscription: async (_conn, op) =>
+      op.operationId === opIds[0] ? undefined : subRelayId,
+  });
+  let liveState: { status: string; epoch: number | null } | undefined;
+  runtime.subscribeTimeline('sess-live', {
+    onStateChange: (s) => {
+      liveState = s;
+    },
+  });
+  runtime.start();
+  await vi.waitFor(() => expect(liveState?.status).toBe('live'));
+
+  // 制造两条 uncertain 操作：第一条恢复订阅返回 undefined，第二条返回合法订阅
+  await expect(
+    runtime.submitOperation('message.send', { text: 'a', subscriptionId: subRelayId }),
+  ).rejects.toThrow();
+  await expect(
+    runtime.submitOperation('message.send', { text: 'b', subscriptionId: subRelayId }),
+  ).rejects.toThrow();
+  expect(runtime.state.pendingOperations.every((o) => o.status === 'uncertain')).toBe(true);
+
+  // 断线重连后，第二条操作应成功被核对为 completed
+  relay1.simulateClose('transport_closed');
+  runtime.onNetworkResumed();
+  await vi.waitFor(() => expect(reconciled).toEqual([opIds[1]]));
+  expect(runtime.state.pendingOperations.filter((o) => o.status === 'completed').length).toBe(1);
+
+  // 验证跨代 reset 预热允许切回 LAN
+  lanReady = true;
+  await vi.waitFor(() => expect(liveState?.status).toBe('live'));
+  expect(await runtime.probeHigherPriorityRoute()).toBe(true);
+  expect(runtime.state.activeRoute).toBe('lan');
+  expect(liveState?.epoch).toBe(2);
+  runtime.stop();
+});

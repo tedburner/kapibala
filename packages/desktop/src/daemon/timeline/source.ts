@@ -40,7 +40,7 @@ export class TimelineSource {
   }
 
   /** 正常流和淘汰后的重建共用同步提交边界，避免读取到尚未脱敏的半份基线。 */
-  private commit(sessionId: string, records: readonly CoalescedRecord[]): void {
+  private commit(sessionId: string, records: readonly CoalescedRecord[], publish = true): void {
     if (this.failed.has(sessionId)) return;
     try {
       const commit = this.store.commit(sessionId, records);
@@ -59,7 +59,7 @@ export class TimelineSource {
           this.safe.set(item, projected);
         }
       this.audit.recordCoalesce(sessionId, commit.epoch, commit.items.length);
-      this.hub.publishCommit({ sessionId, ...commit });
+      if (publish) this.hub.publishCommit({ sessionId, ...commit });
     } catch {
       this.failed.add(sessionId);
       this.audit.recordResync(sessionId, this.store.headOf(sessionId).epoch, 0, 'storage_failed');
@@ -118,16 +118,27 @@ export class TimelineSource {
       if (rebuild) {
         const next = epoch + 1;
         if (!inputs.length) this.store.bumpEpoch(sessionId);
+        // 重建仅同步写入新基线与安全投影，不先推 delta；由紧随其后的 epoch_changed 驱动客户端 reset 追齐。
         else
           this.commit(
             sessionId,
             inputs.map((input) => stream.normalize({ ...input, epoch: next })),
+            false,
           );
         if (this.failed.has(sessionId)) throw new Error('TIMELINE_REBUILD_REQUIRED');
         stream.setEpoch(next);
         this.hub.invalidateSession(sessionId, 'epoch_changed');
-      } else if (seed) stream.seed(inputs);
-      else for (const input of inputs) stream.push(input);
+      } else if (seed) {
+        // 初始装载与历史重写同步落盘基线，避免先暴露 headSeq=0 的空白代际窗口或触发 40 项背压误暂停。
+        if (inputs.length) {
+          this.commit(
+            sessionId,
+            inputs.map((input) => stream.normalize(input)),
+            false,
+          );
+        }
+        stream.setEpoch(epoch);
+      } else for (const input of inputs) stream.push(input);
     };
     // 重开会话以宿主历史为准，不将旧缓存再次追加到相同水位。
     if (this.store.headOf(sessionId).headSeq) this.store.bumpEpoch(sessionId);
@@ -183,8 +194,8 @@ export class TimelineSource {
             this.redactor.clearSession(sessionId);
             blocks.clear();
             this.streams.get(sessionId)?.setEpoch(epoch);
-            this.hub.invalidateSession(sessionId, 'epoch_changed');
             history(change.messages, true);
+            this.hub.invalidateSession(sessionId, 'epoch_changed');
           } catch {
             this.failed.add(sessionId);
             this.hub.invalidateSession(sessionId, 'session_closed');

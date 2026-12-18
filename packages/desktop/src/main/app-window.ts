@@ -217,21 +217,25 @@ export function createAppWindow(
       loopbackEndpoint: host.loopbackEndpoint,
       allowRequest: (details) => {
         const url = normalizeUrl(details.url);
-        const allowedAppScheme = url.startsWith(`${APP_ORIGIN}/`);
-        const allowedFile = url.startsWith(
-          normalizeUrl(pathToFileURL(rendererDir + path.sep).href),
-        );
         const isSubFrameNavigation = details.resourceType === 'subFrame';
         const isMainFrameRequest =
           !isSubFrameNavigation &&
           (details.resourceType === 'mainFrame' || details.frame === win.webContents.mainFrame);
-        const allowedDevelopment =
-          Boolean(assets.developmentURL) &&
+        const allowedAppScheme = isMainFrameRequest && url.startsWith(`${APP_ORIGIN}/`);
+        const allowedFile =
           isMainFrameRequest &&
-          [
-            new URL(assets.developmentURL!).origin,
-            new URL(assets.developmentURL!.replace('http:', 'ws:')).origin,
-          ].includes(new URL(url).origin);
+          url.startsWith(normalizeUrl(pathToFileURL(rendererDir + path.sep).href));
+        let allowedDevelopment = false;
+        if (assets.developmentURL && isMainFrameRequest) {
+          try {
+            const devOrigin = new URL(assets.developmentURL).origin;
+            const devWsOrigin = new URL(assets.developmentURL.replace('http:', 'ws:')).origin;
+            const targetOrigin = new URL(url).origin;
+            allowedDevelopment = targetOrigin === devOrigin || targetOrigin === devWsOrigin;
+          } catch {
+            allowedDevelopment = false;
+          }
+        }
         const endpoint = host.loopbackEndpoint?.();
         const allowedLocalDaemonWs =
           Boolean(endpoint) &&

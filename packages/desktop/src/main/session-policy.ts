@@ -141,22 +141,27 @@ export function registerWindowSessionPolicy(
     sessionDispatchers.set(targetSession, dispatcher);
 
     targetSession.webRequest.onBeforeRequest((details, callback) => {
-      const entry =
-        details.webContentsId !== undefined
-          ? dispatcher!.policies.get(details.webContentsId)
-          : undefined;
-      if (entry) {
-        callback({ cancel: !entry.allowRequest(details) });
-        return;
-      }
-      // 部分自定义协议或浏览器内部子资源请求不携带 webContentsId，按当前 Session 已登记策略联合判定。
-      for (const policy of dispatcher!.policies.values()) {
-        if (policy.allowRequest(details)) {
-          callback({ cancel: false });
+      try {
+        const entry =
+          details.webContentsId !== undefined
+            ? dispatcher!.policies.get(details.webContentsId)
+            : undefined;
+        if (entry) {
+          callback({ cancel: !entry.allowRequest(details) });
           return;
         }
+        // 部分自定义协议或浏览器内部子资源请求不携带 webContentsId，按当前 Session 已登记策略联合判定。
+        for (const policy of dispatcher!.policies.values()) {
+          if (policy.allowRequest(details)) {
+            callback({ cancel: false });
+            return;
+          }
+        }
+        callback({ cancel: true });
+      } catch {
+        // 策略回调异常时按 fail-closed 拦截，防止挂起网络请求。
+        callback({ cancel: true });
       }
-      callback({ cancel: true });
     });
 
     targetSession.webRequest.onBeforeSendHeaders((details, callback) => {

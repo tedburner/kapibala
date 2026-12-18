@@ -16,6 +16,7 @@ export interface ExternalIncrementalDelta {
     | 'thinking_delta'
     | 'tool_call'
     | 'approval_changed'
+    | 'turn_settled'
     | 'system_notice';
   readonly messageId?: string;
   readonly blockId?: string;
@@ -125,4 +126,33 @@ export function mapExternalEventToDelta(
     case 'config_updated':
       return null;
   }
+}
+
+/** 构造外部代理回合结算增量事件，触发 Timeline Coalescer 立即刷出残余缓冲。 */
+export function makeTurnSettledDelta(
+  sessionId: string,
+  turnId: string,
+  status: 'completed' | 'aborted' | 'failed',
+): ExternalIncrementalDelta {
+  return { sessionId, turnId, kind: 'turn_settled', terminal: true, payload: { status } };
+}
+
+/** 对外部代理增量事件正文与结构化载荷做字段级脱敏，保留非敏感元数据字段。 */
+export function sanitizeExternalDelta(
+  delta: ExternalIncrementalDelta,
+  redact: (text: string) => string,
+): ExternalIncrementalDelta {
+  let payload: Record<string, unknown> | undefined;
+  if (delta.payload) {
+    payload = {};
+    for (const [k, v] of Object.entries(delta.payload)) {
+      if (typeof v === 'string') payload[k] = redact(v);
+      else if (typeof v === 'number' || typeof v === 'boolean' || v === null) payload[k] = v;
+    }
+  }
+  return {
+    ...delta,
+    ...(delta.text !== undefined ? { text: redact(delta.text) } : {}),
+    ...(payload ? { payload } : {}),
+  };
 }

@@ -266,6 +266,9 @@ export class RemoteExternalCoordinator {
       });
     if (intent) ledger?.settle(intent.receipt.key, { status: 'completed' });
     this.onSummaryBump(sub.workspaceId);
+    // 长耗时拉起子进程期间设备可能被撤权或收窄工作区，返回快照前必须复核订阅与授权。
+    this.requireSubscription(params.subscriptionId, context);
+    if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const redact = this.host.settings.captureRedactor(sub.workspaceId);
     return projectExternalSnapshot(next, redact, sub.id);
   }
@@ -292,6 +295,8 @@ export class RemoteExternalCoordinator {
       expectedWorkspaceRoot: sub.workspaceRoot,
     });
     this.onSummaryBump(sub.workspaceId);
+    this.requireSubscription(params.subscriptionId, context);
+    if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const redact = this.host.settings.captureRedactor(sub.workspaceId);
     return projectExternalSnapshot(next, redact, sub.id);
   }
@@ -348,10 +353,18 @@ export class RemoteExternalCoordinator {
     if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const external = this.requireExternal();
     const ws = this.requireWorkspace(deviceKey, params.workspaceId);
-    for (const [id, sub] of [...this.subscriptions]) {
-      if (sub.sessionId === params.sessionId) this.drop(id);
-    }
+    // 先在授权工作区内解析完整会话 ID，且仅在 deleteSession 成功后清理同工作区订阅，
+    // 防止跨工作区提前踢断他人订阅或因唯一前缀匹配漏清订阅。
+    const matches = external
+      .listSessions(ws.root)
+      .filter((item) => item.id === params.sessionId || item.id.startsWith(params.sessionId));
+    const resolvedId = matches.length === 1 ? matches[0]!.id : params.sessionId;
     const deleted = await external.deleteSession(params.sessionId, ws.root);
+    if (deleted) {
+      for (const [id, sub] of [...this.subscriptions]) {
+        if (sub.workspaceId === params.workspaceId && sub.sessionId === resolvedId) this.drop(id);
+      }
+    }
     this.onSummaryBump(params.workspaceId);
     return { deleted };
   }

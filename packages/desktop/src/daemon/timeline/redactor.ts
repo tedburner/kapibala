@@ -72,19 +72,20 @@ export class StatefulBlockRedactor {
             state.discard = false;
           }
         }
-        // 完整多行私钥先整体替换，起始标记不完整时保留到后续块。过长密钥宁可截断后续内容。
+        // 完整多行私钥先整体替换，起始标记不完整或确为私钥头时保留到后续块；非私钥头（如 CERTIFICATE/PUBLIC KEY）不截留。
         raw = raw.replace(
           /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
           '[REDACTED]',
         );
-        const pem = raw.indexOf('-----BEGIN');
+        const pemMatch = /-----BEGIN(?: [A-Z ]*PRIVATE KEY-----|[^\n]*$)/.exec(raw);
+        const pem = pemMatch ? pemMatch.index : -1;
         const tail = raw.match(/(?:\bBearer\s+)?[^\s"'<>，。；）)]*$/iu)?.[0] ?? '';
-        const split = pem >= 0 ? pem : item.terminal ? raw.length : raw.length - tail.length;
+        const split = item.terminal ? raw.length : pem >= 0 ? pem : raw.length - tail.length;
         text = redactRemoteText(raw.slice(0, split)).text;
         state.tail = raw.slice(split);
-        if (state.tail.length > 4096) {
+        if (!item.terminal && state.tail.length > 4096) {
           text += '[REDACTED]';
-          state.tail = pem >= 0 ? '-----BEGIN' : '';
+          state.tail = pem >= 0 ? '-----BEGIN PRIVATE KEY-----' : '';
           state.discard = pem < 0;
           truncated = true;
         }

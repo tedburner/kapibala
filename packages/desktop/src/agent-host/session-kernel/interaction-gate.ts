@@ -112,7 +112,7 @@ export class InteractionGate {
     return new Promise((resolve) => {
       const finish = (choice: ApprovalChoice, reason: 'resolved' | 'timeout' | 'aborted') => {
         if (!this.approvals.delete(approvalId)) return;
-        this.cards.delete(approvalId);
+        this.cards.delete(`approval:${approvalId}`);
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         this.kernel.runtimeChanged();
@@ -160,7 +160,7 @@ export class InteractionGate {
           maxClass: request.suggestedRule.maxClass,
         };
       })();
-      this.announce(approvalId, {
+      this.announce(`approval:${approvalId}`, {
         type: 'approval.requested',
         workspaceName: ws.name,
         workspaceRoot: ws.root,
@@ -244,12 +244,14 @@ export class InteractionGate {
     ) {
       return Promise.resolve({ status: 'unavailable', answers: {} });
     }
-    const requestId = request.requestId || randomUUID();
+    const requestedId = request.requestId?.trim();
+    const requestId =
+      requestedId && !this.pendingQuestions.has(requestedId) ? requestedId : randomUUID();
     const runId = slot.run && slot.run.phase !== 'idle' ? slot.run.runId : (request.runId ?? 'run');
     return new Promise((resolve) => {
       const finish = (resolution: QuestionResolution, reason: 'resolved' | 'aborted') => {
         if (!this.pendingQuestions.delete(requestId)) return;
-        this.cards.delete(requestId);
+        this.cards.delete(`question:${requestId}`);
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         if (!this.kernel.dead) {
@@ -267,7 +269,7 @@ export class InteractionGate {
         finish,
       });
       signal?.addEventListener('abort', abort, { once: true });
-      this.announce(requestId, {
+      this.announce(`question:${requestId}`, {
         type: 'question.requested',
         ...slot.scope,
         conversationId: slot.handle.conversationId,
@@ -302,6 +304,9 @@ export class InteractionGate {
     prompt: string,
     options?: { value: string; label: string }[],
   ): Promise<string | undefined> {
+    if (this.kernel.dead || slot.closing || !this.kernel.hasSession(slot.scope.sessionId)) {
+      return undefined;
+    }
     if (this.interactions.size >= LIMITS.approvals) throw new Error('INTERACTION_LIMIT');
     const requestId = randomUUID();
     const promise = new Promise<string | undefined>((resolve) => {
@@ -362,7 +367,8 @@ export class InteractionGate {
     this.host
       .notify(
         {
-          ...p,
+          workspaceId: p.workspaceId,
+          sessionId: p.sessionId,
           type: 'interaction.closed',
           requestId: p.requestId,
           reason: 'resolved',

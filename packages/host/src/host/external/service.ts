@@ -72,7 +72,12 @@ import {
   buildViewExternalSession,
   pickCachedHarnessConfigOptions,
 } from './harness-cache.js';
-import { type ExternalIncrementalDelta, mapExternalEventToDelta } from './incremental.js';
+import {
+  type ExternalIncrementalDelta,
+  makeTurnSettledDelta,
+  mapExternalEventToDelta,
+  sanitizeExternalDelta,
+} from './incremental.js';
 import { ACP_REGISTRY_TEMPLATES } from './presets.js';
 import { findExternalQuotaAdapter } from './quota.js';
 import { type ExternalSessionRecord, ExternalSessionRegistry } from './registry.js';
@@ -1260,13 +1265,11 @@ export class ExternalSessionService {
             return this.buildLiveSnapshot(activeSlot);
           this.cancelAllSlotApprovals(activeSlot);
           const settledTurnMeta = this.buildSlotTurnMeta(activeSlot) ?? frozenTurnMeta;
-          if (turnRes.stopReason === 'cancelled') {
-            activeSlot.projector.interruptTurn(settledTurnMeta);
-            activeSlot.operation = { id: opId, phase: 'idle', result: 'aborted' };
-          } else {
-            activeSlot.projector.completeTurn(turnRes.usage, settledTurnMeta);
-            activeSlot.operation = { id: opId, phase: 'idle', result: 'completed' };
-          }
+          const status = turnRes.stopReason === 'cancelled' ? 'aborted' : 'completed';
+          if (status === 'aborted') activeSlot.projector.interruptTurn(settledTurnMeta);
+          else activeSlot.projector.completeTurn(turnRes.usage, settledTurnMeta);
+          activeSlot.operation = { id: opId, phase: 'idle', result: status };
+          this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, status));
 
           if (turnRes.processTerminated) {
             if (nextDiffSummary !== undefined) {
@@ -1311,6 +1314,7 @@ export class ExternalSessionService {
               300,
             ) ?? '执行失败';
           activeSlot.operation = { id: opId, phase: 'idle', result: 'failed' };
+          this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, 'failed'));
           this.pushSlotNotice(activeSlot, {
             id: `notice-${randomUUID().slice(0, 8)}`,
             level: 'error',
@@ -1975,12 +1979,9 @@ export class ExternalSessionService {
         { sessionId: slot.record.id, turnId, messageId: `${turnId}:assistant` },
         event,
       );
-      if (delta)
-        this.options.onDelta({
-          ...delta,
-          ...(delta.text !== undefined ? { text: redactText(delta.text, slot.secrets) } : {}),
-          ...(delta.payload ? { payload: { status: delta.payload.status } } : {}),
-        });
+      if (delta) {
+        this.options.onDelta(sanitizeExternalDelta(delta, (t) => redactText(t, slot.secrets)));
+      }
     }
     switch (event.type) {
       case 'text_delta':

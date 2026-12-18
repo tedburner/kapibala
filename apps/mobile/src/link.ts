@@ -334,7 +334,13 @@ async function openLanSocket(
       ? AndroidLanSocket
       : (globalThis as { WebSocket?: LanSocketConstructor }).WebSocket;
   if (!Constructor) throw new NormalizedTransportError('network_unreachable');
-  const socket: LanSocketLike = new Constructor(url);
+  let socket: LanSocketLike;
+  try {
+    socket = new Constructor(url);
+  } catch {
+    // LAN 为明文 WS，原生模块缺失或同步建连失败按网络不可达处理，允许平滑回退到 Tailscale / Relay。
+    throw new NormalizedTransportError('network_unreachable');
+  }
   socket.binaryType = 'arraybuffer';
   socket.onmessage = (event) => {
     const data = event.data;

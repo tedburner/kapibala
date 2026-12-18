@@ -703,14 +703,19 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
   }
   return result;
 }
+let pendingReady = false;
 async function connect(): Promise<void> {
-  if (connecting) return;
+  if (connecting) {
+    pendingReady = true;
+    return;
+  }
   connecting = true;
+  pendingReady = false;
   try {
     await startup;
     await cleanup;
     if (!window || window.isDestroyed()) return;
-    registry.clear();
+    if (!backend) registry.clear();
     notices.reset();
     const epoch = ++controlEpoch;
     const { port1, port2 } = new MessageChannelMain();
@@ -771,6 +776,11 @@ async function connect(): Promise<void> {
         backend = undefined;
         remoteLink.invalidate('SERVICE_INVALIDATED');
       }
+    if (renderer !== rpc || window !== targetWindow || targetWindow.isDestroyed()) {
+      port1.close();
+      port2.close();
+      return;
+    }
     port1.on('message', (event) => {
       if (renderer === rpc && window === targetWindow && !targetWindow.isDestroyed())
         void rpc.peer.receive(event.data);
@@ -783,23 +793,19 @@ async function connect(): Promise<void> {
       [port2],
     );
     if (blocked) {
-      const unavailableCode =
-        !supervisor && !attachFailed ? 'RECOVERY_REQUIRED' : 'HOST_UNAVAILABLE';
+      const code = !supervisor && !attachFailed ? 'RECOVERY_REQUIRED' : 'HOST_UNAVAILABLE';
       void rpc
-        .sendEvent(
-          { type: 'host.unavailable', error: safeError(new Error(unavailableCode)) },
-          'control',
-        )
+        .sendEvent({ type: 'host.unavailable', error: safeError(new Error(code)) }, 'control')
         .catch(() => {});
     }
   } finally {
     connecting = false;
+    if (pendingReady && !renderer && window && !window.isDestroyed()) {
+      pendingReady = false;
+      void connect().catch(unavailable);
+    }
   }
 }
-/**
- * 创建主窗口。窗口安全守卫集中在 app-window，这里只把入口状态接成宿主回调。
- * 前置约束：preferences 已在 ready 之后初始化。
- */
 /**
  * 按需装配远程访问服务。
  * 前置约束：只在 ready 之后、且渲染层通过受信 IPC 请求时创建；密钥读取与端口监听都推迟到这里。
@@ -820,7 +826,7 @@ function ensureRemoteAccess(): RemoteAccessService {
       try {
         window?.webContents.send('kpbl:remote.status', status);
       } catch {
-        /* 窗口已销毁时忽略；状态可在下次请求时重新读取。 */
+        // 窗口已销毁时忽略；状态可在下次请求时重新读取。
       }
     },
     audit: (event, fields) =>
@@ -829,12 +835,10 @@ function ensureRemoteAccess(): RemoteAccessService {
   remoteAccess.start();
   return remoteAccess;
 }
-
 /** 只展示已成功绑定的地址，避免未监听的网卡被误用。 */
 function remoteStatus(): RemoteStatus {
   return ensureRemoteAccess().status();
 }
-
 /** 出站主机列表投影：配对记录 + 当前连接阶段 + 本机设备指纹。 */
 function remoteHostStatus(): { hosts: RemoteHostSummary[]; deviceFingerprint?: string } {
   const deviceFingerprint = loadLocalDeviceFingerprint(homeDirectory);
@@ -843,12 +847,10 @@ function remoteHostStatus(): { hosts: RemoteHostSummary[]; deviceFingerprint?: s
     ...(deviceFingerprint ? { deviceFingerprint } : {}),
   };
 }
-
 /**
  * 按需装配出站配对记录与远程窗口管理器。
  * 前置约束：只在渲染层通过受信 IPC 请求时创建；配对文件与设备身份都推迟到这里读取。
- * 设计取舍：窗口创建复用入口的 `createWindow`，因此沙箱、权限与请求拦截策略只有一份；
- *   管理器只负责登记表、连接与端口，不复制窗口安全守卫。
+ * 设计取舍：窗口创建复用入口的 `createWindow`，管理器只负责登记表、连接与端口。
  */
 function ensureRemoteWindows(): RemoteWindowManager {
   if (remoteWindows) return remoteWindows;
@@ -1025,7 +1027,7 @@ else {
       event.returnValue = isTrustedMainFrameEvent(event) ? displayMode() : 'light';
     });
     ipcMain.on('kpbl:ready', (event) => {
-      if (!isTrustedMainFrameEvent(event) || renderer || connecting) return;
+      if (!isTrustedMainFrameEvent(event) || renderer) return;
       void connect().catch(unavailable);
     });
     daemonManager.registerPrepareIpc(isTrustedMainFrameEvent);

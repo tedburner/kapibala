@@ -326,10 +326,16 @@ export class RemoteWindowManager {
     const port = session.port;
     session.port = undefined;
     port?.close();
-    const client = this.links.get(session.hostId)?.client;
+    const runtime = this.links.get(session.hostId);
+    const client = runtime?.client;
     for (const subscriptionId of session.subscriptions)
       void client?.request('session.detach', { subscriptionId }).catch(() => {});
     session.subscriptions.clear();
+    // 若该主机已无任何活跃窗口订阅，同步清理 attached/external 标记，避免阻塞后续自动升线或泄漏无主订阅。
+    if (runtime && !this.sessionsOfHost(session.hostId).some((s) => s.subscriptions.size > 0)) {
+      runtime.attached = undefined;
+      runtime.external = false;
+    }
   }
 
   /** 建立窗口专用的双向端口；渲染层只能经它收发，无法直接触碰 IPC 或密钥。 */
@@ -545,7 +551,14 @@ export class RemoteWindowManager {
         continue;
       }
       if (!session.subscriptions.has(subscriptionId)) continue;
-      if (method === REMOTE_EVENTS.sessionInvalidated) session.subscriptions.delete(subscriptionId);
+      if (method === REMOTE_EVENTS.sessionInvalidated) {
+        session.subscriptions.delete(subscriptionId);
+        const runtime = this.links.get(hostId);
+        if (runtime && !this.sessionsOfHost(hostId).some((s) => s.subscriptions.size > 0)) {
+          runtime.attached = undefined;
+          runtime.external = false;
+        }
+      }
       session.port.postMessage({ kind: 'event', method, subscriptionId, params });
     }
   }

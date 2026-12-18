@@ -20,6 +20,7 @@ import {
   TimelineResyncRequiredEvent,
   TimelineSubscribeParams,
   formatPairingLinkV2,
+  isRelayUrl,
   parsePairingRoutes,
 } from '../src/remote/index.js';
 
@@ -166,5 +167,16 @@ describe('v2 远程协议与 Timeline 契约', () => {
     win.ack(ackedBytes, sent.length);
     expect(win.bufferedBytes).toBe(0);
     expect(drained).toBe(1);
+  });
+
+  it('严格校验 Base64/Base64URL 填充与尾位零值，并拒绝 *.localhost 作为 Relay 地址', () => {
+    expect(() => fromBase64Url('AAAA==')).toThrow('INVALID_BASE64');
+    expect(() => fromBase64('====')).toThrow('INVALID_BASE64');
+    expect(() => fromBase64('AA=')).toThrow('INVALID_BASE64');
+    // 1 字节的 Base64URL 末字符低 4 bit 必须为 0（'AB' 低 4 bit 非 0）
+    expect(() => fromBase64Url('AB')).toThrow('INVALID_BASE64');
+    expect(isRelayUrl('wss://relay.localhost')).toBe(false);
+    expect(isRelayUrl('wss://a.b.localhost')).toBe(false);
+    expect(isRelayUrl('wss://relay.example.com')).toBe(true);
   });
 });

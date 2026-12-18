@@ -11,7 +11,14 @@ import {
   TimelineSubscribeResult,
 } from '@kiturone/kapibala-protocol/remote';
 import type { PrewarmedSubscription } from './prewarm.js';
-import { type OwnedEntry, applyItems, replaceBaseline } from './timeline-view.js';
+import {
+  type OwnedEntry,
+  applyFetchPage,
+  applyItems,
+  consumeBufferedFrames,
+  replaceBaseline,
+  resetTransientBuffer,
+} from './timeline-view.js';
 import type { DaemonConnection, TimelineViewState } from './types.js';
 
 /** 引导期单订阅实时帧缓存上限：最多 128 帧或 1 MiB，任一超限即溢出重拉。 */
@@ -121,7 +128,7 @@ export class OwnedSubscriptions {
 
     for (const entry of this.entries.values()) {
       entry.remoteSubscriptionId = null;
-      this.resetTransientBuffer(entry);
+      resetTransientBuffer(entry);
       void this.startRestore(entry, gen, connection);
     }
     return gen;
@@ -138,7 +145,7 @@ export class OwnedSubscriptions {
       entry.remoteSubscriptionId = null;
       entry.syncToken += 1;
       entry.syncingPromise = null;
-      this.resetTransientBuffer(entry);
+      resetTransientBuffer(entry);
       if (entry.status !== 'revoked') {
         entry.status = 'idle';
         this.notify(entry);
@@ -163,7 +170,7 @@ export class OwnedSubscriptions {
       entry.terminalToolCalls.clear();
       entry.syncToken += 1;
       entry.syncingPromise = null;
-      this.resetTransientBuffer(entry);
+      resetTransientBuffer(entry);
       entry.status = 'revoked';
       this.notify(entry);
     }
@@ -204,7 +211,7 @@ export class OwnedSubscriptions {
         entry.syncToken++;
         entry.syncingPromise = null;
         entry.resyncTarget = undefined;
-        this.resetTransientBuffer(entry);
+        resetTransientBuffer(entry);
         entry.items = [];
         entry.appliedKeys.clear();
         entry.terminalToolCalls.clear();
@@ -219,6 +226,11 @@ export class OwnedSubscriptions {
         void this.startRestore(entry, gen, this.connection);
       }
     }
+  }
+
+  /** 查询会话登记时附带的 workspaceId（供候选连接预热复传）。 */
+  getWorkspaceId(sessionId: string): string | undefined {
+    return this.entries.get(sessionId)?.workspaceId;
   }
 
   /**
@@ -236,7 +248,7 @@ export class OwnedSubscriptions {
 
     for (const entry of this.entries.values()) {
       const prewarmed = prewarmedSubscriptions.get(entry.sessionId);
-      this.resetTransientBuffer(entry);
+      resetTransientBuffer(entry);
       entry.syncToken += 1;
       entry.syncingPromise = null;
       if (prewarmed) {
@@ -258,6 +270,8 @@ export class OwnedSubscriptions {
         }
         entry.status = 'live';
         this.notify(entry);
+        // 候选订阅预热时为 readonly，切回接管后通过 timeline.resume 升级为 live 接收后续实时增量。
+        void this.upgradePrewarmed(entry, gen, entry.syncToken, newConnection, prewarmed);
       } else {
         entry.remoteSubscriptionId = null;
         void this.startRestore(entry, gen, newConnection);
@@ -304,6 +318,66 @@ export class OwnedSubscriptions {
     this.notify(entry);
   }
 
+  private async upgradePrewarmed(
+    entry: OwnedEntry,
+    gen: number,
+    token: number,
+    conn: DaemonConnection,
+    prewarmed: PrewarmedSubscription,
+  ): Promise<void> {
+    try {
+      const raw = await conn.request(REMOTE_METHODS.timelineResume, {
+        subscriptionId: prewarmed.subscriptionId,
+        epoch: entry.epoch ?? prewarmed.epoch,
+        throughSeq: entry.lastSeq,
+      });
+      if (!this.isCurrent(entry, gen, token)) return;
+      const parsed = TimelineResumeResult.safeParse(raw);
+      if (!parsed.success) return;
+      if (parsed.data.status === 'behind')
+        void this.runResync(entry, gen, conn, parsed.data.latestSeq);
+      else if (parsed.data.status === 'reset') {
+        entry.epoch = null;
+        entry.projectionId = null;
+        entry.lastSeq = 0;
+        void this.startRestore(entry, gen, conn);
+      }
+    } catch {
+      // 兼容不支持 resume 的轻量连接或 mock
+    }
+  }
+
+  private handleSyncFailure(
+    entry: OwnedEntry,
+    gen: number,
+    token: number,
+    conn: DaemonConnection,
+  ): void {
+    if (!this.isCurrent(entry, gen, token)) return;
+    const staleSubId = entry.remoteSubscriptionId;
+    if (staleSubId) {
+      this.byRemoteId.delete(staleSubId);
+      entry.remoteSubscriptionId = null;
+      void conn
+        .request(REMOTE_METHODS.timelineUnsubscribe, { subscriptionId: staleSubId })
+        .catch(() => {});
+    }
+    resetTransientBuffer(entry);
+    entry.status = 'idle';
+    this.notify(entry);
+    const timer = setTimeout(() => {
+      if (
+        this.connectionGeneration === gen &&
+        this.connection === conn &&
+        this.entries.get(entry.sessionId) === entry &&
+        entry.status === 'idle' &&
+        !entry.syncingPromise
+      )
+        void this.startRestore(entry, gen, conn);
+    }, 1_000);
+    (timer as { unref?: () => void }).unref?.();
+  }
+
   private startRestore(
     entry: OwnedEntry,
     gen: number,
@@ -321,7 +395,7 @@ export class OwnedSubscriptions {
     }
     entry.resyncTarget = undefined;
     entry.status = 'syncing';
-    this.resetTransientBuffer(entry);
+    resetTransientBuffer(entry);
     this.notify(entry);
 
     const task = (async () => {
@@ -351,12 +425,7 @@ export class OwnedSubscriptions {
       this.notify(entry);
       for (const observer of [...entry.observers]) observer.onRestored?.(entry.sessionId, snap);
     })()
-      .catch(() => {
-        if (this.isCurrent(entry, gen, token)) {
-          entry.status = 'idle';
-          this.notify(entry);
-        }
-      })
+      .catch(() => this.handleSyncFailure(entry, gen, token, connection))
       .finally(() => {
         if (!this.isCurrent(entry, gen, token)) return;
         entry.syncingPromise = null;
@@ -381,7 +450,7 @@ export class OwnedSubscriptions {
     entry.syncToken += 1;
     const token = entry.syncToken;
     entry.status = 'resyncing';
-    this.resetTransientBuffer(entry);
+    resetTransientBuffer(entry);
     this.notify(entry);
 
     const task = (async () => {
@@ -392,7 +461,12 @@ export class OwnedSubscriptions {
         await this.drainBufferOrRefetch(entry, gen, token, connection, subscriptionId);
         if (!this.isCurrent(entry, gen, token)) return;
 
-        if (entry.epoch === null) return;
+        if (entry.epoch === null) {
+          if (this.isCurrent(entry, gen, token)) {
+            await this.startRestore(entry, gen, connection);
+          }
+          return;
+        }
         const resumeRaw = await connection.request(REMOTE_METHODS.timelineResume, {
           subscriptionId,
           epoch: entry.epoch,
@@ -418,12 +492,7 @@ export class OwnedSubscriptions {
         await this.startRestore(entry, gen, connection);
       }
     })()
-      .catch(() => {
-        if (this.isCurrent(entry, gen, token)) {
-          entry.status = 'idle';
-          this.notify(entry);
-        }
-      })
+      .catch(() => this.handleSyncFailure(entry, gen, token, connection))
       .finally(() => {
         if (!this.isCurrent(entry, gen, token)) return;
         entry.syncingPromise = null;
@@ -444,8 +513,10 @@ export class OwnedSubscriptions {
     subscriptionId: string,
   ): Promise<void> {
     let pageToken: string | undefined;
-    let stagedReset: TimelineItem[] | null = null;
-    let baseline: string | undefined;
+    const state: { stagedReset: TimelineItem[] | null; baseline: string | undefined } = {
+      stagedReset: null,
+      baseline: undefined,
+    };
     let hasMore = true;
 
     while (hasMore) {
@@ -465,27 +536,9 @@ export class OwnedSubscriptions {
       if (!this.isCurrent(entry, gen, token)) return;
       const page = TimelineFetchResult.parse(raw);
       if (page.hasMore && !page.nextPageToken) throw new Error('INVALID_PAGE');
-
-      if (page.mode === 'reset') {
-        const key = JSON.stringify([page.epoch, page.projectionId, page.headSeq]);
-        if (baseline !== key || page.reason !== 'initial') stagedReset = [];
-        baseline = key;
-        stagedReset ??= [];
-        stagedReset.push(...page.items);
-        hasMore = page.hasMore;
-        pageToken = page.nextPageToken;
-        if (!hasMore) {
-          replaceBaseline(entry, page.epoch, page.projectionId, page.headSeq, stagedReset);
-          stagedReset = null;
-        }
-      } else {
-        applyItems(entry, page.items);
-        entry.epoch = page.epoch;
-        entry.projectionId = page.projectionId;
-        entry.lastSeq = Math.max(entry.lastSeq, page.throughSeq);
-        hasMore = page.hasMore;
-        pageToken = page.nextPageToken;
-      }
+      const next = applyFetchPage(entry, page, state);
+      hasMore = next.hasMore;
+      pageToken = next.pageToken;
     }
   }
 
@@ -498,44 +551,24 @@ export class OwnedSubscriptions {
   ): Promise<void> {
     for (let guard = 0; guard < 8; guard++) {
       if (entry.bufferOverflowed) {
-        this.resetTransientBuffer(entry);
+        resetTransientBuffer(entry);
         await this.fetchUntilCaughtUp(entry, gen, token, connection, subscriptionId);
         if (!this.isCurrent(entry, gen, token)) return;
         continue;
       }
       if (entry.buffer.length === 0) return;
-
       const frames = entry.buffer;
-      this.resetTransientBuffer(entry);
-      let needsRefetch = false;
-
-      for (const { event } of frames) {
-        if (entry.epoch === null || event.epoch !== entry.epoch) {
-          needsRefetch = true;
-          break;
-        }
-        if (event.seq <= entry.lastSeq) continue;
-        if (event.prevSeq !== entry.lastSeq) {
-          needsRefetch = true;
-          break;
-        }
-        applyItems(entry, event.items);
-        entry.lastSeq = event.seq;
-      }
-
-      if (needsRefetch) {
+      resetTransientBuffer(entry);
+      if (consumeBufferedFrames(entry, frames)) {
         await this.fetchUntilCaughtUp(entry, gen, token, connection, subscriptionId);
         if (!this.isCurrent(entry, gen, token)) return;
         continue;
       }
       if (entry.buffer.length === 0 && !entry.bufferOverflowed) return;
     }
-  }
-
-  private resetTransientBuffer(entry: OwnedEntry): void {
-    entry.buffer = [];
-    entry.bufferedBytes = 0;
-    entry.bufferOverflowed = false;
+    if (entry.buffer.length > 0 || entry.bufferOverflowed) {
+      throw new Error('TIMELINE_DRAIN_INCOMPLETE');
+    }
   }
 
   private isCurrent(entry: OwnedEntry, gen: number, token: number): boolean {

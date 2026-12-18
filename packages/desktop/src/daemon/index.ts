@@ -139,11 +139,21 @@ parent.on('message', (event) => {
         const source = new TimelineSource(store, hub, timelineAudit);
         installHost(source, async () => {
           audit.recordLifecycle('stopping', lock!.instanceId);
-          await source.close();
-          hub?.close();
-          await gateway?.stop();
-          lock?.release();
-          audit.recordLifecycle('stopped', lock!.instanceId);
+          try {
+            await source.close();
+          } finally {
+            try {
+              hub?.close();
+            } catch {
+              // 忽略 hub 关闭异常，继续释放网关与实例锁
+            }
+            try {
+              await gateway?.stop();
+            } finally {
+              lock?.release();
+              audit.recordLifecycle('stopped', lock!.instanceId);
+            }
+          }
         });
         parent.postMessage({
           kind: 'daemon.ready',
@@ -151,6 +161,25 @@ parent.on('message', (event) => {
           port,
         });
       } catch (error) {
+        // 启动任一步失败时回滚已占用的定时器、监听端口与实例锁，防止残留死锁。
+        try {
+          hub?.close();
+        } catch {
+          // 忽略回滚异常
+        }
+        try {
+          await gateway?.stop();
+        } catch {
+          // 忽略回滚异常
+        }
+        try {
+          lock?.release();
+        } catch {
+          // 忽略回滚异常
+        }
+        hub = null;
+        gateway = null;
+        lock = null;
         parent.postMessage({
           kind: 'daemon.error',
           code: error instanceof Error ? error.message : 'DAEMON_START_FAILED',

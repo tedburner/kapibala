@@ -220,9 +220,16 @@ export class TimelineCoalescer {
 
   private enqueueCommit(batch: readonly CoalescedRecord[]): void {
     this.lastFlushAt = this.now();
-    this.commitChain = this.commitChain.then(async () => {
-      await this.onCommit(batch);
-    });
+    // 隔离单次提交异常，防止 commitChain 永久停留在 rejected 状态并阻断后续刷出。
+    this.commitChain = this.commitChain
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await this.onCommit(batch);
+        } catch {
+          // 存储失败由 onCommit 侧记录并关闭会话，此处不让队列死链。
+        }
+      });
   }
 
   private canMerge(a: CoalescedRecord, b: CoalescedRecord): boolean {

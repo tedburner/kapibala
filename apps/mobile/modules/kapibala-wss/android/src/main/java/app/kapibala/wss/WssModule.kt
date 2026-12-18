@@ -49,8 +49,14 @@ class WssModule : Module() {
         .connectTimeout(timeoutMs.toLong().coerceIn(500L, 30_000L), TimeUnit.MILLISECONDS)
         .build()
       val request = Request.Builder().url(url).build()
+      val opened = java.util.concurrent.atomic.AtomicBoolean(false)
+      val terminated = java.util.concurrent.atomic.AtomicBoolean(false)
+      val wsRef = java.util.concurrent.atomic.AtomicReference<WebSocket?>(null)
       val ws = scopedClient.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+          wsRef.set(webSocket)
+          if (!terminated.get()) sockets.put(id, webSocket)
+          opened.set(true)
           emit(id, "open", "", "")
         }
 
@@ -63,26 +69,39 @@ class WssModule : Module() {
           emit(id, "binary", encoded, "")
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+          // 按 OkHttp 规范主动应答 Close 帧，促使 onClosed 及时触发而非悬挂至心跳超时。
+          webSocket.close(1000, null)
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          terminated.set(true)
           sockets.remove(id, webSocket)
           emit(id, "close", "", "transport_closed")
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+          terminated.set(true)
           sockets.remove(id, webSocket)
-          emit(id, "error", "", classifyFailure(t))
+          emit(id, "error", "", classifyFailure(t, opened.get()))
         }
       })
-      sockets.put(id, ws)?.close(1000, "REPLACED")
+      wsRef.set(ws)
+      if (!terminated.get()) {
+        val prev = sockets.put(id, ws)
+        if (prev != null && prev !== ws) prev.close(1000, "REPLACED")
+      } else {
+        sockets.remove(id, ws)
+      }
     }
 
     Function("sendText") { id: String, text: String ->
-      val ws = sockets[id] ?: throw IllegalStateException("SOCKET_CLOSED")
-      ws.send(text)
+      // 跨线程关闭窗口内允许句柄已被移除，与 iOS 实现对齐静默忽略并由 close/error 事件收敛。
+      sockets[id]?.send(text)
     }
 
     Function("sendBinary") { id: String, base64Payload: String ->
-      val ws = sockets[id] ?: throw IllegalStateException("SOCKET_CLOSED")
+      val ws = sockets[id] ?: return@Function
       val raw = Base64.decode(base64Payload, Base64.DEFAULT)
       ws.send(raw.toByteString())
     }
@@ -103,7 +122,7 @@ class WssModule : Module() {
     }
   }
 
-  private fun classifyFailure(error: Throwable): String {
+  private fun classifyFailure(error: Throwable, opened: Boolean): String {
     var cursor: Throwable? = error
     while (cursor != null) {
       when (cursor) {
@@ -114,6 +133,6 @@ class WssModule : Module() {
       }
       cursor = cursor.cause
     }
-    return "wss_handshake_unknown"
+    return if (opened) "transport_closed" else "wss_handshake_unknown"
   }
 }

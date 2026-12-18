@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { RemoteImageAttachment, RemoteRunReceipt } from '@kiturone/kapibala-protocol/remote';
+import { computeOperationDigest } from '../../daemon/operation-ledger.js';
 import { resolveTurnBinding } from './catalog.js';
 import type { RemoteCallContext } from './host-endpoint.js';
 import { toRemoteReceipt } from './projection.js';
@@ -34,18 +34,23 @@ export class RemoteWrites {
   ): Promise<RemoteRunReceipt> {
     if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
     const subscription = this.requireSubscription(params.subscriptionId, context);
-    // 回执优先：同一操作在槽位回收后重放时仍返回原结果，而不是被当作新发送。
+    // 回执优先：统一使用 OperationLedger 摘要口径，避免 RunLedger 与持久账本参数冲突校验分叉；
+    // 先检查持久账本已受理记录，避免失败操作重放时无谓打开会话槽位。
     const scope = operationScope(context, subscription, params.operationId);
-    const digest = createHash('sha256')
-      .update(
-        JSON.stringify([
-          params.text,
-          params.modelId,
-          params.modelRevision,
-          params.attachments?.map((a) => a.blobSha256),
-        ]),
-      )
-      .digest('hex');
+    const digest = computeOperationDigest('message.send', params);
+    const ledger = this.host.ledger;
+    const existingReceipt = ledger?.lookup(receiptScope(subscription), params.operationId);
+    if (existingReceipt) {
+      const checked = ledger?.register({
+        ...receiptScope(subscription),
+        method: 'message.send',
+        operationId: params.operationId,
+        params,
+      });
+      if (checked?.receipt.status === 'completed' && checked.receipt.result)
+        return checked.receipt.result as RemoteRunReceipt;
+      throw new Error(checked?.receipt.errorCode ?? 'OPERATION_UNKNOWN');
+    }
     const known = this.host.kernel.runs.findRemote(scope, digest);
     if (known) return toRemoteReceipt(known);
     const slot = await ensureRemoteSlot(this.host.kernel, subscription);
@@ -60,7 +65,6 @@ export class RemoteWrites {
           params.modelRevision,
         )
       : undefined;
-    const ledger = this.host.ledger;
     const intent = ledger?.register({
       ...receiptScope(subscription),
       method: 'message.send',
@@ -145,13 +149,22 @@ export class RemoteWrites {
           params,
         })
       : undefined;
-    this.host.kernel.interactions.settleApproval(pending.slot, {
-      workspaceId: subscription.workspaceId,
-      sessionId: pending.slot.scope.sessionId,
-      approvalId: params.approvalId,
-      runId: params.runId,
-      choice: params.choice,
-    });
+    try {
+      this.host.kernel.interactions.settleApproval(pending.slot, {
+        workspaceId: subscription.workspaceId,
+        sessionId: pending.slot.scope.sessionId,
+        approvalId: params.approvalId,
+        runId: params.runId,
+        choice: params.choice,
+      });
+    } catch (error) {
+      if (intent) {
+        const errorCode =
+          error instanceof Error && error.message ? error.message : 'OPERATION_FAILED';
+        ledger?.settle(intent.receipt.key, { status: 'failed', errorCode });
+      }
+      throw error;
+    }
     if (intent) ledger?.settle(intent.receipt.key, { status: 'completed' });
     this.audit('remote.approval_settled', {
       transport: subscription.transport,

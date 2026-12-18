@@ -59,6 +59,7 @@ export function isRelayUrl(value: string): boolean {
     host.length === 0 ||
     host.length > 253 ||
     host === 'localhost' ||
+    host.endsWith('.localhost') ||
     host.includes(':') ||
     /^\d+(?:\.\d+)*$/.test(host) ||
     !host.includes('.')

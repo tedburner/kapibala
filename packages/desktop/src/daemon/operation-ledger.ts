@@ -125,21 +125,31 @@ export class OperationLedger {
     return { duplicate: false, receipt };
   }
 
-  /** 标记已受理操作完成或失败。 */
+  /** 标记已受理操作完成或失败；终态不可变，重复结算直接返回原回执。 */
   settle(
     key: string,
     outcome:
       | { readonly status: 'completed'; readonly result?: unknown }
       | { readonly status: 'failed'; readonly errorCode: string },
   ): OperationReceipt | null {
+    if (this.unavailable) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
     const current = this.records.get(key);
     if (!current) return null;
+    if (current.status !== 'accepted') return current;
     const next: OperationReceipt = {
-      ...current,
+      key: current.key,
+      operationId: current.operationId,
+      subject: current.subject,
+      workspaceId: current.workspaceId,
+      sessionId: current.sessionId,
+      epoch: current.epoch,
+      method: current.method,
+      paramsDigest: current.paramsDigest,
       status: outcome.status,
       ...(outcome.status === 'completed'
         ? { result: outcome.result }
         : { errorCode: outcome.errorCode }),
+      createdAt: current.createdAt,
       updatedAt: Date.now(),
     };
     const records = new Map(this.records);
@@ -166,7 +176,7 @@ export class OperationLedger {
 
   private evictOldestSettled(records: Map<string, OperationReceipt>): void {
     let victim: OperationReceipt | null = null;
-    for (const rec of this.records.values()) {
+    for (const rec of records.values()) {
       // 未决记录严禁淘汰
       if (rec.status === 'accepted') continue;
       if (!victim || rec.updatedAt < victim.updatedAt) {

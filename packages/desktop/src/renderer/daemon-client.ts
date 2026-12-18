@@ -28,7 +28,29 @@ export class LoopbackWsTransport implements DaemonTransport {
     _target: RouteTarget,
     options: { readonly timeoutMs: number },
   ): Promise<DaemonConnection> {
-    const { url } = await this.preparer.prepareLocalConnect();
+    let url: string;
+    let prepTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const prepared = await Promise.race([
+        this.preparer.prepareLocalConnect(),
+        new Promise<never>((_resolve, reject) => {
+          prepTimer = setTimeout(
+            () => reject(new NormalizedTransportError('dial_timeout')),
+            options.timeoutMs,
+          );
+        }),
+      ]);
+      url = prepared.url;
+    } catch (error) {
+      if (error instanceof NormalizedTransportError) throw error;
+      const msg = error instanceof Error ? error.message : '';
+      if (msg.includes('FORBIDDEN')) throw error;
+      if (msg.includes('TIMEOUT')) throw new NormalizedTransportError('dial_timeout');
+      if (msg.includes('TICKET_REVOKED')) throw new NormalizedTransportError('transport_closed');
+      throw new NormalizedTransportError('host_offline');
+    } finally {
+      if (prepTimer) clearTimeout(prepTimer);
+    }
     return await new Promise<DaemonConnection>((resolve, reject) => {
       const ws = new WebSocket(url);
       let settled = false;
@@ -59,6 +81,9 @@ export class LoopbackWsTransport implements DaemonTransport {
         const conn: DaemonConnection = {
           route: { kind: 'local', url },
           request<T = unknown>(method: string, params: unknown): Promise<T> {
+            if (ws.readyState !== WebSocket.OPEN) {
+              return Promise.reject(new NormalizedTransportError('transport_closed'));
+            }
             const id = crypto.randomUUID();
             return new Promise<T>((res, rej) => {
               pending.set(id, { resolve: res as (v: unknown) => void, reject: rej });

@@ -130,51 +130,57 @@ export class LocalDaemonManager {
   }): Promise<{ readonly url: string }> {
     const reqId = randomUUID();
     this.requests.set(input.webContentsId, reqId);
-    await this.readyPromise;
-    if (this.requests.get(input.webContentsId) !== reqId) throw new Error('TICKET_REVOKED');
-    const endpoint = this.loopbackEndpoint();
-    if (!this.child || !endpoint) throw new Error('DAEMON_NOT_READY');
+    try {
+      await this.readyPromise;
+      if (this.requests.get(input.webContentsId) !== reqId) throw new Error('TICKET_REVOKED');
+      const endpoint = this.loopbackEndpoint();
+      if (!this.child || !endpoint) throw new Error('DAEMON_NOT_READY');
 
-    let origin = APP_ORIGIN;
-    if (this.devOrigin) {
-      try {
-        if (new URL(input.mainFrameUrl).origin === this.devOrigin) {
-          origin = this.devOrigin;
+      let origin = APP_ORIGIN;
+      if (this.devOrigin) {
+        try {
+          if (new URL(input.mainFrameUrl).origin === this.devOrigin) {
+            origin = this.devOrigin;
+          }
+        } catch {
+          // 非法 URL 保持打包态 Origin，由后续校验拒绝。
         }
-      } catch {
-        // 非法 URL 保持打包态 Origin，由后续校验拒绝。
+      }
+
+      const issued = await new Promise<{ readonly token: string; readonly expiresAt: number }>(
+        (resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.ticketWaiters.delete(reqId);
+            reject(new Error('TICKET_ISSUE_TIMEOUT'));
+          }, 5_000);
+          this.ticketWaiters.set(reqId, { resolve, reject, timer });
+          this.child!.postMessage({
+            kind: 'ticket.issue',
+            reqId,
+            windowId: input.webContentsId,
+            navGen: input.navGen,
+            role: input.role,
+            ...(input.allowedHostId ? { allowedHostId: input.allowedHostId } : {}),
+            origin,
+          });
+        },
+      );
+
+      if (this.requests.get(input.webContentsId) !== reqId) throw new Error('TICKET_REVOKED');
+      this.ticketSlots.stage({
+        token: issued.token,
+        webContentsId: input.webContentsId,
+        navGen: input.navGen,
+        expectedMainFrameUrl: input.mainFrameUrl,
+        loopbackEndpoint: endpoint,
+        expiresAt: issued.expiresAt,
+      });
+      return { url: `${endpoint}${LOCAL_WS_PATH}` };
+    } finally {
+      if (this.requests.get(input.webContentsId) === reqId) {
+        this.requests.delete(input.webContentsId);
       }
     }
-
-    const issued = await new Promise<{ readonly token: string; readonly expiresAt: number }>(
-      (resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.ticketWaiters.delete(reqId);
-          reject(new Error('TICKET_ISSUE_TIMEOUT'));
-        }, 5_000);
-        this.ticketWaiters.set(reqId, { resolve, reject, timer });
-        this.child!.postMessage({
-          kind: 'ticket.issue',
-          reqId,
-          windowId: input.webContentsId,
-          navGen: input.navGen,
-          role: input.role,
-          ...(input.allowedHostId ? { allowedHostId: input.allowedHostId } : {}),
-          origin,
-        });
-      },
-    );
-
-    if (this.requests.get(input.webContentsId) !== reqId) throw new Error('TICKET_REVOKED');
-    this.ticketSlots.stage({
-      token: issued.token,
-      webContentsId: input.webContentsId,
-      navGen: input.navGen,
-      expectedMainFrameUrl: input.mainFrameUrl,
-      loopbackEndpoint: endpoint,
-      expiresAt: issued.expiresAt,
-    });
-    return { url: `${endpoint}${LOCAL_WS_PATH}` };
   }
 
   /** 撤销指定窗口在 Main 侧和 Daemon 侧的票据与活跃连接。 */

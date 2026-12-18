@@ -383,6 +383,12 @@ export class TimelineStore {
     const hasMore = cursor < args.scoped.length;
     let nextPageToken: string | undefined;
     if (hasMore) {
+      this.pruneExpiredTokens();
+      while (this.tokens.size >= 1_024) {
+        const oldest = this.tokens.keys().next().value;
+        if (oldest === undefined) break;
+        this.tokens.delete(oldest);
+      }
       nextPageToken = randomBytes(16).toString('base64url');
       this.tokens.set(nextPageToken, {
         subject: args.subject,

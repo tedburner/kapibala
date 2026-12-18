@@ -80,8 +80,18 @@ function encodeBase64WithAlphabet(bytes: Uint8Array, alphabet: string, pad: bool
   return out;
 }
 
-function decodeBase64WithAlphabet(value: string, alphabet: string): Uint8Array {
-  const clean = value.replace(/=+$/, '');
+function decodeBase64WithAlphabet(value: string, alphabet: string, pad: boolean): Uint8Array {
+  let clean = value;
+  if (pad) {
+    if (value.length % 4 !== 0) throw new Error('INVALID_BASE64');
+    const padMatch = /=*$/.exec(value);
+    const padLen = padMatch ? padMatch[0].length : 0;
+    if (padLen > 2) throw new Error('INVALID_BASE64');
+    clean = value.slice(0, value.length - padLen);
+    if (clean.includes('=')) throw new Error('INVALID_BASE64');
+  } else {
+    if (value.includes('=')) throw new Error('INVALID_BASE64');
+  }
   if (clean.length % 4 === 1) throw new Error('INVALID_BASE64');
   const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
   let buffer = 0;
@@ -97,6 +107,10 @@ function decodeBase64WithAlphabet(value: string, alphabet: string): Uint8Array {
       out[index++] = (buffer >> bits) & 0xff;
     }
   }
+  // 严格校验未消费尾位必须全为 0，消除公钥/邀请码等固定字节串的 Base64 编码延展性。
+  if (bits > 0 && (buffer & ((1 << bits) - 1)) !== 0) {
+    throw new Error('INVALID_BASE64');
+  }
   return out.subarray(0, index);
 }
 
@@ -105,9 +119,9 @@ export function toBase64(bytes: Uint8Array): string {
   return encodeBase64WithAlphabet(bytes, BASE64_ALPHABET, true);
 }
 
-/** 标准 Base64 解码；非法字符或残缺长度直接抛 `INVALID_BASE64`。 */
+/** 标准 Base64 解码；非法字符、错误填充或非零尾位直接抛 `INVALID_BASE64`。 */
 export function fromBase64(value: string): Uint8Array {
-  return decodeBase64WithAlphabet(value, BASE64_ALPHABET);
+  return decodeBase64WithAlphabet(value, BASE64_ALPHABET, true);
 }
 
 /** 无填充 Base64URL 编码；用于邀请链接参数与公钥指纹序列化。 */
@@ -115,7 +129,7 @@ export function toBase64Url(bytes: Uint8Array): string {
   return encodeBase64WithAlphabet(bytes, BASE64URL_ALPHABET, false);
 }
 
-/** 无填充 Base64URL 解码；非法字符直接抛 `INVALID_BASE64`。 */
+/** 无填充 Base64URL 解码；含填充字符、非法字符或非零尾位直接抛 `INVALID_BASE64`。 */
 export function fromBase64Url(value: string): Uint8Array {
-  return decodeBase64WithAlphabet(value, BASE64URL_ALPHABET);
+  return decodeBase64WithAlphabet(value, BASE64URL_ALPHABET, false);
 }

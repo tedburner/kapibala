@@ -145,6 +145,11 @@ export class TimelineSubscriptionHub {
 
     const highWater = this.options?.highWaterMark ?? DEFAULT_HIGH_WATER_MARK;
     for (const sub of [...set]) {
+      // 候选预热连接以 readonly 模式追页，切回确认前不推送实时增量，避免干扰 Make-before-Break。
+      if (sub.mode === 'readonly') {
+        sub.pausedLatestSeq = Math.max(sub.pausedLatestSeq, input.seq);
+        continue;
+      }
       if (sub.state === 'paused') {
         sub.pausedLatestSeq = Math.max(sub.pausedLatestSeq, input.seq);
         continue;
@@ -227,6 +232,7 @@ export class TimelineSubscriptionHub {
       return { status: 'behind', latestSeq: head.headSeq };
     }
 
+    (sub as { mode: 'live' | 'readonly' }).mode = 'live';
     sub.state = 'live';
     sub.pausedLatestSeq = head.headSeq;
     sub.resyncSentForPause = false;
@@ -252,6 +258,11 @@ export class TimelineSubscriptionHub {
       });
       if (reason === 'grant_narrowed' || reason === 'session_closed') {
         this.unsubscribe(sub.subscriptionId);
+      } else {
+        // 换代或投影变更后重置背压水位与暂停状态，防止后续 resyncRequired 下发上一代的旧水位。
+        sub.state = 'live';
+        sub.pausedLatestSeq = head.headSeq;
+        sub.resyncSentForPause = false;
       }
     }
   }

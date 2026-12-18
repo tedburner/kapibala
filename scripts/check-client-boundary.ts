@@ -63,12 +63,33 @@ export function checkClientBoundary(srcDir = clientSrcDir): string[] {
           violations.push(`${rel}: forbidden platform module import "${spec}"`);
         }
       }
+      // 拦截动态 import('node:...') 与 require('...') 绕过静态 import 检查。
+      if (ts.isCallExpression(node) && node.arguments.length > 0) {
+        const firstArg = node.arguments[0];
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
+        if ((isDynamicImport || isRequire) && firstArg && ts.isStringLiteral(firstArg)) {
+          const spec = firstArg.text;
+          if (spec.startsWith('node:') || FORBIDDEN_MODULES.has(spec)) {
+            violations.push(`${rel}: forbidden dynamic platform module load "${spec}"`);
+          }
+        }
+      }
       if (ts.isIdentifier(node) && (node.text === 'Buffer' || node.text === 'process')) {
         const parent = node.parent;
+        const isGlobalHostAccess =
+          ts.isPropertyAccessExpression(parent) &&
+          parent.name === node &&
+          ts.isIdentifier(parent.expression) &&
+          (parent.expression.text === 'globalThis' ||
+            parent.expression.text === 'global' ||
+            parent.expression.text === 'window' ||
+            parent.expression.text === 'self');
         const isPropertyName =
-          (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
-          (ts.isPropertyAssignment(parent) && parent.name === node) ||
-          (ts.isPropertySignature(parent) && parent.name === node);
+          !isGlobalHostAccess &&
+          ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+            (ts.isPropertyAssignment(parent) && parent.name === node) ||
+            (ts.isPropertySignature(parent) && parent.name === node));
         if (!isPropertyName) {
           violations.push(`${rel}: forbidden Node global "${node.text}"`);
         }

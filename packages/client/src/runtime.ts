@@ -3,7 +3,7 @@ import {
   REMOTE_EVENTS,
   REMOTE_METHODS,
 } from '@kiturone/kapibala-protocol/remote';
-import { type PrewarmedSubscription, prewarmCandidateSubscriptions } from './prewarm.js';
+import { type PrewarmedSubscription, runCandidatePrewarm } from './prewarm.js';
 import {
   ROUTE_DIAL_TIMEOUT_MS,
   classifyTransportFailure,
@@ -78,6 +78,7 @@ export class ClientRuntime {
   private probing = false;
   private probeBlocked = false;
   private connecting = false;
+  private runEpoch = 0;
   private readonly operations = new Map<string, TrackedOperation>();
   private readonly stateListeners = new Set<(state: ClientRuntimeState) => void>();
   private readonly eventListeners = new Set<
@@ -127,6 +128,7 @@ export class ClientRuntime {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
+    this.runEpoch += 1;
     this.unsubNetwork =
       this.options.transport.onNetworkResume?.(() => {
         this.onNetworkResumed();
@@ -137,6 +139,7 @@ export class ClientRuntime {
   /** 停止运行时并释放当前连接、定时器与网络监听。 */
   stop(): void {
     this.stopped = true;
+    this.runEpoch += 1;
     this.clearTimers();
     this.unsubNetwork?.();
     this.unsubNetwork = null;
@@ -155,6 +158,7 @@ export class ClientRuntime {
       void this.probeHigherPriorityRoute();
       return;
     }
+    this.clearReconnectTimer();
     this.backoffAttempt = 0;
     this.phase = 'reconnecting';
     this.emitState();
@@ -317,55 +321,28 @@ export class ClientRuntime {
           continue;
         }
 
-        // 在候选连接上预热当前已订阅会话（mode = 'readonly'）并追平水位
-        let prewarmed: Map<string, PrewarmedSubscription>;
-        // 候选产生新帧或失联时取消本轮，在健康旧连接上继续消费，避免预热窗口漏帧。
-        let changed = false;
-        const off = conn.onEvent(() => {
-          changed = true;
-        });
-        const offClose = conn.onClose(() => {
-          changed = true;
-        });
-        try {
-          prewarmed = await prewarmCandidateSubscriptions(
-            conn,
-            this.subscriptions.sessionIds(),
-            (id) => this.subscriptions.getState(id),
-          );
-        } catch {
+        const isStillSwitchable = () =>
+          !this.stopped &&
+          this.phase === 'connected' &&
+          generation === this.connectionGeneration &&
+          config === this.routeConfig &&
+          !this.hasInflightOperations();
+        if (!isStillSwitchable()) {
+          conn.close('SWITCH_DEFERRED');
+          return false;
+        }
+        const prewarmResult = await runCandidatePrewarm(
+          conn,
+          () => this.subscriptions.sessionIds(),
+          (id) => this.subscriptions.getState(id),
+          (id) => this.subscriptions.getWorkspaceId(id),
+        );
+        if (!prewarmResult) {
           conn.close('CANDIDATE_PREWARM_FAILED');
           continue;
-        } finally {
-          off();
-          offClose();
         }
-        const ids = this.subscriptions.sessionIds();
-        const stale =
-          ids.length !== prewarmed.size ||
-          ids.some((id) => {
-            const view = this.subscriptions.getState(id);
-            const next = prewarmed.get(id);
-            return (
-              !view ||
-              view.status !== 'live' ||
-              !next ||
-              next.epoch !== view.epoch ||
-              next.projectionId !== view.projectionId ||
-              next.headSeq < view.lastSeq
-            );
-          });
-
-        // 切线前二次复查：若期间产生了新的在途写入或活跃连接已断开，则放弃本次切回
-        if (
-          changed ||
-          stale ||
-          config !== this.routeConfig ||
-          generation !== this.connectionGeneration ||
-          this.stopped ||
-          this.phase !== 'connected' ||
-          this.hasInflightOperations()
-        ) {
+        const { prewarmed, changed, stale } = prewarmResult;
+        if (changed || stale || !isStillSwitchable()) {
           conn.close('SWITCH_DEFERRED');
           return false;
         }
@@ -382,21 +359,23 @@ export class ClientRuntime {
   }
 
   private async connectLoop(): Promise<void> {
-    if (this.stopped || this.connecting) return;
+    if (this.stopped || this.connecting || this.phase === 'connected') return;
     if (this.phase === 'security_aborted' || this.phase === 'revoked') return;
+    const epoch = this.runEpoch;
     this.connecting = true;
+    this.clearReconnectTimer();
     this.phase = this.backoffAttempt === 0 ? 'connecting' : 'reconnecting';
     this.emitState();
 
     try {
       const targets = this.currentTargets();
       for (const target of targets) {
-        if (this.stopped) return;
+        if (this.stopped || epoch !== this.runEpoch) return;
         try {
           const conn = await this.options.transport.connect(target, {
             timeoutMs: ROUTE_DIAL_TIMEOUT_MS[target.kind],
           });
-          if (this.stopped) {
+          if (this.stopped || epoch !== this.runEpoch) {
             conn.close('RUNTIME_STOPPED');
             return;
           }
@@ -406,6 +385,7 @@ export class ClientRuntime {
           void this.reconcileUncertainOperations(conn, this.connectionGeneration);
           return;
         } catch (error) {
+          if (this.stopped || epoch !== this.runEpoch) return;
           const code = toTransportCode(error);
           this.lastError = code;
           const action = classifyTransportFailure(code);
@@ -420,9 +400,13 @@ export class ClientRuntime {
           }
         }
       }
-      this.scheduleReconnect();
+      if (epoch === this.runEpoch) this.scheduleReconnect();
     } finally {
       this.connecting = false;
+      // 若在旧拨号阻塞期间执行了 stop() -> start()，确保新一轮生命周期立即接棒建连。
+      if (!this.stopped && epoch !== this.runEpoch && this.connection === null) {
+        void this.connectLoop();
+      }
     }
   }
 
@@ -430,7 +414,11 @@ export class ClientRuntime {
     conn: DaemonConnection,
     prewarmed?: ReadonlyMap<string, PrewarmedSubscription>,
   ): void {
+    this.clearReconnectTimer();
     this.clearConnectionListeners();
+    if (this.connection && this.connection !== conn && !prewarmed) {
+      this.connection.close('REPLACED');
+    }
     this.connection = conn;
     const gen = prewarmed
       ? this.subscriptions.swapConnection(conn, prewarmed)
@@ -496,7 +484,8 @@ export class ClientRuntime {
       if (gen !== this.connectionGeneration) return;
       try {
         const subscriptionId = await this.options.restoreOperationSubscription?.(conn, op);
-        if (!subscriptionId || gen !== this.connectionGeneration) return;
+        if (gen !== this.connectionGeneration) return;
+        if (!subscriptionId) continue;
         const res = (await conn.request(REMOTE_METHODS.operationGet, {
           subscriptionId,
           operationId,
@@ -530,6 +519,7 @@ export class ClientRuntime {
 
   private scheduleReconnect(): void {
     if (this.stopped) return;
+    this.clearReconnectTimer();
     this.stopProbeTimer();
     this.phase = 'reconnecting';
     this.emitState();
@@ -565,11 +555,15 @@ export class ClientRuntime {
     }
   }
 
-  private clearTimers(): void {
+  private clearReconnectTimer(): void {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  private clearTimers(): void {
+    this.clearReconnectTimer();
     this.stopProbeTimer();
   }
 
@@ -580,8 +574,11 @@ export class ClientRuntime {
 
   private releaseActiveConnection(): void {
     this.clearConnectionListeners();
+    const prevGen = this.connectionGeneration;
+    this.connectionGeneration += 1;
     const conn = this.connection;
     this.connection = null;
+    this.subscriptions.detachConnection(prevGen);
     conn?.close('CLIENT_CLOSED');
   }
 

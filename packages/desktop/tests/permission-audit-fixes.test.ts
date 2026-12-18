@@ -5,6 +5,10 @@ import { RemoteGrantStore } from '../src/agent-host/remote/grants.js';
 import { RemoteMethodTable } from '../src/agent-host/remote/host-endpoint.js';
 import { RemoteService, type RemoteServiceHost } from '../src/agent-host/remote/service.js';
 import type { Workspaces } from '../src/agent-host/workspaces.js';
+import { OperationLedger } from '../src/daemon/operation-ledger.js';
+import { TimelineSubscriptionHub } from '../src/daemon/timeline/hub.js';
+import { StatefulBlockRedactor } from '../src/daemon/timeline/redactor.js';
+import { TimelineStore } from '../src/daemon/timeline/store.js';
 
 function makeExternalSnapshot(overrides?: Partial<ViewExternalSnapshot>): ViewExternalSnapshot {
   return {
@@ -217,5 +221,146 @@ describe('v0.1.13 权限审查修复回归', () => {
     await expect(call('harness.list', {})).resolves.toEqual({ harnesses: [] });
     await expect(call('external.quota', { harnessId: 'h-1' })).rejects.toThrow('FORBIDDEN');
     expect(queryQuota).not.toHaveBeenCalled();
+  });
+
+  it('预脱敏包含 [REDACTED] 的外部审批仍禁止远程放行', async () => {
+    const approveSession = vi.fn(async () => {});
+    const preRedactedSnapshot = makeExternalSnapshot({
+      approvals: [
+        {
+          approvalId: 'apr-redacted',
+          sessionId: 'ext-1',
+          toolCallId: 'tc-2',
+          toolTitle: 'Run command',
+          target: 'curl -H "Authorization: [REDACTED]" https://api.example.com',
+          options: [{ optionId: 'allow', label: '允许', kind: 'allow_once' }],
+          expiresAt: Date.now() + 60_000,
+        },
+      ],
+    });
+    const { call } = createHarness({
+      external: {
+        getSnapshot: vi.fn(() => preRedactedSnapshot),
+        approveSession,
+      },
+    });
+    const attached = (await call('external.attach', {
+      workspaceId: 'ws-1',
+      sessionId: 'ext-1',
+    })) as { subscriptionId: string };
+    await expect(
+      call('external.approve', {
+        subscriptionId: attached.subscriptionId,
+        approvalId: 'apr-redacted',
+        optionId: 'allow',
+      }),
+    ).rejects.toThrow('FORBIDDEN');
+    expect(approveSession).not.toHaveBeenCalled();
+  });
+
+  it('OperationLedger.settle 终态不可变，重复结算不覆盖原结果且不留脏字段', () => {
+    const ledger = new OperationLedger();
+    const { receipt } = ledger.register({
+      subject: 'dev-1',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-1',
+      epoch: 1,
+      method: 'approval.reply',
+      operationId: 'op-1',
+      params: { choice: 'allow_once' },
+    });
+    const first = ledger.settle(receipt.key, { status: 'completed', result: { settled: true } });
+    expect(first?.status).toBe('completed');
+    const second = ledger.settle(receipt.key, { status: 'failed', errorCode: 'LATE_ERROR' });
+    expect(second?.status).toBe('completed');
+    expect(second?.errorCode).toBeUndefined();
+    expect(second?.result).toEqual({ settled: true });
+  });
+
+  it('StatefulBlockRedactor 终态不吞掉非私钥 -----BEGIN CERTIFICATE----- 文本', () => {
+    const redactor = new StatefulBlockRedactor();
+    const cert = '示例证书:\n-----BEGIN CERTIFICATE-----\nMIIBIjANBgkq\n-----END CERTIFICATE-----';
+    const out = redactor.projectItem({
+      sessionId: 'sess-1',
+      epoch: 1,
+      seq: 1,
+      itemIndex: 0,
+      turnId: 't1',
+      messageId: 'm1',
+      blockId: 'b1',
+      kind: 'assistant_delta',
+      text: cert,
+      terminal: true,
+      createdAt: 1,
+    });
+    expect(out.text).toContain('-----BEGIN CERTIFICATE-----');
+    expect(out.text).toContain('-----END CERTIFICATE-----');
+  });
+
+  it('TimelineSubscriptionHub 抑制 readonly 推送并在 epoch_changed 时重置暂停水位', () => {
+    const store = new TimelineStore();
+    const hub = new TimelineSubscriptionHub(store, { highWaterMark: 10, lowWaterMark: 5 });
+    const events: Array<{ method: string; params: unknown }> = [];
+    let buffered = 100;
+    const peer = {
+      peerId: 'p1',
+      bufferedBytes: () => buffered,
+      canAccept: () => buffered === 0,
+      onDrain: () => () => {},
+      emit: (method: string, _sub: string, _seq: number | null, params: unknown) => {
+        events.push({ method, params });
+      },
+    };
+    // readonly 订阅不接收实时 delta
+    const roSub = hub.subscribe({
+      sessionId: 'sess-ro',
+      subject: 'dev-1',
+      projectionId: 'p1',
+      mode: 'readonly',
+      peer,
+    });
+    const commit1 = store.commit('sess-ro', [
+      {
+        sessionId: 'sess-ro',
+        epoch: 1,
+        turnId: 't1',
+        kind: 'assistant_delta',
+        text: 'hello',
+        createdAt: 1,
+      },
+    ]);
+    hub.publishCommit({ sessionId: 'sess-ro', ...commit1 });
+    expect(events.filter((e) => e.method === 'timeline.delta')).toHaveLength(0);
+    // resume 后升级为 live
+    expect(
+      hub.resume({ subscriptionId: roSub.subscriptionId, epoch: 1, throughSeq: 1 }).status,
+    ).toBe('live');
+
+    // paused 后 epoch_changed 重置 pausedLatestSeq，不发旧代未来水位
+    hub.subscribe({
+      sessionId: 'sess-ep',
+      subject: 'dev-1',
+      projectionId: 'p1',
+      peer,
+    });
+    for (let i = 0; i < 5; i++) {
+      const c = store.commit('sess-ep', [
+        {
+          sessionId: 'sess-ep',
+          epoch: 1,
+          turnId: 't1',
+          kind: 'assistant_delta',
+          text: `msg-${i}`,
+          createdAt: i + 1,
+        },
+      ]);
+      hub.publishCommit({ sessionId: 'sess-ep', ...c });
+    }
+    store.bumpEpoch('sess-ep');
+    hub.invalidateSession('sess-ep', 'epoch_changed');
+    buffered = 0;
+    hub.checkPausedRecoveries();
+    expect(events.filter((e) => e.method === 'timeline.resyncRequired')).toHaveLength(0);
+    hub.close();
   });
 });

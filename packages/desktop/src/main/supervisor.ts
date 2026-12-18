@@ -244,11 +244,17 @@ export class HostSupervisor {
       this.cleanupFailure = reject;
     });
     try {
-      // 新进程安装宿主消息处理器前可能已经收到退出请求。就绪与清理共用同一超时预算。
-      const shutdown = this.boot!.then(() => {
-        if (!this.exited) this.child!.postMessage({ kind: 'shutdown' });
-        return this.exitPromise!;
-      });
+      // 新进程安装宿主消息处理器前可能已经收到退出请求；若 boot 已失败，直接终止滞留子进程并等待退出。
+      const shutdown = this.boot!.then(
+        () => {
+          if (!this.exited) this.child!.postMessage({ kind: 'shutdown' });
+          return this.exitPromise!;
+        },
+        () => {
+          if (!this.exited) this.child!.kill();
+          return this.exitPromise!;
+        },
+      );
       await withShutdownDeadline(Promise.race([shutdown, failure]), SHUTDOWN_GRACE_MS);
     } finally {
       this.cleanupFailure = undefined;

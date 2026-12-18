@@ -126,6 +126,7 @@ export class LoopbackGateway {
         clearTimeout(timer);
         this.server = null;
         this.boundPort = 0;
+        this.closing = null;
         resolve();
       });
       server.closeAllConnections();
@@ -134,6 +135,8 @@ export class LoopbackGateway {
   }
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // 升级阶段底层套接字已脱离 HTTP 解析器，立即挂载兜底 error 监听，防止对端 RST 触发未捕获异常击穿 Daemon。
+    socket.on('error', () => socket.destroy());
     if (this.closing) {
       socket.destroy();
       return;
@@ -229,6 +232,8 @@ export class LoopbackGateway {
 
 class GatewayConnection implements LocalGatewaySession {
   private buffer: Buffer = Buffer.alloc(0);
+  private fragments: Buffer[] = [];
+  private fragmentBytes = 0;
   private closed = false;
 
   constructor(
@@ -275,7 +280,12 @@ class GatewayConnection implements LocalGatewaySession {
       let length = b1 & 0x7f;
       let offset = 2;
 
-      if (!fin || !masked) {
+      if (!masked) {
+        this.close('PROTOCOL_ERROR');
+        return;
+      }
+      // 控制帧（0x8/0x9/0xa）按 RFC 6455 必须不可分片。
+      if (opcode >= 0x8 && !fin) {
         this.close('PROTOCOL_ERROR');
         return;
       }
@@ -315,11 +325,40 @@ class GatewayConnection implements LocalGatewaySession {
         continue;
       }
       if (opcode === 0xa) continue;
-      if (opcode !== 0x1) {
-        this.close('UNSUPPORTED_FRAME');
-        return;
+      if (opcode === 0x1) {
+        if (this.fragments.length > 0) {
+          this.close('PROTOCOL_ERROR');
+          return;
+        }
+        if (fin) {
+          this.handleMessage(payload.toString('utf8'));
+        } else {
+          this.fragments = [payload];
+          this.fragmentBytes = payload.length;
+        }
+        continue;
       }
-      this.handleMessage(payload.toString('utf8'));
+      if (opcode === 0x0) {
+        if (this.fragments.length === 0) {
+          this.close('PROTOCOL_ERROR');
+          return;
+        }
+        this.fragmentBytes += payload.length;
+        if (this.fragmentBytes > MAX_LOCAL_FRAME_BYTES) {
+          this.close('PAYLOAD_TOO_LARGE');
+          return;
+        }
+        this.fragments.push(payload);
+        if (fin) {
+          const full = Buffer.concat(this.fragments, this.fragmentBytes);
+          this.fragments = [];
+          this.fragmentBytes = 0;
+          this.handleMessage(full.toString('utf8'));
+        }
+        continue;
+      }
+      this.close('UNSUPPORTED_FRAME');
+      return;
     }
   }
 

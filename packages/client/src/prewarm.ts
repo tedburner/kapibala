@@ -1,4 +1,5 @@
 import {
+  REMOTE_EVENTS,
   REMOTE_METHODS,
   TimelineFetchResult,
   type TimelineItem,
@@ -23,13 +24,16 @@ export async function prewarmCandidateSubscriptions(
   conn: DaemonConnection,
   sessionIds: readonly string[],
   getState: (sessionId: string) => TimelineViewState | undefined,
+  getWorkspaceId?: (sessionId: string) => string | undefined,
 ): Promise<Map<string, PrewarmedSubscription>> {
   const prewarmed = new Map<string, PrewarmedSubscription>();
   for (const sessionId of sessionIds) {
     const current = getState(sessionId);
+    const workspaceId = getWorkspaceId?.(sessionId);
     const sub = TimelineSubscribeResult.parse(
       await conn.request(REMOTE_METHODS.timelineSubscribe, {
         sessionId,
+        ...(workspaceId ? { workspaceId } : {}),
         mode: 'readonly',
       }),
     );
@@ -82,4 +86,68 @@ export async function prewarmCandidateSubscriptions(
     });
   }
   return prewarmed;
+}
+
+/** 校验候选预热结果是否仍覆盖活跃订阅水位；已完成换代/投影重置基线时允许原子替换旧视图。 */
+export function isPrewarmedStale(
+  sessionIds: readonly string[],
+  prewarmed: ReadonlyMap<string, PrewarmedSubscription>,
+  getState: (sessionId: string) => TimelineViewState | undefined,
+): boolean {
+  if (sessionIds.length !== prewarmed.size) return true;
+  return sessionIds.some((id) => {
+    const view = getState(id);
+    const next = prewarmed.get(id);
+    if (!view || view.status !== 'live' || !next) return true;
+    if (next.reset) return false;
+    return (
+      next.epoch !== view.epoch ||
+      next.projectionId !== view.projectionId ||
+      next.headSeq < view.lastSeq
+    );
+  });
+}
+
+/**
+ * 在候选连接上执行预热并监测预热窗口内是否出现 Timeline 失效/断连或水位落后。
+ * 返回 `{ prewarmed, changed, stale }`，失败时返回 `null`。
+ */
+export async function runCandidatePrewarm(
+  conn: DaemonConnection,
+  getSessionIds: () => readonly string[],
+  getState: (sessionId: string) => TimelineViewState | undefined,
+  getWorkspaceId?: (sessionId: string) => string | undefined,
+): Promise<{
+  readonly prewarmed: Map<string, PrewarmedSubscription>;
+  readonly changed: boolean;
+  readonly stale: boolean;
+} | null> {
+  let changed = false;
+  const off = conn.onEvent((m) => {
+    if (
+      m === REMOTE_EVENTS.timelineDelta ||
+      m === REMOTE_EVENTS.timelineInvalidated ||
+      m === REMOTE_EVENTS.timelineResyncRequired
+    ) {
+      changed = true;
+    }
+  });
+  const offClose = conn.onClose(() => {
+    changed = true;
+  });
+  try {
+    const prewarmed = await prewarmCandidateSubscriptions(
+      conn,
+      getSessionIds(),
+      getState,
+      getWorkspaceId,
+    );
+    const stale = isPrewarmedStale(getSessionIds(), prewarmed, getState);
+    return { prewarmed, changed, stale };
+  } catch {
+    return null;
+  } finally {
+    off();
+    offClose();
+  }
 }

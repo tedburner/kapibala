@@ -68,3 +68,69 @@ export function applyItems(entry: OwnedEntry, items: readonly TimelineItem[]): v
     entry.items.push(item);
   }
 }
+
+/** 清空单订阅的引导期/重同步期暂存缓冲。 */
+export function resetTransientBuffer(entry: OwnedEntry): void {
+  entry.buffer = [];
+  entry.bufferedBytes = 0;
+  entry.bufferOverflowed = false;
+}
+
+/** 按序消费暂存帧，遇到跨代或缺口时返回 `true` 提示调用方重新拉页。 */
+export function consumeBufferedFrames(
+  entry: OwnedEntry,
+  frames: readonly BufferedFrame[],
+): boolean {
+  for (const { event } of frames) {
+    if (entry.epoch === null || event.epoch !== entry.epoch) return true;
+    if (event.seq <= entry.lastSeq) continue;
+    if (event.prevSeq !== entry.lastSeq) return true;
+    applyItems(entry, event.items);
+    entry.lastSeq = event.seq;
+  }
+  return false;
+}
+
+/** 应用单页 `timeline.fetch` 结果到暂存基线或增量视图，返回下一轮分页状态。 */
+export function applyFetchPage(
+  entry: OwnedEntry,
+  page:
+    | {
+        readonly mode: 'reset';
+        readonly reason: string;
+        readonly epoch: number;
+        readonly projectionId: string;
+        readonly headSeq: number;
+        readonly items: readonly TimelineItem[];
+        readonly hasMore: boolean;
+        readonly nextPageToken?: string;
+      }
+    | {
+        readonly mode: 'delta';
+        readonly epoch: number;
+        readonly projectionId: string;
+        readonly throughSeq: number;
+        readonly items: readonly TimelineItem[];
+        readonly hasMore: boolean;
+        readonly nextPageToken?: string;
+      },
+  state: { stagedReset: TimelineItem[] | null; baseline: string | undefined },
+): { hasMore: boolean; pageToken: string | undefined } {
+  if (page.mode === 'reset') {
+    const key = JSON.stringify([page.epoch, page.projectionId, page.headSeq]);
+    if (state.baseline !== key || page.reason !== 'initial') state.stagedReset = [];
+    state.baseline = key;
+    state.stagedReset ??= [];
+    state.stagedReset.push(...page.items);
+    if (!page.hasMore) {
+      replaceBaseline(entry, page.epoch, page.projectionId, page.headSeq, state.stagedReset);
+      state.stagedReset = null;
+    }
+    return { hasMore: page.hasMore, pageToken: page.nextPageToken };
+  }
+  applyItems(entry, page.items);
+  entry.epoch = page.epoch;
+  entry.projectionId = page.projectionId;
+  entry.lastSeq = Math.max(entry.lastSeq, page.throughSeq);
+  return { hasMore: page.hasMore, pageToken: page.nextPageToken };
+}

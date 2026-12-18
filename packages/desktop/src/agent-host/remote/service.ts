@@ -129,11 +129,17 @@ export class RemoteService {
                 : {}),
             };
             const size = Buffer.byteLength(JSON.stringify(data));
+            const lane: Lane =
+              method === REMOTE_EVENTS.timelineInvalidated ||
+              method === REMOTE_EVENTS.timelineResyncRequired
+                ? 'control'
+                : 'data';
             pending += size;
-            void Promise.resolve(this.emitTo(connectionId, method, id, data))
+            void Promise.resolve(this.emitTo(connectionId, method, id, data, lane))
               .then(
                 (ok) => {
-                  if (ok === false) this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED');
+                  if (ok === false && lane === 'control')
+                    this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED');
                 },
                 () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
               )
