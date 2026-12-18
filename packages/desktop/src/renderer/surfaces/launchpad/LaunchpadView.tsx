@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { KapibalaHomeMascot } from '../../home-mascot.js';
 import { useI18n } from '../../i18n.js';
 import type { WorkspaceSpace } from '../../stores/index.js';
-import { Button, Select, TextArea, TextField } from '../../ui/index.js';
+import { Button, Icon, Select, TextArea, TextField } from '../../ui/index.js';
 
 /**
  * 新建会话首页的输入契约。生产入口复用会话输入坞；未注入时提供同样靠底部的轻量草稿入口。
@@ -12,6 +12,8 @@ export interface LaunchpadViewProps {
   readonly activeWorkspaceId?: string | null;
   readonly greeting?: string;
   readonly draft?: string;
+  readonly missingApiKey?: boolean;
+  readonly onOpenModelSettings?: () => void;
   readonly worktreeEnabled?: boolean;
   readonly worktreeBranchDraft?: string;
   readonly composerSlot?: ReactNode;
@@ -30,6 +32,8 @@ export function LaunchpadView({
   activeWorkspaceId,
   greeting,
   draft = '',
+  missingApiKey = false,
+  onOpenModelSettings,
   worktreeEnabled = false,
   worktreeBranchDraft = '',
   composerSlot,
@@ -39,20 +43,43 @@ export function LaunchpadView({
   onWorktreeEnabledChange,
   onWorktreeBranchChange,
 }: LaunchpadViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const activeSpace = spaces.find((s) => s.id === activeWorkspaceId) ?? spaces[0];
-  const resolvedGreeting =
-    greeting ??
-    (activeSpace
-      ? t('launchpad.greetingWorkspace', { name: activeSpace.name })
-      : t('launchpad.greetingDefault'));
   const showWorktreeToggle = Boolean(activeSpace && activeSpace.kind === 'project');
   return (
     <section aria-label={t('launchpad.landmark')} className="kpbl-launchpad">
       <div className="kpbl-settings-titlebar kpbl-drag" aria-hidden="true" />
       <header className="kpbl-launchpad-hero">
         <KapibalaHomeMascot typing={Boolean(draft.trim())} />
-        <h1 className="kpbl-launchpad-title">{resolvedGreeting}</h1>
+        <h1 className="kpbl-launchpad-title">
+          {greeting ? (
+            greeting
+          ) : activeSpace ? (
+            locale === 'en' ? (
+              <>
+                <span>Start a new task in </span>
+                <span className="kpbl-launchpad-space-chip">{activeSpace.name}</span>
+              </>
+            ) : (
+              <>
+                <span>在</span>
+                <span className="kpbl-launchpad-space-chip">{activeSpace.name}</span>
+                <span>开始新任务</span>
+              </>
+            )
+          ) : (
+            t('launchpad.greetingDefault')
+          )}
+        </h1>
+        {missingApiKey && onOpenModelSettings ? (
+          <output className="kpbl-launchpad-onboard">
+            <Icon name="sliders" size={15} />
+            <span>{t('launchpad.setupModelHint')}</span>
+            <Button size="xs" variant="solid" onClick={onOpenModelSettings}>
+              {t('launchpad.setupModelBtn')}
+            </Button>
+          </output>
+        ) : null}
       </header>
 
       <div className={composerSlot ? 'kpbl-launchpad-composer' : 'kpbl-launchpad-fallback'}>

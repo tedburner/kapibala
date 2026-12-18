@@ -265,7 +265,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: var(--kpbl-space-2);
     min-height: var(--kpbl-control-xs);
   }
@@ -296,12 +296,11 @@
 
   .kpbl-turn-meta {
     display: inline-flex;
-    margin-left: auto;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     color: var(--kpbl-ink-faint);
-    font-size: var(--kpbl-text-sm);
+    font-size: var(--kpbl-text-xs);
     font-variant-numeric: tabular-nums;
   }
 
@@ -635,13 +634,31 @@
     font-size: var(--kpbl-text-sm);
   }
 
-  .kpbl-live-context-btn {
+  .kpbl-status-pill {
+    display: inline-flex;
     height: 22px;
-    padding: 0 7px;
-    border-color: var(--kpbl-line-default);
-    background-color: var(--kpbl-bg-surface);
-    color: var(--kpbl-ink-default);
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-full);
+    background-color: var(--kpbl-bg-canvas);
+    color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-xs);
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .kpbl-status-pill[data-tone="info"] {
+    border-color: var(--kpbl-status-info-soft);
+    background-color: var(--kpbl-status-info-soft);
+    color: var(--kpbl-status-info);
+  }
+
+  .kpbl-live-context-btn {
+    border-color: var(--kpbl-line-default);
+    color: var(--kpbl-ink-default);
   }
 
   .kpbl-live-context-btn:hover:not(:disabled) {
@@ -773,6 +790,43 @@
 
   .kpbl-omni-controls > * {
     flex-shrink: 0;
+  }
+
+  .kpbl-omni-controls .kpbl-btn[data-variant="ghost"]:not(:disabled) {
+    color: var(--kpbl-ink-default);
+  }
+
+  .kpbl-omni-controls .kpbl-btn[data-variant="ghost"]:hover:not(:disabled) {
+    background-color: var(--kpbl-bg-subtle);
+    color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-queued-bar {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-canvas);
+    color: var(--kpbl-ink-default);
+    font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-queued-label {
+    flex: none;
+    color: var(--kpbl-pulse);
+    font-weight: 600;
+  }
+
+  .kpbl-queued-text {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--kpbl-ink-subtle);
   }
 
   .kpbl-branch-pill {

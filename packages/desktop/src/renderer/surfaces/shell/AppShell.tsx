@@ -24,6 +24,7 @@ import {
   type ShortcutKeyEventLike,
   dispatchAppShellShortcut,
   isEditableElement,
+  isInsideApprovalDeckElement,
   resolveViewportTier,
 } from './shell-shortcuts.js';
 
@@ -203,6 +204,7 @@ export function AppShell({
           shiftKey: event.shiftKey,
           defaultPrevented: event.defaultPrevented,
           isEditableTarget: isEditableElement(event.target),
+          isInsideApprovalDeck: isInsideApprovalDeckElement(event.target),
           hasOpenNativeModalOrPopover,
           preventDefault: () => event.preventDefault(),
         },

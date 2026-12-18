@@ -183,9 +183,7 @@ export function NavigationRail({
               data-tooltip={t('rail.inboxAria', { count: inboxItems.length })}
               data-tip-side="bottom"
               title=""
-              className="kpbl-icon-btn kpbl-tip"
-              data-variant="ghost"
-              data-size="sm"
+              className="kpbl-rail-inbox-pill kpbl-tip"
               onClick={() => {
                 const top = inboxItems[0];
                 if (top) onSelectInboxSession(top.sessionKey, top.workspaceId);
@@ -196,6 +194,7 @@ export function NavigationRail({
                   hasWaitingApproval ? 'waiting_approval' : hasRunning ? 'running' : 'warning'
                 }
               />
+              <span className="kpbl-tabular">{inboxItems.length}</span>
             </button>
           ) : null}
         </div>

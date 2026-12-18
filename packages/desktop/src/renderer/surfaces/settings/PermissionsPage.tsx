@@ -23,7 +23,7 @@ const DEFAULT_MODES = [
   {
     mode: 'Approval',
     label: '变更前确认',
-    hint: '默认安全档位：修改文件或执行副作用命令前请求人工确认。',
+    hint: '推荐安全档位：修改文件或执行副作用命令前请求人工确认。',
   },
   {
     mode: 'Auto',
@@ -193,32 +193,46 @@ export function PermissionsPage({
       ) : null}
 
       <SettingSection title={t('perm.defaultModeTitle')} description={t('perm.defaultModeDesc')}>
-        {DEFAULT_MODES.map((option) => {
-          const isCurrent = activeDefaultMode === option.mode;
-          return (
-            <SettingRow
-              key={option.mode}
-              title={option.label}
-              description={option.hint}
-              control={
-                isCurrent ? (
-                  <Badge tone="info">{t('perm.currentDefault')}</Badge>
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={option.label}
-                    disabled={savingMode || hostDown}
-                    onClick={() => void selectDefaultMode(option.mode)}
-                  >
-                    {t('perm.setAs', { label: option.label })}
-                  </Button>
-                )
-              }
-            />
-          );
-        })}
+        <div
+          role="radiogroup"
+          aria-label={t('perm.defaultModeTitle')}
+          className="kpbl-perm-radio-group"
+        >
+          {DEFAULT_MODES.map((option) => {
+            const isCurrent = activeDefaultMode === option.mode;
+            return (
+              <button
+                key={option.mode}
+                type="button"
+                // biome-ignore lint/a11y/useSemanticElements: 单选卡行需完整承载标题、说明与当前徽章，采用 WAI-ARIA radio 模式。
+                role="radio"
+                aria-checked={isCurrent}
+                aria-label={option.label}
+                data-selected={isCurrent ? 'true' : undefined}
+                disabled={savingMode || hostDown}
+                className="kpbl-perm-radio-row"
+                onClick={() => {
+                  if (!isCurrent) void selectDefaultMode(option.mode);
+                }}
+              >
+                <span className="kpbl-perm-radio-indicator" aria-hidden="true" />
+                <span className="kpbl-perm-radio-copy">
+                  <span className="kpbl-row-title-line">
+                    <span className="kpbl-setting-row-title">{option.label}</span>
+                    {isCurrent ? <Badge tone="info">{t('perm.currentDefault')}</Badge> : null}
+                  </span>
+                  <span className="kpbl-setting-row-desc">{option.hint}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </SettingSection>
 
+      <SettingSection
+        title={t('perm.sessionOverrideTitle')}
+        description={t('perm.sessionOverrideDesc')}
+      >
         <SettingRow
           title={
             <span className="kpbl-row-title-line">

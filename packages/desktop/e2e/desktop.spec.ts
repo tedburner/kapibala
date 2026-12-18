@@ -556,7 +556,7 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     expect(requests.length).toBe(beforeCalls);
     // 权限审批：全局默认只允许常规三档（Plan / Approval / Auto），FullAccess 仅限当前会话单独开启。
     await settingsStage.getByRole('tab', { name: '权限审批', exact: true }).click();
-    await settingsStage.getByRole('button', { name: '自主模式', exact: true }).click();
+    await settingsStage.getByRole('radio', { name: '自主模式', exact: true }).click();
     await page.screenshot({ path: path.join(artifacts, 'settings-permission.png') });
     await expect
       .poll(() =>

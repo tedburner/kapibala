@@ -19,6 +19,7 @@ export interface ShortcutKeyEventLike {
   readonly shiftKey?: boolean;
   readonly defaultPrevented?: boolean;
   readonly isEditableTarget?: boolean;
+  readonly isInsideApprovalDeck?: boolean;
   readonly hasOpenNativeModalOrPopover?: boolean;
   preventDefault?: () => void;
 }
@@ -45,7 +46,7 @@ export interface ShortcutDispatchContext {
  * 纯函数分发全局键盘快捷键（017 §2.3）：
  * - `⌘/Ctrl + K | , | B | J | N | 1..6`；
  * - 设置独占主舞台时忽略 `⌘/Ctrl + B`，保留工作区侧栏偏好；
- * - 焦点不在可编辑控件且无顶层模态框时，`Y / S / N` 触发当前会话栈顶内联审批单对应动作；
+ * - 焦点位于审批卡内部时 `Y / N` 或全局非输入态 `Alt+Y / Alt+N` 触发栈顶审批单的批准一次/拒绝，禁止无修饰键扩大授权范围（`S`）；
  * - `Esc` 按「Popover/Modal -> 命令面板 -> 窄屏覆盖抽屉/工作台 -> 壳内设置回退会话」顺序逐层收起。
  */
 export function dispatchAppShellShortcut(
@@ -100,15 +101,16 @@ export function dispatchAppShellShortcut(
 
   if (
     !mod &&
-    !event.altKey &&
+    !event.shiftKey &&
     !event.isEditableTarget &&
     !event.hasOpenNativeModalOrPopover &&
     ctx.activeSurface === 'workspace' &&
     ctx.topApproval &&
-    ctx.onApprovalShortcut
+    ctx.onApprovalShortcut &&
+    (Boolean(event.altKey) || Boolean(event.isInsideApprovalDeck))
   ) {
     const hint = event.key.toUpperCase();
-    if (hint === 'Y' || hint === 'S' || hint === 'N') {
+    if (hint === 'Y' || hint === 'N') {
       const matched = ctx.topApproval.actions.find((act) => act.shortcutHint === hint);
       if (matched) {
         event.preventDefault?.();
@@ -147,6 +149,23 @@ export function isEditableElement(target: EventTarget | null): boolean {
       el.isContentEditable ||
       el.getAttribute?.('contenteditable') === 'true'
     );
+  };
+  if (inspectNode(target)) return true;
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement &&
+    document.activeElement !== target
+  ) {
+    return inspectNode(document.activeElement);
+  }
+  return false;
+}
+
+/** 判断事件目标或当前焦点是否位于内联审批卡（`.kpbl-approval-deck`）内部，用于限定无修饰单键 `Y / N` 仅在显式聚焦审批区时生效。 */
+export function isInsideApprovalDeckElement(target: EventTarget | null): boolean {
+  const inspectNode = (candidate: EventTarget | null): boolean => {
+    if (!candidate || typeof (candidate as HTMLElement).closest !== 'function') return false;
+    return Boolean((candidate as HTMLElement).closest('.kpbl-approval-deck'));
   };
   if (inspectNode(target)) return true;
   if (

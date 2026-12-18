@@ -13,6 +13,7 @@ export {
 export {
   buildDraftScopeKey,
   createSessionStore,
+  type QueuedFollowUp,
   type ReferenceChip,
   type SessionStoreBridge,
   type SessionStoreState,

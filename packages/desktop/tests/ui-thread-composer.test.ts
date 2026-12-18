@@ -798,6 +798,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'OmniComposer.tsx',
       'OmniComposerBar.tsx',
       'QuestionDeck.tsx',
+      'QueuedSendBar.tsx',
       'QuotaPopover.tsx',
       'ReferencePopover.tsx',
       'WorktreePopover.tsx',

@@ -12,6 +12,7 @@ import { Button, Icon, ModalDialog } from '../../ui/index.js';
 import type { SessionTarget } from '../dialogs/index.js';
 import type { ArchivedWorkspaceGroup, ManagedWorktreeSummary } from './ArchivesPage.js';
 import type { PreferredShellId } from './GeneralPage.js';
+import { SettingsPendingApprovalChip } from './SettingsPendingApprovalChip.js';
 import { SettingsStageContent } from './SettingsStageContent.js';
 import type { ExternalHarnessItem, ExternalTemplateItem } from './external-helpers.js';
 import {
@@ -258,6 +259,8 @@ export function SettingsStage({
         >
           {t('settings.backBtn')}
         </Button>
+
+        <SettingsPendingApprovalChip onReturnToWorkspace={handleBack} />
 
         <div className="kpbl-settings-search">
           <Icon name="magnifying-glass" size={14} />

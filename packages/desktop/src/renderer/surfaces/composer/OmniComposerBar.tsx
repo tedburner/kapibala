@@ -136,10 +136,17 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
   return (
     <div className="kpbl-omni-toolbar">
       <div className="kpbl-omni-controls">
-        <Badge tone="neutral">
-          <Icon name="desktop" size={12} />
-          <span>{t('rail.localHost')}</span>
-        </Badge>
+        <span
+          className="kpbl-tip"
+          data-tooltip={t('rail.localHostTooltip')}
+          data-tip-side="top"
+          data-tip-align="start"
+        >
+          <Badge tone="neutral">
+            <Icon name="desktop" size={12} />
+            <span>{t('rail.localHost')}</span>
+          </Badge>
+        </span>
         {spaceItems.length > 0 ? (
           <BarMenu
             label={t('composer.spaceMenuLabel')}
@@ -200,7 +207,7 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
       <div className="inline-flex shrink-0 items-center gap-1.5">
         {!props.selectedHarness ? (
           <AttachImageButton
-            disabled={busy || isRunning || untrustedBlocked}
+            disabled={busy || untrustedBlocked}
             onFilesSelected={props.onFilesSelected}
           />
         ) : null}
@@ -216,17 +223,32 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
           />
         ) : null}
         {isRunning ? (
-          <Button
-            size="sm"
-            variant="outline"
-            leadingIcon="stop"
-            className="kpbl-stop-btn"
-            aria-label={t('composer.stopBtn')}
-            disabled={props.isCancelling}
-            onClick={() => props.onCancel?.()}
-          >
-            {props.isCancelling ? t('composer.cancelling') : t('composer.stopBtn')}
-          </Button>
+          <>
+            {canSubmit ? (
+              <IconButton
+                size="sm"
+                variant="outline"
+                icon="arrow-up"
+                aria-label={t('composer.queueSendBtn')}
+                title=""
+                data-tooltip={t('composer.queueSendBtn')}
+                data-tip-side="top"
+                className="kpbl-send-btn kpbl-tip"
+                onClick={props.onSubmit}
+              />
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              leadingIcon="stop"
+              className="kpbl-stop-btn"
+              aria-label={t('composer.stopBtn')}
+              disabled={props.isCancelling}
+              onClick={() => props.onCancel?.()}
+            >
+              {props.isCancelling ? t('composer.cancelling') : t('composer.stopBtn')}
+            </Button>
+          </>
         ) : (
           <IconButton
             size="sm"

@@ -337,21 +337,23 @@ export function WorkspaceTree({
                     const pageInfo = historiesByWorkspace?.[space.id];
                     if (!pageInfo || pageInfo.pages <= 1 || !onPageChange) return null;
                     return (
-                      <div className="mt-1 flex items-center justify-between gap-1 px-2 py-0.5 text-xs tabular-nums">
+                      <div className="kpbl-tree-pager">
                         <Button
                           size="xs"
                           variant="ghost"
+                          leadingIcon="caret-left"
                           disabled={pageInfo.page <= 1}
                           onClick={() => onPageChange(space, pageInfo.page - 1)}
                         >
                           {t('rail.prevPage')}
                         </Button>
-                        <span>
+                        <span className="kpbl-tree-pager-count">
                           {pageInfo.page} / {pageInfo.pages}
                         </span>
                         <Button
                           size="xs"
                           variant="ghost"
+                          trailingIcon="caret-right"
                           disabled={pageInfo.page >= pageInfo.pages}
                           onClick={() => onPageChange(space, pageInfo.page + 1)}
                         >

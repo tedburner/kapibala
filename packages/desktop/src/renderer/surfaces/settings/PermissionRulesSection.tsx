@@ -23,26 +23,26 @@ import { withSettingsWatchdog } from './settings-helpers.js';
 type RuleFilterScope = 'all' | ViewPermissionRuleScope;
 
 const ALL_RISK_CLASSES: readonly { value: ViewPermissionRiskClass; label: string }[] = [
-  { value: 'read', label: 'read' },
-  { value: 'workspace-write', label: 'workspace-write' },
-  { value: 'vcs-write', label: 'vcs-write' },
-  { value: 'network', label: 'network' },
-  { value: 'destructive', label: 'destructive' },
-  { value: 'escape', label: 'escape' },
+  { value: 'read', label: '只读 (read)' },
+  { value: 'workspace-write', label: '工作区写入 (workspace-write)' },
+  { value: 'vcs-write', label: '版本库写入 (vcs-write)' },
+  { value: 'network', label: '网络访问 (network)' },
+  { value: 'destructive', label: '破坏性操作 (destructive)' },
+  { value: 'escape', label: '越界访问 (escape)' },
 ];
 
 const PROJECT_ALLOW_RISK_CLASSES: readonly { value: ViewPermissionRiskClass; label: string }[] = [
-  { value: 'read', label: 'read' },
-  { value: 'workspace-write', label: 'workspace-write' },
+  { value: 'read', label: '只读 (read)' },
+  { value: 'workspace-write', label: '工作区写入 (workspace-write)' },
 ];
 
 const ACTION_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: 'run_command', label: 'run_command' },
-  { value: 'write_file', label: 'write_file' },
-  { value: 'edit_file', label: 'edit_file' },
-  { value: 'multi_edit', label: 'multi_edit' },
-  { value: 'apply_patch', label: 'apply_patch' },
-  { value: 'web_fetch', label: 'web_fetch' },
+  { value: 'run_command', label: '运行命令 (run_command)' },
+  { value: 'write_file', label: '写入文件 (write_file)' },
+  { value: 'edit_file', label: '编辑文件 (edit_file)' },
+  { value: 'multi_edit', label: '批量编辑 (multi_edit)' },
+  { value: 'apply_patch', label: '应用补丁 (apply_patch)' },
+  { value: 'web_fetch', label: '访问网页 (web_fetch)' },
 ];
 
 /**

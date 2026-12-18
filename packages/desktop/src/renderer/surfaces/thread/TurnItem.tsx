@@ -375,6 +375,23 @@ export const TurnItem = memo(function TurnItem({
             metaText ||
             turn.usage) ? (
             <footer className="kpbl-turn-footer">
+              {metaText || turn.usage ? (
+                <div className="kpbl-turn-meta">
+                  {metaText ? <span>{metaText}</span> : null}
+                  {metaText && turn.usage ? <span aria-hidden="true">·</span> : null}
+                  {turn.usage ? (
+                    <span
+                      title={t('thread.tokenUsageTitle', {
+                        prompt: turn.usage.promptTokens,
+                        completion: turn.usage.completionTokens,
+                      })}
+                    >
+                      {t('thread.tokenUsage', { total: turn.usage.totalTokens })}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div className="kpbl-turn-actions">
                 {assistantCopyText ? (
                   <Button
@@ -422,23 +439,6 @@ export const TurnItem = memo(function TurnItem({
                   </Button>
                 ) : null}
               </div>
-
-              {metaText || turn.usage ? (
-                <div className="kpbl-turn-meta">
-                  {metaText ? <span>{metaText}</span> : null}
-                  {metaText && turn.usage ? <span aria-hidden="true">·</span> : null}
-                  {turn.usage ? (
-                    <span
-                      title={t('thread.tokenUsageTitle', {
-                        prompt: turn.usage.promptTokens,
-                        completion: turn.usage.completionTokens,
-                      })}
-                    >
-                      {t('thread.tokenUsage', { total: turn.usage.totalTokens })}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
             </footer>
           ) : null}
         </article>

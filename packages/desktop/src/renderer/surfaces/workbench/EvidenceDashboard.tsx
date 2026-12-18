@@ -113,11 +113,16 @@ export function EvidenceDashboard({
             </div>
           </div>
 
-          <div>
-            <h4 className="kpbl-setting-section-title mb-2">{t('evidence.changesHeading')}</h4>
-            {evidence.changes.length === 0 ? (
-              <p className="kpbl-field-hint">{t('evidence.noChanges')}</p>
-            ) : (
+          {evidence.changes.length === 0 &&
+          evidence.references.length === 0 &&
+          evidence.mcp.length === 0 &&
+          evidence.delegations.length === 0 ? (
+            <p className="kpbl-field-hint">{t('evidence.allEmptyHint')}</p>
+          ) : null}
+
+          {evidence.changes.length > 0 ? (
+            <div>
+              <h4 className="kpbl-setting-section-title mb-2">{t('evidence.changesHeading')}</h4>
               <ul className="kpbl-evidence-list">
                 {evidence.changes.map((item) => (
                   <li key={`${item.callId}:${item.path}`} className="kpbl-evidence-row">
@@ -142,14 +147,12 @@ export function EvidenceDashboard({
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          ) : null}
 
-          <div>
-            <h4 className="kpbl-setting-section-title mb-2">{t('evidence.refsHeading')}</h4>
-            {evidence.references.length === 0 ? (
-              <p className="kpbl-field-hint">{t('evidence.noRefs')}</p>
-            ) : (
+          {evidence.references.length > 0 ? (
+            <div>
+              <h4 className="kpbl-setting-section-title mb-2">{t('evidence.refsHeading')}</h4>
               <ul className="kpbl-evidence-list">
                 {evidence.references.map((refItem) => (
                   <li
@@ -164,14 +167,12 @@ export function EvidenceDashboard({
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          ) : null}
 
-          <div>
-            <h4 className="kpbl-setting-section-title mb-2">{t('evidence.mcpHeading')}</h4>
-            {evidence.mcp.length === 0 ? (
-              <p className="kpbl-field-hint">{t('evidence.noMcp')}</p>
-            ) : (
+          {evidence.mcp.length > 0 ? (
+            <div>
+              <h4 className="kpbl-setting-section-title mb-2">{t('evidence.mcpHeading')}</h4>
               <ul className="kpbl-evidence-list">
                 {evidence.mcp.map((server) => (
                   <li key={server.server} className="kpbl-evidence-row">
@@ -189,14 +190,14 @@ export function EvidenceDashboard({
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          ) : null}
 
-          <div>
-            <h4 className="kpbl-setting-section-title mb-2">{t('evidence.delegationsHeading')}</h4>
-            {evidence.delegations.length === 0 ? (
-              <p className="kpbl-field-hint">{t('evidence.noDelegations')}</p>
-            ) : (
+          {evidence.delegations.length > 0 ? (
+            <div>
+              <h4 className="kpbl-setting-section-title mb-2">
+                {t('evidence.delegationsHeading')}
+              </h4>
               <ul className="kpbl-evidence-list">
                 {evidence.delegations.map((del) => {
                   const meta = DELEGATION_STATE_META[del.state];
@@ -222,8 +223,8 @@ export function EvidenceDashboard({
                   );
                 })}
               </ul>
-            )}
-          </div>
+            </div>
+          ) : null}
         </>
       )}
     </section>

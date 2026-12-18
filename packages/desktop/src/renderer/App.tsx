@@ -26,11 +26,8 @@ import type { ToastItem } from './ui/index.js';
 const api: DesktopAPI = window.kapibala;
 
 function detectPlatform(): 'darwin' | 'win32' | 'linux' {
-  if (typeof document !== 'undefined') {
-    const p = document.documentElement.dataset.platform;
-    if (p === 'darwin' || p === 'win32' || p === 'linux') return p;
-  }
-  return 'win32';
+  const p = typeof document !== 'undefined' ? document.documentElement.dataset.platform : undefined;
+  return p === 'darwin' || p === 'win32' || p === 'linux' ? p : 'win32';
 }
 
 /**
@@ -328,6 +325,8 @@ export function App() {
             spaces={wsSpaces}
             activeWorkspaceId={rt.workspace?.id ?? null}
             draft={launchpadDraft}
+            missingApiKey={!actions.composerHarness && actions.usableModels.length === 0}
+            onOpenModelSettings={() => useShellStore.getState().openSettings('providers')}
             composerSlot={composerDock}
           />
         }

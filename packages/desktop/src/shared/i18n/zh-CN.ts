@@ -31,6 +31,7 @@ export const ZH_CN_MESSAGES = {
   'rail.settingsLabel': '设置',
   'rail.hosts': '主机',
   'rail.localHost': '本机',
+  'rail.localHostTooltip': '当前运行在本机工作区',
   'rail.currentWindow': '当前窗口',
   'rail.addHost': '添加主机',
   'rail.remoteSettings': '远程访问设置',
@@ -94,6 +95,8 @@ export const ZH_CN_MESSAGES = {
 
   'launchpad.landmark': '新建对话启动台',
   'launchpad.greetingDefault': '今天想构建什么？',
+  'launchpad.setupModelHint': '尚未配置可用模型与 API 密钥，先完成配置即可开始对话',
+  'launchpad.setupModelBtn': '配置模型',
   'launchpad.greetingWorkspace': '在 {name} 开始新任务',
   'launchpad.needTrust': '需信任授权',
 
@@ -126,6 +129,12 @@ export const ZH_CN_MESSAGES = {
   'composer.cancelling': '正在取消',
   'composer.placeholderOpen': '继续对话，输入 / 调用技能，或输入 @ 引用文件与历史会话…',
   'composer.placeholderNew': '描述任务，输入 / 调用技能，或输入 @ 引用工作区文件与会话…',
+  'composer.placeholderRunning': '任务运行中，可先输入下一条消息（回车排队，完成后自动发送）…',
+  'composer.queuedLabel': '已排队',
+  'composer.queuedEdit': '编辑',
+  'composer.queuedCancelAria': '取消排队消息',
+  'composer.queuedImages': '张图片',
+  'composer.queueSendBtn': '加入发送队列',
   'composer.placeholderModEnterSuffix': '（{mod}Enter 发送）',
   'composer.worktreeToggle': '新建工作树',
   'composer.worktreeMoreSettings': '更多设置',
@@ -188,6 +197,8 @@ export const ZH_CN_MESSAGES = {
   'approval.allowSession': '本会话允许相同调用',
   'approval.allowProject': '当前项目允许',
   'approval.allowGlobal': '全局允许',
+  'approval.moreScopesAria': '更多授权范围',
+  'approval.moreScopesBtn': '更多授权',
   'approval.deny': '拒绝',
   'approval.suggestedRule': '记住规则：{action} ({resource}) · 上限 {maxClass}',
   'approval.batchToggle': '已合并 {count} 项同类待批请求',
@@ -196,7 +207,7 @@ export const ZH_CN_MESSAGES = {
 
   'permissions.rules.title': '权限规则与审批记忆',
   'permissions.rules.desc':
-    '支持全局、项目与当前会话三级规则；冲突取最严（deny > ask > allow），且 allow 规则受 maxClass 风险上限封顶。',
+    '支持全局、项目与当前会话三级规则；多条规则冲突时优先执行更严格的限制（拒绝 > 询问 > 允许）。',
   'permissions.rules.filterAll': '全部',
   'permissions.rules.filterGlobal': '全局',
   'permissions.rules.filterProject': '当前项目',
@@ -208,7 +219,7 @@ export const ZH_CN_MESSAGES = {
   'permissions.rules.action': '工具名',
   'permissions.rules.resource': '资源模式',
   'permissions.rules.resourcePlaceholder': '如 pnpm test*、src/**、https://react.dev/*',
-  'permissions.rules.maxClass': '风险上限 (maxClass)',
+  'permissions.rules.maxClass': '允许的风险上限',
   'permissions.rules.addBtn': '添加规则',
   'permissions.rules.deleteAria': '删除权限规则 {action} {resource}',
   'permissions.rules.pendingTitle': '待确认项目权限规则文件（.kapibala/permissions.json）',
@@ -253,6 +264,8 @@ export const ZH_CN_MESSAGES = {
   'status.contextPercentTitle': '上下文占用 {percent}%（点击打开上下文解剖）',
   'status.openContextAria': '打开上下文解剖标签页',
   'status.turnStepPill': '{turns} 轮 {steps} 步',
+  'status.turnStepTitle': '本会话已执行 {turns} 轮对话、{steps} 个工具步骤',
+  'status.branchTitle': '当前 Git 分支：{branch}',
   'status.turnStepSpeedPill': '{turns} 轮 {steps} 步 · {speed} tok/s',
   'status.tokenCachePill': '{tokens} tok · 缓存 {cache}%',
   'status.tokenOnlyPill': '累计 {tokens} tok',
@@ -470,7 +483,7 @@ export const ZH_CN_MESSAGES = {
   'inspector.toolSectionAria': '选中工具调用详情',
   'inspector.toolInputTitle': '实际调用参数',
   'inspector.copyToolInputAria': '复制工具参数',
-  'inspector.toolOutputTitle': '结果与输出事实',
+  'inspector.toolOutputTitle': '输出结果',
   'inspector.copyToolOutputAria': '复制工具结果',
   'inspector.noToolResult': '工具尚未提供结果。',
   'inspector.envSectionAria': '会话运行环境',
@@ -479,7 +492,7 @@ export const ZH_CN_MESSAGES = {
     '点击对话流中的工具执行行或审批单「环境详情」，可在此检视完整入参、标准输出与脱敏前的沙箱目录路径。',
 
   'evidence.sectionAria': '会话证据看板',
-  'evidence.title': '会话四维证据看板',
+  'evidence.title': '会话摘要与变更',
   'evidence.reloadBtn': '重新加载',
   'evidence.emptyTitle': '会话证据尚未加载',
   'evidence.emptyDesc': '宿主按规范化会话历史与检查点记录聚合变更、引用、MCP 与委派事实。',
@@ -502,6 +515,7 @@ export const ZH_CN_MESSAGES = {
   'evidence.mcpFailedBadge': '{failed} 次失败',
   'evidence.delegationsHeading': '派生委派任务',
   'evidence.noDelegations': '本会话未派生委派子会话。',
+  'evidence.allEmptyHint': '本会话暂无文件变更、跨会话引用、MCP 调用或子代理记录。',
   'evidence.openDelegationBtn': '打开委派会话',
 
   'palette.title': '命令面板',
@@ -520,6 +534,7 @@ export const ZH_CN_MESSAGES = {
   'settings.railAria': '设置导航',
   'settings.tablistAria': '设置分类',
   'settings.backBtn': '返回工作台',
+  'settings.pendingApprovalAlert': '有 {count} 项待审批 · 点击返回处理',
   'settings.searchAria': '搜索设置',
   'settings.searchPlaceholder': '搜索设置',
   'settings.searchEmpty': '未找到匹配的设置分类。',
@@ -777,8 +792,7 @@ export const ZH_CN_MESSAGES = {
   'general.cancel': '取消',
 
   'general.colorSection': '配色模式',
-  'general.colorSectionDesc':
-    '宣石暖纸（浅色）与曜石墨（深色）双主题即时切换，仅作用于桌面客户端。',
+  'general.colorSectionDesc': '切换浅色或深色主题，仅作用于桌面客户端。',
   'general.colorGroupAria': '配色模式',
   'general.themeSystem': '跟随系统',
   'general.themeLight': '浅色',
@@ -799,8 +813,7 @@ export const ZH_CN_MESSAGES = {
   'general.time12h': '12 小时制（2:30 PM）',
 
   'general.fontSection': '字体与字号',
-  'general.fontSectionDesc':
-    '定制界面阅读字体、代码与终端等宽字体及字号标尺；导航栏保持紧凑防溢出。',
+  'general.fontSectionDesc': '自定义界面阅读字体、代码与终端等宽字体及正文字号。',
   'general.uiFontLabel': '界面与阅读字体',
   'general.uiFontDesc': '用于界面控件与助手正文阅读流，可选择预设或输入本机已安装字体名。',
   'general.codeFontLabel': '代码与终端等宽字体',
@@ -1116,6 +1129,8 @@ export const ZH_CN_MESSAGES = {
   'skillRemote.uninstallConfirm': '确认卸载',
 
   'perm.defaultModeTitle': '新建会话默认审批档位',
+  'perm.sessionOverrideTitle': '当前会话临时授权',
+  'perm.sessionOverrideDesc': '仅影响当前已打开的会话，永不写入全局默认配置。',
   'perm.defaultModeDesc':
     '与 CLI 共用全局配置，保存立即写盘；已打开的活跃会话保留各自上次选择的档位。',
   'perm.currentDefault': '当前默认',

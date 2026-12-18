@@ -33,6 +33,7 @@ export const EN_MESSAGES = {
   'rail.settingsLabel': 'Settings',
   'rail.hosts': 'Hosts',
   'rail.localHost': 'This computer',
+  'rail.localHostTooltip': 'Running on this local machine',
   'rail.currentWindow': 'Current window',
   'rail.addHost': 'Add host',
   'rail.remoteSettings': 'Remote access settings',
@@ -96,6 +97,8 @@ export const EN_MESSAGES = {
 
   'launchpad.landmark': 'New Chat Launchpad',
   'launchpad.greetingDefault': 'What would you like to build today?',
+  'launchpad.setupModelHint': 'Configure a model provider and API key to start chatting',
+  'launchpad.setupModelBtn': 'Configure Model',
   'launchpad.greetingWorkspace': 'Start a new task in {name}',
   'launchpad.needTrust': 'Untrusted',
 
@@ -129,6 +132,13 @@ export const EN_MESSAGES = {
   'composer.placeholderOpen': 'Reply, type / for skills, or @ to reference files & sessions…',
   'composer.placeholderNew':
     'Describe a task, type / for skills, or @ to reference files & sessions…',
+  'composer.placeholderRunning':
+    'Task running - type your next message (Enter to queue, auto-sends when done)…',
+  'composer.queuedLabel': 'Queued',
+  'composer.queuedEdit': 'Edit',
+  'composer.queuedCancelAria': 'Cancel queued message',
+  'composer.queuedImages': 'images',
+  'composer.queueSendBtn': 'Queue next message',
   'composer.placeholderModEnterSuffix': ' ({mod}Enter to send)',
   'composer.worktreeToggle': 'New worktree',
   'composer.worktreeMoreSettings': 'More settings',
@@ -195,6 +205,8 @@ export const EN_MESSAGES = {
   'approval.allowSession': 'Allow for Session',
   'approval.allowProject': 'Allow for Project',
   'approval.allowGlobal': 'Allow Globally',
+  'approval.moreScopesAria': 'More authorization scopes',
+  'approval.moreScopesBtn': 'More scopes',
   'approval.deny': 'Deny',
   'approval.suggestedRule': 'Remember rule: {action} ({resource}) · max {maxClass}',
   'approval.batchToggle': 'Batched {count} similar approval requests',
@@ -259,6 +271,8 @@ export const EN_MESSAGES = {
   'status.contextPercentTitle': 'Context usage: {percent}% (click to inspect context)',
   'status.openContextAria': 'Open Context Inspection tab',
   'status.turnStepPill': '{turns}T {steps}S',
+  'status.turnStepTitle': '{turns} turns and {steps} tool steps completed in this session',
+  'status.branchTitle': 'Current Git branch: {branch}',
   'status.turnStepSpeedPill': '{turns}T {steps}S · {speed} tok/s',
   'status.tokenCachePill': '{tokens} tok · Cache {cache}%',
   'status.tokenOnlyPill': '{tokens} tok total',
@@ -497,7 +511,7 @@ export const EN_MESSAGES = {
     'Click any tool row or approval Details button in the thread to inspect full inputs, outputs, and sandbox paths.',
 
   'evidence.sectionAria': 'Session Evidence',
-  'evidence.title': 'Session Evidence Dashboard',
+  'evidence.title': 'Session Summary & Changes',
   'evidence.reloadBtn': 'Reload',
   'evidence.emptyTitle': 'Evidence Not Loaded Yet',
   'evidence.emptyDesc':
@@ -521,6 +535,7 @@ export const EN_MESSAGES = {
   'evidence.mcpFailedBadge': '{failed} failed',
   'evidence.delegationsHeading': 'Delegated Tasks',
   'evidence.noDelegations': 'No delegated child sessions.',
+  'evidence.allEmptyHint': 'No file changes, references, MCP calls, or subagents recorded yet.',
   'evidence.openDelegationBtn': 'Open Delegation',
 
   'palette.title': 'Command Palette',
@@ -539,6 +554,7 @@ export const EN_MESSAGES = {
   'settings.railAria': 'Settings Navigation',
   'settings.tablistAria': 'Settings Categories',
   'settings.backBtn': 'Back to Workspace',
+  'settings.pendingApprovalAlert': '{count} pending approval(s) · Return to review',
   'settings.searchAria': 'Search Settings',
   'settings.searchPlaceholder': 'Search settings',
   'settings.searchEmpty': 'No matching settings categories.',
@@ -1177,6 +1193,9 @@ export const EN_MESSAGES = {
   'skillRemote.uninstallConfirm': 'Confirm Uninstall',
 
   'perm.defaultModeTitle': 'Default Approval Mode for New Sessions',
+  'perm.sessionOverrideTitle': 'Current Session Override',
+  'perm.sessionOverrideDesc':
+    'Applies only to the currently open session and is never saved as the global default.',
   'perm.defaultModeDesc':
     'Shared with CLI global settings and saved immediately; already open sessions keep their current mode.',
   'perm.currentDefault': 'Current Default',

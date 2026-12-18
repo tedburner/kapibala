@@ -64,6 +64,13 @@ export interface SessionStoreBridge {
   }) => Promise<void>;
 }
 
+/** 任务运行中排队的下一条追问载荷，运行正常结束后自动派发。 */
+export interface QueuedFollowUp {
+  readonly text: string;
+  readonly references: readonly ReferenceChip[];
+  readonly attachments?: readonly ViewImageAttachment[];
+}
+
 /** `SessionStore` 状态与动作契约（017 §5.1）。 */
 export interface SessionStoreState {
   /** 当前活跃会话键：`native:<ws>:<conv>` | `external:<id>` | `null`（Launchpad 启动台）。 */
@@ -72,6 +79,7 @@ export interface SessionStoreState {
   readonly draftsByKey: Readonly<Record<string, string>>;
   readonly referencesByKey: Readonly<Record<string, readonly ReferenceChip[]>>;
   readonly attachmentsByKey: Readonly<Record<string, readonly StagedImageAttachment[]>>;
+  readonly queuedSendByKey: Readonly<Record<string, QueuedFollowUp>>;
   readonly promptHistoryByKey: Readonly<Record<string, PromptHistoryState>>;
   readonly stagedSelectionsByKey: Readonly<Record<string, StagedNextTurnSelection>>;
   readonly worktreeEnabled: boolean;
@@ -101,6 +109,8 @@ export interface SessionStoreState {
   setWorktreeBaseRef: (baseRef: string) => void;
   stageNextTurnSelection: (scopeKey: string, selection: StagedNextTurnSelection) => void;
   clearStagedSelection: (scopeKey: string) => void;
+  setQueuedSend: (scopeKey: string, payload: QueuedFollowUp) => void;
+  clearQueuedSend: (scopeKey: string) => void;
   replyApproval: (approvalId: string, actionId: string) => Promise<boolean>;
   answerQuestion: (requestId: string, resolution: ViewQuestionResolution) => Promise<boolean>;
 }
@@ -145,6 +155,7 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
     draftsByKey: {},
     referencesByKey: {},
     attachmentsByKey: {},
+    queuedSendByKey: {},
     promptHistoryByKey: {},
     stagedSelectionsByKey: {},
     worktreeEnabled: false,
@@ -298,6 +309,19 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         const next = { ...state.stagedSelectionsByKey };
         delete next[scopeKey];
         return { stagedSelectionsByKey: next };
+      }),
+
+    setQueuedSend: (scopeKey, payload) =>
+      set((state) => ({
+        queuedSendByKey: { ...state.queuedSendByKey, [scopeKey]: payload },
+      })),
+
+    clearQueuedSend: (scopeKey) =>
+      set((state) => {
+        if (!(scopeKey in state.queuedSendByKey)) return state;
+        const next = { ...state.queuedSendByKey };
+        delete next[scopeKey];
+        return { queuedSendByKey: next };
       }),
 
     replyApproval: async (approvalId, actionId) => {

@@ -7,7 +7,7 @@ import type {
 import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import { useShellStore } from '../../stores/index.js';
-import { AnchoredPopover, Badge, Button, Icon, IconButton } from '../../ui/index.js';
+import { AnchoredPopover, Button, Icon, IconButton } from '../../ui/index.js';
 import { formatThroughputCompact } from '../workbench/context/context-format.js';
 
 /** 活动监视条目摘要：供状态条弹层展示取消入口与本地开发端口预览快捷跳转（018 §6.1）。 */
@@ -357,37 +357,39 @@ export function LiveStatusStrip({
         ) : null}
       </div>
 
-      <div className="inline-flex flex-wrap items-center gap-2 kpbl-tabular">
+      <div className="inline-flex flex-wrap items-center gap-1.5 kpbl-tabular">
         {hasTurnMetrics && statusFacts?.turnCount ? (
-          <Badge tone="neutral">
-            <span>
-              {statusFacts.throughputTokPerSec && statusFacts.throughputTokPerSec > 0
-                ? t('status.turnStepSpeedPill', {
-                    turns: statusFacts.turnCount,
-                    steps: statusFacts.stepCount ?? statusFacts.turnCount,
-                    speed: formatThroughputCompact(statusFacts.throughputTokPerSec),
-                  })
-                : t('status.turnStepPill', {
-                    turns: statusFacts.turnCount,
-                    steps: statusFacts.stepCount ?? statusFacts.turnCount,
-                  })}
-            </span>
-          </Badge>
+          <span
+            className="kpbl-status-pill"
+            title={t('status.turnStepTitle', {
+              turns: statusFacts.turnCount,
+              steps: statusFacts.stepCount ?? statusFacts.turnCount,
+            })}
+          >
+            {statusFacts.throughputTokPerSec && statusFacts.throughputTokPerSec > 0
+              ? t('status.turnStepSpeedPill', {
+                  turns: statusFacts.turnCount,
+                  steps: statusFacts.stepCount ?? statusFacts.turnCount,
+                  speed: formatThroughputCompact(statusFacts.throughputTokPerSec),
+                })
+              : t('status.turnStepPill', {
+                  turns: statusFacts.turnCount,
+                  steps: statusFacts.stepCount ?? statusFacts.turnCount,
+                })}
+          </span>
         ) : null}
 
         {hasTokenMetrics && statusFacts?.sessionTokens ? (
-          <Badge tone="neutral">
-            <span>
-              {statusFacts.cacheHitRatio !== undefined && statusFacts.cacheHitRatio > 0
-                ? t('status.tokenCachePill', {
-                    tokens: formatCompactTokens(statusFacts.sessionTokens),
-                    cache: Math.round(statusFacts.cacheHitRatio * 100),
-                  })
-                : t('status.tokenOnlyPill', {
-                    tokens: formatCompactTokens(statusFacts.sessionTokens),
-                  })}
-            </span>
-          </Badge>
+          <span className="kpbl-status-pill">
+            {statusFacts.cacheHitRatio !== undefined && statusFacts.cacheHitRatio > 0
+              ? t('status.tokenCachePill', {
+                  tokens: formatCompactTokens(statusFacts.sessionTokens),
+                  cache: Math.round(statusFacts.cacheHitRatio * 100),
+                })
+              : t('status.tokenOnlyPill', {
+                  tokens: formatCompactTokens(statusFacts.sessionTokens),
+                })}
+          </span>
         ) : null}
 
         {contextPercent !== undefined ? (
@@ -395,7 +397,7 @@ export function LiveStatusStrip({
             size="xs"
             variant="ghost"
             leadingIcon="pulse"
-            className="kpbl-live-context-btn"
+            className="kpbl-status-pill kpbl-live-context-btn"
             aria-label={t('status.openContextAria')}
             title={
               contextUsage?.usedTokens !== undefined
@@ -417,10 +419,14 @@ export function LiveStatusStrip({
         ) : null}
 
         {branchLabel ? (
-          <Badge tone={worktreeBranch ? 'info' : 'neutral'}>
+          <span
+            className="kpbl-status-pill"
+            data-tone={worktreeBranch ? 'info' : undefined}
+            title={t('status.branchTitle', { branch: branchLabel })}
+          >
             <span aria-hidden="true">⎇</span>
             <span className="font-mono">{branchLabel}</span>
-          </Badge>
+          </span>
         ) : null}
       </div>
     </div>
