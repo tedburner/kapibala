@@ -217,10 +217,15 @@ export class HostLink {
       channel,
       wire,
       {
-        onEvent: (method, subscriptionId, _seq, params) => {
+        onEvent: (method, subscriptionId, seq, params) => {
           if (method === REMOTE_EVENTS.routesUpdated) {
+            if (this.finished || subscriptionId !== null || seq !== null) return;
             const parsed = HostRoutesSnapshot.safeParse(params);
-            if (parsed.success) this.options.onRoutesUpdated?.(parsed.data);
+            if (!parsed.success) {
+              this.fail('PROTOCOL_ERROR');
+              return;
+            }
+            this.options.onRoutesUpdated?.(parsed.data);
             return;
           }
           this.options.onEvent(method, subscriptionId, params);

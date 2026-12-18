@@ -6,6 +6,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import java.util.concurrent.ConcurrentHashMap
@@ -28,6 +29,7 @@ class WssModule : Module() {
   private val client = OkHttpClient.Builder()
     .connectTimeout(10, TimeUnit.SECONDS)
     .followRedirects(false)
+    .followSslRedirects(false)
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
 
@@ -36,7 +38,13 @@ class WssModule : Module() {
     Events("event")
 
     Function("open") { id: String, url: String, timeoutMs: Int ->
-      require(url.startsWith("wss://")) { "Only wss:// scheme is permitted" }
+      val parsed = runCatching { URI(url) }.getOrNull()
+      require(
+        parsed != null &&
+          parsed.scheme == "wss" &&
+          !parsed.host.isNullOrEmpty() &&
+          parsed.rawUserInfo == null
+      ) { "Only wss:// without userinfo is permitted" }
       val scopedClient = client.newBuilder()
         .connectTimeout(timeoutMs.toLong().coerceIn(500L, 30_000L), TimeUnit.MILLISECONDS)
         .build()

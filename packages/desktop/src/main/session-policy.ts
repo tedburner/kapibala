@@ -60,18 +60,19 @@ export class TicketSlotRegistry {
   ):
     | { readonly cancel: true; readonly reason: string }
     | { readonly cancel: false; readonly requestHeaders: Record<string, string> } {
+    // 子帧无权触碰或消耗主帧的待用连接票据，先于槽位消费直接拒绝。
+    if (!input.isMainFrame) {
+      return { cancel: true, reason: 'subframe_forbidden' };
+    }
     const slot = this.slots.get(input.webContentsId);
     if (!slot) {
       return { cancel: true, reason: 'missing_staged_ticket' };
     }
-    // 原子消费：无论校验是否通过均立即清槽，防重放
+    // 原子消费：无论后续主帧校验是否通过均立即清槽，防重放
     this.slots.delete(input.webContentsId);
 
     if (slot.expiresAt <= this.now()) {
       return { cancel: true, reason: 'ticket_expired' };
-    }
-    if (!input.isMainFrame) {
-      return { cancel: true, reason: 'subframe_forbidden' };
     }
     if (input.resourceType !== 'webSocket') {
       return { cancel: true, reason: 'invalid_resource_type' };

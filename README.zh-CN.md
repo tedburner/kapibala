@@ -245,13 +245,15 @@ try {
 
 ## 架构与本地开发
 
-仓库采用 pnpm workspace 管理，包边界、可观测性与进程隔离由门禁脚本（`check-architecture`、`check-desktop`、`check-observability`、`check-protocol-contract`、`check-public-api`）静态强制：
+仓库采用 pnpm workspace 管理，包边界、可观测性与进程隔离由门禁脚本（`check-architecture`、`check-client-boundary`、`check-desktop`、`check-observability`、`check-protocol-contract`、`check-public-api`、`check-invariants`）静态强制：
 
 | 路径 | 包名 | 发布形态 | 职责边界 |
 |---|---|---|---|
-| `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron 桌面工作台：Main / Preload / `utilityProcess` Agent Host / 沙箱 Renderer 四层隔离 |
+| `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron 桌面工作台：Main / Preload / Local Daemon（`utilityProcess`） / 沙箱 Renderer 四层隔离 |
 | `packages/cli` | [`@kiturone/kapibala-cli`](https://www.npmjs.com/package/@kiturone/kapibala-cli) | npm 公共包 | 命令行工具 `kpbl`：交互式 REPL、完整 Slash 命令集、本地守护进程与客户端子路径出口 |
 | `packages/host` | `@kiturone/kapibala-host` | 私有共享层 | 跨端宿主真源：Wire v2 协议、0 Node 依赖纯 `ViewModel`、受管会话装配、外部代理编排与监视 |
+| `packages/client` | `@kiturone/kapibala-client` | 私有共享层 | 跨端 0 Node 共享客户端：`ClientRuntime`、增量 Timeline 订阅恢复与多线路选路/熔断策略 |
+| `packages/protocol` | `@kiturone/kapibala-protocol` | 私有共享层 | 远程访问 v2 协议契约、Noise NK 握手与记录层、Relay v1 帧协议及配对/路由校验器 |
 | `packages/core` | [`@kiturone/kapibala`](https://www.npmjs.com/package/@kiturone/kapibala) | npm 公共包 | Headless 核心：Agent 循环、工具与风险权限裁决、JSONL 因果会话、两级压缩与多协议 Provider（0 依赖） |
 | `packages/mcp` | [`@kiturone/kapibala-mcp`](https://www.npmjs.com/package/@kiturone/kapibala-mcp) | npm 公共包 | MCP 客户端插件：Stdio / Streamable HTTP 传输、进程树回收与受控 Prompt |
 
@@ -276,7 +278,7 @@ pnpm verify:desktop  # 桌面完整门禁：生产构建 → 类型与产物边�
 
 | 文档 | 内容 |
 |---|---|
-| [版本发布与路线图](docs/RELEASES.md) | 历次版本交付明细与后续规划（`v0.1.7` 全栈日志/上下文看板/多模态/权限 P1/Hooks 及 `v0.1.8–v0.1.9` 路线图） |
+| [版本发布与路线图](docs/RELEASES.md) | 版本号规则、`v0.0.1–v0.1.12` 交付明细及 `v0.1.13` Local Daemon / 远程多线路规划 |
 | [桌面开发指南](docs/desktop-development.md) | 桌面四进程边界、开发调试与 [桌面发布流程](docs/desktop-release.md) |
 | [CLI 使用指南](docs/cli.md) | 命令行参数、全量 Slash 命令与终端快捷键 |
 | [配置系统](docs/configuration.md) | 配置文件层级、`$schema` 补全、内置模型目录与自动迁移 |

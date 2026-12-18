@@ -142,9 +142,14 @@ describe('M1 Local Daemon 实例锁、两步同步注票与回环网关隔离', 
     }
     expect(registry.resolveForBeforeSendHeaders(base).cancel).toBe(true);
 
-    // 2. 子帧拒绝
+    // 2. 子帧拒绝且不得消耗主帧已暂存的票据槽位
     stageValid();
-    expect(registry.resolveForBeforeSendHeaders({ ...base, isMainFrame: false }).cancel).toBe(true);
+    expect(registry.resolveForBeforeSendHeaders({ ...base, isMainFrame: false })).toEqual({
+      cancel: true,
+      reason: 'subframe_forbidden',
+    });
+    const afterSubframe = registry.resolveForBeforeSendHeaders(base);
+    expect(afterSubframe.cancel).toBe(false);
 
     // 3. 查询串拒绝
     stageValid();

@@ -135,8 +135,16 @@ export class LocalDaemonManager {
     const endpoint = this.loopbackEndpoint();
     if (!this.child || !endpoint) throw new Error('DAEMON_NOT_READY');
 
-    const origin =
-      this.devOrigin && input.mainFrameUrl.startsWith(this.devOrigin) ? this.devOrigin : APP_ORIGIN;
+    let origin = APP_ORIGIN;
+    if (this.devOrigin) {
+      try {
+        if (new URL(input.mainFrameUrl).origin === this.devOrigin) {
+          origin = this.devOrigin;
+        }
+      } catch {
+        // 非法 URL 保持打包态 Origin，由后续校验拒绝。
+      }
+    }
 
     const issued = await new Promise<{ readonly token: string; readonly expiresAt: number }>(
       (resolve, reject) => {

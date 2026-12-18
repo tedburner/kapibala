@@ -173,7 +173,10 @@ export function createAppWindow(
     if (!details.isMainFrame) {
       const allowedSubframeNav =
         details.url.startsWith(`${PREVIEW_SCHEME}:`) ||
-        isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: assets.developmentURL });
+        isAllowedLoopbackSubframeUrl(details.url, {
+          hostOrigin: assets.developmentURL,
+          blockedOrigins: [host.loopbackEndpoint?.()],
+        });
       if (!allowedSubframeNav) {
         details.preventDefault();
       }
@@ -237,10 +240,13 @@ export function createAppWindow(
           details.url === `${endpoint}${LOCAL_WS_PATH}`;
         // 预览文档走独立协议；不在白名单里会被这里统一取消，表现为 iframe 空白。
         const allowedPreview = url.startsWith(`${PREVIEW_SCHEME}:`);
-        // 工作台本地开发服务预览：仅允许非主帧（沙箱子帧 iframe 及其内部 HMR）访问非宿主端口的本机回环开发端口。
+        // 工作台本地开发服务预览：仅允许非主帧（沙箱子帧 iframe 及其内部 HMR）访问非宿主端口且非 Local Daemon 端口的本机回环开发端口。
         const allowedLoopbackPreview =
           !isMainFrameRequest &&
-          isAllowedLoopbackSubframeUrl(details.url, { hostOrigin: assets.developmentURL });
+          isAllowedLoopbackSubframeUrl(details.url, {
+            hostOrigin: assets.developmentURL,
+            blockedOrigins: [endpoint],
+          });
         // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与公网 http(s)，
         // 阻断本机回环、云元数据与内网段以防 SSRF，脚本/样式/字体等请求继续被取消。
         const allowedRemoteImage = details.resourceType === 'image' && isAllowedRemoteImageUrl(url);

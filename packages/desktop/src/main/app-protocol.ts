@@ -61,7 +61,13 @@ function createRendererHandler(rendererDir: string): (request: Request) => Respo
     if (parsed.protocol !== `${APP_SCHEME}:` || parsed.host !== 'renderer') {
       return new Response('', { status: 403 });
     }
-    const rawPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, '') || 'index.html';
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      return new Response('', { status: 400 });
+    }
+    const rawPath = decodedPath.replace(/^\/+/, '') || 'index.html';
     const resolved = path.resolve(root, rawPath);
     // 严格防目录穿越：目标文件必须位于打包渲染产物目录内
     if (resolved !== root && !resolved.startsWith(root + path.sep)) {

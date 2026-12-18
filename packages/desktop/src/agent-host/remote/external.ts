@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ExternalSessionService } from '@kiturone/kapibala-host/internal';
-import type {
-  ViewExternalConfigOption,
-  ViewExternalSession,
-  ViewExternalSnapshot,
-} from '@kiturone/kapibala-host/view-model';
+import type { ViewExternalSnapshot } from '@kiturone/kapibala-host/view-model';
 import {
   ExternalApproveParams,
   ExternalAttachParams,
@@ -16,16 +12,25 @@ import {
   ExternalSetConfigParams,
   HarnessListParams,
   REMOTE_EVENTS,
-  type RemoteExternalApproval,
   type RemoteExternalSessionSummary,
   type RemoteExternalSnapshot,
   type RemoteHarnessEntry,
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
-import { clampText, remoteText } from './display-text.js';
+import {
+  isExternalApprovalObscured,
+  projectExternalSessionSummary,
+  projectExternalSnapshot,
+  projectHarnesses,
+} from './external-projection.js';
 import type { RemoteCallContext } from './host-endpoint.js';
-import { toRemoteMessage } from './projection.js';
 import type { RemoteServiceHost } from './subscription.js';
+
+export {
+  projectExternalSessionSummary,
+  projectExternalSnapshot,
+  projectHarnesses,
+} from './external-projection.js';
 
 interface ExternalSubscription {
   readonly id: string;
@@ -43,141 +48,6 @@ interface ExternalSubscription {
 
 /** 远程外部代理流式快照合并窗口（毫秒）；非运行态或存在待审批时跳过等待立即推送。 */
 const REMOTE_EXTERNAL_COALESCE_MS = 100;
-
-/** 投影外部代理配置项：剥离本机路径与敏感串，按协议长度上限截断。 */
-function projectConfigOptions(
-  options: readonly ViewExternalConfigOption[] | undefined,
-  redact: (text: string) => string,
-): RemoteExternalSnapshot['configOptions'] {
-  if (!options || options.length === 0) return undefined;
-  return options.slice(0, 16).map((opt) => ({
-    id: opt.id.slice(0, 256),
-    name: clampText(remoteText(redact(opt.name)), 256),
-    category: opt.category,
-    ...(opt.currentValue ? { currentValue: opt.currentValue.slice(0, 256) } : {}),
-    options: opt.options.slice(0, 256).map((choice) => ({
-      value: choice.value.slice(0, 256),
-      name: clampText(remoteText(redact(choice.name)), 256),
-      ...(choice.description
-        ? { description: clampText(remoteText(redact(choice.description)), 1_024) }
-        : {}),
-      ...(choice.group ? { group: clampText(remoteText(redact(choice.group)), 128) } : {}),
-      ...(choice.supportedThoughtLevels
-        ? {
-            supportedThoughtLevels: choice.supportedThoughtLevels
-              .slice(0, 32)
-              .map((level) => level.slice(0, 64)),
-          }
-        : {}),
-      ...(choice.defaultThoughtLevel
-        ? { defaultThoughtLevel: choice.defaultThoughtLevel.slice(0, 64) }
-        : {}),
-    })),
-  }));
-}
-
-/** 投影单条外部代理会话摘要，确保不泄露 `workspaceRoot` 等本机绝对路径。 */
-export function projectExternalSessionSummary(
-  session: ViewExternalSession,
-  redact: (text: string) => string,
-): RemoteExternalSessionSummary {
-  return {
-    id: session.id,
-    harnessId: session.harnessId,
-    harnessName: clampText(remoteText(redact(session.harnessName)), 256),
-    transport: session.transport,
-    title: clampText(remoteText(redact(session.title)) || session.harnessName, 512),
-    status: session.status,
-    canContinue: session.canContinue,
-    pendingApprovalCount: session.pendingApprovalCount,
-    ...(session.modelLabel
-      ? { modelLabel: clampText(remoteText(redact(session.modelLabel)), 256) }
-      : {}),
-    ...(session.modeLabel
-      ? { modeLabel: clampText(remoteText(redact(session.modeLabel)), 128) }
-      : {}),
-    ...(session.thoughtLevelLabel
-      ? { thoughtLevelLabel: clampText(remoteText(redact(session.thoughtLevelLabel)), 128) }
-      : {}),
-    createdAt: session.createdAt,
-    updatedAt: session.updatedAt,
-    ...(session.lastError
-      ? { lastError: clampText(remoteText(redact(session.lastError)), 1_024) }
-      : {}),
-  };
-}
-
-/** 投影外部代理完整快照（消息、运行态、审批项与可切换配置目录），全文经脱敏管线处理。 */
-export function projectExternalSnapshot(
-  snapshot: ViewExternalSnapshot,
-  redact: (text: string) => string,
-  subscriptionId?: string,
-): RemoteExternalSnapshot {
-  const approvals: RemoteExternalApproval[] = snapshot.approvals.slice(0, 32).map((item) => ({
-    approvalId: item.approvalId,
-    sessionId: item.sessionId,
-    toolCallId: item.toolCallId,
-    toolTitle: clampText(remoteText(redact(item.toolTitle)), 256),
-    ...(item.target ? { target: clampText(remoteText(redact(item.target)), 512) } : {}),
-    ...(item.warning ? { warning: clampText(remoteText(redact(item.warning)), 1_024) } : {}),
-    options: item.options.slice(0, 16).map((opt) => ({
-      optionId: opt.optionId.slice(0, 256),
-      label: clampText(remoteText(redact(opt.label)), 256),
-      kind: opt.kind.slice(0, 64),
-    })),
-    expiresAt: item.expiresAt,
-  }));
-
-  const notices = snapshot.notices.slice(0, 64).map((notice) => ({
-    id: notice.id.slice(0, 256),
-    level: notice.level,
-    text: clampText(remoteText(redact(notice.text)), 4 * 1024),
-  }));
-
-  const configOptions = projectConfigOptions(snapshot.configOptions, redact);
-
-  return {
-    ...(subscriptionId ? { subscriptionId } : {}),
-    session: projectExternalSessionSummary(snapshot.session, redact),
-    sequence: snapshot.sequence,
-    messages: snapshot.messages.slice(-512).map((msg) => toRemoteMessage(msg, redact)),
-    ...(snapshot.operation
-      ? {
-          operation: {
-            id: snapshot.operation.id.slice(0, 256),
-            phase: snapshot.operation.phase,
-            ...(snapshot.operation.result ? { result: snapshot.operation.result } : {}),
-          },
-        }
-      : {}),
-    approvals,
-    notices,
-    ...(configOptions ? { configOptions } : {}),
-  };
-}
-
-/** 投影主机已启用的外部代理目录；剥离命令路径、参数与环境变量名。 */
-export function projectHarnesses(
-  external: ExternalSessionService,
-  redact: (text: string) => string,
-): RemoteHarnessEntry[] {
-  const listed = external.listHarnesses();
-  return listed.harnesses
-    .filter((item) => item.enabled)
-    .slice(0, 64)
-    .map((item) => {
-      const cachedConfigOptions = projectConfigOptions(item.cachedConfigOptions, redact);
-      return {
-        id: item.id.slice(0, 256),
-        name: clampText(remoteText(redact(item.name)), 256),
-        transport: item.transport,
-        ...(cachedConfigOptions ? { cachedConfigOptions } : {}),
-        ...(item.cachedConfigUpdatedAt !== undefined
-          ? { cachedConfigUpdatedAt: item.cachedConfigUpdatedAt }
-          : {}),
-      };
-    });
-}
 
 /**
  * 远程外部代理（ACP / CLI）会话协调器。
@@ -233,7 +103,7 @@ export class RemoteExternalCoordinator {
       fn: (ctx: RemoteCallContext, p: T, key: string) => R,
     ) => void,
   ): void {
-    reg('harness.list', HarnessListParams, () => this.listHarnesses());
+    reg('harness.list', HarnessListParams, (_c, _p, key) => this.listHarnesses(key));
     reg('external.list', ExternalListParams, (_c, p, key) => this.listSessions(p, key));
     reg('external.open', ExternalOpenParams, (c, p, key) => this.open(c, p, key));
     reg('external.attach', ExternalAttachParams, (c, p, key) => this.attach(c, p, key));
@@ -244,9 +114,12 @@ export class RemoteExternalCoordinator {
     reg('external.delete', ExternalDeleteParams, (_c, p, key) => this.delete(p, key));
   }
 
-  /** 列出主机已启用的外部代理目录。 */
-  listHarnesses(): { harnesses: RemoteHarnessEntry[] } {
+  /** 列出主机已启用的外部代理目录；未获准任何工作区的设备返回空列表。 */
+  listHarnesses(deviceKey: string): { harnesses: RemoteHarnessEntry[] } {
     const external = this.requireExternal();
+    if (this.host.grants.listWorkspaces(deviceKey, this.host.workspaces).workspaces.length === 0) {
+      return { harnesses: [] };
+    }
     const redact = (text: string) => this.host.settings.redact(text);
     return { harnesses: projectHarnesses(external, redact) };
   }
@@ -292,6 +165,20 @@ export class RemoteExternalCoordinator {
       ...(initialPrompt ? { requireIdleWorkspace: true } : {}),
     });
     let latest = opened;
+    // 子进程启动期间可能发生撤权或工作区收窄，派发首轮输入与建立订阅前必须复核当前授权。
+    const currentDevice = this.host.grants.device(deviceKey);
+    const stillAuthorized =
+      currentDevice?.grantGeneration === context.connection.grantGeneration &&
+      this.host.grants.allowsSend(deviceKey) &&
+      this.host.grants.allowsWorkspace(deviceKey, params.workspaceId, this.host.workspaces);
+    if (!stillAuthorized) {
+      await external.deleteSession(opened.session.id, ws.root).catch(() => {});
+      if (currentDevice?.grantGeneration !== context.connection.grantGeneration) {
+        throw new Error('UNAUTHENTICATED');
+      }
+      if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
+      throw new Error('WORKSPACE_NOT_FOUND');
+    }
     if (initialPrompt) {
       try {
         latest = await external.dispatchPrompt({
@@ -409,7 +296,7 @@ export class RemoteExternalCoordinator {
     return projectExternalSnapshot(next, redact, sub.id);
   }
 
-  /** 结算外部代理审批请求。 */
+  /** 结算外部代理审批请求；当审批目标或告警因脱敏/截断无法完整展示时，服务端拒绝远程放行。 */
   async approve(
     context: RemoteCallContext,
     params: { subscriptionId: string; approvalId: string; optionId?: string; cancel?: boolean },
@@ -418,6 +305,16 @@ export class RemoteExternalCoordinator {
     if (!this.host.grants.allowsApprove(deviceKey)) throw new Error('FORBIDDEN');
     const external = this.requireExternal();
     const sub = this.requireSubscription(params.subscriptionId, context);
+    if (params.cancel !== true) {
+      const snap = external.getSnapshot(sub.sessionId, sub.workspaceRoot);
+      const pending = snap.approvals.find((item) => item.approvalId === params.approvalId);
+      if (
+        pending &&
+        isExternalApprovalObscured(pending, this.host.settings.captureRedactor(sub.workspaceId))
+      ) {
+        throw new Error('FORBIDDEN');
+      }
+    }
     await external.approveSession({
       sessionId: sub.sessionId,
       approvalId: params.approvalId,

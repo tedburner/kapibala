@@ -1,6 +1,6 @@
 # Kapibala Remote（iOS / Android）
 
-v0.1.11 远程访问的移动端访问器：扫码配对、浏览主机共享工作区的会话、续发文字、选择本轮模型、处理单次审批。所有身份与授权由主机侧判定，本应用只持有自己的设备私钥与已配对主机的公钥。
+远程访问的移动端访问器（支持 LAN / Tailscale / 自部署 Relay 三线路与远程协议 v2）：扫码配对、浏览主机共享工作区的会话、续发文字、选择本轮模型、处理单次审批。所有身份与授权由主机侧判定，本应用只持有自己的设备私钥与已配对主机的公钥。
 
 ## 为什么不在根工作区
 
@@ -8,13 +8,14 @@ v0.1.11 远程访问的移动端访问器：扫码配对、浏览主机共享工
 
 - 根目录的 `pnpm verify` 只覆盖无需原生依赖的手机端逻辑测试。`tsconfig.json` 在本地声明 Expo SDK 54 的编译选项，升级 SDK 时需同步核对。
 - 本应用在 `apps/mobile` 内单独安装、单独 typecheck；
-- 协议包通过 `file:../../packages/protocol` 依赖安装，改动协议后需要先在仓库根重新构建。
+- 协议包与共享客户端通过 `file:../../packages/protocol`、`file:../../packages/client` 依赖安装，改动这两个包后需要先在仓库根重新构建。
 
 ## 安装与运行
 
 ```bash
-# 1) 仓库根：先构建协议包（移动端依赖它的 dist）
+# 1) 仓库根：先构建协议包与共享客户端（移动端依赖它们的 dist）
 pnpm --filter @kiturone/kapibala-protocol build
+pnpm --filter @kiturone/kapibala-client build
 
 # 2) 本目录：安装依赖（需要网络；首次安装 Expo 依赖体积较大）
 cd apps/mobile
@@ -29,20 +30,20 @@ pnpm ios
 pnpm android
 ```
 
-本版新增 Android 原生模块和网络配置。旧开发包需重新生成并编译，Expo Go 无法使用该模块。Android 调试包通过 USB 连接 Metro 时可执行 `adb reverse tcp:8081 tcp:8081` 并使用本机地址。
+本应用包含 Android 局域网原生模块（`modules/kapibala-lan`）与 iOS / Android 双端原生 WSS 模块（`modules/kapibala-wss`，提供结构化网络/TLS 故障分类）。旧开发包需重新生成并编译，Expo Go 无法使用这些原生模块。Android 调试包通过 USB 连接 Metro 时可执行 `adb reverse tcp:8081 tcp:8081` 并使用本机地址。
 
 版本对齐：`app.json` 只声明权限与插件；`expo install --fix` 会把 `expo-*` 依赖对齐到当前 SDK 的推荐版本。
 
 ## 配对与连接
 
-1. 在作为主机的桌面上打开「设置 → 远程访问」，选择共享工作区，开启共享并签发邀请。共享默认为只读，发送和审批权限需分别打开。桌面应用重启后需重新开启共享。
+1. 在作为主机的桌面上打开「设置 → 远程访问」，选择共享工作区，开启共享并签发邀请。共享默认为只读，发送和审批权限需分别打开。共享开关状态持久化，桌面重启后按已启用线路自动恢复。
 2. 移动端点「扫描或粘贴邀请链接」，扫二维码或粘贴 `kapibala://pair?...`；
 3. 主机侧出现待确认设备，核对名称与指纹后批准。确认窗口最长 120 秒，且不得超过签发后 5 分钟的邀请有效期。
 4. 首次配对成功后写入系统凭据存储（Keychain / Keystore），之后从列表一键连接。
 
 邀请链接和二维码携带主机静态公钥与一次性凭据，请勿转发。局域网直连只接受规范的 RFC 1918 私网 IPv4 地址和显式端口。
 
-跨网访问需要双方加入同一 tailnet。先在主机配置有效的 Tailscale HTTPS 入口，将 WebSocket 升级请求连同路径转发到 `http://127.0.0.1:47831`。在关闭共享时填入并保存 `wss://host.tailnet.ts.net/kapibala`（换成实际域名），再开启共享并生成邀请。此模式仅监听回环地址。清空并保存入口后可切回局域网模式。
+跨网访问支持 Tailscale HTTPS 入口与自部署 Relay，且支持 `LAN > Tailscale > Relay` 多线路共存与自动回退（`kapibala://pair?v=2` 三线路邀请，兼容无版本旧邀请）。配置 Tailscale 时，在主机将 WebSocket 升级请求连同路径转发到 `http://127.0.0.1:47831`，在关闭共享时填入 `wss://host.tailnet.ts.net/kapibala`（可选同时保留 LAN 监听）。配置 Relay 时，移动端仅以访问端身份连接，不持有主机注册密钥。
 
 平台权限：
 
@@ -60,5 +61,4 @@ pnpm android
 ## 已知限制
 
 - 未在真实 iOS / Android 真机上完成验收：本仓库交付源码与配置，签名与商店发布走独立流程。
-- 当前支持局域网和 Tailscale WSS 直连，尚未接入 Relay 传输。
 - `expo-camera` 的扫码需要真机摄像头；模拟器请使用粘贴链接路径。
