@@ -9,9 +9,14 @@ import {
   type ModelProvider,
   StructuredLogger,
   builtinTools,
+  detectShell,
 } from '@kiturone/kapibala';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HooksConfigService, attachHooksToSession } from '../src/host/hooks/index.js';
+import {
+  HooksConfigService,
+  attachHooksToSession,
+  executeHookCommand,
+} from '../src/host/hooks/index.js';
 
 const testProfile: ModelProfile = {
   id: 'mock-host-hooks',
@@ -204,6 +209,31 @@ describe('Host M6.1 HooksConfigService & runner', () => {
     expect(opEvents.some((e) => e.domain === 'host.hook' && e.event === 'hook.executed')).toBe(
       true,
     );
+  });
+
+  it('pwsh 下原生命令退出码 2 仍阻断工具，不能降级为普通失败', async (ctx) => {
+    const root = makeTempDir('kpbl-hook-pwsh-');
+    // 显式选择 pwsh，否则装有 Git Bash 的 Windows 机器会绕过这条分支。
+    let shell: ReturnType<typeof detectShell>;
+    try {
+      shell = detectShell({ preference: 'pwsh', cwd: root });
+    } catch {
+      return ctx.skip('未安装可用的 pwsh');
+    }
+    const command = writeHookScript(root, 'deny.cjs', 'process.exit(2);');
+    const result = await executeHookCommand(
+      {
+        id: 'deny',
+        scope: 'global',
+        event: 'PreToolUse',
+        command,
+        timeoutMs: 10_000,
+        enabled: true,
+      },
+      { event: 'PreToolUse', sessionId: 'pwsh', projectRoot: root, executionRoot: root },
+      { shell },
+    );
+    expect(result.outcome).toBe('block');
   });
 
   it('executes stdin JSON + KPBL_* env, handles exit 0 / 2 (audit) / non-zero, timeout kill, and toggle', async () => {

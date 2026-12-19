@@ -566,9 +566,16 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await settingsStage.getByRole('button', { name: '返回工作台', exact: true }).click();
     await expect(settingsStage).toBeHidden();
     await page.screenshot({ path: path.join(artifacts, 'chat-dark.png') });
+    // 在新页面握手后立即推送系统主题变化，覆盖 preload 已接管端口、React 尚未订阅的窗口。
+    await app.evaluate(({ ipcMain, nativeTheme }) => {
+      ipcMain.once('kpbl:ready', () => {
+        setImmediate(() => nativeTheme.emit('updated'));
+      });
+    });
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect.poll(() => page.getByRole('alert').allTextContents()).toEqual([]);
+    await expect(page.getByRole('button', { name: 'API 项目', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '打开设置' }).click();
     await settingsStage.getByRole('tab', { name: '常规', exact: true }).click();
     await settingsStage
