@@ -46,18 +46,18 @@ export class TimelineSource {
       const commit = this.store.commit(sessionId, records);
       if (!commit.items.length) return;
       const slot = this.native.get(sessionId);
-      if (slot)
-        for (const item of commit.items) {
-          // 仅远端可见的安全投影与本地行同寿命。历史补页复用完成后的投影，不在分页时重复推进脱敏状态。
-          const { payload, text, ...base } = item;
-          const projected = this.redactor.projectItem({
-            ...base,
-            ...(text !== undefined && item.kind !== 'tool_call' ? { text } : {}),
-          });
-          if (projected.text !== undefined)
-            projected.text = remoteText(slot.redact(projected.text));
-          this.safe.set(item, projected);
+      for (const item of commit.items) {
+        // 仅远端可见的安全投影与本地行同寿命。历史补页复用完成后的投影，不在分页时重复推进脱敏状态。
+        const { payload, text, ...base } = item;
+        const projected = this.redactor.projectItem({
+          ...base,
+          ...(text !== undefined && item.kind !== 'tool_call' ? { text } : {}),
+        });
+        if (projected.text !== undefined) {
+          projected.text = remoteText(slot ? slot.redact(projected.text) : projected.text);
         }
+        this.safe.set(item, projected);
+      }
       this.audit.recordCoalesce(sessionId, commit.epoch, commit.items.length);
       if (publish) this.hub.publishCommit({ sessionId, ...commit });
     } catch {
@@ -67,12 +67,35 @@ export class TimelineSource {
     }
   }
 
-  /** 只允许投影当前代已处理的原生会话行。缺失状态时拒绝返回明文。 */
+  /**
+   * 远程安全投影：优先复用提交期生成的有状态脱敏结果；对于重启后从持久化加载或外部会话条目，
+   * 现场执行确定性全量脱敏并缓存到 `WeakMap`，既绝不泄露明文又避免误报 `PROJECTION_UNAVAILABLE`。
+   */
   readonly project = (item: TimelineItem): TimelineItem => {
-    const safe = this.safe.get(item);
-    if (!safe) throw new Error('PROJECTION_UNAVAILABLE');
-    return safe;
+    const cached = this.safe.get(item);
+    if (cached) return cached;
+    const { payload, text, ...base } = item;
+    const projected = this.redactor.projectItem({
+      ...base,
+      ...(text !== undefined && item.kind !== 'tool_call' ? { text } : {}),
+    });
+    if (projected.text !== undefined) {
+      const slot = this.native.get(item.sessionId);
+      projected.text = remoteText(slot ? slot.redact(projected.text) : projected.text);
+    }
+    this.safe.set(item, projected);
+    return projected;
   };
+
+  /** 释放外部代理会话对应的 Coalescer 与脱敏状态，防止长时运行内存泄露。 */
+  detachExternal(sessionId: string): void {
+    if (this.native.has(sessionId)) return;
+    this.redactor.clearSession(sessionId);
+    this.failed.delete(sessionId);
+    const stream = this.streams.get(sessionId);
+    this.streams.delete(sessionId);
+    void stream?.close();
+  }
 
   /** 在同一同步边界读取初始消息和订阅后续变化。历史重写必须换代，避免把旧分支拼到新分支。 */
   attach(slot: Slot): () => void {

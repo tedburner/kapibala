@@ -111,11 +111,15 @@ export class RemoteService {
         for (const [id, existing] of this.liveTimelines)
           if (existing.native === native) this.releaseTimeline(id);
         let pending = 0;
+        const drains = new Set<() => void>();
         const peer: TimelineDeliveryPeer = {
           peerId: connectionId,
           bufferedBytes: () => pending,
           canAccept: (bytes) => pending + bytes <= 512 * 1024,
-          onDrain: () => () => {},
+          onDrain: (fn) => {
+            drains.add(fn);
+            return () => drains.delete(fn);
+          },
           emit: (method, id, _seq, params) => {
             if (!this.ensureSubscriptionActive(native)) return;
             const payload = params as {
@@ -144,7 +148,8 @@ export class RemoteService {
                 () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
               )
               .finally(() => {
-                pending -= size;
+                pending = Math.max(0, pending - size);
+                if (pending <= 256 * 1024) for (const fn of [...drains]) fn();
               });
           },
         };

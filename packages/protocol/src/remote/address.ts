@@ -79,7 +79,7 @@ export function isRelayUrl(value: string): boolean {
 export function normalizeRelayUrl(raw: string): string | null {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return null;
-  const candidate = trimmed.startsWith('https://')
+  const candidate = /^https:\/\//i.test(trimmed)
     ? `wss://${trimmed.slice('https://'.length)}`
     : trimmed;
   return isRelayUrl(candidate) ? new URL(candidate).origin : null;

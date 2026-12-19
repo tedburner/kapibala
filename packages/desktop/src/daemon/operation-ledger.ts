@@ -1,6 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 /** 操作账本默认容量上限（全局 1024 条）。 */
 export const DEFAULT_OPERATION_CAPACITY = 1024;
@@ -50,26 +51,39 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * 跨连接、跨槽位回收、跨重启的写入幂等账本。
+ * 基于 `node:sqlite` WAL 的跨连接、跨重启写入幂等账本。
  *
  * 前置约束：
  * - 作用域键固定为 `subject + workspaceId + sessionId + epoch + operationId`；
  * - 相同键同摘要返回既有回执，异摘要抛 `OPERATION_CONFLICT`；
- * - 未决记录（`accepted`）绝不因容量淘汰；若全部已满且无已结算记录可淘汰，则拒绝新请求（`OPERATION_LIMIT`）。
+ * - 未决记录（`accepted`）绝不因容量淘汰；若全部已满且无已结算记录可淘汰，则拒绝新请求（`OPERATION_LIMIT`）；
+ * - 每次 `register`/`settle` 仅做 O(1) 单行 SQLite 事务写入，消除全量 Map 克隆与全文件 JSON 重写。
  */
 export class OperationLedger {
-  private records = new Map<string, OperationReceipt>();
-
+  private readonly records = new Map<string, OperationReceipt>();
   private unavailable = false;
   private readonly capacity: number;
   private readonly persistFile: string | null;
+  private db: DatabaseSync | null = null;
 
   constructor(options?: { readonly persistFile?: string; readonly capacity?: number }) {
     this.capacity = options?.capacity ?? DEFAULT_OPERATION_CAPACITY;
     this.persistFile = options?.persistFile ?? null;
-    if (this.persistFile) {
-      fs.mkdirSync(path.dirname(this.persistFile), { recursive: true });
-      this.load();
+    // 仅在持久化文件已存在时于构造期加载与验真；新目录延后到首次远程写入再建库，避免无远程写入的宿主持有闲置文件锁。
+    if (this.persistFile && fs.existsSync(this.persistFile)) {
+      this.openAndLoad();
+    }
+  }
+
+  /** 关闭底层 SQLite 连接句柄，释放文件锁。 */
+  close(): void {
+    if (this.db) {
+      try {
+        this.db.close();
+      } catch {
+        // 忽略重复关闭
+      }
+      this.db = null;
     }
   }
 
@@ -97,10 +111,10 @@ export class OperationLedger {
       return { duplicate: true, receipt: existing };
     }
 
-    const records = new Map(this.records);
-    if (records.size >= this.capacity) {
-      this.evictOldestSettled(records);
-      if (records.size >= this.capacity) {
+    let victimKey: string | null = null;
+    if (this.records.size >= this.capacity) {
+      victimKey = this.findOldestSettledKey();
+      if (!victimKey) {
         throw new Error('OPERATION_LIMIT');
       }
     }
@@ -119,9 +133,32 @@ export class OperationLedger {
       createdAt: now,
       updatedAt: now,
     };
-    records.set(key, receipt);
-    this.persist(records);
-    this.records = records;
+
+    const db = this.ensureDb();
+    if (db) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (victimKey) {
+          db.prepare('DELETE FROM operation_receipts WHERE key = ?').run(victimKey);
+        }
+        db.prepare('INSERT INTO operation_receipts (key, updated_at, json) VALUES (?, ?, ?)').run(
+          key,
+          now,
+          JSON.stringify(receipt),
+        );
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // 忽略回滚二次异常
+        }
+        throw err;
+      }
+    }
+
+    if (victimKey) this.records.delete(victimKey);
+    this.records.set(key, receipt);
     return { duplicate: false, receipt };
   }
 
@@ -136,6 +173,7 @@ export class OperationLedger {
     const current = this.records.get(key);
     if (!current) return null;
     if (current.status !== 'accepted') return current;
+    const now = Date.now();
     const next: OperationReceipt = {
       key: current.key,
       operationId: current.operationId,
@@ -150,12 +188,14 @@ export class OperationLedger {
         ? { result: outcome.result }
         : { errorCode: outcome.errorCode }),
       createdAt: current.createdAt,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
-    const records = new Map(this.records);
-    records.set(key, next);
-    this.persist(records);
-    this.records = records;
+    if (this.db) {
+      this.db
+        .prepare('UPDATE operation_receipts SET updated_at = ?, json = ? WHERE key = ?')
+        .run(now, JSON.stringify(next), key);
+    }
+    this.records.set(key, next);
     return next;
   }
 
@@ -165,62 +205,84 @@ export class OperationLedger {
     return this.records.get(buildScopeKey({ ...scope, operationId }));
   }
 
-  /** 按 `operationId` 与授权主体查询回执（供 `operation.get` 调用）。 */
+  /** 按 `operationId` 与授权主体查询唯一回执（供 `operation.get` 调用）。 */
   get(operationId: string, subject: string): OperationReceipt | null {
     if (this.unavailable) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
-    const matches = [...this.records.values()].filter(
-      (rec) => rec.operationId === operationId && rec.subject === subject,
-    );
-    return matches.length === 1 ? matches[0]! : null;
+    let match: OperationReceipt | null = null;
+    for (const rec of this.records.values()) {
+      if (rec.operationId === operationId && rec.subject === subject) {
+        if (match) return null;
+        match = rec;
+      }
+    }
+    return match;
   }
 
-  private evictOldestSettled(records: Map<string, OperationReceipt>): void {
+  private findOldestSettledKey(): string | null {
     let victim: OperationReceipt | null = null;
-    for (const rec of records.values()) {
-      // 未决记录严禁淘汰
+    for (const rec of this.records.values()) {
       if (rec.status === 'accepted') continue;
       if (!victim || rec.updatedAt < victim.updatedAt) {
         victim = rec;
       }
     }
-    if (victim) records.delete(victim.key);
+    return victim ? victim.key : null;
   }
 
-  private persist(records: Map<string, OperationReceipt>): void {
-    if (!this.persistFile) return;
-    const tmp = `${this.persistFile}.${randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, records: [...records.values()] }), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(tmp, this.persistFile);
+  private ensureDb(): DatabaseSync | null {
+    if (!this.persistFile) return null;
+    if (this.db) return this.db;
+    fs.mkdirSync(path.dirname(this.persistFile), { recursive: true });
+    this.openAndLoad();
+    if (this.unavailable) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    return this.db;
   }
 
-  private load(): void {
+  private openAndLoad(): void {
     if (!this.persistFile) return;
+    let db: DatabaseSync | null = null;
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.persistFile, 'utf8')) as {
-        version?: number;
-        records?: OperationReceipt[];
-      };
-      if (parsed.version !== 1 || !Array.isArray(parsed.records)) throw new Error('INVALID_LEDGER');
-      for (const rec of parsed.records) {
+      db = new DatabaseSync(this.persistFile);
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+        CREATE TABLE IF NOT EXISTS operation_receipts (
+          key TEXT PRIMARY KEY,
+          updated_at INTEGER NOT NULL,
+          json TEXT NOT NULL
+        );
+      `);
+      const rows = db.prepare('SELECT key, json FROM operation_receipts').all() as Array<{
+        key: string;
+        json: string;
+      }>;
+      for (const row of rows) {
+        const rec = JSON.parse(row.json) as OperationReceipt;
         if (
           !rec ||
           typeof rec.operationId !== 'string' ||
+          rec.key !== row.key ||
           rec.key !== buildScopeKey(rec) ||
           typeof rec.paramsDigest !== 'string' ||
           !['accepted', 'completed', 'failed'].includes(rec.status) ||
           this.records.has(rec.key)
-        )
+        ) {
           throw new Error('INVALID_LEDGER');
+        }
         this.records.set(rec.key, rec);
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.db = db;
+    } catch {
       // 无法排除既有操作已受理时，保留原文件并隔离远程写入，本地会话仍可用。
+      try {
+        db?.close();
+      } catch {
+        // 忽略关闭异常
+      }
       this.records.clear();
       this.unavailable = true;
+      this.close();
     }
   }
 }

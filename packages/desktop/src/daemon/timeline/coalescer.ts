@@ -47,6 +47,10 @@ export function clampUtf8ByCodePoint(
   text: string,
   maxBytes: number,
 ): { readonly text: string; readonly truncated: boolean } {
+  // Fast-path：每个 UTF-16 码元编码为 UTF-8 最多占 3 字节（代理对 2 码元共 4 字节 ≤ 6），绝不超限时跳过 Buffer 分配。
+  if (text.length * 3 <= maxBytes) {
+    return { text, truncated: false };
+  }
   const buf = Buffer.from(text, 'utf8');
   if (buf.length <= maxBytes) {
     return { text, truncated: false };
@@ -127,19 +131,12 @@ export class TimelineCoalescer {
     this.pending = null;
   }
 
-  /** 换代后的完整历史在同一事务编号，避免逐块重写整个缓存。仅在新代初始边界使用。 */
-  seed(inputs: readonly CoalescerInput[]): void {
-    if (this.closed || !inputs.length) return;
-    this.setEpoch(inputs[0]!.epoch);
-    this.enqueueCommit(inputs.map((input) => this.normalize(input)));
-  }
-
   /** 推入一条源增量事件；按合并规则决定立即提交还是窗口内合并。 */
   push(input: CoalescerInput): void {
     if (this.closed) return;
     if (input.epoch < this.activeEpoch) return;
     if (input.epoch > this.activeEpoch) {
-      this.activeEpoch = input.epoch;
+      this.setEpoch(input.epoch);
     }
 
     const record = this.normalize(input);
@@ -201,10 +198,10 @@ export class TimelineCoalescer {
     await this.commitChain;
   }
 
-  /** 停机关闭：刷新剩余缓冲并阻止后续写入。 */
+  /** 停机关闭：先封锁后续写入，再刷新剩余缓冲并等待在途提交完成。 */
   async close(): Promise<void> {
-    await this.flush();
     this.closed = true;
+    await this.flush();
   }
 
   private flushSyncAndEnqueue(immediate: CoalescedRecord): void {

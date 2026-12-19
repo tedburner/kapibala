@@ -16,18 +16,8 @@ export interface IssuedConnectionTicket {
   readonly expiresAt: number;
 }
 
-/** 一次性本机路径选择票据元数据（仅本机角色可签发与消费）。 */
-export interface IssuedPathTicket {
-  readonly token: string;
-  readonly windowId: number;
-  readonly purpose: 'workspace_add' | 'file_attach' | 'export';
-  readonly workspaceId?: string;
-  readonly normalizedPath: string;
-  readonly expiresAt: number;
-}
-
 /**
- * Local Daemon 一次性票据仓库：管理 256-bit 随机连接票据与本机路径票据。
+ * Local Daemon 一次性票据仓库：管理 256-bit 随机连接票据。
  *
  * 前置约束：
  * - 每张连接票据严格绑定 `instanceId + windowId + navGen + role + allowedHostId + origin`；
@@ -35,7 +25,6 @@ export interface IssuedPathTicket {
  */
 export class DaemonTicketStore {
   private readonly tickets = new Map<string, IssuedConnectionTicket>();
-  private readonly pathTickets = new Map<string, IssuedPathTicket>();
 
   constructor(
     private readonly instanceId: string,
@@ -85,7 +74,7 @@ export class DaemonTicketStore {
     return record;
   }
 
-  /** 按窗口撤销其未消费的连接票据与路径票据（窗口刷新、销毁或角色变化时调用）。 */
+  /** 按窗口撤销其未消费的连接票据（窗口刷新、销毁或角色变化时调用）。 */
   revokeWindow(windowId: number, maxNavGen?: number): number {
     let removed = 0;
     for (const [token, ticket] of [...this.tickets.entries()]) {
@@ -94,58 +83,13 @@ export class DaemonTicketStore {
         removed += 1;
       }
     }
-    for (const [token, pt] of [...this.pathTickets.entries()]) {
-      if (pt.windowId === windowId) {
-        this.pathTickets.delete(token);
-        removed += 1;
-      }
-    }
     return removed;
-  }
-
-  /** 签发一张由 Main 原生对话框产出的一次性路径票据。 */
-  issuePathTicket(input: {
-    readonly windowId: number;
-    readonly purpose: IssuedPathTicket['purpose'];
-    readonly workspaceId?: string;
-    readonly normalizedPath: string;
-    readonly ttlMs?: number;
-  }): IssuedPathTicket {
-    this.pruneExpired();
-    const token = randomBytes(32).toString('base64url');
-    const ticket: IssuedPathTicket = {
-      token,
-      windowId: input.windowId,
-      purpose: input.purpose,
-      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-      normalizedPath: input.normalizedPath,
-      expiresAt: this.now() + (input.ttlMs ?? 30_000),
-    };
-    this.pathTickets.set(token, ticket);
-    return ticket;
-  }
-
-  /** 原子消费路径票据，核对窗口与用途。 */
-  consumePathTicket(
-    token: string,
-    expected: { readonly windowId: number; readonly purpose: IssuedPathTicket['purpose'] },
-  ): IssuedPathTicket | null {
-    this.pruneExpired();
-    const record = this.pathTickets.get(token);
-    if (!record) return null;
-    this.pathTickets.delete(token);
-    if (record.expiresAt <= this.now()) return null;
-    if (record.windowId !== expected.windowId || record.purpose !== expected.purpose) return null;
-    return record;
   }
 
   private pruneExpired(): void {
     const t = this.now();
     for (const [token, ticket] of this.tickets.entries()) {
       if (ticket.expiresAt <= t) this.tickets.delete(token);
-    }
-    for (const [token, ticket] of this.pathTickets.entries()) {
-      if (ticket.expiresAt <= t) this.pathTickets.delete(token);
     }
   }
 }

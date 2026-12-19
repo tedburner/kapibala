@@ -17,6 +17,7 @@ config.resolver.unstable_enablePackageExports = true;
 config.resolver.nodeModulesPaths = [
   path.join(projectRoot, 'node_modules'),
   path.join(repositoryRoot, 'packages/protocol/node_modules'),
+  path.join(repositoryRoot, 'packages/client/node_modules'),
   path.join(repositoryRoot, 'node_modules'),
 ];
 

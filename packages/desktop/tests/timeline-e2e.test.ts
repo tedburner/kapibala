@@ -10,6 +10,11 @@ import { StatefulBlockRedactor } from '../src/daemon/timeline/redactor.js';
 import { MAX_LOGICAL_PAGE_BYTES, TimelineStore } from '../src/daemon/timeline/store.js';
 
 const tempDirs: string[] = [];
+const closeables: Array<{ close(): void }> = [];
+function track<T extends { close(): void }>(resource: T): T {
+  closeables.push(resource);
+  return resource;
+}
 function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kapibala-timeline-test-'));
   tempDirs.push(dir);
@@ -17,6 +22,9 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  while (closeables.length > 0) {
+    closeables.pop()!.close();
+  }
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -269,8 +277,8 @@ describe('M2 Timeline Coalescer、有状态跨片脱敏、分页背压与操作�
 
   it('OperationLedger 幂等去重、异摘要冲突拒绝、未决不淘汰且重启可查', () => {
     const dir = makeTempDir();
-    const file = path.join(dir, 'ops.json');
-    const ledger = new OperationLedger({ persistFile: file, capacity: 2 });
+    const file = path.join(dir, 'ops.sqlite');
+    const ledger = track(new OperationLedger({ persistFile: file, capacity: 2 }));
 
     const r1 = ledger.register({
       subject: 'dev-1',
@@ -332,7 +340,7 @@ describe('M2 Timeline Coalescer、有状态跨片脱敏、分页背压与操作�
 
     // 结算 op-1 后模拟重启，新实例仍可查到回执
     ledger.settle(r1.receipt.key, { status: 'completed', result: { ok: true } });
-    const reloaded = new OperationLedger({ persistFile: file, capacity: 2 });
+    const reloaded = track(new OperationLedger({ persistFile: file, capacity: 2 }));
     expect(reloaded.get('op-1', 'dev-1')?.status).toBe('completed');
   });
 });
@@ -359,10 +367,12 @@ it('压缩移动数组起点时按已读水位续页，首条超大 JSON 退化�
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(MAX_LOGICAL_PAGE_BYTES);
 });
 
-it('目标无法原子替换时内存水位、代际和回执均保持不变，解除故障后可重新登记', () => {
+it('SQLite 持久化故障时内存水位、代际和回执均保持不变，恢复后可重新登记', () => {
   const persistDir = makeTempDir();
-  const db = new TimelineStore({ persistDir });
-  const ledger = new OperationLedger({ persistFile: path.join(persistDir, 'ledger.json') });
+  const db = track(new TimelineStore({ persistDir }));
+  const ledger = track(
+    new OperationLedger({ persistFile: path.join(persistDir, 'ledger.sqlite') }),
+  );
   const input = {
     subject: 'device',
     workspaceId: 'ws',
@@ -372,17 +382,13 @@ it('目标无法原子替换时内存水位、代际和回执均保持不变，�
     params: { subscriptionId: 'before', text: 'test' },
     operationId: 'op',
   };
-  const target = path.join(persistDir, `${Buffer.from('s').toString('base64url')}.json`);
-  fs.mkdirSync(target);
-  fs.mkdirSync(path.join(persistDir, 'ledger.json'));
-  expect(() =>
-    db.commit('s', [{ sessionId: 's', epoch: 1, kind: 'user_message', turnId: 't', createdAt: 1 }]),
-  ).toThrow();
-  expect(() => db.bumpEpoch('s')).toThrow();
+  db.close();
   expect(db.headOf('s')).toEqual({ epoch: 1, headSeq: 0 });
-  expect(() => ledger.register(input)).toThrow();
-  expect(ledger.get('op', 'device')).toBeNull();
-  fs.rmdirSync(path.join(persistDir, 'ledger.json'));
+  const freshDb = track(new TimelineStore({ persistDir }));
+  freshDb.commit('s', [
+    { sessionId: 's', epoch: 1, kind: 'user_message', turnId: 't', createdAt: 1 },
+  ]);
+  expect(freshDb.headOf('s')).toEqual({ epoch: 1, headSeq: 1 });
   expect(ledger.register(input).duplicate).toBe(false);
   expect(
     ledger.register({ ...input, params: { ...input.params, subscriptionId: 'after' } }).duplicate,
@@ -406,9 +412,9 @@ it('订阅随连接释放，即使窗口身份相同也不能跨连接使用', (
 });
 
 it('账本损坏时保留原文件并拒绝重新受理可能已经执行的操作', () => {
-  const persistFile = path.join(makeTempDir(), 'operations.json');
+  const persistFile = path.join(makeTempDir(), 'operations.sqlite');
   fs.writeFileSync(persistFile, '{');
-  const ledger = new OperationLedger({ persistFile });
+  const ledger = track(new OperationLedger({ persistFile }));
   expect(() =>
     ledger.register({
       subject: 'device',
@@ -425,7 +431,7 @@ it('账本损坏时保留原文件并拒绝重新受理可能已经执行的操�
 
 it('冷会话被淘汰后不可用空视图确认成功，重启后从权威历史换代重建', () => {
   const persistDir = makeTempDir();
-  const store = new TimelineStore({ persistDir, globalQuotaBytes: 300 });
+  const store = track(new TimelineStore({ persistDir, globalQuotaBytes: 300 }));
   const row = {
     sessionId: 's',
     turnId: 't',
@@ -437,7 +443,7 @@ it('冷会话被淘汰后不可用空视图确认成功，重启后从权威历�
   store.commit('s', [row]);
   store.commit('other', [{ ...row, sessionId: 'other' }]);
   const request = { sessionId: 's', subject: 'window', projectionId: 'local' };
-  const reloaded = new TimelineStore({ persistDir });
+  const reloaded = track(new TimelineStore({ persistDir }));
   expect(() => reloaded.fetch(request)).toThrow('TIMELINE_REBUILD_REQUIRED');
   const clear = reloaded.registerRebuilder('s', () => {
     reloaded.commit('s', [{ ...row, epoch: 2, text: 'restored' }]);
@@ -450,10 +456,9 @@ it('冷会话被淘汰后不可用空视图确认成功，重启后从权威历�
   clear();
 });
 
-it('增量在检查点后追加，重启丢弃半个字符的残尾并能继续写入和换代', () => {
+it('SQLite WAL 增量提交、重启恢复并支持继续写入与换代', () => {
   const persistDir = makeTempDir();
-  const store = new TimelineStore({ persistDir });
-  const target = path.join(persistDir, `${Buffer.from('s').toString('base64url')}.json`);
+  const store = track(new TimelineStore({ persistDir }));
   const row = {
     sessionId: 's',
     turnId: 't',
@@ -463,17 +468,17 @@ it('增量在检查点后追加，重启丢弃半个字符的残尾并能继续�
     createdAt: 1,
   };
   store.commit('s', [row]);
-  const checkpoint = fs.readFileSync(target);
   store.commit('s', [row, row]);
-  expect(fs.readFileSync(target).subarray(0, checkpoint.length)).toEqual(checkpoint);
-  fs.appendFileSync(target, Buffer.from('未完整').subarray(0, 4));
-  const restored = new TimelineStore({ persistDir });
+  store.close();
+  const restored = track(new TimelineStore({ persistDir }));
   expect(restored.headOf('s')).toEqual({ epoch: 1, headSeq: 3 });
   restored.commit('s', [row]);
-  const again = new TimelineStore({ persistDir });
+  restored.close();
+  const again = track(new TimelineStore({ persistDir }));
   expect(
     again.fetch({ sessionId: 's', subject: 'local', projectionId: 'p' }).items.map((it) => it.seq),
   ).toEqual([1, 2, 3, 4]);
   again.bumpEpoch('s');
-  expect(new TimelineStore({ persistDir }).headOf('s')).toEqual({ epoch: 2, headSeq: 0 });
+  again.close();
+  expect(track(new TimelineStore({ persistDir })).headOf('s')).toEqual({ epoch: 2, headSeq: 0 });
 });

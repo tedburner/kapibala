@@ -205,6 +205,21 @@ export function createAppWindow(
       normalizeMainFrameUrl(contents.mainFrame.url) === expectedURL,
   );
   const ticketSlots = host.ticketSlots ?? new TicketSlotRegistry();
+  // 窗口创建期预计算不变的静态前缀与开发源，避免每次 onBeforeRequest 重复构造 URL。
+  const appOriginPrefix = `${APP_ORIGIN}/`;
+  const previewSchemePrefix = `${PREVIEW_SCHEME}:`;
+  const rendererDirPrefix = normalizeUrl(pathToFileURL(rendererDir + path.sep).href);
+  let devOrigin: string | null = null;
+  let devWsOrigin: string | null = null;
+  if (assets.developmentURL) {
+    try {
+      devOrigin = new URL(assets.developmentURL).origin;
+      devWsOrigin = new URL(assets.developmentURL.replace(/^http:/, 'ws:')).origin;
+    } catch {
+      devOrigin = null;
+      devWsOrigin = null;
+    }
+  }
   const unregisterSessionPolicy = registerWindowSessionPolicy(
     win.webContents.session,
     {
@@ -217,58 +232,51 @@ export function createAppWindow(
       loopbackEndpoint: host.loopbackEndpoint,
       allowRequest: (details) => {
         const url = normalizeUrl(details.url);
+        if (url.startsWith('devtools://')) return true;
+        if (url.startsWith(previewSchemePrefix)) return true;
         const isSubFrameNavigation = details.resourceType === 'subFrame';
         const isMainFrameRequest =
           !isSubFrameNavigation &&
           (details.resourceType === 'mainFrame' || details.frame === win.webContents.mainFrame);
-        const allowedAppScheme = isMainFrameRequest && url.startsWith(`${APP_ORIGIN}/`);
-        const allowedFile =
-          isMainFrameRequest &&
-          url.startsWith(normalizeUrl(pathToFileURL(rendererDir + path.sep).href));
-        let allowedDevelopment = false;
-        if (assets.developmentURL && isMainFrameRequest) {
-          try {
-            const devOrigin = new URL(assets.developmentURL).origin;
-            const devWsOrigin = new URL(assets.developmentURL.replace('http:', 'ws:')).origin;
-            const targetOrigin = new URL(url).origin;
-            allowedDevelopment = targetOrigin === devOrigin || targetOrigin === devWsOrigin;
-          } catch {
-            allowedDevelopment = false;
+        if (isMainFrameRequest) {
+          if (url.startsWith(appOriginPrefix) || url.startsWith(rendererDirPrefix)) return true;
+          if (devOrigin && devWsOrigin) {
+            try {
+              const targetOrigin = new URL(url).origin;
+              if (targetOrigin === devOrigin || targetOrigin === devWsOrigin) return true;
+            } catch {
+              // 非法 URL 拒绝
+            }
+          }
+          const endpoint = host.loopbackEndpoint?.();
+          if (
+            endpoint &&
+            details.resourceType === 'webSocket' &&
+            details.url === `${endpoint}${LOCAL_WS_PATH}`
+          ) {
+            return true;
           }
         }
-        const endpoint = host.loopbackEndpoint?.();
-        const allowedLocalDaemonWs =
-          Boolean(endpoint) &&
-          isMainFrameRequest &&
-          details.resourceType === 'webSocket' &&
-          details.url === `${endpoint}${LOCAL_WS_PATH}`;
-        // 预览文档走独立协议；不在白名单里会被这里统一取消，表现为 iframe 空白。
-        const allowedPreview = url.startsWith(`${PREVIEW_SCHEME}:`);
-        // 工作台本地开发服务预览：仅允许非主帧（沙箱子帧 iframe 及其内部 HMR）访问非宿主端口且非 Local Daemon 端口的本机回环开发端口。
-        const allowedLoopbackPreview =
+        // 工作台本地开发服务预览：必须明确归属已登记窗口且为非主帧，禁止无 webContentsId/无 frame 后台请求借此探测本机任意端口。
+        if (
           !isMainFrameRequest &&
+          details.webContentsId !== undefined &&
+          details.frame !== undefined &&
           isAllowedLoopbackSubframeUrl(details.url, {
             hostOrigin: assets.developmentURL,
-            blockedOrigins: [endpoint],
-          });
-        // 消息正文里的远程图片是唯一放行的外部子资源：只认 image 类型与公网 http(s)，
-        // 阻断本机回环、云元数据与内网段以防 SSRF，脚本/样式/字体等请求继续被取消。
-        const allowedRemoteImage = details.resourceType === 'image' && isAllowedRemoteImageUrl(url);
-        // `data:` 仅对图片与字体放行，纵深防御避免子帧或脚本借 `data:` 绕过外链约束。
-        const allowedDataUrl =
+            blockedOrigins: [host.loopbackEndpoint?.()],
+          })
+        ) {
+          return true;
+        }
+        if (details.resourceType === 'image' && isAllowedRemoteImageUrl(url)) return true;
+        if (
           url.startsWith('data:') &&
-          (details.resourceType === 'image' || details.resourceType === 'font');
-        return (
-          allowedAppScheme ||
-          allowedFile ||
-          allowedDevelopment ||
-          allowedLocalDaemonWs ||
-          allowedPreview ||
-          allowedLoopbackPreview ||
-          allowedRemoteImage ||
-          url.startsWith('devtools://') ||
-          allowedDataUrl
-        );
+          (details.resourceType === 'image' || details.resourceType === 'font')
+        ) {
+          return true;
+        }
+        return false;
       },
     },
     ticketSlots,

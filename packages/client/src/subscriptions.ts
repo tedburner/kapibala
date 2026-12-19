@@ -1,8 +1,7 @@
-import { utf8 } from '@kiturone/kapibala-protocol';
 import {
   REMOTE_EVENTS,
   REMOTE_METHODS,
-  TimelineDeltaEvent,
+  type TimelineDeltaEvent,
   TimelineFetchResult,
   TimelineInvalidatedEvent,
   type TimelineItem,
@@ -10,12 +9,15 @@ import {
   TimelineResyncRequiredEvent,
   TimelineSubscribeResult,
 } from '@kiturone/kapibala-protocol/remote';
-import type { PrewarmedSubscription } from './prewarm.js';
+import { type PrewarmedSubscription, resumePrewarmedSubscription } from './prewarm.js';
 import {
   type OwnedEntry,
   applyFetchPage,
   applyItems,
   consumeBufferedFrames,
+  createOwnedEntry,
+  estimateDeltaBytes,
+  fastParseTimelineDelta,
   replaceBaseline,
   resetTransientBuffer,
 } from './timeline-view.js';
@@ -61,24 +63,7 @@ export class OwnedSubscriptions {
   ): () => void {
     let entry = this.entries.get(sessionId);
     if (!entry) {
-      entry = {
-        sessionId,
-        workspaceId: options?.workspaceId,
-        observers: new Set(),
-        remoteSubscriptionId: null,
-        epoch: null,
-        projectionId: null,
-        lastSeq: 0,
-        items: [],
-        appliedKeys: new Set(),
-        terminalToolCalls: new Set(),
-        status: 'idle',
-        buffer: [],
-        bufferedBytes: 0,
-        bufferOverflowed: false,
-        syncToken: 0,
-        syncingPromise: null,
-      };
+      entry = createOwnedEntry(sessionId, options?.workspaceId);
       this.entries.set(sessionId, entry);
     }
     entry.observers.add(observer);
@@ -101,6 +86,7 @@ export class OwnedSubscriptions {
             .catch(() => {});
         }
         target.syncToken++;
+        this.clearRetryTimer(target);
         this.entries.delete(sessionId);
       }
     };
@@ -145,6 +131,7 @@ export class OwnedSubscriptions {
       entry.remoteSubscriptionId = null;
       entry.syncToken += 1;
       entry.syncingPromise = null;
+      this.clearRetryTimer(entry);
       resetTransientBuffer(entry);
       if (entry.status !== 'revoked') {
         entry.status = 'idle';
@@ -161,18 +148,34 @@ export class OwnedSubscriptions {
     this.connection = null;
     this.byRemoteId.clear();
     for (const entry of this.entries.values()) {
-      entry.remoteSubscriptionId = null;
-      entry.epoch = null;
-      entry.projectionId = null;
-      entry.lastSeq = 0;
-      entry.items = [];
-      entry.appliedKeys.clear();
-      entry.terminalToolCalls.clear();
-      entry.syncToken += 1;
-      entry.syncingPromise = null;
-      resetTransientBuffer(entry);
-      entry.status = 'revoked';
-      this.notify(entry);
+      this.revokeEntry(entry);
+    }
+  }
+
+  private revokeEntry(entry: OwnedEntry): void {
+    if (entry.remoteSubscriptionId) {
+      this.byRemoteId.delete(entry.remoteSubscriptionId);
+    }
+    entry.remoteSubscriptionId = null;
+    entry.epoch = null;
+    entry.projectionId = null;
+    entry.lastSeq = 0;
+    entry.items = [];
+    entry.appliedKeys.clear();
+    entry.terminalToolCalls.clear();
+    entry.syncToken += 1;
+    entry.syncingPromise = null;
+    entry.resyncTarget = undefined;
+    this.clearRetryTimer(entry);
+    resetTransientBuffer(entry);
+    entry.status = 'revoked';
+    this.notify(entry);
+  }
+
+  private clearRetryTimer(entry: OwnedEntry): void {
+    if (entry.retryTimer) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
     }
   }
 
@@ -185,9 +188,9 @@ export class OwnedSubscriptions {
     if (!entry || entry.remoteSubscriptionId !== subscriptionId) return;
 
     if (method === REMOTE_EVENTS.timelineDelta) {
-      const parsed = TimelineDeltaEvent.safeParse(params);
-      if (!parsed.success || parsed.data.sessionId !== entry.sessionId) return;
-      this.handleDelta(entry, gen, parsed.data);
+      const delta = fastParseTimelineDelta(params);
+      if (!delta || delta.sessionId !== entry.sessionId) return;
+      this.handleDelta(entry, gen, delta);
       return;
     }
 
@@ -206,20 +209,7 @@ export class OwnedSubscriptions {
       const parsed = TimelineInvalidatedEvent.safeParse(params);
       if (!parsed.success || parsed.data.sessionId !== entry.sessionId) return;
       if (parsed.data.reason === 'grant_narrowed' || parsed.data.reason === 'session_closed') {
-        this.byRemoteId.delete(subscriptionId);
-        entry.remoteSubscriptionId = null;
-        entry.syncToken++;
-        entry.syncingPromise = null;
-        entry.resyncTarget = undefined;
-        resetTransientBuffer(entry);
-        entry.items = [];
-        entry.appliedKeys.clear();
-        entry.terminalToolCalls.clear();
-        entry.epoch = null;
-        entry.projectionId = null;
-        entry.lastSeq = 0;
-        entry.status = 'revoked';
-        this.notify(entry);
+        this.revokeEntry(entry);
         return;
       }
       if (this.connection) {
@@ -268,6 +258,7 @@ export class OwnedSubscriptions {
         } else {
           entry.lastSeq = Math.max(entry.lastSeq, prewarmed.headSeq);
         }
+        entry.retryAttempt = 0;
         entry.status = 'live';
         this.notify(entry);
         // 候选订阅预热时为 readonly，切回接管后通过 timeline.resume 升级为 live 接收后续实时增量。
@@ -283,7 +274,7 @@ export class OwnedSubscriptions {
   private handleDelta(entry: OwnedEntry, gen: number, delta: TimelineDeltaEvent): void {
     if (entry.status === 'syncing' || entry.status === 'resyncing') {
       if (entry.bufferOverflowed) return;
-      const bytes = utf8(JSON.stringify(delta)).length;
+      const bytes = estimateDeltaBytes(delta);
       if (
         entry.buffer.length + 1 > MAX_BUFFERED_DELTA_FRAMES ||
         entry.bufferedBytes + bytes > MAX_BUFFERED_DELTA_BYTES
@@ -325,25 +316,20 @@ export class OwnedSubscriptions {
     conn: DaemonConnection,
     prewarmed: PrewarmedSubscription,
   ): Promise<void> {
-    try {
-      const raw = await conn.request(REMOTE_METHODS.timelineResume, {
-        subscriptionId: prewarmed.subscriptionId,
-        epoch: entry.epoch ?? prewarmed.epoch,
-        throughSeq: entry.lastSeq,
-      });
-      if (!this.isCurrent(entry, gen, token)) return;
-      const parsed = TimelineResumeResult.safeParse(raw);
-      if (!parsed.success) return;
-      if (parsed.data.status === 'behind')
-        void this.runResync(entry, gen, conn, parsed.data.latestSeq);
-      else if (parsed.data.status === 'reset') {
-        entry.epoch = null;
-        entry.projectionId = null;
-        entry.lastSeq = 0;
-        void this.startRestore(entry, gen, conn);
-      }
-    } catch {
-      // 兼容不支持 resume 的轻量连接或 mock
+    const resumed = await resumePrewarmedSubscription(
+      conn,
+      prewarmed.subscriptionId,
+      entry.epoch ?? prewarmed.epoch,
+      entry.lastSeq,
+    );
+    if (!resumed || !this.isCurrent(entry, gen, token)) return;
+    if (resumed.status === 'behind') {
+      void this.runResync(entry, gen, conn, resumed.latestSeq);
+    } else if (resumed.status === 'reset') {
+      entry.epoch = null;
+      entry.projectionId = null;
+      entry.lastSeq = 0;
+      void this.startRestore(entry, gen, conn);
     }
   }
 
@@ -354,6 +340,9 @@ export class OwnedSubscriptions {
     conn: DaemonConnection,
   ): void {
     if (!this.isCurrent(entry, gen, token)) return;
+    entry.syncToken += 1;
+    entry.syncingPromise = null;
+    entry.resyncTarget = undefined;
     const staleSubId = entry.remoteSubscriptionId;
     if (staleSubId) {
       this.byRemoteId.delete(staleSubId);
@@ -365,7 +354,11 @@ export class OwnedSubscriptions {
     resetTransientBuffer(entry);
     entry.status = 'idle';
     this.notify(entry);
+    this.clearRetryTimer(entry);
+    const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(entry.retryAttempt, 5));
+    entry.retryAttempt += 1;
     const timer = setTimeout(() => {
+      entry.retryTimer = null;
       if (
         this.connectionGeneration === gen &&
         this.connection === conn &&
@@ -374,8 +367,9 @@ export class OwnedSubscriptions {
         !entry.syncingPromise
       )
         void this.startRestore(entry, gen, conn);
-    }, 1_000);
+    }, delayMs);
     (timer as { unref?: () => void }).unref?.();
+    entry.retryTimer = timer;
   }
 
   private startRestore(
@@ -385,6 +379,7 @@ export class OwnedSubscriptions {
   ): Promise<void> {
     entry.syncToken += 1;
     const token = entry.syncToken;
+    this.clearRetryTimer(entry);
     if (entry.remoteSubscriptionId) {
       const subscriptionId = entry.remoteSubscriptionId;
       this.byRemoteId.delete(subscriptionId);
@@ -398,7 +393,7 @@ export class OwnedSubscriptions {
     resetTransientBuffer(entry);
     this.notify(entry);
 
-    const task = (async () => {
+    return this.runSyncTask(entry, gen, token, connection, async () => {
       const sub = TimelineSubscribeResult.parse(
         await connection.request(REMOTE_METHODS.timelineSubscribe, {
           sessionId: entry.sessionId,
@@ -420,22 +415,12 @@ export class OwnedSubscriptions {
       await this.drainBufferOrRefetch(entry, gen, token, connection, sub.subscriptionId);
       if (!this.isCurrent(entry, gen, token)) return;
 
+      entry.retryAttempt = 0;
       entry.status = 'live';
       const snap = this.snapshotOf(entry);
       this.notify(entry);
       for (const observer of [...entry.observers]) observer.onRestored?.(entry.sessionId, snap);
-    })()
-      .catch(() => this.handleSyncFailure(entry, gen, token, connection))
-      .finally(() => {
-        if (!this.isCurrent(entry, gen, token)) return;
-        entry.syncingPromise = null;
-        const target = entry.resyncTarget;
-        entry.resyncTarget = undefined;
-        if (target !== undefined) return this.runResync(entry, gen, connection, target);
-      });
-
-    entry.syncingPromise = task;
-    return task;
+    });
   }
 
   private runResync(
@@ -449,22 +434,19 @@ export class OwnedSubscriptions {
 
     entry.syncToken += 1;
     const token = entry.syncToken;
+    this.clearRetryTimer(entry);
     entry.status = 'resyncing';
     resetTransientBuffer(entry);
     this.notify(entry);
 
-    const task = (async () => {
+    return this.runSyncTask(entry, gen, token, connection, async () => {
       for (let round = 0; round < 8; round++) {
         await this.fetchUntilCaughtUp(entry, gen, token, connection, subscriptionId);
         if (!this.isCurrent(entry, gen, token)) return;
-
         await this.drainBufferOrRefetch(entry, gen, token, connection, subscriptionId);
         if (!this.isCurrent(entry, gen, token)) return;
-
         if (entry.epoch === null) {
-          if (this.isCurrent(entry, gen, token)) {
-            await this.startRestore(entry, gen, connection);
-          }
+          if (this.isCurrent(entry, gen, token)) await this.startRestore(entry, gen, connection);
           return;
         }
         const resumeRaw = await connection.request(REMOTE_METHODS.timelineResume, {
@@ -477,6 +459,7 @@ export class OwnedSubscriptions {
         if (resume.status === 'live') {
           await this.drainBufferOrRefetch(entry, gen, token, connection, subscriptionId);
           if (!this.isCurrent(entry, gen, token)) return;
+          entry.retryAttempt = 0;
           entry.status = 'live';
           this.notify(entry);
           return;
@@ -486,12 +469,19 @@ export class OwnedSubscriptions {
           entry.projectionId = null;
           entry.lastSeq = 0;
         }
-        // behind 或 reset：进入下一轮继续追页
       }
-      if (this.isCurrent(entry, gen, token)) {
-        await this.startRestore(entry, gen, connection);
-      }
-    })()
+      if (this.isCurrent(entry, gen, token)) await this.startRestore(entry, gen, connection);
+    });
+  }
+
+  private runSyncTask(
+    entry: OwnedEntry,
+    gen: number,
+    token: number,
+    connection: DaemonConnection,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const task = fn()
       .catch(() => this.handleSyncFailure(entry, gen, token, connection))
       .finally(() => {
         if (!this.isCurrent(entry, gen, token)) return;
@@ -500,7 +490,6 @@ export class OwnedSubscriptions {
         entry.resyncTarget = undefined;
         if (target !== undefined) return this.runResync(entry, gen, connection, target);
       });
-
     entry.syncingPromise = task;
     return task;
   }
@@ -536,7 +525,7 @@ export class OwnedSubscriptions {
       if (!this.isCurrent(entry, gen, token)) return;
       const page = TimelineFetchResult.parse(raw);
       if (page.hasMore && !page.nextPageToken) throw new Error('INVALID_PAGE');
-      const next = applyFetchPage(entry, page, state);
+      const next = applyFetchPage(entry, page, state, Boolean(pageToken));
       hasMore = next.hasMore;
       pageToken = next.pageToken;
     }
@@ -580,20 +569,31 @@ export class OwnedSubscriptions {
   }
 
   private snapshotOf(entry: OwnedEntry): TimelineViewState {
-    return {
+    const c = entry.cachedSnapshot;
+    if (
+      c &&
+      c.status === entry.status &&
+      c.lastSeq === entry.lastSeq &&
+      c.epoch === entry.epoch &&
+      c.projectionId === entry.projectionId
+    ) {
+      return c;
+    }
+    const snap: TimelineViewState = {
       sessionId: entry.sessionId,
       epoch: entry.epoch,
       projectionId: entry.projectionId,
       lastSeq: entry.lastSeq,
-      items: [...entry.items],
+      items: entry.items,
       status: entry.status,
     };
+    entry.cachedSnapshot = snap;
+    return snap;
   }
 
   private notify(entry: OwnedEntry): void {
+    entry.cachedSnapshot = null;
     const snap = this.snapshotOf(entry);
-    for (const observer of [...entry.observers]) {
-      observer.onStateChange(snap);
-    }
+    for (const observer of [...entry.observers]) observer.onStateChange(snap);
   }
 }

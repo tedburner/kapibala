@@ -9,6 +9,8 @@ const WIN_ABS_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`]+\\)*([^\\\s"'`]+)/g;
 const POSIX_HOST_PATH_RE =
   /(?:^|(?<=[\s"'`=]))\/(?:Users|home|var\/folders|private\/var|private\/tmp|tmp)(?:\/[^\s"'`]+)*\/([^\s/"'`]+)/g;
 
+const OVERFLOW_APPROVAL_ACTION_IDS = new Set(['allow_project', 'allow_global']);
+
 /** 将权限风险枚举与能力标识翻译为面向用户的中文标签；未登记的文案保持原样。 */
 const RISK_LABEL_TEXT: Readonly<Record<string, string>> = {
   unknown: '风险未分类',
@@ -270,9 +272,12 @@ export function ApprovalDeck({
 
           <div className="inline-flex flex-wrap items-center gap-2">
             {(() => {
-              const overflowIds = new Set(['allow_project', 'allow_global']);
-              const primaryActions = topApproval.actions.filter((a) => !overflowIds.has(a.id));
-              const overflowActions = topApproval.actions.filter((a) => overflowIds.has(a.id));
+              const primaryActions = topApproval.actions.filter(
+                (a) => !OVERFLOW_APPROVAL_ACTION_IDS.has(a.id),
+              );
+              const overflowActions = topApproval.actions.filter((a) =>
+                OVERFLOW_APPROVAL_ACTION_IDS.has(a.id),
+              );
               return (
                 <>
                   {overflowActions.length > 0 ? (

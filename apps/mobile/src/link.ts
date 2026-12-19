@@ -46,7 +46,12 @@ export interface HostLinkOptions {
   readonly deviceName: string;
   readonly invitationCode?: Uint8Array;
   readonly onPhase: (phase: LinkPhase, reason?: string) => void;
-  readonly onEvent: (method: string, subscriptionId: string | null, params: unknown) => void;
+  readonly onEvent: (
+    method: string,
+    subscriptionId: string | null,
+    params: unknown,
+    seq?: number | null,
+  ) => void;
   readonly onRoutesUpdated?: (routes: HostRoutesSnapshot) => void;
 }
 
@@ -78,6 +83,11 @@ export class HostLink {
   private connecting?: Promise<void>;
 
   constructor(private readonly options: HostLinkOptions) {}
+
+  /** 当前活跃线路类型（`lan` / `tailscale` / `relay`），未建连时返回 `null`。 */
+  get activeRoute(): RouteTarget['kind'] | null {
+    return this.activeRouteKind ?? null;
+  }
 
   get state(): { phase: LinkPhase; reason?: string; routeKind?: RouteTarget['kind'] } {
     return {
@@ -228,7 +238,7 @@ export class HostLink {
             this.options.onRoutesUpdated?.(parsed.data);
             return;
           }
-          this.options.onEvent(method, subscriptionId, params);
+          this.options.onEvent(method, subscriptionId, params, seq);
         },
         onClose: (reason) => this.fail(reason),
       },
@@ -277,6 +287,9 @@ export class HostLink {
     const lan = await openLanSocket(target.url, timeoutMs, (frame) => this.inbound.push(frame));
     lan.onclose = () => this.fail('TRANSPORT_CLOSED');
     lan.onerror = () => this.fail('TRANSPORT_CLOSED');
+    if (lan.readyState !== 1) {
+      queueMicrotask(() => this.fail('TRANSPORT_CLOSED'));
+    }
     return {
       kind: 'lan',
       send: (frame) => lan.send(frame),

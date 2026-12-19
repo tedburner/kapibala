@@ -1,3 +1,4 @@
+import { fromBase64Url, toBase64Url } from '@kiturone/kapibala-protocol';
 import { deviceFingerprint } from '@kiturone/kapibala-protocol/noise';
 import { type PairingRoutes, parsePairingRoutes } from '@kiturone/kapibala-protocol/remote';
 /** 移动端解析出的主机连接参数；与桌面邀请链接同构，支持 LAN / Tailscale / Relay 三线路共存。 */
@@ -77,46 +78,19 @@ function decodeSecret(value: string | null): Uint8Array {
 }
 
 /**
- * base64url 解码。
- * 前置约束：Hermes 没有 `atob`/`Buffer`，这里实现一个只处理无填充 base64url 的纯函数版本。
+ * 严格无填充 base64url 解码（复用协议层 O(N) 查表实现，消除尾位延展性漏洞）。
  */
 export function base64UrlDecode(value: string): Uint8Array {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  const clean = value.replace(/=+$/, '');
-  const out = new Uint8Array(Math.floor((clean.length * 6) / 8));
-  let buffer = 0;
-  let bits = 0;
-  let index = 0;
-  for (const char of clean) {
-    const digit = alphabet.indexOf(char);
-    if (digit < 0) throw new Error('PAIRING_LINK_INVALID');
-    buffer = (buffer << 6) | digit;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out[index] = (buffer >> bits) & 0xff;
-      index += 1;
-    }
+  try {
+    return fromBase64Url(value);
+  } catch {
+    throw new Error('PAIRING_LINK_INVALID');
   }
-  return out.subarray(0, index);
 }
 
-/** 与解码对称的编码；用于把主机公钥写进本地配对记录。 */
+/** 与解码对称的编码（复用协议层 O(N) 查表实现）。 */
 export function base64UrlEncode(bytes: Uint8Array): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  let out = '';
-  let buffer = 0;
-  let bits = 0;
-  for (const byte of bytes) {
-    buffer = (buffer << 8) | byte;
-    bits += 8;
-    while (bits >= 6) {
-      bits -= 6;
-      out += alphabet[(buffer >> bits) & 0x3f];
-    }
-  }
-  if (bits > 0) out += alphabet[(buffer << (6 - bits)) & 0x3f];
-  return out;
+  return toBase64Url(bytes);
 }
 
 function sanitizeName(name: string | null): string {

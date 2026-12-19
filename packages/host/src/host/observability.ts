@@ -198,8 +198,8 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   timeline: {
     kind: 'subsystem',
     domain: 'desktop.host',
-    auditEvents: ['timeline.coalesce', 'timeline.resync'],
-    description: '统一增量 Timeline 60ms 合并提交、持久化水位与单连接背压恢复审计',
+    auditEvents: ['timeline.resync'],
+    description: '统一增量 Timeline 60ms 合并提交（运行日志）、持久化水位与单连接背压恢复审计',
   },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──

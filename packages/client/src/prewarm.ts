@@ -3,6 +3,7 @@ import {
   REMOTE_METHODS,
   TimelineFetchResult,
   type TimelineItem,
+  TimelineResumeResult,
   TimelineSubscribeResult,
 } from '@kiturone/kapibala-protocol/remote';
 import type { DaemonConnection, TimelineViewState } from './types.js';
@@ -61,7 +62,7 @@ export async function prewarmCandidateSubscriptions(
       if (
         page.mode === 'reset' &&
         (!reset ||
-          page.reason !== 'initial' ||
+          !pageToken ||
           page.epoch !== epoch ||
           page.projectionId !== projectionId ||
           page.headSeq !== headSeq)
@@ -149,5 +150,25 @@ export async function runCandidatePrewarm(
   } finally {
     off();
     offClose();
+  }
+}
+
+/** 将已预热的只读候选订阅通过 `timeline.resume` 升级为 `live`；异常或不支持 resume 时静默返回 null。 */
+export async function resumePrewarmedSubscription(
+  conn: DaemonConnection,
+  subscriptionId: string,
+  epoch: number,
+  throughSeq: number,
+): Promise<TimelineResumeResult | null> {
+  try {
+    const raw = await conn.request(REMOTE_METHODS.timelineResume, {
+      subscriptionId,
+      epoch,
+      throughSeq,
+    });
+    const parsed = TimelineResumeResult.safeParse(raw);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
   }
 }

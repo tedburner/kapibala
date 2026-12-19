@@ -258,7 +258,8 @@ export class RemoteHostClient {
     for (const url of directUrls) {
       if (!url) continue;
       try {
-        const direct = await openSocket(url, push);
+        const timeoutMs = url.startsWith('wss:') ? 3_000 : 1_500;
+        const direct = await openSocket(url, push, timeoutMs);
         this.activeTransport = url.startsWith('wss:') ? 'tailnet' : 'lan';
         return direct;
       } catch (error) {
@@ -329,7 +330,11 @@ function truncateDeviceName(raw: string): string {
  * 前置约束：重连前复查持久化地址，避免旧版本保存的非规范主机名被重新使用。
  * 失败边界：运行时不提供全局 WebSocket 时抛 TRANSPORT_UNAVAILABLE，而不是尝试自行实现 TLS。
  */
-async function openSocket(url: string, push: (frame: Uint8Array) => void): Promise<SocketLike> {
+async function openSocket(
+  url: string,
+  push: (frame: Uint8Array) => void,
+  timeoutMs = CONNECT_TIMEOUT_MS,
+): Promise<SocketLike> {
   // 回环仅供进程内测试与本机直连，邀请解析始终拒绝回环。
   if (!isRemoteUrl(url) && !/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/kapibala$/.test(url))
     throw new Error('HOST_UNAVAILABLE');
@@ -361,7 +366,7 @@ async function openSocket(url: string, push: (frame: Uint8Array) => void): Promi
         // 已关闭的连接不需要再处理。
       }
       reject(new Error('HOST_UNAVAILABLE'));
-    }, CONNECT_TIMEOUT_MS);
+    }, timeoutMs);
     timer.unref?.();
     socket.addEventListener('open', () => {
       if (settled) return;

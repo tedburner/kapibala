@@ -106,7 +106,6 @@ export {
 } from './methods.js';
 export { REMOTE_EVENTS, RelayRouteEvent, type RemoteEventName } from './events.js';
 export {
-  DirectRouteEntry,
   HostRoutesSnapshot,
   LanRouteEntry,
   RelayRouteEntry,

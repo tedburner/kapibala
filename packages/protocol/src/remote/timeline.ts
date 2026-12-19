@@ -37,7 +37,10 @@ export const TimelineItem = z
     blockId: id.optional(),
     toolCallId: id.optional(),
     /** 文本片段（用于 `user_message` / `assistant_delta` / `thinking_delta` / `system_notice`）。 */
-    text: z.string().optional(),
+    text: z
+      .string()
+      .max(256 * 1024)
+      .optional(),
     /** 截断标记：当正文因预算上限被裁切时置为 true。 */
     truncated: z.boolean().optional(),
     /** 结构化负载（工具状态、审批卡片、提问状态或回合结算摘要）。 */
@@ -186,7 +189,8 @@ export const TimelineDeltaEvent = z
     seq: nonNegInt,
     items: z.array(TimelineItem).max(40),
   })
-  .strict();
+  .strict()
+  .refine((val) => val.seq >= val.prevSeq, { message: 'seq must be >= prevSeq' });
 export type TimelineDeltaEvent = z.infer<typeof TimelineDeltaEvent>;
 
 /** `timeline.resyncRequired` 推送事件：背压恢复后通知客户端追页至 `latestSeq`。 */
@@ -215,15 +219,6 @@ const LanUrlSchema = z.string().refine((value) => {
   const match = /^ws:\/\/([0-9.]+):([1-9]\d{0,4})\/kapibala$/.exec(value);
   return Boolean(match && isPrivateIpv4(match[1]!) && Number(match[2]) <= 65535);
 });
-
-/** 单条直连线路记录。 */
-export const DirectRouteEntry = z
-  .object({
-    url: z.string().min(1).max(280),
-    updatedAt: nonNegInt,
-  })
-  .strict();
-export type DirectRouteEntry = z.infer<typeof DirectRouteEntry>;
 
 /** LAN 线路记录。 */
 export const LanRouteEntry = z

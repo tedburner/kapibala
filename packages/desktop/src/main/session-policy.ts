@@ -118,7 +118,7 @@ export interface WindowRequestPolicy {
 
 interface SessionDispatcher {
   readonly policies: Map<number, WindowRequestPolicy>;
-  readonly tickets: TicketSlotRegistry;
+  tickets: TicketSlotRegistry;
 }
 
 const sessionDispatchers = new WeakMap<Session, SessionDispatcher>();
@@ -191,6 +191,7 @@ export function registerWindowSessionPolicy(
     });
   }
 
+  dispatcher.tickets = tickets;
   dispatcher.policies.set(policy.webContentsId, policy);
   return () => {
     dispatcher!.policies.delete(policy.webContentsId);

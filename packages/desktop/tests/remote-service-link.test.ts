@@ -498,6 +498,7 @@ it('同一原生会话的真实历史在本地与授权端水位一致，远程�
     await host.disconnect();
     await source.close();
     hub.close();
+    store.close();
     await manager.close();
     fs.rmSync(home, { recursive: true, force: true });
   }

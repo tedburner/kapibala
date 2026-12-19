@@ -17,6 +17,8 @@ const CLOSE_GRACE_MS = 500;
 /** 已认证的本机回环 WS 会话上下文。 */
 export interface LocalGatewaySession {
   readonly ticket: IssuedConnectionTicket;
+  /** 订阅底层套接字排空通知；返回取消订阅函数。 */
+  onDrain(listener: () => void): () => void;
   sendJson(payload: unknown): void;
   bufferedBytes(): number;
   close(reason?: string): void;
@@ -185,7 +187,12 @@ export class LoopbackGateway {
     }
 
     const wsKey = req.headers['sec-websocket-key'];
-    if (typeof wsKey !== 'string' || req.headers.upgrade?.toLowerCase() !== 'websocket') {
+    const wsVersion = req.headers['sec-websocket-version'];
+    if (
+      typeof wsKey !== 'string' ||
+      req.headers.upgrade?.toLowerCase() !== 'websocket' ||
+      wsVersion !== '13'
+    ) {
       rejectUpgrade('400 Bad Request', 'invalid_ws_upgrade');
       return;
     }
@@ -231,9 +238,11 @@ export class LoopbackGateway {
 }
 
 class GatewayConnection implements LocalGatewaySession {
-  private buffer: Buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private bufferedLen = 0;
   private fragments: Buffer[] = [];
   private fragmentBytes = 0;
+  private readonly drainListeners = new Set<() => void>();
   private closed = false;
 
   constructor(
@@ -243,12 +252,22 @@ class GatewayConnection implements LocalGatewaySession {
     private readonly onClosed: () => void,
   ) {
     socket.on('data', (chunk: Buffer) => this.onData(chunk));
+    socket.on('drain', () => {
+      for (const listener of [...this.drainListeners]) listener();
+    });
     socket.on('close', () => this.finish());
     socket.on('error', () => this.finish());
   }
 
   bufferedBytes(): number {
     return this.socket.writableLength;
+  }
+
+  onDrain(listener: () => void): () => void {
+    this.drainListeners.add(listener);
+    return () => {
+      this.drainListeners.delete(listener);
+    };
   }
 
   sendJson(payload: unknown): void {
@@ -268,12 +287,37 @@ class GatewayConnection implements LocalGatewaySession {
     this.finish();
   }
 
+  private compactBuffer(): Buffer {
+    if (this.chunks.length === 0) return Buffer.alloc(0);
+    if (this.chunks.length === 1) return this.chunks[0]!;
+    const merged = Buffer.concat(this.chunks, this.bufferedLen);
+    this.chunks = [merged];
+    return merged;
+  }
+
+  private consumeBuffer(bytes: number): void {
+    this.bufferedLen -= bytes;
+    if (this.bufferedLen <= 0) {
+      this.chunks = [];
+      this.bufferedLen = 0;
+      return;
+    }
+    const head = this.chunks[0]!;
+    this.chunks = [head.subarray(bytes)];
+  }
+
   private onData(chunk: Buffer): void {
-    if (this.closed) return;
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    while (this.buffer.length >= 2) {
-      const b0 = this.buffer[0]!;
-      const b1 = this.buffer[1]!;
+    if (this.closed || chunk.length === 0) return;
+    if (this.bufferedLen + chunk.length > MAX_LOCAL_FRAME_BYTES + 14) {
+      this.close('PAYLOAD_TOO_LARGE');
+      return;
+    }
+    this.chunks.push(chunk);
+    this.bufferedLen += chunk.length;
+    while (this.bufferedLen >= 2) {
+      const buf = this.compactBuffer();
+      const b0 = buf[0]!;
+      const b1 = buf[1]!;
       const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
@@ -290,12 +334,12 @@ class GatewayConnection implements LocalGatewaySession {
         return;
       }
       if (length === 126) {
-        if (this.buffer.length < 4) return;
-        length = this.buffer.readUInt16BE(2);
+        if (buf.length < 4) return;
+        length = buf.readUInt16BE(2);
         offset = 4;
       } else if (length === 127) {
-        if (this.buffer.length < 10) return;
-        const big = this.buffer.readBigUInt64BE(2);
+        if (buf.length < 10) return;
+        const big = buf.readBigUInt64BE(2);
         if (big > BigInt(MAX_LOCAL_FRAME_BYTES)) {
           this.close('PAYLOAD_TOO_LARGE');
           return;
@@ -307,14 +351,27 @@ class GatewayConnection implements LocalGatewaySession {
         this.close('PAYLOAD_TOO_LARGE');
         return;
       }
-      if (this.buffer.length < offset + 4 + length) return;
+      const frameEnd = offset + 4 + length;
+      if (buf.length < frameEnd) return;
 
-      const mask = this.buffer.subarray(offset, offset + 4);
+      const m0 = buf[offset]!;
+      const m1 = buf[offset + 1]!;
+      const m2 = buf[offset + 2]!;
+      const m3 = buf[offset + 3]!;
       const payload = Buffer.allocUnsafe(length);
-      for (let i = 0; i < length; i++) {
-        payload[i] = this.buffer[offset + 4 + i]! ^ mask[i % 4]!;
+      const srcStart = offset + 4;
+      let i = 0;
+      const fastEnd = length - 3;
+      for (; i < fastEnd; i += 4) {
+        payload[i] = buf[srcStart + i]! ^ m0;
+        payload[i + 1] = buf[srcStart + i + 1]! ^ m1;
+        payload[i + 2] = buf[srcStart + i + 2]! ^ m2;
+        payload[i + 3] = buf[srcStart + i + 3]! ^ m3;
       }
-      this.buffer = this.buffer.subarray(offset + 4 + length);
+      if (i < length) payload[i] = buf[srcStart + i]! ^ m0;
+      if (i + 1 < length) payload[i + 1] = buf[srcStart + i + 1]! ^ m1;
+      if (i + 2 < length) payload[i + 2] = buf[srcStart + i + 2]! ^ m2;
+      this.consumeBuffer(frameEnd);
 
       if (opcode === 0x8) {
         this.close('CLIENT_CLOSED');
@@ -392,32 +449,43 @@ class GatewayConnection implements LocalGatewaySession {
           kind: 'response',
           id,
           ok: false,
-          code: error instanceof Error ? error.message : 'INTERNAL_ERROR',
+          code: normalizeGatewayErrorCode(error),
         }),
     );
   }
 
   private writeFrame(opcode: number, payload: Buffer): void {
-    let header: Buffer;
+    const headerLen = payload.length < 126 ? 2 : payload.length < 65536 ? 4 : 10;
+    const frame = Buffer.allocUnsafe(headerLen + payload.length);
+    frame[0] = 0x80 | opcode;
     if (payload.length < 126) {
-      header = Buffer.from([0x80 | opcode, payload.length]);
+      frame[1] = payload.length;
     } else if (payload.length < 65536) {
-      header = Buffer.alloc(4);
-      header[0] = 0x80 | opcode;
-      header[1] = 126;
-      header.writeUInt16BE(payload.length, 2);
+      frame[1] = 126;
+      frame.writeUInt16BE(payload.length, 2);
     } else {
-      header = Buffer.alloc(10);
-      header[0] = 0x80 | opcode;
-      header[1] = 127;
-      header.writeBigUInt64BE(BigInt(payload.length), 2);
+      frame[1] = 127;
+      frame.writeBigUInt64BE(BigInt(payload.length), 2);
     }
-    this.socket.write(Buffer.concat([header, payload]));
+    if (payload.length > 0) payload.copy(frame, headerLen);
+    this.socket.write(frame);
   }
 
   private finish(): void {
     if (this.closed) return;
     this.closed = true;
+    this.drainListeners.clear();
+    this.chunks = [];
+    this.bufferedLen = 0;
     this.onClosed();
   }
+}
+
+/** 将内部异常收敛为固定大写错误码，杜绝 `ZodError` Schema 详情或堆栈泄露至客户端。 */
+function normalizeGatewayErrorCode(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.name === 'ZodError') return 'INVALID_PARAMS';
+    if (/^[A-Z][A-Z0-9_]{1,63}$/.test(error.message)) return error.message;
+  }
+  return 'INTERNAL_ERROR';
 }

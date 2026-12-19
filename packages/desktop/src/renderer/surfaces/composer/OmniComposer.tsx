@@ -242,8 +242,6 @@ export function OmniComposer(props: OmniComposerProps) {
   }, []);
 
   const handleTextareaChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    e.currentTarget.style.height = 'auto';
-    e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 200)}px`;
     pop.setHighlightIdx(0);
     updateDraft(e.currentTarget.value);
   };

@@ -125,9 +125,9 @@ export async function initiateChannel(
 ): Promise<InitiatorResult> {
   const local: LinkPreamble = {
     version: REMOTE_PROTOCOL_VERSION,
-    maxRecordPlaintext: Math.min(
-      options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT,
-      MAX_RECORD_PLAINTEXT,
+    maxRecordPlaintext: Math.max(
+      1024,
+      Math.min(options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT, MAX_RECORD_PLAINTEXT),
     ),
   };
   const handshake = new NkHandshake({
@@ -168,9 +168,9 @@ export async function respondChannel(
 ): Promise<ResponderResult> {
   const local: LinkPreamble = {
     version: REMOTE_PROTOCOL_VERSION,
-    maxRecordPlaintext: Math.min(
-      options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT,
-      MAX_RECORD_PLAINTEXT,
+    maxRecordPlaintext: Math.max(
+      1024,
+      Math.min(options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT, MAX_RECORD_PLAINTEXT),
     ),
   };
   const handshake = new NkHandshake({

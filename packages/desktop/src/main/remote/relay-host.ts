@@ -8,7 +8,7 @@ import { normalizeRelayUrl } from '@kiturone/kapibala-protocol/remote';
 import type { RemoteRelayProbeResult, RemoteRelayState } from '../../shared/remote-contracts.js';
 import type { WebSocketLike } from './websocket.js';
 
-import { RelaySendWindow } from './relay-window.js';
+import { RelaySendWindow } from '@kiturone/kapibala-protocol/relay';
 
 const PING_INTERVAL_MS = 25_000;
 const INITIAL_RECONNECT_MS = 1_000;

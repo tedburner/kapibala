@@ -46,6 +46,7 @@ export async function openMobileRelayChannel(options: {
   const childId = randomUUID();
   const closeListeners = new Set<(code: TransportErrorCode) => void>();
   let closed = false;
+  let closedCode: TransportErrorCode | null = null;
   let pendingAckBytes = 0;
   let pendingAckFrames = 0;
   let ackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,12 +76,14 @@ export async function openMobileRelayChannel(options: {
   const finish = (code: TransportErrorCode): void => {
     if (closed) return;
     closed = true;
+    closedCode = code;
     sendWindow.close();
     if (ackTimer) {
       clearTimeout(ackTimer);
       ackTimer = null;
     }
     for (const listener of [...closeListeners]) listener(code);
+    closeListeners.clear();
   };
 
   socket.onText((raw) => {
@@ -97,7 +100,15 @@ export async function openMobileRelayChannel(options: {
     switch (frame.data.t) {
       case 'data': {
         if (frame.data.d !== 'h' || frame.data.childId !== childId) return;
-        options.onFrame(fromBase64(frame.data.payload));
+        let decoded: Uint8Array;
+        try {
+          decoded = fromBase64(frame.data.payload);
+        } catch {
+          socket.close();
+          finish('transport_closed');
+          return;
+        }
+        options.onFrame(decoded);
         pendingAckBytes += frame.data.payload.length;
         pendingAckFrames += 1;
         if (pendingAckFrames >= RELAY_ACK_FRAMES || pendingAckBytes >= RELAY_ACK_BYTES) {
@@ -137,6 +148,7 @@ export async function openMobileRelayChannel(options: {
     send(frame) {
       if (closed) return;
       if (!sendWindow.send(frame)) {
+        sendFrame({ t: 'close', childId, reason: 'BACKPRESSURE' });
         socket.close();
         finish('transport_closed');
       }
@@ -151,6 +163,11 @@ export async function openMobileRelayChannel(options: {
       return sendWindow.onDrain(listener);
     },
     onClose(listener) {
+      if (closed && closedCode) {
+        const code = closedCode;
+        queueMicrotask(() => listener(code));
+        return () => {};
+      }
       closeListeners.add(listener);
       return () => closeListeners.delete(listener);
     },

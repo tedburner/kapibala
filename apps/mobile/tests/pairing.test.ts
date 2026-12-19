@@ -12,7 +12,7 @@ vi.mock('@kiturone/kapibala-protocol/remote', () => ({
 const { base64UrlDecode, describePairingError, parsePairingLink } = await import('../src/pairing');
 
 const KEY = 'A'.repeat(43);
-const CODE = 'B'.repeat(43);
+const CODE = `${'B'.repeat(42)}A`;
 const DIRECT = `host=192.168.1.8&port=4100&key=${KEY}&code=${CODE}&name=Host`;
 
 describe('移动端邀请链接解析（v2 三线路与 Relay 闭环）', () => {
@@ -66,8 +66,9 @@ describe('移动端邀请链接解析（v2 三线路与 Relay 闭环）', () => 
     expect(describePairingError('HOST_UNAVAILABLE')).toBeUndefined();
   });
 
-  it('base64url 解码保持不变', () => {
+  it('base64url 解码严格校验非零尾位防延展性', () => {
     expect(base64UrlDecode(KEY).length).toBe(32);
     expect(base64UrlDecode(CODE).length).toBe(32);
+    expect(() => base64UrlDecode('B'.repeat(43))).toThrow('PAIRING_LINK_INVALID');
   });
 });

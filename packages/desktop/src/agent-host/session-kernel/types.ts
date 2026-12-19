@@ -131,6 +131,7 @@ export interface PendingQuestionEntry {
 /** 斜杠命令发起的一次对话框交互（question/select/secret）；超时或会话关闭时以 `undefined` 结束。 */
 export interface PendingInteraction {
   sessionId: string;
+  workspaceId?: string;
   timer: ReturnType<typeof setTimeout>;
   resolve: (value: string | undefined) => void;
 }

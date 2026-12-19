@@ -8,10 +8,12 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
-  /-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----/g,
-  // Windows 绝对路径（含短路径如 C:\Users\a）与 POSIX 用户路径
-  /\b[A-Za-z]:\\(?:[^\s"'`<>|]+\\)*[^\s"'`<>|]+/g,
-  /(?:^|[\s"'`(])(\/(?:Users|home|var|etc|opt|tmp|private)\/[^\s"'`<>|)]+)/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  // file:// URI、Windows UNC 共享路径、Windows 盘符路径（含正/反斜杠与短路径）与 POSIX 绝对路径
+  /\bfile:\/\/[^\s"'`<>|)]+/gi,
+  /(?:^|[\s"'`(])(\\\\[^\\/\s"'`<>|]+\\[^\s"'`<>|)]+)/g,
+  /\b[A-Za-z]:[\\/](?:[^\s"'`<>|]+[\\/])*[^\s"'`<>|]+/g,
+  /(?:^|[\s"'`(])(\/(?:Users|home|root|var|etc|opt|tmp|private|Volumes|Library|mnt)\/[^\s"'`<>|)]+)/g,
 ];
 
 /**
@@ -30,7 +32,7 @@ export function redactRemoteText(text: string): {
       if (typeof group1 === 'string' && match.endsWith(group1)) {
         return `${match.slice(0, match.length - group1.length)}[REDACTED_PATH]`;
       }
-      if (/^[A-Za-z]:\\/.test(match)) return '[REDACTED_PATH]';
+      if (/^(?:[A-Za-z]:[\\/]|file:\/\/)/i.test(match)) return '[REDACTED_PATH]';
       return '[REDACTED]';
     });
     out = next;

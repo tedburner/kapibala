@@ -93,11 +93,14 @@ export class RemoteWrites {
       )
       .catch((error) => {
         if (intent)
-          ledger?.settle(intent.receipt.key, { status: 'failed', errorCode: 'OPERATION_FAILED' });
+          this.safeSettle(intent.receipt.key, { status: 'failed', errorCode: 'OPERATION_FAILED' });
         throw error;
       });
     if (intent)
-      ledger?.settle(intent.receipt.key, { status: 'completed', result: toRemoteReceipt(receipt) });
+      this.safeSettle(intent.receipt.key, {
+        status: 'completed',
+        result: toRemoteReceipt(receipt),
+      });
     this.audit('remote.run_accepted', {
       transport: subscription.transport,
       deviceDigest: subscription.deviceKey,
@@ -161,17 +164,30 @@ export class RemoteWrites {
       if (intent) {
         const errorCode =
           error instanceof Error && error.message ? error.message : 'OPERATION_FAILED';
-        ledger?.settle(intent.receipt.key, { status: 'failed', errorCode });
+        this.safeSettle(intent.receipt.key, { status: 'failed', errorCode });
       }
       throw error;
     }
-    if (intent) ledger?.settle(intent.receipt.key, { status: 'completed' });
+    if (intent) this.safeSettle(intent.receipt.key, { status: 'completed' });
     this.audit('remote.approval_settled', {
       transport: subscription.transport,
       deviceDigest: deviceKey,
       decision: params.choice,
     });
     return { settled: true };
+  }
+
+  private safeSettle(
+    key: string,
+    outcome:
+      | { readonly status: 'completed'; readonly result?: unknown }
+      | { readonly status: 'failed'; readonly errorCode: string },
+  ): void {
+    try {
+      this.host.ledger?.settle(key, outcome);
+    } catch {
+      // 落盘异常不得阻断已启动运行或已结算审批的返回路径
+    }
   }
 
   private audit(event: string, fields: Record<string, string | number>): void {

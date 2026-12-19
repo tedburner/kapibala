@@ -75,6 +75,8 @@ function isAttachMessage(data: unknown): data is AttachMessage {
 export function installHost(
   timeline: import('../daemon/timeline/source.js').TimelineSource | undefined,
   stop: () => Promise<void>,
+  observability?: import('@kiturone/kapibala-host/host').HostObservabilityHub,
+  onServiceReady?: (service: DesktopHost | null) => void,
 ): void {
   parent!.on('message', (event) => {
     const data = event.data as {
@@ -106,7 +108,9 @@ export function installHost(
           undefined,
           externalHostEnv,
           timeline,
+          observability,
         );
+        onServiceReady?.(service);
         const rpc: RpcEndpoint = new RpcEndpoint(
           identity,
           (frame) => port.postMessage(frame),

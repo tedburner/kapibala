@@ -212,18 +212,23 @@ export class DesktopHost {
   >();
   private readonly blobDataUrlCacheMax = 8;
   private readonly blobDataUrlCacheTtlMs = 15_000;
+  private readonly operationLedger: OperationLedger;
+
   constructor(
     home: string,
     private readonly notify: (event: Notification, lane?: Lane) => Promise<void>,
     private readonly assemble = createManagedSession,
     externalHostEnv?: NodeJS.ProcessEnv,
     timeline?: import('../daemon/timeline/source.js').TimelineSource,
+    observability?: HostObservabilityHub,
   ) {
     this.workspaces = new Workspaces(home, (id) => this.remoteService?.workspaceListChanged(id));
-    this.observability = new HostObservabilityHub({
-      homeDir: this.workspaces.home,
-      process: 'agent-host',
-    });
+    this.observability =
+      observability ??
+      new HostObservabilityHub({
+        homeDir: this.workspaces.home,
+        process: 'daemon',
+      });
     this.blobStore = new BlobStore({
       homeDir: this.workspaces.home,
       eventLogger: this.observability.forDomain('core.media', 'desktop-media'),
@@ -334,12 +339,13 @@ export class DesktopHost {
       },
       assemble,
     );
+    this.operationLedger = new OperationLedger({
+      persistFile: path.join(home, '.kapibala', 'remote', 'operations.sqlite'),
+    });
     // 远程业务层在装配阶段一次性登记白名单；事件出口交给端点，未接入端口时调用会被端点静默丢弃。
     this.remoteService = new RemoteService({
       timeline,
-      ledger: new OperationLedger({
-        persistFile: path.join(home, '.kapibala', 'remote', 'operations.json'),
-      }),
+      ledger: this.operationLedger,
       workspaces: this.workspaces,
       settings: this.settings,
       kernel: this.kernel,
@@ -1587,6 +1593,7 @@ export class DesktopHost {
       this.kernel.closeAll(),
       Promise.allSettled([this.external.dispose(), this.terminals.dispose()]),
     ]);
+    this.operationLedger.close();
     if (
       openings.some(
         (item) =>

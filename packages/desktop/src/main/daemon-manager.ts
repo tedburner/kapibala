@@ -44,9 +44,23 @@ export class LocalDaemonManager {
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.child = child;
       let settled = false;
+      const teardownChild = (reason: string) => {
+        if (this.child === child) {
+          this.child = null;
+          this.loopbackPort = 0;
+          this.readyPromise = null;
+          this.requests.clear();
+          for (const w of this.ticketWaiters.values()) {
+            clearTimeout(w.timer);
+            w.reject(new Error(reason));
+          }
+          this.ticketWaiters.clear();
+        }
+      };
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          teardownChild('DAEMON_START_TIMEOUT');
           reject(new Error('DAEMON_START_TIMEOUT'));
           child.kill();
         }
@@ -77,7 +91,9 @@ export class LocalDaemonManager {
           if (!settled) {
             settled = true;
             clearTimeout(timer);
-            reject(new Error(String(msg.code ?? 'DAEMON_START_FAILED')));
+            const code = String(msg.code ?? 'DAEMON_START_FAILED');
+            teardownChild(code);
+            reject(new Error(code));
             child.kill();
           }
           return;
@@ -102,16 +118,11 @@ export class LocalDaemonManager {
       child.once('exit', () => {
         if (this.child !== child) return;
         clearTimeout(timer);
-        if (!settled) reject(new Error('DAEMON_EXITED'));
-        this.readyPromise = null;
-        this.requests.clear();
-        this.child = null;
-        this.loopbackPort = 0;
-        for (const w of this.ticketWaiters.values()) {
-          clearTimeout(w.timer);
-          w.reject(new Error('DAEMON_EXITED'));
+        if (!settled) {
+          settled = true;
+          reject(new Error('DAEMON_EXITED'));
         }
-        this.ticketWaiters.clear();
+        teardownChild('DAEMON_EXITED');
       });
     });
     return this.readyPromise;

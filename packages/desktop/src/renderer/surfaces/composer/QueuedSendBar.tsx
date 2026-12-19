@@ -131,6 +131,8 @@ export function QueuedSendBar(props: {
   const { t } = useI18n();
   const { scopeKey, isRunning, busy, onDispatch, onRestoreToDraft } = props;
   const queue = useSessionStore((s) => s.queuedSendByKey[scopeKey]);
+  const callbacksRef = useRef({ onDispatch, onRestoreToDraft });
+  callbacksRef.current = { onDispatch, onRestoreToDraft };
   const trackerRef = useRef<QueueFlushTracker>({
     scopeKey,
     isRunning,
@@ -150,13 +152,13 @@ export function QueuedSendBar(props: {
     const head = store.shiftQueuedSend(scopeKey);
     if (!head) return;
     if (wasCancelled) {
-      onRestoreToDraft(head);
+      callbacksRef.current.onRestoreToDraft(head);
       return;
     }
-    void onDispatch(head).then((accepted) => {
-      if (!accepted) onRestoreToDraft(head);
+    void callbacksRef.current.onDispatch(head).then((accepted) => {
+      if (!accepted) callbacksRef.current.onRestoreToDraft(head);
     });
-  }, [busy, isRunning, onDispatch, onRestoreToDraft, scopeKey]);
+  }, [busy, isRunning, scopeKey]);
 
   const head = queue?.[0];
   if (!head) return null;

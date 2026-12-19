@@ -78,16 +78,21 @@ function openViaNativeModule(
       }
       reject(new NormalizedTransportError('dial_timeout'));
     }, timeoutMs);
+    const MAX_EARLY_FRAMES = 64;
+    const earlyText: string[] = [];
+    const earlyBinary: Uint8Array[] = [];
+    let closedCode: TransportErrorCode | null = null;
     const cleanup = () => {
       clearTimeout(timer);
       if (closed) return;
       closed = true;
       sub.remove();
+      earlyText.length = 0;
+      earlyBinary.length = 0;
+      textListeners.clear();
+      binaryListeners.clear();
+      closeListeners.clear();
     };
-
-    const earlyText: string[] = [];
-    const earlyBinary: Uint8Array[] = [];
-    let closedCode: TransportErrorCode | null = null;
 
     const socket: MobileWssSocket = {
       sendText(text) {
@@ -111,7 +116,11 @@ function openViaNativeModule(
       close() {
         if (closed) return;
         cleanup();
-        native.close(id);
+        try {
+          native.close(id);
+        } catch {
+          // 忽略原生关闭异常
+        }
       },
       onText(listener) {
         textListeners.add(listener);
@@ -150,6 +159,16 @@ function openViaNativeModule(
       }
       if (ev.kind === 'text') {
         if (textListeners.size === 0) {
+          if (earlyText.length >= MAX_EARLY_FRAMES) {
+            closedCode = 'transport_closed';
+            cleanup();
+            try {
+              native.close(id);
+            } catch {
+              // 忽略原生关闭异常
+            }
+            return;
+          }
           earlyText.push(ev.data);
           return;
         }
@@ -157,8 +176,30 @@ function openViaNativeModule(
         return;
       }
       if (ev.kind === 'binary') {
-        const bytes = fromBase64(ev.data);
+        let bytes: Uint8Array;
+        try {
+          bytes = fromBase64(ev.data);
+        } catch {
+          closedCode = 'transport_closed';
+          cleanup();
+          try {
+            native.close(id);
+          } catch {
+            // 忽略原生关闭异常
+          }
+          return;
+        }
         if (binaryListeners.size === 0) {
+          if (earlyBinary.length >= MAX_EARLY_FRAMES) {
+            closedCode = 'transport_closed';
+            cleanup();
+            try {
+              native.close(id);
+            } catch {
+              // 忽略原生关闭异常
+            }
+            return;
+          }
           earlyBinary.push(bytes);
           return;
         }

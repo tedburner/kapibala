@@ -143,17 +143,34 @@ export function dispatchAppShellShortcut(
   return false;
 }
 
+function matchesTargetOrActiveElement(
+  target: EventTarget | null,
+  predicate: (el: HTMLElement) => boolean,
+): boolean {
+  const check = (candidate: EventTarget | null): boolean =>
+    Boolean(
+      candidate &&
+        typeof (candidate as HTMLElement).tagName === 'string' &&
+        predicate(candidate as HTMLElement),
+    );
+  if (check(target)) return true;
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement &&
+    document.activeElement !== target
+  ) {
+    return check(document.activeElement);
+  }
+  return false;
+}
+
 /**
  * 判断事件目标或当前焦点元素是否处于文本输入控件或内置终端容器（`.kpbl-terminal-pane` / `.xterm`）内部：
  * 即使终端 Shell 已退出或 `@xterm/xterm` 仍在懒加载，焦点位于终端面板内时也强制屏蔽单键 `Y / S / N` 审批快捷键防误触。
  */
 export function isEditableElement(target: EventTarget | null): boolean {
-  const inspectNode = (candidate: EventTarget | null): boolean => {
-    if (!candidate || typeof (candidate as HTMLElement).tagName !== 'string') return false;
-    const el = candidate as HTMLElement;
-    if (typeof el.closest === 'function' && el.closest('.kpbl-terminal-pane, .xterm')) {
-      return true;
-    }
+  return matchesTargetOrActiveElement(target, (el) => {
+    if (typeof el.closest === 'function' && el.closest('.kpbl-terminal-pane, .xterm')) return true;
     const tag = el.tagName.toLowerCase();
     return (
       tag === 'input' ||
@@ -162,48 +179,21 @@ export function isEditableElement(target: EventTarget | null): boolean {
       el.isContentEditable ||
       el.getAttribute?.('contenteditable') === 'true'
     );
-  };
-  if (inspectNode(target)) return true;
-  if (
-    typeof document !== 'undefined' &&
-    document.activeElement &&
-    document.activeElement !== target
-  ) {
-    return inspectNode(document.activeElement);
-  }
-  return false;
+  });
 }
 
 /** 判断事件目标或当前焦点是否位于内置终端容器（`.kpbl-terminal-pane` / `.xterm`）内部。 */
 export function isTerminalElement(target: EventTarget | null): boolean {
-  const inspectNode = (candidate: EventTarget | null): boolean => {
-    if (!candidate || typeof (candidate as HTMLElement).closest !== 'function') return false;
-    return Boolean((candidate as HTMLElement).closest('.kpbl-terminal-pane, .xterm'));
-  };
-  if (inspectNode(target)) return true;
-  if (
-    typeof document !== 'undefined' &&
-    document.activeElement &&
-    document.activeElement !== target
-  ) {
-    return inspectNode(document.activeElement);
-  }
-  return false;
+  return matchesTargetOrActiveElement(
+    target,
+    (el) => typeof el.closest === 'function' && Boolean(el.closest('.kpbl-terminal-pane, .xterm')),
+  );
 }
 
 /** 判断事件目标或当前焦点是否位于内联审批卡（`.kpbl-approval-deck`）内部，用于限定无修饰单键 `Y / N` 仅在显式聚焦审批区时生效。 */
 export function isInsideApprovalDeckElement(target: EventTarget | null): boolean {
-  const inspectNode = (candidate: EventTarget | null): boolean => {
-    if (!candidate || typeof (candidate as HTMLElement).closest !== 'function') return false;
-    return Boolean((candidate as HTMLElement).closest('.kpbl-approval-deck'));
-  };
-  if (inspectNode(target)) return true;
-  if (
-    typeof document !== 'undefined' &&
-    document.activeElement &&
-    document.activeElement !== target
-  ) {
-    return inspectNode(document.activeElement);
-  }
-  return false;
+  return matchesTargetOrActiveElement(
+    target,
+    (el) => typeof el.closest === 'function' && Boolean(el.closest('.kpbl-approval-deck')),
+  );
 }

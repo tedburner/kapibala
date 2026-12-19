@@ -1,3 +1,4 @@
+import { fromUtf8, utf8 } from '../bytes.js';
 import type { SecureChannel } from '../noise/channel.js';
 import { openRecord, sealRecord } from '../noise/records.js';
 import { FrameAssembler, REMOTE_MESSAGE, splitFrames } from './envelope.js';
@@ -166,11 +167,7 @@ export class RemotePeer {
       this.channel.maxRecordPlaintext,
     )) {
       this.wire.send(
-        sealRecord(
-          this.channel.send,
-          new TextEncoder().encode(JSON.stringify(frame)),
-          this.channel.maxRecordPlaintext,
-        ),
+        sealRecord(this.channel.send, utf8(JSON.stringify(frame)), this.channel.maxRecordPlaintext),
       );
     }
   }
@@ -186,7 +183,7 @@ export class RemotePeer {
     }
     let message: unknown;
     try {
-      message = this.assembler.push(JSON.parse(new TextDecoder().decode(plaintext)));
+      message = this.assembler.push(JSON.parse(fromUtf8(plaintext)));
     } catch {
       this.shutdown('PROTOCOL_ERROR');
       return;

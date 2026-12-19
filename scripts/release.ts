@@ -73,41 +73,12 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
   }
   const version = tag.slice(1);
   if (
-    ![5, 6, 7, 8, 9].includes(manifests.length) ||
+    manifests.length < 5 ||
+    manifests.length > 9 ||
     manifests.some((manifest) => manifest.version !== version)
   ) {
     throw new Error('Release tag and package versions must match');
   }
-  if (manifests[4].name !== '@kiturone/kapibala-host')
-    throw new Error('Unexpected host package name');
-  if (manifests.length === 6) {
-    if (
-      manifests[5].name !== '@kiturone/kapibala-desktop' &&
-      manifests[5].name !== '@kiturone/kapibala-protocol' &&
-      manifests[5].name !== '@kiturone/kapibala-client'
-    )
-      throw new Error('Unexpected optional package name');
-  }
-  if (manifests.length === 7) {
-    if (manifests[5].name !== '@kiturone/kapibala-protocol')
-      throw new Error('Unexpected protocol package name');
-    if (
-      manifests[6].name !== '@kiturone/kapibala-desktop' &&
-      manifests[6].name !== '@kiturone/kapibala-client'
-    )
-      throw new Error('Unexpected desktop package name');
-  }
-  if (manifests.length === 9 && manifests[8].name !== '@kiturone/kapibala-mobile')
-    throw new Error('Unexpected mobile package name');
-  if (manifests.length >= 8) {
-    if (manifests[5].name !== '@kiturone/kapibala-protocol')
-      throw new Error('Unexpected protocol package name');
-    if (manifests[6].name !== '@kiturone/kapibala-client')
-      throw new Error('Unexpected client package name');
-    if (manifests[7].name !== '@kiturone/kapibala-desktop')
-      throw new Error('Unexpected desktop package name');
-  }
-  if (cliVersion !== version) throw new Error('CLI display version must match the release tag');
   if (
     manifests[1].name !== packageNames[0] ||
     manifests[2].name !== packageNames[1] ||
@@ -115,6 +86,23 @@ export function validateRelease(tag: string, manifests: Manifest[], cliVersion: 
   ) {
     throw new Error('Unexpected release package names');
   }
+  if (manifests[4].name !== '@kiturone/kapibala-host')
+    throw new Error('Unexpected host package name');
+  const optionalOrder = [
+    '@kiturone/kapibala-protocol',
+    '@kiturone/kapibala-client',
+    '@kiturone/kapibala-desktop',
+    '@kiturone/kapibala-mobile',
+  ];
+  let lastOptionalIdx = -1;
+  for (const manifest of manifests.slice(5)) {
+    const idx = optionalOrder.indexOf(manifest.name);
+    if (idx === -1 || idx <= lastOptionalIdx) {
+      throw new Error(`Unexpected optional package name: ${manifest.name}`);
+    }
+    lastOptionalIdx = idx;
+  }
+  if (cliVersion !== version) throw new Error('CLI display version must match the release tag');
   return version;
 }
 

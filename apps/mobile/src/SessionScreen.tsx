@@ -1,5 +1,10 @@
+import {
+  REMOTE_EVENTS,
+  REMOTE_METHODS,
+  TimelineDeltaEvent,
+} from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -17,6 +22,7 @@ import {
   restoreHistory,
   summaryRefresh,
 } from './session-refresh';
+import { applyTimelineDeltaToMessages } from './timeline-merge';
 import type {
   ApprovalView,
   MessageView,
@@ -83,6 +89,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   const selectedConversation = useRef<string | undefined>(undefined);
   const workspaceRef = useRef<string | undefined>(undefined);
   const snapshotRef = useRef<SnapshotView | undefined>(undefined);
+  const timelineSubIdRef = useRef<string | undefined>(undefined);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRefresh = useRef(0);
 
@@ -110,8 +117,14 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       }
 
       const current = snapshotRef.current;
+      const timelineSubId = timelineSubIdRef.current;
+      timelineSubIdRef.current = undefined;
       snapshotRef.current = undefined;
       if (!refresh) setSnapshot(undefined);
+      if (timelineSubId)
+        await link
+          .request(REMOTE_METHODS.timelineUnsubscribe, { subscriptionId: timelineSubId })
+          .catch(() => {});
       if (current)
         await link
           .request('session.detach', { subscriptionId: current.subscriptionId })
@@ -168,6 +181,25 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             truncated: raw.truncated ?? false,
           }),
         );
+        // 同步建立实时增量 Timeline 订阅，流式输出期直接增量合并，无需每 1.5s 重复 detach+attach 全量重下。
+        void link
+          .request(REMOTE_METHODS.timelineSubscribe, {
+            sessionId: raw.conversationId,
+            workspaceId: workspace,
+            mode: 'live',
+          })
+          .then((res) => {
+            const subId = (res as { subscriptionId?: string } | null)?.subscriptionId;
+            if (!subId) return;
+            if (ticket !== generation.current) {
+              void link
+                .request(REMOTE_METHODS.timelineUnsubscribe, { subscriptionId: subId })
+                .catch(() => {});
+              return;
+            }
+            timelineSubIdRef.current = subId;
+          })
+          .catch(() => {});
         setRunning(Boolean(raw.operation && raw.operation.phase !== 'idle'));
         // 回执仅用于核对发送结果，权限收窄不能撤下已合法取得的只读快照。
         const key = JSON.stringify([hostId, workspace, conversationId]);
@@ -381,7 +413,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     };
   }, [link, workspaceId, page, subscribe]);
 
-  /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
+  /** 优先消费 `timeline.delta` 增量直接合并消息流；仅在审批变化、换代、背压重同步或终态时轻刷权威快照。 */
   useEffect(() => {
     return subscribe((event) => {
       if (event.method === 'model.changed') {
@@ -392,11 +424,57 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         return;
       const current = snapshotRef.current;
       if (!current) return;
-      if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;
+
+      // 实时增量 Timeline 路径：零网络重拉，直接 O(1) 增量合并消息。
+      if (event.method === REMOTE_EVENTS.timelineDelta) {
+        if (
+          timelineSubIdRef.current &&
+          event.subscriptionId &&
+          event.subscriptionId !== timelineSubIdRef.current
+        ) {
+          return;
+        }
+        const parsed = TimelineDeltaEvent.safeParse(event.params);
+        if (!parsed.success || parsed.data.sessionId !== current.conversationId) return;
+        const merged = applyTimelineDeltaToMessages(current.messages, parsed.data.items);
+        if (merged !== current.messages) {
+          const updated: SnapshotView = { ...current, messages: merged };
+          snapshotRef.current = updated;
+          setSnapshot(updated);
+        }
+        const needsControlRefresh = parsed.data.items.some(
+          (item) =>
+            item.kind === 'approval_changed' ||
+            item.kind === 'question_changed' ||
+            item.kind === 'turn_settled',
+        );
+        if (!needsControlRefresh) return;
+      }
+
+      if (
+        event.method === REMOTE_EVENTS.timelineInvalidated ||
+        event.method === REMOTE_EVENTS.timelineResyncRequired
+      ) {
+        void openSession(
+          current.conversationId,
+          true,
+          event.method === REMOTE_EVENTS.timelineInvalidated,
+        );
+        return;
+      }
+
+      if (
+        event.subscriptionId &&
+        event.subscriptionId !== current.subscriptionId &&
+        event.subscriptionId !== timelineSubIdRef.current
+      )
+        return;
       if (event.method === 'run.changed') {
         const receipt = (event.params as { receipt?: { phase?: string } } | null)?.receipt;
         if (receipt?.phase) setRunning(receipt.phase !== 'idle');
       }
+      // 当已建立增量 Timeline 订阅时，普通流式 `session.event` 不再触发每 1.5s 全量 detach+attach。
+      if (event.method === 'session.event' && timelineSubIdRef.current) return;
       if (event.method === 'service.invalidated' || event.method === 'session.invalidated') {
         if (event.method === 'session.invalidated') {
           void openSession(current.conversationId, true, true);
@@ -629,7 +707,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             </Pressable>
           ) : null}
           <FlatList
-            data={[...snapshot.messages]}
+            data={snapshot.messages}
             maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
             ListHeaderComponent={
               snapshot.historyCursor ? (
@@ -749,7 +827,11 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   );
 }
 
-function MessageBubble({ message }: { readonly message: MessageView }) {
+const MessageBubble = memo(function MessageBubble({
+  message,
+}: {
+  readonly message: MessageView;
+}) {
   const mine = message.role === 'user';
   return (
     <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleHost]}>
@@ -767,7 +849,7 @@ function MessageBubble({ message }: { readonly message: MessageView }) {
       )}
     </View>
   );
-}
+});
 
 function ApprovalCard({
   busy,

@@ -314,6 +314,7 @@ export class InteractionGate {
         const pending = this.interactions.get(requestId);
         if (pending) {
           this.interactions.delete(requestId);
+          this.cards.delete(requestId);
           pending.resolve(undefined);
           this.host
             .notify(
@@ -323,30 +324,26 @@ export class InteractionGate {
                 requestId,
                 reason: 'timeout',
               },
-              'data',
+              'control',
             )
             .catch(() => {});
         }
       }, LIMITS.approvalTimeout);
       this.interactions.set(requestId, {
         sessionId: slot.scope.sessionId,
+        workspaceId: slot.scope.workspaceId,
         timer,
         resolve,
       });
     });
-    this.host
-      .notify(
-        {
-          ...slot.scope,
-          type: 'interaction.requested',
-          requestId,
-          kind,
-          prompt,
-          ...(options ? { options } : {}),
-        },
-        'data',
-      )
-      .catch(() => {});
+    this.announce(requestId, {
+      ...slot.scope,
+      type: 'interaction.requested',
+      requestId,
+      kind,
+      prompt,
+      ...(options ? { options } : {}),
+    });
     return await promise;
   }
 
@@ -363,6 +360,7 @@ export class InteractionGate {
     if (!pending || pending.sessionId !== p.sessionId) throw new Error('INTERACTION_UNKNOWN');
     clearTimeout(pending.timer);
     this.interactions.delete(p.requestId);
+    this.cards.delete(p.requestId);
     pending.resolve(p.value);
     this.host
       .notify(
@@ -373,7 +371,7 @@ export class InteractionGate {
           requestId: p.requestId,
           reason: 'resolved',
         },
-        'data',
+        'control',
       )
       .catch(() => {});
   }
@@ -390,8 +388,20 @@ export class InteractionGate {
     for (const [reqId, pending] of [...this.interactions.entries()]) {
       if (pending.sessionId === slot.scope.sessionId) {
         this.interactions.delete(reqId);
+        this.cards.delete(reqId);
         clearTimeout(pending.timer);
         pending.resolve(undefined);
+        this.host
+          .notify(
+            {
+              ...slot.scope,
+              type: 'interaction.closed',
+              requestId: reqId,
+              reason: 'aborted',
+            },
+            'control',
+          )
+          .catch(() => {});
       }
     }
   }
@@ -404,8 +414,23 @@ export class InteractionGate {
     }
     for (const [reqId, pending] of [...this.interactions.entries()]) {
       this.interactions.delete(reqId);
+      this.cards.delete(reqId);
       clearTimeout(pending.timer);
       pending.resolve(undefined);
+      if (pending.workspaceId) {
+        this.host
+          .notify(
+            {
+              workspaceId: pending.workspaceId,
+              sessionId: pending.sessionId,
+              type: 'interaction.closed',
+              requestId: reqId,
+              reason: 'aborted',
+            },
+            'control',
+          )
+          .catch(() => {});
+      }
     }
   }
 }

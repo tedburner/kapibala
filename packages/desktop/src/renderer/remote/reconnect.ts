@@ -1,4 +1,6 @@
-/** 每个窗口只允许一项重连任务，连接稳定三十秒后再重置退避，卸载和手动重试时必须取消。 */
+import { computeBackoffMs } from '@kiturone/kapibala-client';
+
+/** 每个窗口只允许一项重连任务，连接稳定三十秒后再重置退避，复用共享客户端带抖动退避算法。 */
 export function reconnectBackoff() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let count = 0;
@@ -22,7 +24,7 @@ export function reconnectBackoff() {
           timer = undefined;
           reconnect();
         },
-        Math.min(15_000, 500 * 2 ** Math.min(5, count++)),
+        computeBackoffMs('remote', count++),
       );
     },
   };

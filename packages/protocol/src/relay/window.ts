@@ -18,12 +18,17 @@ export class RelaySendWindow {
   private bytes = 0;
   private frames = 0;
   private queuedBytes = 0;
-  private readonly queue: string[] = [];
+  private queue: string[] = [];
+  private queueHead = 0;
   private readonly drainListeners = new Set<() => void>();
   private draining = false;
   private closed = false;
 
   constructor(private readonly transmit: (payload: string) => void) {}
+
+  private get queuedFrames(): number {
+    return this.queue.length - this.queueHead;
+  }
 
   /** 当前排队等待发送 + 在途未确认的 Base64 总字节数，供背压高/低水位判断。 */
   get bufferedBytes(): number {
@@ -47,7 +52,7 @@ export class RelaySendWindow {
     return (
       this.bufferedBytes + encodedEstimate <= highWaterMark &&
       this.frames < RELAY_MAX_PENDING_FRAMES &&
-      this.queue.length < MAX_QUEUED_FRAMES
+      this.queuedFrames < MAX_QUEUED_FRAMES
     );
   }
 
@@ -59,21 +64,33 @@ export class RelaySendWindow {
     };
   }
 
-  /** 返回 false 表示队列耗尽，调用方必须关闭子连接以免跳过密文。 */
+  /**
+   * 原子检查整段数据能否完整入队再分片发送；队列耗尽或窗口已关闭时返回 `false`，
+   * 杜绝前一片已发到线缆而后一片溢出导致密文序号断裂。
+   */
   send(data: Uint8Array): boolean {
+    if (this.closed) return false;
+    if (data.length === 0) return true;
+    const chunkCount = Math.ceil(data.length / MAX_RELAY_CHUNK_BYTES);
+    let totalEncodedBytes = 0;
+    for (let offset = 0; offset < data.length; offset += MAX_RELAY_CHUNK_BYTES) {
+      const len = Math.min(MAX_RELAY_CHUNK_BYTES, data.length - offset);
+      totalEncodedBytes += Math.ceil(len / 3) * 4;
+    }
+    if (
+      this.queuedFrames + chunkCount > MAX_QUEUED_FRAMES ||
+      this.queuedBytes + totalEncodedBytes > MAX_QUEUED_BYTES
+    ) {
+      return false;
+    }
     for (let offset = 0; offset < data.length; offset += MAX_RELAY_CHUNK_BYTES) {
       if (this.closed) return false;
       const chunk = data.subarray(offset, offset + MAX_RELAY_CHUNK_BYTES);
       const payload = toBase64(chunk);
-      if (
-        this.queue.length >= MAX_QUEUED_FRAMES ||
-        this.queuedBytes + payload.length > MAX_QUEUED_BYTES
-      )
-        return false;
       this.queue.push(payload);
       this.queuedBytes += payload.length;
-      this.drain();
     }
+    this.drain();
     return true;
   }
 
@@ -89,24 +106,34 @@ export class RelaySendWindow {
 
   close(): void {
     this.closed = true;
-    this.queue.length = 0;
+    this.queue = [];
+    this.queueHead = 0;
     this.queuedBytes = 0;
     this.drainListeners.clear();
   }
 
-  /** 先记账再发送，避免同步回调重入时重复发送队首或漏记确认。 */
+  /** 先记账再发送，避免同步回调重入时重复发送队首或漏记确认；使用头指针实现均摊 O(1) 出队。 */
   private drain(): void {
     if (this.draining) return;
     this.draining = true;
     try {
-      while (this.queue.length && this.frames < RELAY_MAX_PENDING_FRAMES) {
-        const payload = this.queue[0]!;
+      while (this.queueHead < this.queue.length && this.frames < RELAY_MAX_PENDING_FRAMES) {
+        const payload = this.queue[this.queueHead]!;
         if (this.bytes + payload.length > RELAY_MAX_PENDING_BYTES) break;
-        this.queue.shift();
+        this.queueHead++;
         this.queuedBytes -= payload.length;
         this.bytes += payload.length;
         this.frames++;
         this.transmit(payload);
+      }
+      if (this.queueHead > 0) {
+        if (this.queueHead >= this.queue.length) {
+          this.queue.length = 0;
+          this.queueHead = 0;
+        } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
+          this.queue = this.queue.slice(this.queueHead);
+          this.queueHead = 0;
+        }
       }
     } finally {
       this.draining = false;

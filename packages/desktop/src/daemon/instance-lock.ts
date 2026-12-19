@@ -145,8 +145,29 @@ export function acquireDaemonInstanceLock(
         startedAt: Date.now(),
       };
       const tmp = `${discoveryPath}.${instanceId}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmp, discoveryPath);
+      const payload = JSON.stringify(record);
+      try {
+        fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+        try {
+          fs.renameSync(tmp, discoveryPath);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'EPERM' || code === 'EACCES') {
+            // Windows 并发读取 discovery 文件时 rename 可能短暂 EPERM，退化为就地覆盖写并清理临时文件。
+            fs.writeFileSync(discoveryPath, payload, { encoding: 'utf8', mode: 0o600 });
+            fs.unlinkSync(tmp);
+          } else {
+            throw err;
+          }
+        }
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+        } catch {
+          // 忽略临时文件清理异常
+        }
+        throw err;
+      }
       return record;
     },
     release(): void {

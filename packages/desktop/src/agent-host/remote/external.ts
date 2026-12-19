@@ -301,15 +301,40 @@ export class RemoteExternalCoordinator {
     return projectExternalSnapshot(next, redact, sub.id);
   }
 
-  /** 结算外部代理审批请求；当审批目标或告警因脱敏/截断无法完整展示时，服务端拒绝远程放行。 */
+  /** 结算外部代理审批请求；当审批目标或告警因脱敏/截断无法完整展示时，服务端拒绝远程放行，并接入幂等账本。 */
   async approve(
     context: RemoteCallContext,
-    params: { subscriptionId: string; approvalId: string; optionId?: string; cancel?: boolean },
+    params: {
+      subscriptionId: string;
+      approvalId: string;
+      operationId?: string;
+      optionId?: string;
+      cancel?: boolean;
+    },
     deviceKey: string,
   ): Promise<{ settled: boolean }> {
     if (!this.host.grants.allowsApprove(deviceKey)) throw new Error('FORBIDDEN');
     const external = this.requireExternal();
     const sub = this.requireSubscription(params.subscriptionId, context);
+    const ledger = this.host.ledger;
+    const scope = {
+      subject: deviceKey,
+      workspaceId: sub.workspaceId,
+      sessionId: sub.sessionId,
+      epoch: 1,
+    };
+    const existing = params.operationId ? ledger?.lookup(scope, params.operationId) : undefined;
+    if (existing && params.operationId) {
+      ledger?.register({
+        ...scope,
+        method: 'external.approve',
+        operationId: params.operationId,
+        params,
+      });
+      if (existing.status !== 'completed')
+        throw new Error(existing.errorCode ?? 'OPERATION_UNKNOWN');
+      return { settled: true };
+    }
     if (params.cancel !== true) {
       const snap = external.getSnapshot(sub.sessionId, sub.workspaceRoot);
       const pending = snap.approvals.find((item) => item.approvalId === params.approvalId);
@@ -320,13 +345,41 @@ export class RemoteExternalCoordinator {
         throw new Error('FORBIDDEN');
       }
     }
-    await external.approveSession({
-      sessionId: sub.sessionId,
-      approvalId: params.approvalId,
-      ...(params.optionId ? { optionId: params.optionId } : {}),
-      ...(params.cancel !== undefined ? { cancel: params.cancel } : {}),
-      expectedWorkspaceRoot: sub.workspaceRoot,
-    });
+    const intent = params.operationId
+      ? ledger?.register({
+          ...scope,
+          method: 'external.approve',
+          operationId: params.operationId,
+          params,
+        })
+      : undefined;
+    try {
+      await external.approveSession({
+        sessionId: sub.sessionId,
+        approvalId: params.approvalId,
+        ...(params.optionId ? { optionId: params.optionId } : {}),
+        ...(params.cancel !== undefined ? { cancel: params.cancel } : {}),
+        expectedWorkspaceRoot: sub.workspaceRoot,
+      });
+    } catch (error) {
+      if (intent) {
+        const errorCode =
+          error instanceof Error && error.message ? error.message : 'OPERATION_FAILED';
+        try {
+          ledger?.settle(intent.receipt.key, { status: 'failed', errorCode });
+        } catch {
+          // 忽略账本写盘异常
+        }
+      }
+      throw error;
+    }
+    if (intent) {
+      try {
+        ledger?.settle(intent.receipt.key, { status: 'completed' });
+      } catch {
+        // 忽略账本写盘异常
+      }
+    }
     this.onSummaryBump(sub.workspaceId);
     return { settled: true };
   }

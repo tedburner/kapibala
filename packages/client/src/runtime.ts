@@ -1,8 +1,5 @@
-import {
-  HostRoutesSnapshot,
-  REMOTE_EVENTS,
-  REMOTE_METHODS,
-} from '@kiturone/kapibala-protocol/remote';
+import { HostRoutesSnapshot, REMOTE_EVENTS } from '@kiturone/kapibala-protocol/remote';
+import { OperationTracker } from './operations.js';
 import { type PrewarmedSubscription, runCandidatePrewarm } from './prewarm.js';
 import {
   ROUTE_DIAL_TIMEOUT_MS,
@@ -42,6 +39,11 @@ export interface ClientRuntimeOptions {
   readonly onRoutesUpdated?: (routes: HostRoutesSnapshot) => void;
   /** 撤权或关闭共享回调，供平台清理受限缓存。 */
   readonly onRevoked?: (code: TransportErrorCode) => void;
+  /** 结构化脱敏诊断回调，供桌面/移动端将重连、切线与安全熔断汇入统一观测日志。 */
+  readonly onDiagnostic?: (event: {
+    readonly event: string;
+    readonly fields?: Readonly<Record<string, string | number | boolean>>;
+  }) => void;
 }
 
 /** 运行时可观测状态快照，供桌面与移动端 UI 订阅。 */
@@ -78,8 +80,9 @@ export class ClientRuntime {
   private probing = false;
   private probeBlocked = false;
   private connecting = false;
+  private pendingNetworkResume = false;
   private runEpoch = 0;
-  private readonly operations = new Map<string, TrackedOperation>();
+  private readonly operations = new OperationTracker();
   private readonly stateListeners = new Set<(state: ClientRuntimeState) => void>();
   private readonly eventListeners = new Set<
     (method: string, subscriptionId: string | null, seq: number | null, params: unknown) => void
@@ -96,7 +99,7 @@ export class ClientRuntime {
       activeRoute: this.activeRoute,
       lastError: this.lastError,
       routesRevision: this.routeConfig.mode === 'remote' ? this.routeConfig.routes.revision : null,
-      pendingOperations: [...this.operations.values()],
+      pendingOperations: this.operations.snapshot(),
     };
   }
 
@@ -174,9 +177,10 @@ export class ClientRuntime {
       return;
     }
     this.backoffAttempt = 0;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    this.clearReconnectTimer();
+    if (this.connecting) {
+      this.pendingNetworkResume = true;
+      return;
     }
     void this.connectLoop();
   }
@@ -218,42 +222,20 @@ export class ClientRuntime {
       throw new NormalizedTransportError('transport_closed', 'NOT_CONNECTED');
     }
     const operationId = options?.operationId ?? this.options.randomId();
-    const record: TrackedOperation = {
+    const record = this.operations.begin({
       operationId,
       method,
       ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
-      status: 'inflight',
-      createdAt: Date.now(),
-    };
-    this.operations.set(operationId, record);
+    });
     this.emitState();
 
-    const wireParams = { ...params, operationId };
-
     try {
-      const result = await this.connection.request<T>(method, wireParams);
-      this.operations.set(operationId, { ...record, status: 'completed' });
+      const result = await this.connection.request<T>(method, { ...params, operationId });
+      this.operations.markCompleted(record);
       this.emitState();
       return { operationId, result };
     } catch (error) {
-      const code = error instanceof NormalizedTransportError ? error.code : undefined;
-      if (
-        code === 'transport_closed' ||
-        code === 'dial_timeout' ||
-        code === 'network_unreachable'
-      ) {
-        this.operations.set(operationId, {
-          ...record,
-          status: 'uncertain',
-          errorCode: code,
-        });
-      } else {
-        this.operations.set(operationId, {
-          ...record,
-          status: 'failed',
-          errorCode: error instanceof Error ? error.message : 'OPERATION_FAILED',
-        });
-      }
+      this.operations.markError(record, error);
       this.emitState();
       throw error;
     }
@@ -261,10 +243,7 @@ export class ClientRuntime {
 
   /** 判断当前是否存在在途写操作；有在途写入时禁止触发主动 Make-before-Break 切回。 */
   hasInflightOperations(): boolean {
-    for (const op of this.operations.values()) {
-      if (op.status === 'inflight') return true;
-    }
-    return false;
+    return this.operations.hasInflight();
   }
 
   /**
@@ -350,6 +329,10 @@ export class ClientRuntime {
         const oldConnection = this.connection;
         this.bindActiveConnection(conn, prewarmed);
         oldConnection?.close('ROUTE_UPGRADED');
+        this.options.onDiagnostic?.({
+          event: 'remote.route_switch',
+          fields: { targetRoute: conn.route.kind, status: 'upgraded' },
+        });
         return true;
       }
       return false;
@@ -369,6 +352,11 @@ export class ClientRuntime {
 
     try {
       const targets = this.currentTargets();
+      if (targets.length === 0) {
+        this.phase = 'disconnected';
+        this.emitState();
+        return;
+      }
       for (const target of targets) {
         if (this.stopped || epoch !== this.runEpoch) return;
         try {
@@ -403,8 +391,17 @@ export class ClientRuntime {
       if (epoch === this.runEpoch) this.scheduleReconnect();
     } finally {
       this.connecting = false;
-      // 若在旧拨号阻塞期间执行了 stop() -> start()，确保新一轮生命周期立即接棒建连。
-      if (!this.stopped && epoch !== this.runEpoch && this.connection === null) {
+      const shouldResume = this.pendingNetworkResume;
+      this.pendingNetworkResume = false;
+      const currentPhase = this.phase as ConnectionPhase;
+      // 若在旧拨号阻塞期间执行了 stop() -> start() 或收到网络恢复通知，立即接棒重连。
+      if (
+        !this.stopped &&
+        this.connection === null &&
+        (epoch !== this.runEpoch || shouldResume) &&
+        currentPhase !== 'security_aborted' &&
+        currentPhase !== 'revoked'
+      ) {
         void this.connectLoop();
       }
     }
@@ -420,14 +417,12 @@ export class ClientRuntime {
       this.connection.close('REPLACED');
     }
     this.connection = conn;
-    const gen = prewarmed
-      ? this.subscriptions.swapConnection(conn, prewarmed)
-      : this.subscriptions.attachConnection(conn);
+    const gen = this.subscriptions.generation + 1;
     this.connectionGeneration = gen;
     this.activeRoute = conn.route.kind;
     this.phase = 'connected';
-    this.emitState();
 
+    // 先挂事件与断线监听，再触发订阅恢复与状态广播，杜绝同步事件或回调内断线被漏接。
     this.unsubConnection.push(
       conn.onEvent((method, subscriptionId, seq, params) => {
         if (gen !== this.connectionGeneration) return;
@@ -457,6 +452,10 @@ export class ClientRuntime {
         }
         if (action === 'security_abort') {
           this.phase = 'security_aborted';
+          this.options.onDiagnostic?.({
+            event: 'remote.security_abort',
+            fields: { reason: code, status: 'aborted' },
+          });
           this.emitState();
           return;
         }
@@ -464,6 +463,12 @@ export class ClientRuntime {
       }),
     );
 
+    if (prewarmed) {
+      this.subscriptions.swapConnection(conn, prewarmed);
+    } else {
+      this.subscriptions.attachConnection(conn);
+    }
+    this.emitState();
     this.startProbeTimer();
   }
 
@@ -473,46 +478,34 @@ export class ClientRuntime {
     if (!parsed.success) return;
     if (parsed.data.revision <= this.routeConfig.routes.revision) return;
     this.routeConfig = { mode: 'remote', routes: parsed.data };
+    // 已认证主机下发了更新的路由快照，解除针对旧失效候选地址的 probeBlocked。
+    this.probeBlocked = false;
     this.options.onRoutesUpdated?.(parsed.data);
     this.emitState();
     void this.probeHigherPriorityRoute();
   }
 
   private async reconcileUncertainOperations(conn: DaemonConnection, gen: number): Promise<void> {
-    for (const [operationId, op] of [...this.operations.entries()]) {
-      if (op.status !== 'uncertain') continue;
-      if (gen !== this.connectionGeneration) return;
-      try {
-        const subscriptionId = await this.options.restoreOperationSubscription?.(conn, op);
-        if (gen !== this.connectionGeneration) return;
-        if (!subscriptionId) continue;
-        const res = (await conn.request(REMOTE_METHODS.operationGet, {
-          subscriptionId,
-          operationId,
-        })) as {
-          readonly status?: string;
-        };
-        if (gen !== this.connectionGeneration) return;
-        if (res?.status === 'completed' || res?.status === 'accepted') {
-          this.operations.set(operationId, {
-            ...op,
-            status: res.status === 'completed' ? 'completed' : 'accepted',
-          });
-          this.emitState();
-        }
-      } catch {
-        // 未知或已淘汰继续维持 `uncertain`（结果待确认），严禁静默重发。
-      }
-    }
+    await this.operations.reconcileUncertain(
+      conn,
+      () => gen === this.connectionGeneration,
+      this.options.restoreOperationSubscription,
+      () => this.emitState(),
+    );
   }
 
   private handleRevoked(code: TransportErrorCode): void {
     this.clearTimers();
     this.releaseActiveConnection();
     this.subscriptions.clearOnRevoke();
+    this.operations.clear();
     this.phase = 'revoked';
     this.activeRoute = null;
     this.lastError = code;
+    this.options.onDiagnostic?.({
+      event: 'remote.security_abort',
+      fields: { reason: code, status: 'revoked' },
+    });
     this.options.onRevoked?.(code);
     this.emitState();
   }

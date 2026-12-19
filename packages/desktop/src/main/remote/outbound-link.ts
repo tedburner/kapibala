@@ -184,18 +184,31 @@ export function createOutboundLink(
         return;
       }
       const attached = runtime.attached;
+      let prewarmSubId: string | undefined;
       if (attached) {
         const { workspaceId, conversationId, sessionEpoch } = attached;
         const snapshot = (await candidate.client.request('session.attach', {
           workspaceId,
           conversationId,
-        })) as { sessionEpoch: number; conversationId: string; workspaceId: string };
+        })) as {
+          subscriptionId?: string;
+          sessionEpoch: number;
+          conversationId: string;
+          workspaceId: string;
+        };
+        prewarmSubId = snapshot.subscriptionId;
         if (
           snapshot.conversationId !== conversationId ||
           snapshot.workspaceId !== workspaceId ||
           snapshot.sessionEpoch !== sessionEpoch
-        )
+        ) {
+          if (prewarmSubId) {
+            void candidate.client
+              .request('session.detach', { subscriptionId: prewarmSubId })
+              .catch(() => {});
+          }
           return;
+        }
       } else await candidate.client.request('workspace.list', {});
       if (
         !current() ||
@@ -205,18 +218,37 @@ export function createOutboundLink(
         runtime.probing !== candidate.client ||
         candidate.client.state.phase !== 'connected' ||
         ctx.deps.hosts.get(host.hostId)?.routes.revision !== revision
-      )
+      ) {
+        if (prewarmSubId) {
+          void candidate.client
+            .request('session.detach', { subscriptionId: prewarmSubId })
+            .catch(() => {});
+        }
         return;
+      }
       if (candidate.pendingRoutes) {
         const routes = candidate.pendingRoutes;
         const active = candidate.client.transport === 'lan' ? 'lan' : 'tailscale';
         if (
           !ctx.deps.hosts.updateRoutes(host.hostId, routes) ||
           routes[active]?.url !== target[active]?.url
-        )
+        ) {
+          if (prewarmSubId) {
+            void candidate.client
+              .request('session.detach', { subscriptionId: prewarmSubId })
+              .catch(() => {});
+          }
           return;
+        }
         candidate.pendingRoutes = undefined;
       }
+      // 预热验证通过后释放临时订阅并继承活跃会话挂载元数据，避免泄露目标主机 remoteSessions 配额。
+      if (prewarmSubId) {
+        void candidate.client
+          .request('session.detach', { subscriptionId: prewarmSubId })
+          .catch(() => {});
+      }
+      if (attached) candidate.attached = attached;
       candidate.phase = 'connected';
       ctx.links.set(host.hostId, candidate);
       for (const session of ctx.sessionsOfHost(host.hostId)) session.subscriptions.clear();

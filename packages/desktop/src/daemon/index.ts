@@ -27,6 +27,7 @@ let gateway: LoopbackGateway | null = null;
 let tickets: DaemonTicketStore | null = null;
 let store: TimelineStore | null = null;
 let hub: TimelineSubscriptionHub | null = null;
+let activeDesktopHost: import('../agent-host/desktop-host.js').DesktopHost | null = null;
 const sessionPeers = new WeakMap<LocalGatewaySession, TimelineDeliveryPeer>();
 
 function peerForSession(session: LocalGatewaySession): TimelineDeliveryPeer {
@@ -37,7 +38,7 @@ function peerForSession(session: LocalGatewaySession): TimelineDeliveryPeer {
       peerId,
       bufferedBytes: () => session.bufferedBytes(),
       canAccept: (bytes) => session.bufferedBytes() + bytes <= 512 * 1024,
-      onDrain: () => () => {},
+      onDrain: (listener) => session.onDrain(listener),
       emit: (method, subscriptionId, seq, params) => {
         session.sendJson({ kind: 'event', method, subscriptionId, seq, params });
       },
@@ -100,6 +101,13 @@ async function handleGatewayRequest(
     hub.authorize(peerForSession(session), parsed.subscriptionId);
     return hub.resume(parsed);
   }
+  // 本机角色直通 DesktopHost 业务网关，使 LoopbackGateway 具备承接全部本机 RPC 的统一入口。
+  if (activeDesktopHost) {
+    return await activeDesktopHost.dispatch(
+      method as Parameters<typeof activeDesktopHost.dispatch>[0],
+      params as never,
+    );
+  }
   throw new Error('UNSUPPORTED_METHOD');
 }
 
@@ -137,24 +145,33 @@ parent.on('message', (event) => {
         lock.writeDiscovery(port);
         audit.recordLifecycle('started', lock.instanceId);
         const source = new TimelineSource(store, hub, timelineAudit);
-        installHost(source, async () => {
-          audit.recordLifecycle('stopping', lock!.instanceId);
-          try {
-            await source.close();
-          } finally {
+        installHost(
+          source,
+          async () => {
+            activeDesktopHost = null;
+            audit.recordLifecycle('stopping', lock!.instanceId);
             try {
-              hub?.close();
-            } catch {
-              // 忽略 hub 关闭异常，继续释放网关与实例锁
-            }
-            try {
-              await gateway?.stop();
+              await source.close();
             } finally {
-              lock?.release();
-              audit.recordLifecycle('stopped', lock!.instanceId);
+              try {
+                hub?.close();
+              } catch {
+                // 忽略 hub 关闭异常，继续释放网关与实例锁
+              }
+              store?.close();
+              try {
+                await gateway?.stop();
+              } finally {
+                lock?.release();
+                audit.recordLifecycle('stopped', lock!.instanceId);
+              }
             }
-          }
-        });
+          },
+          logs,
+          (svc) => {
+            activeDesktopHost = svc;
+          },
+        );
         parent.postMessage({
           kind: 'daemon.ready',
           instanceId: lock.instanceId,

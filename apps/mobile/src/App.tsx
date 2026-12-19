@@ -1,3 +1,5 @@
+import { computeBackoffMs, higherPriorityTargets } from '@kiturone/kapibala-client';
+import { fromBase64Url, toBase64Url } from '@kiturone/kapibala-protocol';
 import {
   deviceFingerprint,
   ed25519PublicKey,
@@ -217,17 +219,71 @@ export function App() {
     [closeLink],
   );
 
-  // 后台不持有套接字。只有已认证的主机可恢复，授权失败时清除旧界面，绝不重放写入。
+  // 后台不持有套接字。只有已认证的主机可恢复，使用共享客户端带抖动退避。
   useEffect(() => {
     if (!recovering || !foreground.current || !resumeHost.current || !retry) return;
-    const timer = setTimeout(
-      () => {
-        if (foreground.current && resumeHost.current) void connect(resumeHost.current);
-      },
-      retryCount.current ? Math.min(30000, 500 * 2 ** Math.min(retryCount.current, 6)) : 0,
-    );
+    const delay = retryCount.current ? computeBackoffMs('remote', retryCount.current - 1) : 0;
+    const timer = setTimeout(() => {
+      if (foreground.current && resumeHost.current) void connect(resumeHost.current);
+    }, delay);
     return () => clearTimeout(timer);
   }, [recovering, retry, connect]);
+
+  // 前台已连低优先级线路（Relay / Tailscale）时，每 120s 探测更高优先级线路并执行 Make-before-Break 切回。
+  useEffect(() => {
+    if (!link || !resumeHost.current?.routes) return;
+    const activeRoute = link.activeRoute;
+    if (!activeRoute || activeRoute === 'lan') return;
+    let disposed = false;
+    const probe = async () => {
+      const host = resumeHost.current;
+      if (disposed || !foreground.current || !host?.routes || linkRef.current !== link) return;
+      const candidates = higherPriorityTargets(activeRoute, host.routes);
+      if (candidates.length === 0) return;
+      try {
+        const deviceSecretKey = await loadDeviceSecret();
+        for (const target of candidates) {
+          if (disposed || linkRef.current !== link) return;
+          const candidateRoutes =
+            target.kind === 'lan'
+              ? { revision: host.routes.revision, lan: host.routes.lan }
+              : { revision: host.routes.revision, tailscale: host.routes.tailscale };
+          const candidate = new HostLink({
+            url: target.url,
+            routes: candidateRoutes,
+            hostStaticKey: base64Bytes(host.hostStaticKey),
+            deviceSecretKey,
+            deviceName: 'Kapibala Mobile',
+            onPhase: () => {},
+            onEvent: (method, subscriptionId, params) => {
+              if (linkRef.current !== candidate) return;
+              for (const listener of listeners.current) listener({ method, subscriptionId, params });
+            },
+          });
+          await candidate.connect();
+          if (disposed || linkRef.current !== link) {
+            candidate.close();
+            return;
+          }
+          if (candidate.state.phase === 'connected') {
+            const oldLink = linkRef.current;
+            linkRef.current = candidate;
+            setLink(candidate);
+            oldLink?.close();
+            return;
+          }
+          candidate.close();
+        }
+      } catch {
+        // 候选探测失败保留健康活跃连接
+      }
+    };
+    const timer = setInterval(() => void probe(), 120_000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [link]);
 
   /** 首次配对：解析邀请链接，配对成功后立即写入本地记录。 */
   const pair = useCallback(
@@ -465,41 +521,15 @@ function PairScreen({
 }
 
 function base64Url(bytes: Uint8Array): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  let out = '';
-  let buffer = 0;
-  let bits = 0;
-  for (const byte of bytes) {
-    buffer = (buffer << 8) | byte;
-    bits += 8;
-    while (bits >= 6) {
-      bits -= 6;
-      out += alphabet[(buffer >> bits) & 0x3f];
-    }
-  }
-  if (bits > 0) out += alphabet[(buffer << (6 - bits)) & 0x3f];
-  return out;
+  return toBase64Url(bytes);
 }
 
 function base64Bytes(value: string): Uint8Array {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  const clean = value.replace(/=+$/, '');
-  const out = new Uint8Array(Math.floor((clean.length * 6) / 8));
-  let buffer = 0;
-  let bits = 0;
-  let index = 0;
-  for (const char of clean) {
-    const digit = alphabet.indexOf(char);
-    if (digit < 0) throw new Error('HOST_STORAGE_INVALID');
-    buffer = (buffer << 6) | digit;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out[index] = (buffer >> bits) & 0xff;
-      index += 1;
-    }
+  try {
+    return fromBase64Url(value);
+  } catch {
+    throw new Error('HOST_STORAGE_INVALID');
   }
-  return out.subarray(0, index);
 }
 
 function messageOf(error: unknown): string {

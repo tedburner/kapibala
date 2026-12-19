@@ -61,21 +61,12 @@ export function RemoteWindowApp({
     () => (key, params) => translateDesktop(locale, key, params),
     [locale],
   );
-  const [now, setNow] = useState(() => Date.now());
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [renaming, setRenaming] = useState<{
     workspaceId: string;
     conversationId: string;
     title: string;
   } | null>(null);
-
-  // 倒计时只在存在待审批时启动：没有审批就不需要每秒重绘整棵树。
-  useEffect(() => {
-    if (state.approvals.length === 0 && state.externalApprovals.length === 0) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [state.approvals.length, state.externalApprovals.length]);
 
   const connected = state.phase === 'connected';
   const attached = state.attached && connected && !state.loading;
@@ -342,7 +333,6 @@ export function RemoteWindowApp({
                   hasRetry={Boolean(state.retryStatus)}
                   truncated={state.truncated}
                   busy={state.busy || !attached}
-                  now={now}
                   t={t}
                   onLoadEarlier={() => void client.loadEarlier()}
                   onReply={(approval, choice) => void client.reply(approval, choice)}

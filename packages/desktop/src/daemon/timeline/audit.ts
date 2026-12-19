@@ -6,10 +6,11 @@ import type { EventLogger } from '@kiturone/kapibala';
 export class TimelineAuditLogger {
   constructor(private readonly logger?: EventLogger) {}
 
+  /** 高频 60ms 合并提交记入 `operation` 通道 `debug` 级，绝不走强制 `fsync` 的永久 `audit` 通道。 */
   recordCoalesce(sessionId: string, epoch: number, batchSize: number): void {
     void this.logger
-      ?.recordAudit({
-        level: 'info',
+      ?.record({
+        level: 'debug',
         domain: 'desktop.host',
         process: 'daemon',
         sessionId,

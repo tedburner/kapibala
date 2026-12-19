@@ -49,9 +49,10 @@ export function registerAppProtocolScheme(): void {
   ]);
 }
 
-function createRendererHandler(rendererDir: string): (request: Request) => Response {
+function createRendererHandler(rendererDir: string): (request: Request) => Promise<Response> {
   const root = path.resolve(rendererDir);
-  return (request: Request): Response => {
+  const rootPrefix = root + path.sep;
+  return async (request: Request): Promise<Response> => {
     let parsed: URL;
     try {
       parsed = new URL(request.url);
@@ -70,16 +71,20 @@ function createRendererHandler(rendererDir: string): (request: Request) => Respo
     const rawPath = decodedPath.replace(/^\/+/, '') || 'index.html';
     const resolved = path.resolve(root, rawPath);
     // 严格防目录穿越：目标文件必须位于打包渲染产物目录内
-    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    if (resolved !== root && !resolved.startsWith(rootPrefix)) {
       return new Response('', { status: 403 });
     }
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    let body: Buffer;
+    try {
+      const stat = await fs.promises.stat(resolved);
+      if (!stat.isFile()) return new Response('', { status: 404 });
+      body = await fs.promises.readFile(resolved);
+    } catch {
       return new Response('', { status: 404 });
     }
     const ext = path.extname(resolved).toLowerCase();
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-    const body = fs.readFileSync(resolved);
-    return new Response(body, {
+    return new Response(new Uint8Array(body), {
       status: 200,
       headers: {
         'content-type': contentType,
