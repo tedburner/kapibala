@@ -25,6 +25,8 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: put,
   deleteItemAsync: async (key: string) => items.delete(key),
 }));
+// 移动端依赖独立安装，根工作区的测试环境里直接复用协议包纯函数实现。
+vi.mock('@kiturone/kapibala-protocol', () => import('../../../packages/protocol/src/bytes.js'));
 vi.mock('@kiturone/kapibala-protocol/noise', () => ({}));
 vi.mock(
   '@kiturone/kapibala-protocol/remote',

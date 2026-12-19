@@ -412,21 +412,47 @@ it('订阅随连接释放，即使窗口身份相同也不能跨连接使用', (
 });
 
 it('账本损坏时保留原文件并拒绝重新受理可能已经执行的操作', () => {
+  // 截断成 1 字节的旧 JSON 账本在 unix VFS 下会被 SQLite 当作空库，必须由打开前的文件头校验拒绝。
+  const corrupted: Array<[string, Buffer]> = [
+    ['one-byte', Buffer.from('{')],
+    ['truncated-json', Buffer.from('{"v":1,"records":[')],
+    ['page-garbage', Buffer.alloc(4096, 0x2e)],
+  ];
+  for (const [name, content] of corrupted) {
+    const persistFile = path.join(makeTempDir(), `${name}.sqlite`);
+    fs.writeFileSync(persistFile, content);
+    const ledger = track(new OperationLedger({ persistFile }));
+    expect(() =>
+      ledger.register({
+        subject: 'device',
+        workspaceId: 'ws',
+        sessionId: 's',
+        epoch: 1,
+        method: 'message.send',
+        params: { text: 'test' },
+        operationId: 'op',
+      }),
+    ).toThrow('REMOTE_STORAGE_UNAVAILABLE');
+    expect(fs.readFileSync(persistFile)).toEqual(content);
+  }
+});
+
+it('空账本文件视为新库而非损坏', () => {
   const persistFile = path.join(makeTempDir(), 'operations.sqlite');
-  fs.writeFileSync(persistFile, '{');
-  const ledger = track(new OperationLedger({ persistFile }));
-  expect(() =>
-    ledger.register({
-      subject: 'device',
-      workspaceId: 'ws',
-      sessionId: 's',
-      epoch: 1,
-      method: 'message.send',
-      params: { text: 'test' },
-      operationId: 'op',
-    }),
-  ).toThrow('REMOTE_STORAGE_UNAVAILABLE');
-  expect(fs.readFileSync(persistFile, 'utf8')).toBe('{');
+  fs.writeFileSync(persistFile, '');
+  const input = {
+    subject: 'device',
+    workspaceId: 'ws',
+    sessionId: 's',
+    epoch: 1,
+    method: 'message.send',
+    params: { text: 'test' },
+    operationId: 'op',
+  };
+  const first = track(new OperationLedger({ persistFile }));
+  expect(first.register(input).duplicate).toBe(false);
+  first.close();
+  expect(track(new OperationLedger({ persistFile })).register(input).duplicate).toBe(true);
 });
 
 it('冷会话被淘汰后不可用空视图确认成功，重启后从权威历史换代重建', () => {

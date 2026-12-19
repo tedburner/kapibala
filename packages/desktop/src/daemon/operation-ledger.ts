@@ -50,6 +50,39 @@ function canonicalJson(value: unknown): string {
     .join(',')}}`;
 }
 
+/** 损坏账本的内部判定码；只用于打开流程的异常分支，对外统一表现为 `REMOTE_STORAGE_UNAVAILABLE`。 */
+const INVALID_LEDGER = 'INVALID_LEDGER';
+
+/** SQLite 数据库文件固定以这 16 字节魔数开头。 */
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'latin1');
+
+/**
+ * 打开账本前校验既有文件确实是 SQLite 数据库。
+ *
+ * 前置约束：仅在持久化文件已存在时调用；空文件是合法的新库，交由 SQLite 自行初始化。
+ * 失败边界：非空文件缺少完整的 SQLite 魔数头即判定损坏并抛错，由调用方隔离远程写入。
+ * 设计取舍：不能依赖 SQLite 自身报错——unix VFS 把恰好 1 字节的文件报告为 0 字节（用于掩盖其在
+ *   空库上写入的单字节探测符），截断成 1 字节的旧 JSON 账本会被当作空库静默覆盖，造成无法排除
+ *   已受理操作却被重新受理；Windows 上同一文件才会触发 `SQLITE_NOTADB`。改为打开前显式校验，
+ *   各平台一致地拒绝，恢复手段只有移走该文件。唯一的放行例外是该探测符本身：未做检查点的 WAL 库
+ *   主文件可能只剩这一字节、数据全在 `-wal`，它等价于空库，不可能承载已受理的回执。
+ */
+function assertSqliteLedgerFile(file: string): void {
+  // 空文件就是合法的新库，无需读取。
+  if (fs.statSync(file).size === 0) return;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const header = Buffer.alloc(SQLITE_HEADER.length);
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    const empty = bytesRead === 1 && header[0] === 0;
+    if (!empty && (bytesRead < header.length || !header.equals(SQLITE_HEADER))) {
+      throw new Error(INVALID_LEDGER);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * 基于 `node:sqlite` WAL 的跨连接、跨重启写入幂等账本。
  *
@@ -242,6 +275,8 @@ export class OperationLedger {
     if (!this.persistFile) return;
     let db: DatabaseSync | null = null;
     try {
+      // 首次建库时文件尚不存在，直接交给 SQLite 创建；只有既有文件才需要验真。
+      if (fs.existsSync(this.persistFile)) assertSqliteLedgerFile(this.persistFile);
       db = new DatabaseSync(this.persistFile);
       db.exec(`
         PRAGMA journal_mode = WAL;
@@ -268,7 +303,7 @@ export class OperationLedger {
           !['accepted', 'completed', 'failed'].includes(rec.status) ||
           this.records.has(rec.key)
         ) {
-          throw new Error('INVALID_LEDGER');
+          throw new Error(INVALID_LEDGER);
         }
         this.records.set(rec.key, rec);
       }

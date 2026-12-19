@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  fromBase64Url as realFromBase64Url,
+  toBase64Url as realToBase64Url,
+} from '../../../packages/protocol/src/bytes.js';
 import { parsePairingRoutes as realParsePairingRoutes } from '../../../packages/protocol/src/remote/address.js';
 
 // 移动端依赖独立安装，根工作区的测试环境里直接复用协议包纯函数实现。
+vi.mock('@kiturone/kapibala-protocol', () => ({
+  fromBase64Url: realFromBase64Url,
+  toBase64Url: realToBase64Url,
+}));
 vi.mock('@kiturone/kapibala-protocol/noise', () => ({
   deviceFingerprint: (key: Uint8Array) => `fp:${key.length}`,
 }));

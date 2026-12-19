@@ -1146,7 +1146,8 @@ export const ZH_CN_MESSAGES = {
   'perm.mode.Approval.label': '变更前确认',
   'perm.mode.Approval.hint': '推荐安全档位：修改文件或执行副作用命令前请求人工确认。',
   'perm.mode.Auto.label': '自主模式',
-  'perm.mode.Auto.hint': '工作区内文件读写与常见只读命令自动放行；网络、写入类未知命令与越界访问仍会询问。',
+  'perm.mode.Auto.hint':
+    '工作区内文件读写与常见只读命令自动放行；网络、写入类未知命令与越界访问仍会询问。',
   'perm.modeSaveTimeout': '写入默认审批档位超时。',
   'perm.modeSaved': '已更新新建会话的默认审批档位。',
   'perm.modeSaveFailed': '更新默认审批档位失败。',
@@ -1158,9 +1159,11 @@ export const ZH_CN_MESSAGES = {
   'perm.trustRevoked': '已撤销「{name}」目录信任。',
   'perm.trustFailed': '更新工作区信任状态失败。',
   'perm.workspaceTrustTitle': '工作区目录信任',
-  'perm.workspaceTrustDesc': '仅受信项目才加载目录内的项目指令、技能与项目级 MCP 声明；随时可撤销信任。',
+  'perm.workspaceTrustDesc':
+    '仅受信项目才加载目录内的项目指令、技能与项目级 MCP 声明；随时可撤销信任。',
   'perm.workspaceTrustEmptyTitle': '暂无已登记项目工作区',
-  'perm.workspaceTrustEmptyDesc': '在对话输入坞或侧栏添加本地项目文件夹时，将按原生路径身份校验并询问信任。',
+  'perm.workspaceTrustEmptyDesc':
+    '在对话输入坞或侧栏添加本地项目文件夹时，将按原生路径身份校验并询问信任。',
   'perm.builtinSpaceBadge': '内置受控空间',
   'perm.trusted': '已信任',
   'perm.untrusted': '未信任',
@@ -1171,13 +1174,17 @@ export const ZH_CN_MESSAGES = {
   'perm.protectedTitle': '受保护路径边界',
   'perm.protectedDesc': '无论会话处于何种常规档位，以下敏感边界始终受沙箱与宿主级安全规则保护：',
   'perm.boundary.git.title': 'Git 版本库元数据（.git）',
-  'perm.boundary.git.desc': '强制阻断直接覆写 .git/config、.git/hooks 等钩子与引用，防止植入持久化执行脚本。',
+  'perm.boundary.git.desc':
+    '强制阻断直接覆写 .git/config、.git/hooks 等钩子与引用，防止植入持久化执行脚本。',
   'perm.boundary.env.title': '本地环境变量与自动执行文件（.env* / .envrc）',
-  'perm.boundary.env.desc': '强制禁止写入 .env、.env.local、.envrc 等凭证与 direnv 脚本（豁免 .env.example / .env.sample / .env.template）。',
+  'perm.boundary.env.desc':
+    '强制禁止写入 .env、.env.local、.envrc 等凭证与 direnv 脚本（豁免 .env.example / .env.sample / .env.template）。',
   'perm.boundary.kapibala.title': 'Kapibala 宿主受控配置目录（.kapibala/**）',
-  'perm.boundary.kapibala.desc': '保护 settings.json、permissions.json、hooks.json、mcp.json 与会话证据不被代理篡改。',
+  'perm.boundary.kapibala.desc':
+    '保护 settings.json、permissions.json、hooks.json、mcp.json 与会话证据不被代理篡改。',
   'perm.boundary.agents.title': '跨工具技能与指令目录（.agents/**）',
-  'perm.boundary.agents.desc': '强制禁止写入工作区内 .agents/** 防止跨工具持久化注入，只读读取与技能加载保持正常。',
+  'perm.boundary.agents.desc':
+    '强制禁止写入工作区内 .agents/** 防止跨工具持久化注入，只读读取与技能加载保持正常。',
   'perm.badge.writeProtected': '强制写保护',
   'perm.badge.hostExclusive': '宿主独占',
   'perm.trustConfirmLabel': '信任并启用',

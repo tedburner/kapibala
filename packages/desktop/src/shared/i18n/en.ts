@@ -1209,9 +1209,11 @@ export const EN_MESSAGES = {
   'perm.mode.Plan.label': 'Plan Mode',
   'perm.mode.Plan.hint': 'Generate a read-only execution plan before making any file changes.',
   'perm.mode.Approval.label': 'Confirm Before Changes',
-  'perm.mode.Approval.hint': 'Recommended: ask for confirmation before editing files or running side-effect commands.',
+  'perm.mode.Approval.hint':
+    'Recommended: ask for confirmation before editing files or running side-effect commands.',
   'perm.mode.Auto.label': 'Autonomous Mode',
-  'perm.mode.Auto.hint': 'Auto-allow workspace file access and common read-only commands; still prompt for network, unknown writes, or escapes.',
+  'perm.mode.Auto.hint':
+    'Auto-allow workspace file access and common read-only commands; still prompt for network, unknown writes, or escapes.',
   'perm.modeSaveTimeout': 'Timed out while updating default approval mode.',
   'perm.modeSaved': 'Default approval mode for new sessions updated.',
   'perm.modeSaveFailed': 'Failed to update default approval mode.',
@@ -1223,9 +1225,11 @@ export const EN_MESSAGES = {
   'perm.trustRevoked': 'Revoked trust for "{name}".',
   'perm.trustFailed': 'Failed to update workspace trust.',
   'perm.workspaceTrustTitle': 'Workspace Directory Trust',
-  'perm.workspaceTrustDesc': 'Only trusted projects load local instructions, skills, and project MCP declarations; trust can be revoked anytime.',
+  'perm.workspaceTrustDesc':
+    'Only trusted projects load local instructions, skills, and project MCP declarations; trust can be revoked anytime.',
   'perm.workspaceTrustEmptyTitle': 'No registered project workspaces',
-  'perm.workspaceTrustEmptyDesc': 'Add a local folder from the composer or sidebar to verify its path and grant trust.',
+  'perm.workspaceTrustEmptyDesc':
+    'Add a local folder from the composer or sidebar to verify its path and grant trust.',
   'perm.builtinSpaceBadge': 'Built-in Managed Space',
   'perm.trusted': 'Trusted',
   'perm.untrusted': 'Untrusted',
@@ -1234,15 +1238,20 @@ export const EN_MESSAGES = {
   'perm.revokeTrustAria': 'Revoke trust for {name}',
   'perm.grantTrustAria': 'Grant trust for {name}',
   'perm.protectedTitle': 'Protected Path Boundaries',
-  'perm.protectedDesc': 'Regardless of session mode, these sensitive boundaries are always protected by sandbox and host rules:',
+  'perm.protectedDesc':
+    'Regardless of session mode, these sensitive boundaries are always protected by sandbox and host rules:',
   'perm.boundary.git.title': 'Git Repository Metadata (.git)',
-  'perm.boundary.git.desc': 'Blocks direct overwrites of .git/config, .git/hooks, and refs to prevent persistent script injection.',
+  'perm.boundary.git.desc':
+    'Blocks direct overwrites of .git/config, .git/hooks, and refs to prevent persistent script injection.',
   'perm.boundary.env.title': 'Local Environment & Auto-Exec Files (.env* / .envrc)',
-  'perm.boundary.env.desc': 'Blocks writes to .env, .env.local, and .envrc secrets/scripts (.env.example/.sample/.template exempt).',
+  'perm.boundary.env.desc':
+    'Blocks writes to .env, .env.local, and .envrc secrets/scripts (.env.example/.sample/.template exempt).',
   'perm.boundary.kapibala.title': 'Kapibala Host Config Directory (.kapibala/**)',
-  'perm.boundary.kapibala.desc': 'Protects settings.json, permissions.json, hooks.json, mcp.json, and session evidence from agent tampering.',
+  'perm.boundary.kapibala.desc':
+    'Protects settings.json, permissions.json, hooks.json, mcp.json, and session evidence from agent tampering.',
   'perm.boundary.agents.title': 'Cross-Tool Skills & Instructions (.agents/**)',
-  'perm.boundary.agents.desc': 'Blocks writes to workspace .agents/** to prevent persistent injection while keeping read/load working.',
+  'perm.boundary.agents.desc':
+    'Blocks writes to workspace .agents/** to prevent persistent injection while keeping read/load working.',
   'perm.badge.writeProtected': 'Write Protected',
   'perm.badge.hostExclusive': 'Host Exclusive',
   'perm.trustConfirmLabel': 'Trust & Enable',

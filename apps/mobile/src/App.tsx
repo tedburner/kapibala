@@ -257,7 +257,8 @@ export function App() {
             onPhase: () => {},
             onEvent: (method, subscriptionId, params) => {
               if (linkRef.current !== candidate) return;
-              for (const listener of listeners.current) listener({ method, subscriptionId, params });
+              for (const listener of listeners.current)
+                listener({ method, subscriptionId, params });
             },
           });
           await candidate.connect();
