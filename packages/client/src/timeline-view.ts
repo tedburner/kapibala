@@ -104,7 +104,8 @@ export function applyItems(entry: OwnedEntry, items: readonly TimelineItem[]): v
   if (mutated) {
     if (entry.items.length > MAX_CLIENT_TIMELINE_ITEMS) {
       const overflow = entry.items.length - MAX_CLIENT_TIMELINE_ITEMS;
-      const evicted = entry.items.splice(0, overflow);
+      const evicted = entry.items.slice(0, overflow);
+      entry.items = entry.items.slice(overflow);
       for (const old of evicted) entry.appliedKeys.delete(itemKey(old));
     }
     entry.cachedSnapshot = null;
@@ -221,4 +222,35 @@ export function estimateDeltaBytes(delta: TimelineDeltaEvent): number {
     if (item.payload) bytes += 256;
   }
   return bytes;
+}
+
+/** 冻结可见数组的长度，读取时才复制。淘汰换用新数组，已发出的视图仍持有原前缀。 */
+export function snapshotOf(entry: OwnedEntry): TimelineViewState {
+  const c = entry.cachedSnapshot;
+  if (
+    c &&
+    c.status === entry.status &&
+    c.lastSeq === entry.lastSeq &&
+    c.epoch === entry.epoch &&
+    c.projectionId === entry.projectionId
+  ) {
+    return c;
+  }
+  // 数组只追加，裁剪时另建数组。只读状态的观察者不复制正文，首次读取时固定发布时的前缀。
+  const source = entry.items;
+  const length = source.length;
+  let items: TimelineViewState['items'] | undefined;
+  const snap: TimelineViewState = {
+    sessionId: entry.sessionId,
+    epoch: entry.epoch,
+    projectionId: entry.projectionId,
+    lastSeq: entry.lastSeq,
+    get items() {
+      items ??= source.slice(0, length);
+      return items;
+    },
+    status: entry.status,
+  };
+  entry.cachedSnapshot = snap;
+  return snap;
 }

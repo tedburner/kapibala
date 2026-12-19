@@ -318,3 +318,50 @@ export function splitUnifiedDiffByFile(
   }
   return result;
 }
+
+/**
+ * 同一次 Git 比较的 raw 与 numstat 记录共享路径。只接受 --raw --numstat -z 的摘要段；
+ * 先解析状态，随后按目标路径补行数。重命名和复制各消费两个路径，名称中的制表符原样保留。
+ */
+export function parseDiffStats(buffer: Buffer) {
+  const tokens = splitNulStrings(buffer);
+  const files = new Map<
+    string,
+    { code: string; oldPath?: string; additions: number; deletions: number; binary: boolean }
+  >();
+  let i = 0;
+  while (tokens[i]?.startsWith(':')) {
+    const raw = tokens[i++]!;
+    const code = raw[raw.lastIndexOf(' ') + 1]!;
+    const oldPath = code === 'R' || code === 'C' ? tokens[i++] : undefined;
+    const path = tokens[i++];
+    if (!path) throw new Error('Incomplete git diff --raw record');
+    files.set(path, {
+      code,
+      ...(oldPath ? { oldPath } : {}),
+      additions: 0,
+      deletions: 0,
+      binary: false,
+    });
+  }
+  for (; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const first = token.indexOf('\t');
+    const second = token.indexOf('\t', first + 1);
+    if (first < 0 || second < 0) continue;
+    // 重命名的行数后没有内联路径，跳过旧路径后读新路径。
+    let path = token.slice(second + 1);
+    if (!path) {
+      i += 2;
+      path = tokens[i] ?? '';
+    }
+    const file = path && files.get(path);
+    if (!file) continue;
+    const add = token.slice(0, first);
+    const del = token.slice(first + 1, second);
+    file.binary = add === '-' || del === '-';
+    file.additions = file.binary ? 0 : Number.parseInt(add, 10) || 0;
+    file.deletions = file.binary ? 0 : Number.parseInt(del, 10) || 0;
+  }
+  return files;
+}

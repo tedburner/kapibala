@@ -192,6 +192,12 @@ export class TimelineSubscriptionHub {
       if (sub.peer === peer) this.unsubscribe(sub.subscriptionId);
   }
 
+  /** 回翻协议没有订阅标识，必须从当前连接中查找同会话、同投影的有效订阅。 */
+  historySubject(peer: TimelineDeliveryPeer, sessionId: string, projectionId: string) {
+    for (const sub of this.bySession.get(sessionId) ?? [])
+      if (sub.peer === peer && sub.projectionId === projectionId) return sub.subscriptionId;
+    throw new Error('SUBSCRIPTION_UNKNOWN');
+  }
   /** 先验证连接、会话与投影归属，再允许取页、恢复或取消，避免订阅标识被当作访问凭据。 */
   authorize(
     peer: TimelineDeliveryPeer,

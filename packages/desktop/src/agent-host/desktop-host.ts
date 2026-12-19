@@ -288,6 +288,7 @@ export class DesktopHost {
       worktrees: this.worktrees,
       executionCoordinator: this.executionCoordinator,
       eventLogger: this.observability.forDomain('host.external', 'desktop-external'),
+      onSessionClosed: timeline ? (id) => timeline.detachExternal(id) : undefined,
       onDelta: timeline ? (delta) => timeline.push(delta) : undefined,
       onAttentionEvent: (evt) => {
         if (this.kernel.dead) return;

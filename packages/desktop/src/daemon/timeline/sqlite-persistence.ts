@@ -70,6 +70,7 @@ export class TimelineSqlitePersistence {
     readonly headSeq: number;
     readonly baseSeq: number;
     readonly epochReset: boolean;
+    readonly evicted: boolean;
     readonly evictCount: number;
     readonly now: number;
     readonly items: readonly TimelineItem[];
@@ -114,7 +115,7 @@ export class TimelineSqlitePersistence {
         input.epoch,
         input.headSeq,
         input.baseSeq,
-        false,
+        input.evicted,
         input.now,
       );
       for (const victim of input.victims) {

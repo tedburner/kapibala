@@ -6,6 +6,9 @@ import { closePayloadError, validControlHeader } from './websocket-control.js';
 
 /** 服务端已建立的 WebSocket 连接；只暴露远程访问需要的收发与关闭。 */
 export interface WebSocketLike {
+  bufferedBytes?(): number;
+  canAccept?(bytes: number): boolean;
+  onDrain?(listener: () => void): () => void;
   send(frame: Uint8Array): void;
   onBytes(listener: (bytes: Uint8Array) => void): void;
   onClose(listener: (reason: string) => void): void;
@@ -146,6 +149,19 @@ class WebSocketConnection implements WebSocketLike {
     socket.on('end', () => this.finish('TRANSPORT_CLOSED'));
   }
 
+  /** 统计尚未交给内核的帧；在 Node 要求排水时停止追加实时增量。 */
+  bufferedBytes() {
+    return this.socket.writableLength;
+  }
+  canAccept(bytes: number) {
+    return (
+      !this.closed && !this.socket.writableNeedDrain && this.bufferedBytes() + bytes <= 512 * 1024
+    );
+  }
+  onDrain(listener: () => void) {
+    this.socket.on('drain', listener);
+    return () => this.socket.off('drain', listener);
+  }
   send(frame: Uint8Array): void {
     if (this.closed) return;
     this.socket.write(encodeFrame(0x2, frame));

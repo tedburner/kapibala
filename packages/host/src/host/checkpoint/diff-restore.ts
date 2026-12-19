@@ -2,7 +2,7 @@
  * @fileoverview 结构化树间 Diff 计算与按归因路径三路冲突预检定向回滚。
  *
  * 核心安全约束：
- * - Diff 读取全程通过 `--pathspec-from-file=- --pathspec-file-nul` 批量传入路径，规避 Windows 32K 命令行限制；
+ * - 多文件补丁按树批量读取，过滤列表过长时在内存筛选，规避 Windows 命令行限制；
  * - Patch 严格实施单文件 256 KiB、总计 2 MiB 的 UTF-8 码点边界截断；
  * - 回滚前先对所有归因路径运行 `git hash-object --no-filters` 与最新轮次 `endTree` 做三路冲突预检，
  *   防止静默抹除用户在轮次结束后手动做的编辑；
@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPathInside, isSamePath, toNativePhysicalPath } from '@kiturone/kapibala';
+import { parseDiffStats, splitUnifiedDiffByFile } from '../worktree/git-parse.js';
 import { runGit, splitNulStrings, truncateUtf8Safe } from './git-exec.js';
 import { renameAtomicSync } from './lock.js';
 import { type HostGitRepoInfo, anchorTreeRef, captureWorkingTree } from './repo.js';
@@ -26,99 +27,97 @@ import {
 
 let restoreIndexSeq = 0;
 
-/**
- * 计算两棵 Git Tree 之间的变更文件摘要列表（无重命名折叠，确保回滚归因完整覆盖旧路径与新路径）。
- */
-export async function computeChangedFilesBetweenTrees(options: {
+interface TreeDiffOptions {
   readonly sideGitDir: string;
   readonly startTree: string;
   readonly endTree: string;
   readonly filterPaths?: ReadonlySet<string>;
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
   readonly signal?: AbortSignal;
-}): Promise<CheckpointChangedFile[]> {
-  if (options.startTree === options.endTree) return [];
+}
 
-  const [statusRes, numstatRes] = await Promise.all([
-    runGit({
-      cwd: options.sideGitDir,
-      args: [
-        '--git-dir',
-        options.sideGitDir,
-        'diff-tree',
-        '-r',
-        '--no-renames',
-        '--name-status',
-        '-z',
-        options.startTree,
-        options.endTree,
-      ],
-      baseEnv: options.baseEnv,
-      signal: options.signal,
-    }),
-    runGit({
-      cwd: options.sideGitDir,
-      args: [
-        '--git-dir',
-        options.sideGitDir,
-        'diff-tree',
-        '-r',
-        '--no-renames',
-        '--numstat',
-        '-z',
-        options.startTree,
-        options.endTree,
-      ],
-      baseEnv: options.baseEnv,
-      signal: options.signal,
-    }),
-  ]);
+/** 仅需归因时不生成补丁。关闭重命名折叠，保证新旧路径各有一份摘要。 */
+export async function computeChangedFilesBetweenTrees(
+  options: TreeDiffOptions,
+): Promise<CheckpointChangedFile[]> {
+  return (await readTreeDiff(options, false)).files;
+}
 
-  const statusTokens = splitNulStrings(statusRes.stdout);
-  const statusMap = new Map<string, 'added' | 'modified' | 'deleted'>();
-  for (let i = 0; i + 1 < statusTokens.length; i += 2) {
-    const rawCode = statusTokens[i]!;
-    const filePath = statusTokens[i + 1]!;
-    if (options.filterPaths && !options.filterPaths.has(filePath)) continue;
-    const status: 'added' | 'modified' | 'deleted' = rawCode.startsWith('A')
-      ? 'added'
-      : rawCode.startsWith('D')
-        ? 'deleted'
-        : 'modified';
-    statusMap.set(filePath, status);
-  }
+/** 路径均为仓库相对字面量。限制列表长度，规避 Windows 命令行上限，超长列表在内存中过滤。 */
+function diffTrees(
+  options: TreeDiffOptions,
+  flags: string[],
+  paths: string[],
+  maxStdoutBytes?: number,
+) {
+  return runGit({
+    cwd: options.sideGitDir,
+    args: [
+      '--literal-pathspecs',
+      '--git-dir',
+      options.sideGitDir,
+      'diff',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-color',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+      ...flags,
+      options.startTree,
+      options.endTree,
+      '--',
+      ...paths,
+    ],
+    baseEnv: options.baseEnv,
+    envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
+    signal: options.signal,
+    maxStdoutBytes,
+  });
+}
 
-  const numstatMap = new Map<string, { additions: number; deletions: number; binary: boolean }>();
-  for (const record of splitNulStrings(numstatRes.stdout)) {
-    const firstTab = record.indexOf('\t');
-    const secondTab = firstTab >= 0 ? record.indexOf('\t', firstTab + 1) : -1;
-    if (firstTab < 0 || secondTab < 0) continue;
-    const rawAdd = record.slice(0, firstTab);
-    const rawDel = record.slice(firstTab + 1, secondTab);
-    const filePath = record.slice(secondTab + 1);
-    if (options.filterPaths && !options.filterPaths.has(filePath)) continue;
-    const binary = rawAdd === '-' || rawDel === '-';
-    numstatMap.set(filePath, {
-      additions: binary ? 0 : Number.parseInt(rawAdd, 10) || 0,
-      deletions: binary ? 0 : Number.parseInt(rawDel, 10) || 0,
-      binary,
-    });
-  }
-
+/**
+ * 一次遍历同时读取状态、行数和可选补丁。禁用重命名时每条 raw 记录只跟一个路径，
+ * numstat 紧随其后，连续两个 NUL 分隔补丁。摘要本身超限则单独重读，不能把残缺的清单用于还原。
+ */
+async function readTreeDiff(
+  options: TreeDiffOptions,
+  withPatch: boolean,
+): Promise<{
+  files: CheckpointChangedFile[];
+  patches?: Map<string, Buffer>;
+}> {
+  if (options.startTree === options.endTree || options.filterPaths?.size === 0)
+    return { files: [] };
+  const filter = options.filterPaths ? [...options.filterPaths] : [];
+  const flags = ['--raw', '--numstat', '-z'];
+  if (withPatch) flags.push('--patch');
+  const { stdout, stdoutTruncated } = await diffTrees(
+    options,
+    flags,
+    filter.every(Boolean) && filter.join(' ').length < 16000 ? filter : [],
+    withPatch ? MAX_TOTAL_DIFF_PATCH_BYTES + MAX_SINGLE_FILE_PATCH_BYTES : undefined,
+  );
+  const separator = withPatch ? stdout.indexOf('\0\0') : -1;
+  if (stdoutTruncated && separator < 0) return readTreeDiff(options, false);
+  const patches =
+    separator < 0
+      ? undefined
+      : splitUnifiedDiffByFile(stdout.subarray(separator + 2), stdoutTruncated);
+  const stats = parseDiffStats(separator < 0 ? stdout : stdout.subarray(0, separator));
   const files: CheckpointChangedFile[] = [];
-  const sortedPaths = [...statusMap.keys()].sort();
-  for (const filePath of sortedPaths) {
-    const status = statusMap.get(filePath)!;
-    const stat = numstatMap.get(filePath) ?? { additions: 0, deletions: 0, binary: false };
-    files.push({
-      path: filePath,
-      status,
-      additions: stat.additions,
-      deletions: stat.deletions,
-      binary: stat.binary,
-    });
+  for (const filePath of [...stats.keys()].sort()) {
+    const { code, additions, deletions, binary } = stats.get(filePath)!;
+    // Git 对目录路径同时返回子树。文件换成目录或类型变更时，单个分段无法代表整个路径。
+    if (patches) {
+      if (code === 'T') patches.delete(filePath);
+      for (let j = filePath.indexOf('/'); j >= 0; j = filePath.indexOf('/', j + 1))
+        patches.delete(filePath.slice(0, j));
+    }
+    if (options.filterPaths && !options.filterPaths.has(filePath)) continue;
+    const status = code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified';
+    files.push({ path: filePath, status, additions, deletions, binary });
   }
-  return files;
+  return { files, patches };
 }
 
 /**
@@ -142,18 +141,23 @@ export async function computeGroupedStructuredDiff(options: {
   readonly deletions: number;
   readonly truncated: boolean;
 }> {
-  const summaries: Array<{ startTree: string; summary: CheckpointChangedFile }> = [];
-  for (const group of options.groups) {
-    const changed = await computeChangedFilesBetweenTrees({
-      sideGitDir: options.sideGitDir,
-      startTree: group.startTree,
-      endTree: options.endTree,
-      filterPaths: group.paths,
-      baseEnv: options.baseEnv,
-      signal: options.signal,
-    });
-    for (const item of changed) {
-      summaries.push({ startTree: group.startTree, summary: item });
+  const summaries: Array<{ startTree: string; summary: CheckpointChangedFile; patch?: Buffer }> =
+    [];
+  let available = MAX_TOTAL_DIFF_PATCH_BYTES + MAX_SINGLE_FILE_PATCH_BYTES;
+  for (const { startTree, paths } of options.groups) {
+    // 按起始树批量读补丁。多轮只保留总预算能容纳的分段，复制后释放整批输出，避免每个切片都引用原缓冲。
+    const group = await readTreeDiff({ ...options, startTree, filterPaths: paths }, available > 0);
+    for (const summary of group.files) {
+      // 多取一个完整 UTF-8 码点供截断判断，其余内容永远不会进入结果。
+      const patch = group.patches?.get(summary.path)?.subarray(0, MAX_SINGLE_FILE_PATCH_BYTES + 4);
+      if (patch && !summary.binary && patch.length <= available) {
+        summaries.push({
+          startTree,
+          summary,
+          patch: options.groups.length === 1 ? patch : Buffer.from(patch),
+        });
+        available -= patch.length;
+      } else summaries.push({ startTree, summary });
     }
   }
 
@@ -165,73 +169,29 @@ export async function computeGroupedStructuredDiff(options: {
   let totalDeletions = 0;
   const files: CheckpointFileDiff[] = [];
 
-  for (const { startTree, summary } of summaries) {
+  for (const { startTree, summary, patch } of summaries) {
     totalAdditions += summary.additions;
     totalDeletions += summary.deletions;
-
-    if (summary.binary) {
-      files.push({
-        ...summary,
-        patch: '',
-        truncated: false,
-      });
-      continue;
-    }
-
     const remainingTotal = MAX_TOTAL_DIFF_PATCH_BYTES - totalBytesUsed;
-    if (remainingTotal <= 0) {
-      anyTruncated = true;
-      files.push({
-        ...summary,
-        patch: '',
-        truncated: true,
-      });
+    if (summary.binary || remainingTotal <= 0) {
+      anyTruncated ||= !summary.binary;
+      files.push({ ...summary, patch: '', truncated: !summary.binary });
       continue;
     }
-
     const fileBudget = Math.min(MAX_SINGLE_FILE_PATCH_BYTES, remainingTotal);
-    const diffRes = await runGit({
-      cwd: options.sideGitDir,
-      args: [
-        '--literal-pathspecs',
-        '--git-dir',
-        options.sideGitDir,
-        'diff',
-        '--no-renames',
-        '--no-ext-diff',
-        '--no-color',
-        '--src-prefix=a/',
-        '--dst-prefix=b/',
-        startTree,
-        options.endTree,
-        '--',
-        summary.path,
-      ],
-      baseEnv: options.baseEnv,
-      envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
-      signal: options.signal,
-      // 多读 4 字节以准确侦测是否超出 fileBudget，同时在超大单文件时由流限流器提前终止子进程。
-      maxStdoutBytes: fileBudget + 4,
-    });
-
+    const header = Buffer.from(`diff --git a/${summary.path} b/${summary.path}\n`);
+    const diffRes = patch?.subarray(0, header.length).equals(header)
+      ? { stdout: patch, stdoutTruncated: false }
+      : await diffTrees({ ...options, startTree }, [], [summary.path], fileBudget + 4);
     const sliced = truncateUtf8Safe(diffRes.stdout, fileBudget);
     const truncated = diffRes.stdoutTruncated || sliced.truncated;
     if (truncated) anyTruncated = true;
     totalBytesUsed += sliced.byteLength;
 
-    files.push({
-      ...summary,
-      patch: sliced.text,
-      truncated,
-    });
+    files.push({ ...summary, patch: sliced.text, truncated });
   }
 
-  return {
-    files,
-    additions: totalAdditions,
-    deletions: totalDeletions,
-    truncated: anyTruncated,
-  };
+  return { files, additions: totalAdditions, deletions: totalDeletions, truncated: anyTruncated };
 }
 
 interface TreeObjectEntry {

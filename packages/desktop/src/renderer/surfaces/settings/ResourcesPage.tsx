@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Inspection } from '../../../shared/observations.js';
 import { EmptyState } from '../../ui/index.js';
 import { HooksSection } from './HooksSection.js';
@@ -8,12 +8,10 @@ import {
   McpImportPanel,
   type McpImportResultView,
   type McpImportScanView,
-  SkillImportPanel,
-  type SkillImportResultView,
-  type SkillImportScanView,
   resourceImportKey,
 } from './ResourceImportPanels.js';
 import { type McpCatalog, type SkillsCatalog, withSettingsWatchdog } from './settings-helpers.js';
+import { useSkillImport } from './useSkillImport.js';
 
 /**
  * `ResourcesPage` 入参契约（017 §6.7 & §7）：
@@ -33,7 +31,13 @@ export interface ResourcesPageProps {
 /**
  * 壳内设置中心「资源管理」页面。
  */
-export function ResourcesPage({
+export function ResourcesPage(props: ResourcesPageProps) {
+  return <ResourceSettings {...props} mcpOnly={false} />;
+}
+
+/** 共用 MCP 管理与导入逻辑。独立入口不读取技能、不挂载钩子，组合入口的写操作沿用同一个忙碌状态。 */
+export function ResourceSettings({
+  mcpOnly,
   active = true,
   workspaceId,
   hooksWorkspaceId,
@@ -42,7 +46,7 @@ export function ResourcesPage({
   report,
   initialMcp,
   initialSkills,
-}: ResourcesPageProps) {
+}: ResourcesPageProps & { readonly mcpOnly: boolean }) {
   const [resMcp, setResMcp] = useState<McpCatalog | undefined>(initialMcp);
   const [resSkills, setResSkills] = useState<SkillsCatalog | undefined>(initialSkills);
   const [mcpDraft, setMcpDraft] = useState<McpFormDraft>();
@@ -58,26 +62,18 @@ export function ResourcesPage({
   const [mcpImportSelected, setMcpImportSelected] = useState<ReadonlySet<string>>(new Set());
   const [mcpImportResult, setMcpImportResult] = useState<McpImportResultView>();
 
-  const skillImportTriggerRef = useRef<HTMLButtonElement>(null);
-  const [skillImportOpen, setSkillImportOpen] = useState(false);
-  const [skillImportScope, setSkillImportScope] = useState<'global' | 'project'>('global');
-  const [skillImportBusy, setSkillImportBusy] = useState(false);
-  const [skillImportError, setSkillImportError] = useState('');
-  const [skillImportScan, setSkillImportScan] = useState<SkillImportScanView>();
-  const [skillImportSelected, setSkillImportSelected] = useState<ReadonlySet<string>>(new Set());
-  const [skillImportResult, setSkillImportResult] = useState<SkillImportResultView>();
-
   const loadResources = useCallback(() => {
     if (!workspaceId || hostDown || typeof window === 'undefined' || !window.kapibala) return;
     void window.kapibala.resources
       .readMcp(workspaceId)
       .then(setResMcp)
       .catch((err: unknown) => report?.(err instanceof Error ? err.message : '读取 MCP 失败。'));
+    if (mcpOnly) return;
     void window.kapibala.resources
       .readSkills(workspaceId)
       .then(setResSkills)
       .catch((err: unknown) => report?.(err instanceof Error ? err.message : '读取技能失败。'));
-  }, [hostDown, report, workspaceId]);
+  }, [hostDown, mcpOnly, report, workspaceId]);
 
   useEffect(() => {
     if (active) loadResources();
@@ -90,7 +86,8 @@ export function ResourcesPage({
     void action(workspaceId)
       .then(() => loadResources())
       .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : '资源操作失败。';
+        const msg =
+          err instanceof Error ? err.message : mcpOnly ? 'MCP 操作失败。' : '资源操作失败。';
         setResError(msg);
         report?.(msg);
       })
@@ -161,160 +158,79 @@ export function ResourcesPage({
       .finally(() => setMcpImportBusy(false));
   }
 
-  const scanSkillImport = useCallback(
-    (scope: 'global' | 'project') => {
-      if (!workspaceId || typeof window === 'undefined' || !window.kapibala) return;
-      setSkillImportScan(undefined);
-      setSkillImportResult(undefined);
-      setSkillImportError('');
-      setSkillImportBusy(true);
-      void withSettingsWatchdog(
-        window.kapibala.resources.inspectSkills(workspaceId, scope),
-        '技能来源扫描超时',
-        30_000,
-      )
-        .then((scan) => {
-          setSkillImportScan(scan);
-          setSkillImportSelected(new Set(scan.candidates.map(resourceImportKey)));
-        })
-        .catch((err: unknown) =>
-          setSkillImportError(err instanceof Error ? err.message : '扫描技能失败。'),
-        )
-        .finally(() => setSkillImportBusy(false));
-    },
-    [workspaceId],
-  );
-
-  function executeSkillImport(singleKey?: string): void {
-    if (!workspaceId || !skillImportScan || skillImportBusy) return;
-    if (typeof window === 'undefined' || !window.kapibala) return;
-    const picked = skillImportScan.candidates
-      .filter((item) =>
-        singleKey
-          ? resourceImportKey(item) === singleKey
-          : skillImportSelected.has(resourceImportKey(item)),
-      )
-      .map((item) => ({
-        harness: item.harness,
-        name: item.name,
-        expectedSourceRef: item.sourceRef,
-      }));
-    if (picked.length === 0) {
-      setSkillImportError('请至少选择一个候选技能。');
-      return;
-    }
-    setSkillImportBusy(true);
-    setSkillImportError('');
-    void withSettingsWatchdog(
-      window.kapibala.resources.importSkills({
-        workspaceId,
-        scope: skillImportScope,
-        items: picked,
-      }),
-      '技能导入超时',
-      30_000,
-    )
-      .then((result) => {
-        setSkillImportResult(result);
-        loadResources();
-      })
-      .catch((err: unknown) =>
-        setSkillImportError(err instanceof Error ? err.message : '导入技能失败。'),
-      )
-      .finally(() => setSkillImportBusy(false));
-  }
-
-  function closeSkillImport(): void {
-    setSkillImportOpen(false);
-    skillImportTriggerRef.current?.focus();
-  }
-
-  const skillImportPanel = skillImportOpen ? (
-    <SkillImportPanel
-      projectTrusted={Boolean(resMcp?.projectTrusted)}
-      scope={skillImportScope}
-      busy={skillImportBusy}
-      error={skillImportError || undefined}
-      scan={skillImportScan}
-      selectedKeys={skillImportSelected}
-      result={skillImportResult}
-      onClose={closeSkillImport}
-      onScopeChange={(next) => {
-        setSkillImportScope(next);
-        scanSkillImport(next);
-      }}
-      onToggleKey={(key) =>
-        setSkillImportSelected((curr) => {
-          const next = new Set(curr);
-          if (next.has(key)) next.delete(key);
-          else next.add(key);
-          return next;
-        })
-      }
-      onSelectAll={() => {
-        if (skillImportScan) {
-          setSkillImportSelected(new Set(skillImportScan.candidates.map(resourceImportKey)));
-        }
-      }}
-      onClearSelection={() => setSkillImportSelected(new Set())}
-      onRunImport={executeSkillImport}
-    />
-  ) : null;
-
   return (
     <div className="kpbl-settings-stack">
       {!workspaceId ? (
         <EmptyState
-          icon="package"
+          icon={mcpOnly ? 'plugs-connected' : 'package'}
           title="暂无可用工作区上下文"
-          description="请先打开默认空间或受信项目工作区以读取 MCP 与技能清单。"
+          description={
+            mcpOnly
+              ? '请先打开默认空间或受信项目工作区以读取 MCP 清单。'
+              : '请先打开默认空间或受信项目工作区以读取 MCP 与技能清单。'
+          }
         />
       ) : null}
 
-      {resError && !mcpDraft ? (
-        <div role="alert" className="kpbl-settings-banner" data-tone="danger">
-          <span>{resError}</span>
-        </div>
-      ) : null}
+      {(!mcpOnly || workspaceId) && (
+        <>
+          {resError && !mcpDraft ? (
+            <div role="alert" className="kpbl-settings-banner" data-tone="danger">
+              <span>{resError}</span>
+            </div>
+          ) : null}
 
-      <McpServerSection
-        workspaceId={workspaceId}
-        resMcp={resMcp}
-        inspection={inspection}
-        busy={resBusy}
-        hostDown={hostDown}
-        onOpenImport={() => {
-          setMcpImportOpen(true);
-          setMcpImportScope('global');
-          setMcpImportOverwrite(false);
-          scanMcpImport('global');
-        }}
-        onOpenCreate={() =>
-          setMcpDraft({ scope: 'global', name: '', type: 'stdio', command: '', args: '', url: '' })
-        }
-        onOpenEdit={setMcpDraft}
-        onApprove={(name) =>
-          runResourceAction((wsId) =>
-            window.kapibala.resources.approveMcpServer({ workspaceId: wsId, name }),
-          )
-        }
-        onRevoke={(name) =>
-          runResourceAction((wsId) =>
-            window.kapibala.resources.revokeMcpServer({ workspaceId: wsId, name }),
-          )
-        }
-        onToggle={(scope, name, enabled) =>
-          runResourceAction((wsId) =>
-            window.kapibala.resources.toggleMcpServer({ workspaceId: wsId, scope, name, enabled }),
-          )
-        }
-        onDelete={(scope, name) =>
-          runResourceAction((wsId) =>
-            window.kapibala.resources.deleteMcpServer({ workspaceId: wsId, scope, name }),
-          )
-        }
-      />
-
+          <McpServerSection
+            workspaceId={workspaceId}
+            resMcp={resMcp}
+            inspection={inspection}
+            busy={resBusy}
+            hostDown={hostDown}
+            onOpenImport={() => {
+              setMcpImportOpen(true);
+              setMcpImportScope('global');
+              setMcpImportOverwrite(false);
+              scanMcpImport('global');
+            }}
+            onOpenCreate={() =>
+              setMcpDraft({
+                scope: 'global',
+                name: '',
+                type: 'stdio',
+                command: '',
+                args: '',
+                url: '',
+              })
+            }
+            onOpenEdit={setMcpDraft}
+            onApprove={(name) =>
+              runResourceAction((wsId) =>
+                window.kapibala.resources.approveMcpServer({ workspaceId: wsId, name }),
+              )
+            }
+            onRevoke={(name) =>
+              runResourceAction((wsId) =>
+                window.kapibala.resources.revokeMcpServer({ workspaceId: wsId, name }),
+              )
+            }
+            onToggle={(scope, name, enabled) =>
+              runResourceAction((wsId) =>
+                window.kapibala.resources.toggleMcpServer({
+                  workspaceId: wsId,
+                  scope,
+                  name,
+                  enabled,
+                }),
+              )
+            }
+            onDelete={(scope, name) =>
+              runResourceAction((wsId) =>
+                window.kapibala.resources.deleteMcpServer({ workspaceId: wsId, scope, name }),
+              )
+            }
+          />
+        </>
+      )}
       {mcpImportOpen ? (
         <McpImportPanel
           projectTrusted={Boolean(resMcp?.projectTrusted)}
@@ -349,45 +265,24 @@ export function ResourcesPage({
         />
       ) : null}
 
-      <SkillsSection
-        workspaceId={workspaceId}
-        resSkills={resSkills}
-        busy={resBusy}
-        hostDown={hostDown}
-        importPanel={skillImportPanel}
-        importBusy={skillImportBusy}
-        importTriggerRef={skillImportTriggerRef}
-        onToggleImport={() => {
-          if (skillImportOpen) {
-            closeSkillImport();
-            return;
-          }
-          setSkillImportOpen(true);
-          setSkillImportScope('global');
-          scanSkillImport('global');
-        }}
-        onToggleMaster={(checked) =>
-          runResourceAction((wsId) =>
-            window.kapibala.resources.setSkillsEnabled({ workspaceId: wsId, enabled: checked }),
-          )
-        }
-        onToggleSkill={(name, checked) =>
-          runResourceAction((wsId) =>
-            window.kapibala.resources.setSkillDisabled({
-              workspaceId: wsId,
-              name,
-              disabled: !checked,
-            }),
-          )
-        }
-      />
-
-      <HooksSection
-        workspaceId={hooksWorkspaceId ?? workspaceId}
-        hostDown={hostDown}
-        report={report}
-      />
-
+      {!mcpOnly && (
+        <>
+          <ResourceSkills
+            workspaceId={workspaceId}
+            resSkills={resSkills}
+            resBusy={resBusy}
+            hostDown={hostDown}
+            projectTrusted={Boolean(resMcp?.projectTrusted)}
+            loadResources={loadResources}
+            runResourceAction={runResourceAction}
+          />
+          <HooksSection
+            workspaceId={hooksWorkspaceId ?? workspaceId}
+            hostDown={hostDown}
+            report={report}
+          />
+        </>
+      )}
       <McpServerModal
         draft={mcpDraft}
         projectTrusted={Boolean(resMcp?.projectTrusted)}
@@ -425,5 +320,56 @@ export function ResourcesPage({
         }}
       />
     </div>
+  );
+}
+
+/** 只在组合页挂载技能导入状态，避免独立 MCP 页创建额外面板。 */
+function ResourceSkills({
+  workspaceId,
+  resSkills,
+  resBusy,
+  hostDown,
+  projectTrusted,
+  loadResources,
+  runResourceAction,
+}: {
+  workspaceId?: string;
+  resSkills?: SkillsCatalog;
+  resBusy: boolean;
+  hostDown: boolean;
+  projectTrusted: boolean;
+  loadResources: () => void;
+  runResourceAction: (action: (wsId: string) => Promise<unknown>) => void;
+}) {
+  const { skillImportPanel, skillImportBusy, skillImportTriggerRef, toggleImport } = useSkillImport(
+    workspaceId,
+    projectTrusted,
+    loadResources,
+  );
+  return (
+    <SkillsSection
+      workspaceId={workspaceId}
+      resSkills={resSkills}
+      busy={resBusy}
+      hostDown={hostDown}
+      importPanel={skillImportPanel}
+      importBusy={skillImportBusy}
+      importTriggerRef={skillImportTriggerRef}
+      onToggleImport={toggleImport}
+      onToggleMaster={(checked) =>
+        runResourceAction((wsId) =>
+          window.kapibala.resources.setSkillsEnabled({ workspaceId: wsId, enabled: checked }),
+        )
+      }
+      onToggleSkill={(name, checked) =>
+        runResourceAction((wsId) =>
+          window.kapibala.resources.setSkillDisabled({
+            workspaceId: wsId,
+            name,
+            disabled: !checked,
+          }),
+        )
+      }
+    />
   );
 }

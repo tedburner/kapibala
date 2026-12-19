@@ -39,6 +39,7 @@ import {
   findAtRiskEnvFiles,
   findOverlappingMainDirtyPaths,
   hasRawGitConflictMarkers,
+  parseDiffStats,
   parsePorcelainZ,
   splitUnifiedDiffByFile,
 } from './git-parse.js';
@@ -1253,92 +1254,31 @@ export class WorktreeService {
     worktreePath: string,
     compareCommit: string,
   ): Promise<{ readonly files: WorktreeChangedFile[]; readonly untrackedList: string[] }> {
-    const [statusRes, numstatRes, untrackedList] = await Promise.all([
+    const [summary, untrackedList] = await Promise.all([
       runWorktreeGit({
         cwd: worktreePath,
-        args: ['diff', '--name-status', '-z', compareCommit],
-        baseEnv: this.hostEnv,
-      }),
-      runWorktreeGit({
-        cwd: worktreePath,
-        args: ['diff', '--numstat', '-z', compareCommit],
+        args: ['diff', '--raw', '--numstat', '-z', compareCommit],
         baseEnv: this.hostEnv,
       }),
       this.readUntrackedNonIgnoredFiles(worktreePath),
     ]);
-
-    const statusTokens = splitNulStrings(statusRes.stdout);
-    const statusByPath = new Map<
-      string,
-      { status: WorktreeChangedFile['status']; oldPath?: string }
-    >();
-    for (let i = 0; i < statusTokens.length; i++) {
-      const code = statusTokens[i]!;
-      if (code.startsWith('R') || code.startsWith('C')) {
-        const oldPath = statusTokens[++i] ?? '';
-        const newPath = statusTokens[++i] ?? '';
-        if (newPath) {
-          statusByPath.set(newPath, {
-            status: code.startsWith('R') ? 'renamed' : 'added',
-            oldPath: oldPath || undefined,
-          });
-        }
-      } else {
-        const filePath = statusTokens[++i] ?? '';
-        if (!filePath) continue;
-        const status: WorktreeChangedFile['status'] = code.startsWith('A')
-          ? 'added'
-          : code.startsWith('D')
-            ? 'deleted'
-            : 'modified';
-        statusByPath.set(filePath, { status });
-      }
+    const stats = parseDiffStats(summary.stdout);
+    for (const path of untrackedList) {
+      if (!stats.has(path))
+        stats.set(path, { code: 'A', ...inspectUntrackedFileStats(worktreePath, path) });
     }
-
-    const numTokens = splitNulStrings(numstatRes.stdout);
-    const statByPath = new Map<string, { additions: number; deletions: number; binary: boolean }>();
-    for (let i = 0; i < numTokens.length; i++) {
-      const token = numTokens[i]!;
-      const tab1 = token.indexOf('\t');
-      const tab2 = tab1 >= 0 ? token.indexOf('\t', tab1 + 1) : -1;
-      if (tab1 < 0 || tab2 < 0) continue;
-      const rawAdd = token.slice(0, tab1);
-      const rawDel = token.slice(tab1 + 1, tab2);
-      let filePath = token.slice(tab2 + 1);
-      // 重命名项在 `diff --numstat -z` 中使 `filePath` 为空，紧随两个 NUL 项分别为 oldPath 与 newPath。
-      if (filePath === '') {
-        const _oldPath = numTokens[++i];
-        void _oldPath;
-        filePath = numTokens[++i] ?? '';
-      }
-      if (!filePath) continue;
-      const binary = rawAdd === '-' || rawDel === '-';
-      statByPath.set(filePath, {
-        additions: binary ? 0 : Number.parseInt(rawAdd, 10) || 0,
-        deletions: binary ? 0 : Number.parseInt(rawDel, 10) || 0,
-        binary,
-      });
-    }
-
-    for (const untrackedPath of untrackedList) {
-      if (statusByPath.has(untrackedPath)) continue;
-      statusByPath.set(untrackedPath, { status: 'added' });
-      statByPath.set(untrackedPath, inspectUntrackedFileStats(worktreePath, untrackedPath));
-    }
-
-    const files: WorktreeChangedFile[] = [];
-    for (const filePath of [...statusByPath.keys()].sort()) {
-      const st = statusByPath.get(filePath)!;
-      const num = statByPath.get(filePath) ?? { additions: 0, deletions: 0, binary: false };
-      files.push({
-        path: filePath,
-        status: st.status,
-        oldPath: st.oldPath,
-        additions: num.additions,
-        deletions: num.deletions,
-        binary: num.binary,
-      });
-    }
+    const files = [...stats.keys()].sort().map((path): WorktreeChangedFile => {
+      const { code, oldPath, ...counts } = stats.get(path)!;
+      const status =
+        code === 'R'
+          ? 'renamed'
+          : code === 'A' || code === 'C'
+            ? 'added'
+            : code === 'D'
+              ? 'deleted'
+              : 'modified';
+      return { path, status, oldPath, ...counts };
+    });
     return { files, untrackedList };
   }
 

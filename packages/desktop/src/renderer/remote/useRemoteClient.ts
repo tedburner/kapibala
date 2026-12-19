@@ -386,6 +386,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
   });
 
   const actions = useRemoteActions({
+    pending,
     bridge,
     stateRef,
     generation,

@@ -34,6 +34,7 @@ import {
 } from './OmniComposerBar.js';
 import {
   QueuedSendBar,
+  canEditQueued,
   dispatchComposerPayload,
   enqueueFollowUpPayload,
   restoreQueuedPayloadToDraft,
@@ -56,6 +57,8 @@ export interface CommandFeedbackItem {
 
 /** 输入框发送载荷。 */
 export interface ComposerSendPayload {
+  /** 队列已在入队时移走原草稿，派发时不能再次清空正在编辑的新内容。 */
+  readonly queued?: boolean;
   readonly text: string;
   readonly references: readonly ReferenceChip[];
   readonly attachments?: readonly ViewImageAttachment[];
@@ -205,7 +208,7 @@ export function OmniComposer(props: OmniComposerProps) {
       isExternalHarness,
       controlledDraft: Boolean(props.onDraftChange),
       clearDraftAfter,
-      onSend: props.onSend,
+      onSend: (item) => props.onSend(clearDraftAfter ? item : { ...item, queued: true }),
     });
   const restoreQueuedToDraft = (q: QueuedFollowUp) => {
     restoreQueuedPayloadToDraft(scopeKey, q, updateDraft);
@@ -385,6 +388,7 @@ export function OmniComposer(props: OmniComposerProps) {
         ) : null}
 
         <QueuedSendBar
+          canEdit={canEditQueued(draft, chips.length, stagedImages.length)}
           scopeKey={scopeKey}
           isRunning={isRunning}
           busy={busy}

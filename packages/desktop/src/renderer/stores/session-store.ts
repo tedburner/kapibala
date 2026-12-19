@@ -98,7 +98,7 @@ export interface SessionStoreState {
     direction: -1 | 1,
   ) => { readonly consumed: boolean; readonly value?: string };
   seedSessionPromptHistory: (scopeKey: string, messages: readonly ViewMessage[]) => void;
-  recordSubmittedPrompt: (scopeKey: string, text: string) => void;
+  recordSubmittedPrompt: (scopeKey: string, text: string, preserveDraft?: boolean) => void;
   addReferenceChip: (scopeKey: string, chip: ReferenceChip) => void;
   removeReferenceChip: (scopeKey: string, chipId: string) => void;
   clearReferenceChips: (scopeKey: string) => void;
@@ -231,9 +231,9 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         };
       }),
 
-    recordSubmittedPrompt: (scopeKey, text) =>
+    recordSubmittedPrompt: (scopeKey, text, preserveDraft) =>
       set((state) => ({
-        draftsByKey: { ...state.draftsByKey, [scopeKey]: '' },
+        draftsByKey: preserveDraft ? state.draftsByKey : { ...state.draftsByKey, [scopeKey]: '' },
         promptHistoryByKey: {
           ...state.promptHistoryByKey,
           [scopeKey]: rememberPromptEntry(state.promptHistoryByKey[scopeKey], text),

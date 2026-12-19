@@ -4,6 +4,7 @@ import { HostObservabilityHub } from '@kiturone/kapibala-host/host';
 import {
   REMOTE_METHODS,
   TimelineFetchParams,
+  TimelineHistoryParams,
   TimelineResumeParams,
   TimelineSubscribeParams,
   TimelineUnsubscribeParams,
@@ -95,6 +96,15 @@ async function handleGatewayRequest(
       ...(parsed.pageToken ? { pageToken: parsed.pageToken } : {}),
       ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
     });
+  }
+  if (method === REMOTE_METHODS.timelineHistory) {
+    const parsed = TimelineHistoryParams.parse(params);
+    const subject = hub.historySubject(
+      peerForSession(session),
+      parsed.sessionId,
+      parsed.projectionId,
+    );
+    return store.history({ ...parsed, subject });
   }
   if (method === REMOTE_METHODS.timelineResume) {
     const parsed = TimelineResumeParams.parse(params);

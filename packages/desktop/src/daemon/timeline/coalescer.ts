@@ -25,18 +25,8 @@ export interface CoalescerInput {
 }
 
 /** Coalescer 合并裁剪后待提交的规范记录（尚未分配 `seq`）。 */
-export interface CoalescedRecord {
-  readonly sessionId: string;
-  readonly epoch: number;
-  readonly turnId: string;
-  readonly kind: TimelineItemKind;
-  readonly messageId?: string;
-  readonly blockId?: string;
-  readonly toolCallId?: string;
-  readonly text?: string;
+export interface CoalescedRecord extends CoalescerInput {
   readonly truncated?: boolean;
-  readonly payload?: Record<string, unknown>;
-  readonly terminal?: boolean;
   readonly createdAt: number;
 }
 
@@ -60,7 +50,7 @@ export function clampUtf8ByCodePoint(
   while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
     end -= 1;
   }
-  const sliced = Buffer.from(buf.subarray(0, end)).toString('utf8');
+  const sliced = buf.toString('utf8', 0, end);
   return { text: sliced, truncated: true };
 }
 
@@ -139,17 +129,14 @@ export class TimelineCoalescer {
       this.setEpoch(input.epoch);
     }
 
-    const record = this.normalize(input);
-    const isImmediateKind =
-      record.kind === 'user_message' ||
-      record.kind === 'approval_changed' ||
-      record.kind === 'question_changed' ||
-      record.kind === 'turn_settled' ||
-      record.kind === 'system_notice' ||
-      record.terminal === true;
-
-    if (isImmediateKind) {
-      this.flushSyncAndEnqueue(record);
+    const record = input;
+    if (
+      record.terminal ||
+      (record.kind !== 'assistant_delta' &&
+        record.kind !== 'thinking_delta' &&
+        record.kind !== 'tool_call')
+    ) {
+      this.drain(record);
       return;
     }
 
@@ -159,42 +146,31 @@ export class TimelineCoalescer {
     }
 
     // 切换了标识：先刷出前一条待合并项
-    if (this.pending) {
-      const prev = this.pending;
-      this.pending = null;
-      this.clearTimer();
-      this.enqueueCommit([prev]);
-    }
+    this.drain();
 
     const now = this.now();
     const windowMs = this.options?.windowMs ?? DEFAULT_COALESCE_WINDOW_MS;
     if (this.lastFlushAt === 0 || now - this.lastFlushAt >= windowMs) {
       // 首片或距上次刷新已满 60ms 立即提交
-      this.enqueueCommit([record]);
+      this.enqueueCommit([this.normalize(record)]);
       return;
     }
 
-    this.pending = record;
+    this.pending =
+      record.kind === 'tool_call' || record.text === undefined
+        ? this.normalize(record)
+        : {
+            ...this.normalize({ ...record, text: undefined }),
+            text: record.text.slice(0, MAX_LOCAL_MESSAGE_BYTES + 1),
+          };
     const remaining = Math.max(1, windowMs - (now - this.lastFlushAt));
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      if (this.pending) {
-        const flushed = this.pending;
-        this.pending = null;
-        this.enqueueCommit([flushed]);
-      }
-    }, remaining);
+    this.timer = setTimeout(() => this.drain(), remaining);
     this.timer.unref?.();
   }
 
   /** 强制刷新缓冲并等待全部前序提交完成（终态、异常、停机前调用）。 */
   async flush(): Promise<void> {
-    this.clearTimer();
-    if (this.pending) {
-      const flushed = this.pending;
-      this.pending = null;
-      this.enqueueCommit([flushed]);
-    }
+    this.drain();
     await this.commitChain;
   }
 
@@ -204,14 +180,21 @@ export class TimelineCoalescer {
     await this.flush();
   }
 
-  private flushSyncAndEnqueue(immediate: CoalescedRecord): void {
+  /** 所有出队路径在此按 UTF-8 精确裁剪一次。终态与前序片段同批提交，避免丢失尾部。 */
+  private drain(immediate?: CoalescerInput): void {
+    if (!this.pending && !immediate) return;
     this.clearTimer();
     const batch: CoalescedRecord[] = [];
     if (this.pending) {
-      batch.push(this.pending);
-      this.pending = null;
+      const row = this.pending;
+      const clipped =
+        row.text && row.kind !== 'tool_call'
+          ? clampUtf8ByCodePoint(row.text, MAX_LOCAL_MESSAGE_BYTES)
+          : undefined;
+      batch.push(clipped?.truncated ? { ...row, ...clipped } : row);
     }
-    batch.push(immediate);
+    this.pending = null;
+    if (immediate) batch.push(this.normalize(immediate));
     this.enqueueCommit(batch);
   }
 
@@ -229,7 +212,7 @@ export class TimelineCoalescer {
       });
   }
 
-  private canMerge(a: CoalescedRecord, b: CoalescedRecord): boolean {
+  private canMerge(a: CoalescedRecord, b: CoalescerInput): boolean {
     if (a.sessionId !== b.sessionId || a.epoch !== b.epoch || a.turnId !== b.turnId) return false;
     if (a.kind !== b.kind) return false;
     if (a.kind === 'assistant_delta' || a.kind === 'thinking_delta') {
@@ -241,20 +224,17 @@ export class TimelineCoalescer {
     return false;
   }
 
-  private merge(a: CoalescedRecord, b: CoalescedRecord): CoalescedRecord {
+  /** 每个 UTF-16 码元至少占一个 UTF-8 字节。多留一个码元标记溢出，避免每片重新编码整个前缀。 */
+  private merge(a: CoalescedRecord, b: CoalescerInput): CoalescedRecord {
     if (a.kind === 'tool_call') {
-      return {
-        ...b,
-        createdAt: a.createdAt,
-        truncated: Boolean(a.truncated || b.truncated),
-      };
+      const next = this.normalize(b);
+      return { ...next, createdAt: a.createdAt, truncated: Boolean(a.truncated || next.truncated) };
     }
-    const combined = `${a.text ?? ''}${b.text ?? ''}`;
-    const clamped = clampUtf8ByCodePoint(combined, MAX_LOCAL_MESSAGE_BYTES);
+    const prefix = a.text ?? '';
+    if (prefix.length > MAX_LOCAL_MESSAGE_BYTES) return a;
     return {
       ...a,
-      text: clamped.text,
-      truncated: Boolean(a.truncated || b.truncated || clamped.truncated),
+      text: prefix + (b.text ?? '').slice(0, MAX_LOCAL_MESSAGE_BYTES + 1 - prefix.length),
     };
   }
 
@@ -264,10 +244,7 @@ export class TimelineCoalescer {
     const textBudget = isTool ? MAX_LOCAL_TOOL_BYTES : MAX_LOCAL_MESSAGE_BYTES;
     const clampedText =
       input.text !== undefined ? clampUtf8ByCodePoint(input.text, textBudget) : undefined;
-    const boundedPayload = boundPayload(
-      input.payload,
-      isTool ? MAX_LOCAL_TOOL_BYTES : MAX_LOCAL_MESSAGE_BYTES,
-    );
+    const boundedPayload = boundPayload(input.payload, textBudget);
     const truncated = Boolean(clampedText?.truncated || boundedPayload.truncated);
     return {
       sessionId: input.sessionId,

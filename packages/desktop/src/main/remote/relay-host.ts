@@ -320,6 +320,16 @@ class ChildConnection implements RelayVirtualSocket {
     private readonly onHostClose: (reason: string) => void,
   ) {}
 
+  /** 子连接各自按在途额度限流，禁止慢设备挤占其他连接的预算。 */
+  bufferedBytes() {
+    return this.window.bufferedBytes;
+  }
+  canAccept(bytes: number) {
+    return !this.closed && this.window.canAccept(bytes);
+  }
+  onDrain(listener: () => void) {
+    return this.window.onDrain(listener);
+  }
   send(frame: Uint8Array): void {
     if (this.closed) return;
     if (!this.window.send(frame)) this.close('BACKPRESSURE');

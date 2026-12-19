@@ -9,6 +9,7 @@ import {
   SessionAttachParams,
   SessionDetachParams,
   TimelineFetchParams,
+  TimelineHistoryParams,
   TimelineResumeParams,
   TimelineSubscribeParams,
   TimelineUnsubscribeParams,
@@ -33,6 +34,7 @@ import {
   ensureRemoteSlot,
   projectSubscriptionEvents,
 } from './subscription.js';
+import { remoteTimelinePeer } from './timeline-peer.js';
 import { registerRemoteWorkbenchMethods } from './workbench.js';
 import { RemoteWrites } from './writes.js';
 
@@ -110,49 +112,13 @@ export class RemoteService {
         const projectionId = `remote:${context.connection.grantGeneration}:${sessionId}`;
         for (const [id, existing] of this.liveTimelines)
           if (existing.native === native) this.releaseTimeline(id);
-        let pending = 0;
-        const drains = new Set<() => void>();
-        const peer: TimelineDeliveryPeer = {
-          peerId: connectionId,
-          bufferedBytes: () => pending,
-          canAccept: (bytes) => pending + bytes <= 512 * 1024,
-          onDrain: (fn) => {
-            drains.add(fn);
-            return () => drains.delete(fn);
-          },
-          emit: (method, id, _seq, params) => {
-            if (!this.ensureSubscriptionActive(native)) return;
-            const payload = params as {
-              items?: readonly import('@kiturone/kapibala-protocol/remote').TimelineItem[];
-            };
-            const data = {
-              ...payload,
-              sessionId: p.sessionId,
-              ...(payload.items
-                ? { items: payload.items.map((item) => ({ ...item, sessionId: p.sessionId })) }
-                : {}),
-            };
-            const size = Buffer.byteLength(JSON.stringify(data));
-            const lane: Lane =
-              method === REMOTE_EVENTS.timelineInvalidated ||
-              method === REMOTE_EVENTS.timelineResyncRequired
-                ? 'control'
-                : 'data';
-            pending += size;
-            void Promise.resolve(this.emitTo(connectionId, method, id, data, lane))
-              .then(
-                (ok) => {
-                  if (ok === false && lane === 'control')
-                    this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED');
-                },
-                () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
-              )
-              .finally(() => {
-                pending = Math.max(0, pending - size);
-                if (pending <= 256 * 1024) for (const fn of [...drains]) fn();
-              });
-          },
-        };
+        const peer = remoteTimelinePeer(
+          connectionId,
+          p.sessionId,
+          () => this.ensureSubscriptionActive(native),
+          (method, id, data, lane) => this.emitTo(connectionId, method, id, data, lane),
+          () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
+        );
         const sub = source.hub.subscribe({
           sessionId,
           subject: native.deviceKey,
@@ -183,6 +149,28 @@ export class RemoteService {
           projectItem: source.project,
         });
         return { ...page, items: page.items.map((item) => ({ ...item, sessionId: p.sessionId })) };
+      });
+      reg('timeline.history', TimelineHistoryParams, (ctx, p) => {
+        const native = this.requireSubscription(
+          this.byConnection.get(ctx.connection.connectionId) ?? '',
+          ctx,
+        );
+        for (const [id, entry] of this.liveTimelines) {
+          if (
+            entry.native !== native ||
+            entry.sessionId !== p.sessionId ||
+            entry.projectionId !== p.projectionId
+          )
+            continue;
+          this.requireTimeline(ctx, id);
+          return source.store.history({
+            ...p,
+            subject: id,
+            sessionId: native.slotId!,
+            projectItem: (item) => ({ ...source.project(item), sessionId: p.sessionId }),
+          });
+        }
+        throw new Error('SUBSCRIPTION_UNKNOWN');
       });
       reg('timeline.resume', TimelineResumeParams, (ctx, p) => {
         this.requireTimeline(ctx, p.subscriptionId);

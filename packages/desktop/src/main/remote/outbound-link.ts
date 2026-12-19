@@ -1,3 +1,4 @@
+import { verifyHandoff } from '@kiturone/kapibala-client';
 import type { RemoteLinkPhase } from '../../shared/remote-window.js';
 import { RemoteHostClient } from './client.js';
 import type { PairedHost } from './hosts.js';
@@ -132,8 +133,8 @@ export function createOutboundLink(
       }
     },
     onEvent: (method, subscriptionId, params) => {
-      if (!current()) return;
       if (subscriptionId) runtime.revision++;
+      if (!current()) return;
       ctx.broadcastEvent(host.hostId, method, subscriptionId, params);
     },
   });
@@ -184,46 +185,19 @@ export function createOutboundLink(
         return;
       }
       const attached = runtime.attached;
-      let prewarmSubId: string | undefined;
       if (attached) {
-        const { workspaceId, conversationId, sessionEpoch } = attached;
-        const snapshot = (await candidate.client.request('session.attach', {
-          workspaceId,
-          conversationId,
-        })) as {
-          subscriptionId?: string;
-          sessionEpoch: number;
-          conversationId: string;
-          workspaceId: string;
-        };
-        prewarmSubId = snapshot.subscriptionId;
-        if (
-          snapshot.conversationId !== conversationId ||
-          snapshot.workspaceId !== workspaceId ||
-          snapshot.sessionEpoch !== sessionEpoch
-        ) {
-          if (prewarmSubId) {
-            void candidate.client
-              .request('session.detach', { subscriptionId: prewarmSubId })
-              .catch(() => {});
-          }
-          return;
-        }
+        if (!(await verifyHandoff(client, candidate.client, attached))) return;
       } else await candidate.client.request('workspace.list', {});
       if (
         !current() ||
         runtime.inFlight ||
         runtime.revision !== before ||
+        candidate.revision !== 0 ||
         runtime.phase !== 'connected' ||
         runtime.probing !== candidate.client ||
         candidate.client.state.phase !== 'connected' ||
         ctx.deps.hosts.get(host.hostId)?.routes.revision !== revision
       ) {
-        if (prewarmSubId) {
-          void candidate.client
-            .request('session.detach', { subscriptionId: prewarmSubId })
-            .catch(() => {});
-        }
         return;
       }
       if (candidate.pendingRoutes) {
@@ -233,20 +207,9 @@ export function createOutboundLink(
           !ctx.deps.hosts.updateRoutes(host.hostId, routes) ||
           routes[active]?.url !== target[active]?.url
         ) {
-          if (prewarmSubId) {
-            void candidate.client
-              .request('session.detach', { subscriptionId: prewarmSubId })
-              .catch(() => {});
-          }
           return;
         }
         candidate.pendingRoutes = undefined;
-      }
-      // 预热验证通过后释放临时订阅并继承活跃会话挂载元数据，避免泄露目标主机 remoteSessions 配额。
-      if (prewarmSubId) {
-        void candidate.client
-          .request('session.detach', { subscriptionId: prewarmSubId })
-          .catch(() => {});
       }
       if (attached) candidate.attached = attached;
       candidate.phase = 'connected';

@@ -28,6 +28,7 @@ export async function executeExternalOrHandoffSend(params: {
   readonly finalInput: string;
   readonly attachments?: readonly ViewImageAttachment[];
   readonly snapshotChips: readonly ReferenceChip[];
+  readonly queued?: boolean;
   readonly references: readonly {
     readonly sessionId: string;
     readonly recordId?: string;
@@ -68,8 +69,8 @@ export async function executeExternalOrHandoffSend(params: {
   } = params;
   const sessStore = useSessionStore.getState();
   const clearScope = (key: string) => {
-    sessStore.recordSubmittedPrompt(key, rawInput);
-    sessStore.clearReferenceChips(key);
+    sessStore.recordSubmittedPrompt(key, rawInput, params.queued);
+    if (!params.queued) sessStore.clearReferenceChips(key);
   };
 
   // 1. 活跃外部会话：切回本地、跨外部代理接力、或同代理续聊。
@@ -118,6 +119,7 @@ export async function executeExternalOrHandoffSend(params: {
           sent = true;
           await rt.refreshHistory(space);
         } catch (err) {
+          if (params.queued) throw err;
           const fallbackScope = newKey ?? extKey;
           restoreDraftAndChips(fallbackScope, rawInput, snapshotChips);
           for (const attachment of attachments ?? []) {
@@ -169,7 +171,7 @@ export async function executeExternalOrHandoffSend(params: {
             await rt.refreshExternalList(space.id);
           }
         } catch (err) {
-          restoreDraftAndChips(extKey, rawInput, snapshotChips);
+          if (!params.queued) restoreDraftAndChips(extKey, rawInput, snapshotChips);
           throw err;
         }
       });
@@ -211,7 +213,7 @@ export async function executeExternalOrHandoffSend(params: {
         );
         await rt.refreshExternalList(cur.workspaceId);
       } catch (err) {
-        restoreDraftAndChips(extKey, rawInput, snapshotChips);
+        if (!params.queued) restoreDraftAndChips(extKey, rawInput, snapshotChips);
         throw err;
       }
     });
@@ -268,7 +270,7 @@ export async function executeExternalOrHandoffSend(params: {
           await rt.refreshExternalList(targetSpace.id);
         }
       } catch (err) {
-        restoreDraftAndChips(scopeKey, rawInput, snapshotChips);
+        if (!params.queued) restoreDraftAndChips(scopeKey, rawInput, snapshotChips);
         throw err;
       }
     });

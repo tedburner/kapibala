@@ -106,6 +106,72 @@ export function App() {
     return () => subscription.remove();
   }, [closeLink]);
 
+  /** 首连和切回共用断线恢复、事件转发与路由持久化；候选晋升前不修改活跃连接。 */
+  const createConnection = useCallback(
+    (host: StoredHost, deviceSecretKey: Uint8Array, invitationCode?: Uint8Array) => {
+      let latest = host;
+      const next = new HostLink({
+        url: host.url,
+        ...(host.routes ? { routes: host.routes } : {}),
+        hostStaticKey: base64Bytes(host.hostStaticKey),
+        deviceSecretKey,
+        deviceName: 'Kapibala Mobile',
+        ...(invitationCode ? { invitationCode } : {}),
+        onPhase: (nextPhase, reason) => {
+          if (linkRef.current !== next) return;
+          setPhase(reason ? { phase: nextPhase, reason } : { phase: nextPhase });
+          if (nextPhase === 'failed') {
+            if (
+              resumeHost.current &&
+              [
+                'TRANSPORT_CLOSED',
+                'HOST_UNAVAILABLE',
+                'HOST_OFFLINE',
+                'HEARTBEAT_TIMEOUT',
+                'NETWORK_UNREACHABLE',
+                'DIAL_TIMEOUT',
+                'DNS_FAILED',
+              ].includes(reason ?? '')
+            ) {
+              closeLink(true);
+              retryCount.current++;
+              setRetry((n) => n + 1);
+              return;
+            }
+            closeLink();
+            setScreen({ kind: 'hosts' });
+            setError(
+              reason === 'PROTOCOL_VERSION_MISMATCH'
+                ? '与主机协议版本不兼容，请升级两端应用后重试。'
+                : (reason ?? 'HOST_UNAVAILABLE'),
+            );
+          }
+        },
+        onEvent: (method, subscriptionId, params) => {
+          if (linkRef.current !== next) return;
+          for (const listener of listeners.current) listener({ method, subscriptionId, params });
+        },
+        onRoutesUpdated: (routes) => {
+          if (routes.revision <= (latest.routes?.revision ?? -1)) return;
+          latest = {
+            ...latest,
+            routes,
+            url: routes.lan?.url ?? routes.tailscale?.url ?? routes.relay?.url ?? '',
+          };
+          if (linkRef.current !== next) return;
+          if (resumeHost.current) resumeHost.current = latest;
+          if (invitationCode && !resumeHost.current) return;
+          void updateHostRoutes(host.hostId, routes)
+            .then(setHosts)
+            .catch(() => {});
+        },
+      });
+
+      return { next, getHost: () => latest };
+    },
+    [closeLink],
+  );
+
   /**
    * 连接一台主机。
    * 前置约束：`host` 必须已有配对记录；首次配对走 `invitationCode` 分支。
@@ -123,74 +189,19 @@ export function App() {
           shortDeviceFingerprint(deviceFingerprint(ed25519PublicKey(deviceSecretKey))),
         );
         if (ticket !== attempt.current) return;
-        let latest = host;
-        const next = new HostLink({
-          url: host.url,
-          ...(host.routes ? { routes: host.routes } : {}),
-          hostStaticKey: base64Bytes(host.hostStaticKey),
-          deviceSecretKey,
-          deviceName: 'Kapibala Mobile',
-          ...(invitationCode ? { invitationCode } : {}),
-          onPhase: (nextPhase, reason) => {
-            if (linkRef.current !== next) return;
-            setPhase(reason ? { phase: nextPhase, reason } : { phase: nextPhase });
-            if (nextPhase === 'failed') {
-              if (
-                resumeHost.current &&
-                [
-                  'TRANSPORT_CLOSED',
-                  'HOST_UNAVAILABLE',
-                  'HOST_OFFLINE',
-                  'HEARTBEAT_TIMEOUT',
-                  'NETWORK_UNREACHABLE',
-                  'DIAL_TIMEOUT',
-                  'DNS_FAILED',
-                ].includes(reason ?? '')
-              ) {
-                closeLink(true);
-                retryCount.current++;
-                setRetry((n) => n + 1);
-                return;
-              }
-              closeLink();
-              setScreen({ kind: 'hosts' });
-              setError(
-                reason === 'PROTOCOL_VERSION_MISMATCH'
-                  ? '与主机协议版本不兼容，请升级两端应用后重试。'
-                  : (reason ?? 'HOST_UNAVAILABLE'),
-              );
-            }
-          },
-          onEvent: (method, subscriptionId, params) => {
-            if (linkRef.current !== next) return;
-            for (const listener of listeners.current) listener({ method, subscriptionId, params });
-          },
-          onRoutesUpdated: (routes) => {
-            if (linkRef.current !== next || routes.revision <= (latest.routes?.revision ?? -1))
-              return;
-            latest = {
-              ...latest,
-              routes,
-              url: routes.lan?.url ?? routes.tailscale?.url ?? routes.relay?.url ?? '',
-            };
-            if (resumeHost.current) resumeHost.current = latest;
-            if (invitationCode && !resumeHost.current) return;
-            void updateHostRoutes(host.hostId, routes)
-              .then(setHosts)
-              .catch(() => {});
-          },
-        });
+        const { next, getHost } = createConnection(host, deviceSecretKey, invitationCode);
         linkRef.current = next;
         await next.connect();
         if (linkRef.current !== next) return;
         if (next.state.phase === 'connected') {
-          const connected = { ...latest, lastSeenAt: Date.now() };
+          const connected = { ...getHost(), lastSeenAt: Date.now() };
           // 首次配对必须持久化；重连仅更新时间，写入失败不打断已认证的连接。
           const updated = invitationCode
             ? await saveHost(connected)
             : await saveHost(connected).catch(() => undefined);
           if (ticket !== attempt.current || linkRef.current !== next) return;
           if (updated) setHosts(updated);
+          const latest = getHost();
           resumeHost.current = latest;
           // 首次安全存储写入期间仍可能收到撤销快照。此后回调会直接排队，低修订不会覆盖新记录。
           if (invitationCode && latest.routes && latest.routes !== connected.routes) {
@@ -216,7 +227,7 @@ export function App() {
         }
       }
     },
-    [closeLink],
+    [closeLink, createConnection],
   );
 
   // 后台不持有套接字。只有已认证的主机可恢复，使用共享客户端带抖动退避。
@@ -235,56 +246,63 @@ export function App() {
     const activeRoute = link.activeRoute;
     if (!activeRoute || activeRoute === 'lan') return;
     let disposed = false;
+    let probing = false;
+    let candidate: HostLink | undefined;
     const probe = async () => {
       const host = resumeHost.current;
-      if (disposed || !foreground.current || !host?.routes || linkRef.current !== link) return;
-      const candidates = higherPriorityTargets(activeRoute, host.routes);
-      if (candidates.length === 0) return;
+      if (
+        disposed ||
+        probing ||
+        !foreground.current ||
+        !host?.routes ||
+        linkRef.current !== link ||
+        !link.canSwitchRoute ||
+        !higherPriorityTargets(activeRoute, host.routes).length
+      )
+        return;
+      probing = true;
       try {
         const deviceSecretKey = await loadDeviceSecret();
-        for (const target of candidates) {
-          if (disposed || linkRef.current !== link) return;
-          const candidateRoutes =
-            target.kind === 'lan'
-              ? { revision: host.routes.revision, lan: host.routes.lan }
-              : { revision: host.routes.revision, tailscale: host.routes.tailscale };
-          const candidate = new HostLink({
-            url: target.url,
-            routes: candidateRoutes,
-            hostStaticKey: base64Bytes(host.hostStaticKey),
-            deviceSecretKey,
-            deviceName: 'Kapibala Mobile',
-            onPhase: () => {},
-            onEvent: (method, subscriptionId, params) => {
-              if (linkRef.current !== candidate) return;
-              for (const listener of listeners.current)
-                listener({ method, subscriptionId, params });
-            },
-          });
-          await candidate.connect();
-          if (disposed || linkRef.current !== link) {
-            candidate.close();
-            return;
-          }
-          if (candidate.state.phase === 'connected') {
-            const oldLink = linkRef.current;
-            linkRef.current = candidate;
-            setLink(candidate);
-            oldLink?.close();
-            return;
-          }
-          candidate.close();
-        }
+        if (disposed || linkRef.current !== link) return;
+        const { next, getHost } = createConnection(host, deviceSecretKey);
+        candidate = next;
+        await next.connect(activeRoute);
+        if (disposed || linkRef.current !== link || !(await link.prepareHandoff(next))) return;
+        // 探测期间原线路可能有新请求、被替换，或收到路由撤销；此时保留原连接。
+        if (
+          disposed ||
+          !foreground.current ||
+          linkRef.current !== link ||
+          !link.canSwitchRoute ||
+          next.state.phase !== 'connected' ||
+          resumeHost.current !== host
+        )
+          return;
+        const latest = getHost();
+        linkRef.current = next;
+        candidate = undefined;
+        resumeHost.current = latest;
+        if (latest.routes && latest !== host)
+          void updateHostRoutes(host.hostId, latest.routes)
+            .then(setHosts)
+            .catch(() => {});
+        setLink(next);
+        link.close();
       } catch {
-        // 候选探测失败保留健康活跃连接
+        // 探测失败不影响现有连接。
+      } finally {
+        candidate?.close();
+        candidate = undefined;
+        probing = false;
       }
     };
     const timer = setInterval(() => void probe(), 120_000);
     return () => {
       disposed = true;
       clearInterval(timer);
+      candidate?.close();
     };
-  }, [link]);
+  }, [link, createConnection]);
 
   /** 首次配对：解析邀请链接，配对成功后立即写入本地记录。 */
   const pair = useCallback(

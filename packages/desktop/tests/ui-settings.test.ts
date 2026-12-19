@@ -469,6 +469,13 @@ describe('八大设置分组页 SSR 语义与 E2E 可访问名契约', () => {
     expect(mcpPageHtml).toContain('只读');
     expect(mcpPageHtml).toContain('aria-label="批准 agents-ro"');
     expect(mcpPageHtml).not.toContain('aria-label="编辑 agents-ro"');
+    expect(mcpPageHtml).not.toContain('启用技能功能');
+    const missingMcp = renderToStaticMarkup(createElement(settingsMod.McpPage, {}));
+    expect(missingMcp).toContain('以读取 MCP 清单');
+    expect(missingMcp).not.toContain('新增服务器');
+    const missingResources = renderToStaticMarkup(createElement(settingsMod.ResourcesPage, {}));
+    expect(missingResources).toContain('以读取 MCP 与技能清单');
+    expect(missingResources).toContain('启用技能功能');
 
     const pluginsHtml = renderToStaticMarkup(
       createElement(settingsMod.PluginsPage, {

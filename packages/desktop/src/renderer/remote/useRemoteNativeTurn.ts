@@ -1,3 +1,4 @@
+import { replyWithReceipt } from '@kiturone/kapibala-client';
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteApproval, RemoteRunReceipt } from '../../shared/remote-window.js';
@@ -95,19 +96,33 @@ export function useRemoteNativeTurn({
       if (!bridge || !id || replying.current.has(approval.approvalId)) return;
       replying.current.add(approval.approvalId);
       try {
-        await bridge.call('approval.reply', {
-          subscriptionId: id,
-          approvalId: approval.approvalId,
-          runId: approval.runId,
-          choice,
-        });
+        const { workspaceId, conversationId } = stateRef.current;
+        const key = JSON.stringify([
+          'approval',
+          workspaceId,
+          conversationId,
+          approval.runId,
+          approval.approvalId,
+        ]);
+        await replyWithReceipt(
+          pending,
+          key,
+          {
+            subscriptionId: id,
+            approvalId: approval.approvalId,
+            runId: approval.runId,
+            choice,
+          },
+          operationId,
+          (method, params) => bridge.call(method, params),
+        );
       } catch (error) {
         if (subscription.current === id) fail(error);
       } finally {
         replying.current.delete(approval.approvalId);
       }
     },
-    [bridge, fail, subscription],
+    [bridge, fail, pending, stateRef, subscription],
   );
 
   const renameSession = useCallback(

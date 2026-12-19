@@ -1,9 +1,17 @@
-import { randomBytes } from 'node:crypto';
-import {
-  REMOTE_LIMITS,
-  type TimelineFetchResult,
-  type TimelineItem,
+import type {
+  TimelineFetchResult,
+  TimelineHistoryParams,
+  TimelineItem,
 } from '@kiturone/kapibala-protocol/remote';
+import {
+  MAX_PAGE_ITEMS,
+  type SessionLedger,
+  TimelinePages,
+  fitItem,
+  identity,
+  rangeIndices,
+} from './pages.js';
+export { PAGE_TOKEN_TTL_MS, MAX_LOGICAL_PAGE_BYTES, MAX_PAGE_ITEMS } from './pages.js';
 import type { CoalescedRecord } from './coalescer.js';
 import { TimelineSqlitePersistence } from './sqlite-persistence.js';
 
@@ -13,38 +21,6 @@ export const MAX_SESSION_TIMELINE_ROWS = 10_000;
 export const MAX_SESSION_TIMELINE_BYTES = 16 * 1024 * 1024;
 /** 全局展示缓存默认总磁盘配额（512 MiB）。 */
 export const DEFAULT_GLOBAL_CACHE_BYTES = 512 * 1024 * 1024;
-/** 分页令牌有效期（5 分钟）。 */
-export const PAGE_TOKEN_TTL_MS = REMOTE_LIMITS.cursorTtlMs;
-/** 单逻辑页序列化 UTF-8 上限（512 KiB）。 */
-export const MAX_LOGICAL_PAGE_BYTES = REMOTE_LIMITS.pageBytes;
-/** 单页默认最大项数（40）。 */
-export const MAX_PAGE_ITEMS = REMOTE_LIMITS.pageMessages;
-
-interface SessionLedger {
-  readonly sessionId: string;
-  epoch: number;
-  headSeq: number;
-  baseSeq: number;
-  items: TimelineItem[];
-  /** 与 `items` 一一对应的 UTF-8 序列化字节长缓存，消除淘汰与分页时的重复 `JSON.stringify`。 */
-  itemBytes: number[];
-  approxBytes: number;
-  lastAccessAt: number;
-  evicted?: boolean;
-}
-
-interface StoredPageToken {
-  readonly subject: string;
-  readonly sessionId: string;
-  readonly epoch: number;
-  readonly projectionId: string;
-  readonly mode: 'delta' | 'reset';
-  readonly afterSeq: number;
-  readonly upperSeq: number;
-  readonly throughSeq: number;
-  readonly expiresAt: number;
-}
-
 /**
  * 基于 `node:sqlite` WAL 的 Timeline 持久化存储与 O(1) 索引分页引擎。
  *
@@ -57,8 +33,9 @@ interface StoredPageToken {
 export class TimelineStore {
   private readonly rebuilders = new Map<string, () => void>();
   private readonly sessions = new Map<string, SessionLedger>();
-  private readonly tokens = new Map<string, StoredPageToken>();
   private readonly globalQuotaBytes: number;
+  private readonly pages = new TimelinePages(() => this.now());
+  private totalBytes = 0;
   private readonly now: () => number;
   private readonly persistence: TimelineSqlitePersistence | null = null;
 
@@ -73,6 +50,7 @@ export class TimelineStore {
       this.persistence = new TimelineSqlitePersistence(options.persistDir);
       for (const session of this.persistence.loadAll(this.now())) {
         this.sessions.set(session.sessionId, { ...session });
+        this.totalBytes += session.approxBytes;
       }
     }
   }
@@ -188,6 +166,8 @@ export class TimelineStore {
 
     // 预计算需要因全局配额淘汰的冷会话
     const victims = this.planGlobalEvictions(sessionId, projectedBytes, ledger.approxBytes);
+    // 同代新输出不能填补已经被淘汰的基线，直到权威快照换代才允许作为完整视图读取。
+    const evicted = !epochReset && Boolean(ledger.evicted);
 
     // 持久化单事务提交
     this.persistence?.commitBatch({
@@ -196,6 +176,7 @@ export class TimelineStore {
       headSeq: nextHeadSeq,
       baseSeq: finalBaseSeq,
       epochReset,
+      evicted,
       evictCount,
       now,
       items: committed,
@@ -205,13 +186,14 @@ export class TimelineStore {
     });
 
     // 磁盘事务成功后原地更新内存索引（O(batchSize)，零全数组拷贝）
+    this.totalBytes += projectedBytes - ledger.approxBytes;
     if (epochReset) {
+      ledger.rebuiltBase = undefined;
       ledger.items = [];
       ledger.itemBytes = [];
-      ledger.approxBytes = 0;
     }
     ledger.epoch = nextEpoch;
-    ledger.evicted = false;
+    ledger.evicted = evicted;
     ledger.headSeq = nextHeadSeq;
     ledger.baseSeq = finalBaseSeq;
     ledger.lastAccessAt = now;
@@ -238,12 +220,13 @@ export class TimelineStore {
     ledger.approxBytes = projectedBytes;
 
     for (const victim of victims) {
+      this.totalBytes -= victim.approxBytes;
       victim.evicted = true;
       victim.items = [];
       victim.itemBytes = [];
       victim.baseSeq = victim.headSeq;
       victim.approxBytes = 0;
-      this.invalidateTokensForSession(victim.sessionId);
+      this.pages.invalidateTokensForSession(victim.sessionId);
     }
 
     return {
@@ -260,6 +243,7 @@ export class TimelineStore {
     const nextEpoch = ledger.epoch + 1;
     const now = this.now();
     this.persistence?.bumpEpoch(sessionId, nextEpoch, now);
+    this.totalBytes -= ledger.approxBytes;
     ledger.epoch = nextEpoch;
     ledger.evicted = false;
     ledger.headSeq = 0;
@@ -268,10 +252,19 @@ export class TimelineStore {
     ledger.itemBytes = [];
     ledger.approxBytes = 0;
     ledger.lastAccessAt = now;
-    this.invalidateTokensForSession(sessionId);
+    this.pages.invalidateTokensForSession(sessionId);
     return { epoch: ledger.epoch, headSeq: ledger.headSeq };
   }
 
+  /** 已校验订阅的历史读取独立于实时恢复与投递。 */
+  history(
+    input: TimelineHistoryParams & {
+      subject: string;
+      projectItem?: (item: TimelineItem) => TimelineItem;
+    },
+  ) {
+    return this.pages.history(input, this.ensureSession(input.sessionId));
+  }
   /**
    * 固定读取上界并 O(1) 索引切片分页返回 `delta` 或 `reset` 视图，支持自定义投影函数（如远程脱敏）。
    */
@@ -285,7 +278,6 @@ export class TimelineStore {
     readonly limit?: number;
     readonly projectItem?: (item: TimelineItem) => TimelineItem;
   }): TimelineFetchResult {
-    this.pruneExpiredTokens();
     let ledger = this.ensureSession(input.sessionId);
     if (ledger.evicted) {
       this.rebuilders.get(input.sessionId)?.();
@@ -298,8 +290,23 @@ export class TimelineStore {
 
     const resetPage = (
       reason: 'initial' | 'epoch_mismatch' | 'cursor_expired' | 'cursor_ahead',
-    ): TimelineFetchResult =>
-      this.slicePage({
+    ): TimelineFetchResult => {
+      // 基线已被单会话行数或字节预算裁剪。只有重置读才需重建，合法增量与在途续页不受影响。
+      if (
+        ledger.baseSeq > 0 &&
+        ledger.rebuiltBase !== ledger.baseSeq &&
+        !ledger.evicted &&
+        this.rebuilders.has(input.sessionId)
+      ) {
+        const previousEpoch = ledger.epoch;
+        this.rebuilders.get(input.sessionId)!();
+        ledger = this.ensureSession(input.sessionId);
+        if (ledger.evicted || ledger.epoch === previousEpoch)
+          throw new Error('TIMELINE_REBUILD_REQUIRED');
+        ledger.rebuiltBase = ledger.baseSeq;
+        reason = 'epoch_mismatch';
+      }
+      return this.pages.slicePage({
         subject: input.subject,
         ledger,
         projectionId: input.projectionId,
@@ -312,39 +319,13 @@ export class TimelineStore {
         project,
         prevSeq: 0,
       });
+    };
 
-    // 续页路径：严格校验 token 绑定主体、会话、代际与投影
-    if (input.pageToken) {
-      const tok = this.tokens.get(input.pageToken);
-      if (
-        tok &&
-        tok.subject === input.subject &&
-        tok.sessionId === input.sessionId &&
-        tok.epoch === ledger.epoch &&
-        tok.throughSeq >= ledger.baseSeq &&
-        tok.projectionId === input.projectionId &&
-        tok.expiresAt > this.now()
-      ) {
-        this.tokens.delete(input.pageToken);
-        const { startIdx, endIdx } = rangeIndices(ledger, tok.throughSeq, tok.upperSeq);
-        return this.slicePage({
-          subject: input.subject,
-          ledger,
-          projectionId: input.projectionId,
-          mode: tok.mode,
-          reason: 'initial',
-          afterSeq: tok.afterSeq,
-          upperSeq: tok.upperSeq,
-          startIdx,
-          endIdx,
-          maxItems,
-          project,
-          prevSeq: tok.throughSeq,
-        });
-      }
-      return resetPage('cursor_expired');
-    }
-
+    if (input.pageToken)
+      return (
+        this.pages.resume({ ...input, pageToken: input.pageToken }, ledger, maxItems, project) ??
+        resetPage('cursor_expired')
+      );
     if (input.epoch === undefined || input.afterSeq === undefined) return resetPage('initial');
     if (input.epoch !== ledger.epoch) return resetPage('epoch_mismatch');
     if (input.afterSeq > ledger.headSeq) return resetPage('cursor_ahead');
@@ -352,7 +333,7 @@ export class TimelineStore {
 
     // 增量 delta 路径：O(1) 索引定位，零全表扫描
     const { startIdx, endIdx } = rangeIndices(ledger, input.afterSeq, ledger.headSeq);
-    return this.slicePage({
+    return this.pages.slicePage({
       subject: input.subject,
       ledger,
       projectionId: input.projectionId,
@@ -366,101 +347,6 @@ export class TimelineStore {
       project,
       prevSeq: input.afterSeq,
     });
-  }
-
-  private slicePage(args: {
-    readonly subject: string;
-    readonly ledger: SessionLedger;
-    readonly projectionId: string;
-    readonly mode: 'delta' | 'reset';
-    readonly reason:
-      | 'initial'
-      | 'epoch_mismatch'
-      | 'cursor_expired'
-      | 'cursor_ahead'
-      | 'projection_changed';
-    readonly afterSeq?: number;
-    readonly upperSeq: number;
-    readonly startIdx: number;
-    readonly endIdx: number;
-    readonly maxItems: number;
-    readonly project: (item: TimelineItem) => TimelineItem;
-    readonly prevSeq: number;
-  }): TimelineFetchResult {
-    const pageItems: TimelineItem[] = [];
-    const budgetBytes = MAX_LOGICAL_PAGE_BYTES - 4096;
-    let usedBytes = 0;
-    let cursor = args.startIdx;
-
-    while (cursor < args.endIdx && pageItems.length < args.maxItems) {
-      const raw = args.ledger.items[cursor]!;
-      const rawBytes = args.ledger.itemBytes[cursor] ?? 0;
-      if (args.project === identity) {
-        const itemBytes = rawBytes + 2;
-        if (pageItems.length > 0 && usedBytes + itemBytes > budgetBytes) break;
-        pageItems.push(raw);
-        usedBytes += itemBytes;
-      } else {
-        if (pageItems.length > 0 && usedBytes + rawBytes + 2 > budgetBytes) break;
-        const fitted = fitItem(args.project(raw));
-        const itemBytes = fitted.bytes + 2;
-        if (pageItems.length > 0 && usedBytes + itemBytes > budgetBytes) break;
-        pageItems.push(fitted.item);
-        usedBytes += itemBytes;
-      }
-      cursor += 1;
-    }
-
-    const hasMore = cursor < args.endIdx;
-    let nextPageToken: string | undefined;
-    if (hasMore) {
-      this.pruneExpiredTokens();
-      while (this.tokens.size >= 1_024) {
-        const oldest = this.tokens.keys().next().value;
-        if (oldest === undefined) break;
-        this.tokens.delete(oldest);
-      }
-      nextPageToken = randomBytes(16).toString('base64url');
-      this.tokens.set(nextPageToken, {
-        subject: args.subject,
-        sessionId: args.ledger.sessionId,
-        epoch: args.ledger.epoch,
-        projectionId: args.projectionId,
-        mode: args.mode,
-        afterSeq: args.afterSeq ?? 0,
-        upperSeq: args.upperSeq,
-        throughSeq: pageItems.at(-1)!.seq,
-        expiresAt: this.now() + PAGE_TOKEN_TTL_MS,
-      });
-    }
-
-    if (args.mode === 'reset') {
-      return {
-        mode: 'reset',
-        reason: args.reason,
-        epoch: args.ledger.epoch,
-        projectionId: args.projectionId,
-        headSeq: args.upperSeq,
-        items: pageItems,
-        hasMore,
-        ...(nextPageToken ? { nextPageToken } : {}),
-      };
-    }
-
-    const throughSeq = hasMore
-      ? (pageItems[pageItems.length - 1]?.seq ?? args.prevSeq)
-      : args.upperSeq;
-    return {
-      mode: 'delta',
-      epoch: args.ledger.epoch,
-      projectionId: args.projectionId,
-      headSeq: args.upperSeq,
-      prevSeq: args.prevSeq,
-      throughSeq,
-      items: pageItems,
-      hasMore,
-      ...(nextPageToken ? { nextPageToken } : {}),
-    };
   }
 
   private ensureSession(sessionId: string): SessionLedger {
@@ -486,8 +372,7 @@ export class TimelineStore {
     nextSessionBytes: number,
     prevSessionBytes: number,
   ): SessionLedger[] {
-    let total = nextSessionBytes - prevSessionBytes;
-    for (const s of this.sessions.values()) total += s.approxBytes;
+    let total = this.totalBytes + nextSessionBytes - prevSessionBytes;
     if (total <= this.globalQuotaBytes) return [];
 
     const candidates = [...this.sessions.values()]
@@ -502,50 +387,4 @@ export class TimelineStore {
     }
     return victims;
   }
-
-  private invalidateTokensForSession(sessionId: string): void {
-    for (const [k, tok] of this.tokens.entries()) {
-      if (tok.sessionId === sessionId) this.tokens.delete(k);
-    }
-  }
-
-  private pruneExpiredTokens(): void {
-    const t = this.now();
-    for (const [k, tok] of this.tokens.entries()) {
-      if (tok.expiresAt <= t) this.tokens.delete(k);
-    }
-  }
-}
-
-/** O(1) 将 `(afterSeq, upperSeq]` 映射到内存数组 `[startIdx, endIdx)` 切片区间。 */
-function rangeIndices(
-  ledger: SessionLedger,
-  afterSeq: number,
-  upperSeq: number,
-): { readonly startIdx: number; readonly endIdx: number } {
-  const startIdx = Math.max(0, afterSeq - ledger.baseSeq);
-  const endIdx = Math.min(ledger.items.length, Math.max(startIdx, upperSeq - ledger.baseSeq));
-  return { startIdx, endIdx };
-}
-
-function identity(item: TimelineItem): TimelineItem {
-  return item;
-}
-
-/** 以实际 JSON 字节限制单条项，转义膨胀时降级为有界摘要，同时返回单次序列化结果供落盘与记账复用。 */
-function fitItem(item: TimelineItem): {
-  readonly item: TimelineItem;
-  readonly json: string;
-  readonly bytes: number;
-} {
-  const limit = MAX_LOGICAL_PAGE_BYTES - 4098;
-  const json = JSON.stringify(item);
-  const bytes = Buffer.byteLength(json, 'utf8');
-  if (bytes <= limit) return { item, json, bytes };
-  const { text, payload, ...rest } = item;
-  const summary: TimelineItem = { ...rest, truncated: true, text: '[truncated]' };
-  const summaryJson = JSON.stringify(summary);
-  const summaryBytes = Buffer.byteLength(summaryJson, 'utf8');
-  if (summaryBytes > limit) throw new Error('TIMELINE_ITEM_TOO_LARGE');
-  return { item: summary, json: summaryJson, bytes: summaryBytes };
 }

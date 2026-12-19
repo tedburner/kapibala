@@ -285,6 +285,7 @@ export const ExternalSetConfigParams = z
 /** `external.approve`：结算外部代理审批请求。 */
 export const ExternalApproveParams = z
   .object({
+    operationId: operationId.optional(),
     subscriptionId,
     approvalId: id,
     optionId: id.optional(),

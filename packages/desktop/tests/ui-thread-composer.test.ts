@@ -1073,6 +1073,22 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
     const createdScope = buildDraftScopeKey('native:ws-guard:c-new', 'ws-guard');
     expect(useSessionStore.getState().draftsByKey[createdScope]).toBe('重要未发草稿');
     expect(useSessionStore.getState().referencesByKey[createdScope]).toHaveLength(2);
+
+    // 自动派发队首时，用户可能已在同一输入框编辑下一条消息。
+    const accepted = await sendMod.executeComposerSend({
+      api: {},
+      rt: {
+        ...mockRt,
+        opened: { workspaceId: 'ws-guard', sessionId: 's-new', conversationId: 'c-new' },
+        facts: { ...mockRt.facts, runtime: { items: [{ sessionId: 's-new', cleanup: 'none' }] } },
+        client: { start: async () => {} },
+      },
+      payload: { text: '之前排队的消息', references: [], queued: true },
+      flushStagedOpenedConfig: async () => {},
+    });
+    expect(accepted).toBe(true);
+    expect(useSessionStore.getState().draftsByKey[createdScope]).toBe('重要未发草稿');
+    expect(useSessionStore.getState().referencesByKey[createdScope]).toHaveLength(2);
   });
 
   it('[H-11 & M-5] buildActiveThreadModel 拦截跨会话陈旧 presentation 闪现，且英文模式下对话与输入坞完整本地化', async () => {
@@ -1196,6 +1212,15 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
     } finally {
       await useSettingsStore.getState().resetGeneralPreferences();
     }
+  });
+
+  it('阻止手动回填覆盖已输入的正文、引用或图片', async () => {
+    const path = '../src/renderer/surfaces/composer/QueuedSendBar.js';
+    const { canEditQueued } = await import(path);
+    expect(canEditQueued('', 0, 0)).toBe(true);
+    expect(canEditQueued('B', 0, 0)).toBe(false);
+    expect(canEditQueued('', 1, 0)).toBe(false);
+    expect(canEditQueued('', 0, 1)).toBe(false);
   });
 
   it('运行中 FIFO 排队不覆盖、切会话不误发、瞬态 busy 不卡死、取消与拒发均可恢复', async () => {

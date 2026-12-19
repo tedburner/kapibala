@@ -131,6 +131,7 @@ export const ZH_CN_MESSAGES = {
   'composer.placeholderNew': '描述任务，输入 / 调用技能，或输入 @ 引用工作区文件与会话…',
   'composer.placeholderRunning': '任务运行中，可先输入下一条消息（回车排队，完成后自动发送）…',
   'composer.queuedLabel': '已排队',
+  'composer.queuedDraftOccupied': '请先处理当前草稿、引用和附件，再编辑排队消息。',
   'composer.queuedEdit': '编辑',
   'composer.queuedCancelAria': '取消排队消息',
   'composer.queuedImages': '张图片',

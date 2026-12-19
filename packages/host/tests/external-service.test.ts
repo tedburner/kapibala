@@ -156,11 +156,13 @@ describe('ExternalSessionService 会话编排、审批、空闲回收与 configD
     const homeDir = makeTempDir('kpbl-ext-shared-home-');
     const workspaceRoot = makeTempDir('kpbl-ext-shared-ws-');
     const attention: string[] = [];
+    const closed: string[] = [];
     const options = { homeDir, isWorkspaceTrusted: (root: string) => root === workspaceRoot };
     const service = new ExternalSessionService({
       ...options,
       drivers: { acp: new AcpStdioDriver({ turnWatchdogMs: 500 }) },
       onAttentionEvent: (event) => attention.push(event.kind),
+      onSessionClosed: (id) => closed.push(id),
     });
     const other = new ExternalSessionService(options);
     activeServices.push(service, other);
@@ -172,11 +174,11 @@ describe('ExternalSessionService 会话编排、审批、空闲回收与 configD
       flavor: 'opencode',
       enabled: true,
     });
-    return { service, other, attention, workspaceRoot, harnessId: 'fake-opencode' };
+    return { service, other, attention, closed, workspaceRoot, harnessId: 'fake-opencode' };
   }
 
   it('第二个宿主可查看共享归档，且在当前宿主关闭前无法续写或删除会话', async () => {
-    const { service, other, workspaceRoot, harnessId } = createServicePair();
+    const { service, other, closed, workspaceRoot, harnessId } = createServicePair();
     const { session } = await service.openSession({ workspaceRoot, harnessId });
     expect(other.listSessions(workspaceRoot)).toEqual([
       expect.objectContaining({ id: session.id, status: 'idle', canContinue: false }),
@@ -190,6 +192,7 @@ describe('ExternalSessionService 会话编排、审批、空闲回收与 configD
       code: 'EXTERNAL_SESSION_BUSY',
     });
     await service.closeSession(session.id);
+    expect(closed).toEqual([session.id]);
     const resumed = other.promptSession({ sessionId: session.id, text: '关闭后续写' });
     await expect(
       service.promptSession({ sessionId: session.id, text: '争抢恢复' }),

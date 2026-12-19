@@ -219,12 +219,57 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
         items: [{ sessionId: 'conv-1', text: expect.stringContaining('hello') }],
       });
       expect(JSON.stringify(page)).not.toContain('/Users/demo');
+      const { epoch, projectionId } = page as { epoch: number; projectionId: string };
+      const history = async (projection = projectionId) =>
+        table.get('timeline.history')!({
+          ...context,
+          params: { sessionId: 'conv-1', epoch, projectionId: projection },
+        });
+      await expect(history('wrong')).rejects.toThrow();
+      const older = await history();
+      expect(older).toMatchObject({
+        items: [{ sessionId: 'conv-1', text: expect.stringContaining('hello') }],
+      });
+      expect(JSON.stringify(older)).not.toContain('/Users/demo');
       service.releaseConnection(context.connection.connectionId);
+      await expect(history()).rejects.toThrow();
       await expect(fetchPage()).rejects.toThrow();
     } finally {
       detach();
       await timeline.close();
       hub.close();
+    }
+  });
+
+  it('最后一条时间线增量被拒收时立即通知重建，不能依赖后续增量发现缺口', async () => {
+    const store = new TimelineStore();
+    const hub = new TimelineSubscriptionHub(store);
+    const timeline = new TimelineSource(store, hub, new TimelineAuditLogger());
+    const { slot, table, context, emitted } = setupRemoteService({
+      shareable: () => true,
+      timeline,
+      emitResult: async (event) => event.method !== REMOTE_EVENTS.timelineDelta,
+    });
+    const detach = timeline.attach(slot);
+    try {
+      await table.get('session.attach')!(context);
+      await table.get('timeline.subscribe')!({ ...context, params: { sessionId: 'conv-1' } });
+      timeline.push({
+        sessionId: 'slot-1',
+        turnId: 'turn',
+        kind: 'turn_settled',
+        terminal: true,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(
+        emitted.find(({ event }) => event.method === REMOTE_EVENTS.sessionInvalidated),
+      ).toMatchObject({ lane: 'control', event: { params: { reason: 'OUTPUT_CONGESTED' } } });
+      expect(hub.activeSessionCount()).toBe(0);
+    } finally {
+      detach();
+      await timeline.close();
+      hub.close();
+      store.close();
     }
   });
 

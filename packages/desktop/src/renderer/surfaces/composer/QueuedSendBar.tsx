@@ -120,11 +120,17 @@ export function finalizeSubmittedDraft(
   }
 }
 
+/** 编辑只允许回填空输入区。未提交的文字、引用和附件不得自动入队或与旧追问合并。 */
+export function canEditQueued(text: string, references: number, attachments: number) {
+  return !text && !references && !attachments;
+}
+
 /** 运行中排队追问预览条：展示队首摘要与剩余条数，提供「编辑」回填草稿与「取消」移除；发送被拒时自动回填草稿防丢字。 */
 export function QueuedSendBar(props: {
   readonly scopeKey: string;
   readonly isRunning: boolean;
   readonly busy: boolean;
+  readonly canEdit: boolean;
   readonly onDispatch: (payload: QueuedFollowUp) => Promise<boolean>;
   readonly onRestoreToDraft: (payload: QueuedFollowUp) => void;
 }) {
@@ -151,13 +157,29 @@ export function QueuedSendBar(props: {
     const wasCancelled = store.consumeScopeCancelled(scopeKey);
     const head = store.shiftQueuedSend(scopeKey);
     if (!head) return;
-    if (wasCancelled) {
-      callbacksRef.current.onRestoreToDraft(head);
-      return;
-    }
-    void callbacksRef.current.onDispatch(head).then((accepted) => {
-      if (!accepted) callbacksRef.current.onRestoreToDraft(head);
-    });
+    // 异步拒发时用户可能已切换会话或开始下一条草稿。仅空输入框可回填，否则放回原队首。
+    const restore = callbacksRef.current.onRestoreToDraft;
+    const recover = () => {
+      const state = useSessionStore.getState();
+      if (
+        trackerRef.current.scopeKey === scopeKey &&
+        !state.draftsByKey[scopeKey] &&
+        !selectReferenceChips(state, scopeKey).length &&
+        !selectImageAttachments(state, scopeKey).length
+      ) {
+        restore(head);
+      } else {
+        const queues = state.queuedSendByKey;
+        useSessionStore.setState({
+          queuedSendByKey: { ...queues, [scopeKey]: [head, ...(queues[scopeKey] ?? [])] },
+        });
+      }
+    };
+    if (wasCancelled) recover();
+    else
+      void callbacksRef.current.onDispatch(head).then((accepted) => {
+        if (!accepted) recover();
+      });
   }, [busy, isRunning, scopeKey]);
 
   const head = queue?.[0];
@@ -180,7 +202,10 @@ export function QueuedSendBar(props: {
         <Button
           size="xs"
           variant="ghost"
+          disabled={!props.canEdit}
+          title={props.canEdit ? undefined : t('composer.queuedDraftOccupied')}
           onClick={() => {
+            if (!props.canEdit) return;
             const shifted = useSessionStore.getState().shiftQueuedSend(scopeKey);
             if (shifted) onRestoreToDraft(shifted);
           }}

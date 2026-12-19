@@ -215,8 +215,12 @@ export class RemoteExternalCoordinator {
   ): { status: 'accepted' | 'unknown' } | undefined {
     if (!this.subscriptions.has(id)) return;
     const sub = this.requireSubscription(id, context);
-    if (!this.host.grants.allowsSend(sub.deviceKey)) throw new Error('FORBIDDEN');
     const record = this.host.ledger?.lookup(externalScope(sub), operationId);
+    const allowed =
+      record?.method === 'external.approve'
+        ? this.host.grants.allowsApprove(sub.deviceKey)
+        : this.host.grants.allowsSend(sub.deviceKey);
+    if (!allowed) throw new Error('FORBIDDEN');
     return { status: record?.status === 'completed' ? 'accepted' : 'unknown' };
   }
 

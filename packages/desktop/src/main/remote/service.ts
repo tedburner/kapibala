@@ -74,7 +74,10 @@ export class RemoteAccessService {
 
   /** 订阅宿主链路状态；在服务装配阶段调用一次。保留持久化的共享开关状态，待宿主链路附着后自动恢复监听。 */
   start(): void {
+    if (this.unsubscribe) return;
     this.unsubscribe = this.deps.link.subscribe((notice) => this.onLinkNotice(notice));
+    const generation = this.deps.link.generation;
+    if (generation && this.deps.grants.enabled) this.onLinkNotice({ type: 'attached', generation });
   }
 
   /** 停止服务并关闭全部连接；退出流程调用，幂等。 */
@@ -99,7 +102,7 @@ export class RemoteAccessService {
       sharing: this.deps.grants.sharing,
       devices: this.deps.grants.devices,
       hasRelayToken: Boolean(this.deps.grants.relayToken()),
-      hasActiveRelay: Boolean(this.deps.grants.relayRoute()),
+      hasActiveRelay: this.relayState === 'connected',
       invitation: this.pairing.current(),
       waiting: this.pairing.waiting(),
       connections: this.connections.size,
@@ -166,20 +169,14 @@ export class RemoteAccessService {
                 const current = this.lanServer;
                 this.lanServer = undefined;
                 void current?.close();
-                try {
-                  this.persist(() => this.deps.grants.advanceRoutes());
-                  const routes = currentRoutes({ deps: this.deps, server: this.server });
-                  for (const c of this.connections.values())
-                    c.peer.emit(REMOTE_EVENTS.routesUpdated, null, null, routes);
-                } catch {
-                  this.disconnect();
-                }
+                this.publishRoutes();
                 this.notifyStatus();
               }
             },
-          });
+          }).catch(() => undefined);
+          // 额外网卡未能绑定时不发布该端点，主监听和中继仍可继续启动。
           if (epoch !== this.listenerEpoch) {
-            await extra.close();
+            await extra?.close();
             throw new Error('REMOTE_DISABLED');
           }
           this.lanServer = extra;
@@ -218,7 +215,7 @@ export class RemoteAccessService {
   issueInvitation(): RemoteStatus {
     const identity = this.ensureIdentity();
     if (!this.server || !this.deps.grants.enabled) throw new Error('REMOTE_DISABLED');
-    const hasRelay = Boolean(this.deps.grants.relayRoute());
+    const hasRelay = this.relayState === 'connected';
     if (
       !this.deps.grants.sharing.tailnetUrl &&
       !hasRelay &&
@@ -360,7 +357,7 @@ export class RemoteAccessService {
       if (connectionId !== null && c.connectionId !== connectionId) continue;
       if (method.startsWith('timeline.') && meta?.subscriptionId) {
         const { subscriptionId, ...data } = params as Record<string, unknown>;
-        c.peer.emit(method, meta.subscriptionId, meta.seq ?? null, data);
+        c.timeline.send(method, meta.subscriptionId, data);
       } else c.peer.emit(method, meta?.subscriptionId ?? null, meta?.seq ?? null, params);
     }
   }
@@ -377,6 +374,25 @@ export class RemoteAccessService {
     await Promise.all([server?.close(), lan?.close()]);
   }
 
+  /** 只广播已生效的端点。修订持久化失败时关闭旧连接，防止过期路由被重用。 */
+  private publishRoutes(): void {
+    try {
+      this.persist(() => this.deps.grants.advanceRoutes());
+      const routes = currentRoutes({
+        deps: this.deps,
+        server: this.server,
+        lanServer: this.lanServer,
+        relayActive: this.relayState === 'connected',
+      });
+      if (!routes.lan && !routes.tailscale && !routes.relay)
+        this.pairing.cancel('INVITATION_INVALID');
+      for (const c of this.connections.values())
+        c.peer.emit(REMOTE_EVENTS.routesUpdated, null, null, routes);
+    } catch {
+      this.disconnect();
+    }
+  }
+
   private startRelayTunnel(epoch: number): void {
     this.stopRelayTunnel();
     const { relayUrl, relayRouteId } = this.deps.grants.sharing;
@@ -390,7 +406,9 @@ export class RemoteAccessService {
       onConnection: (socket) => void this.acceptInbound(socket, 'relay'),
       onState: (state, error) => {
         if (this.listenerEpoch !== epoch) return;
+        const changed = (this.relayState === 'connected') !== (state === 'connected');
         this.relayState = state;
+        if (changed) this.publishRoutes();
         this.relayError = error;
         if (state === 'connected' || state === 'error')
           this.audit('remote.relay_state', {
@@ -508,6 +526,7 @@ export class RemoteAccessService {
         {
           deps: this.deps,
           connections: this.connections,
+          relayActive: () => this.relayState === 'connected',
           notifyStatus: () => this.notifyStatus(),
           server: this.server,
           lanServer: this.lanServer,

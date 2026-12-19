@@ -135,6 +135,8 @@ export const EN_MESSAGES = {
   'composer.placeholderRunning':
     'Task running - type your next message (Enter to queue, auto-sends when done)…',
   'composer.queuedLabel': 'Queued',
+  'composer.queuedDraftOccupied':
+    'Clear the current draft, references and attachments before editing a queued message.',
   'composer.queuedEdit': 'Edit',
   'composer.queuedCancelAria': 'Cancel queued message',
   'composer.queuedImages': 'images',

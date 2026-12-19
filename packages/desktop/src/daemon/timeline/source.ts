@@ -45,19 +45,8 @@ export class TimelineSource {
     try {
       const commit = this.store.commit(sessionId, records);
       if (!commit.items.length) return;
-      const slot = this.native.get(sessionId);
-      for (const item of commit.items) {
-        // 仅远端可见的安全投影与本地行同寿命。历史补页复用完成后的投影，不在分页时重复推进脱敏状态。
-        const { payload, text, ...base } = item;
-        const projected = this.redactor.projectItem({
-          ...base,
-          ...(text !== undefined && item.kind !== 'tool_call' ? { text } : {}),
-        });
-        if (projected.text !== undefined) {
-          projected.text = remoteText(slot ? slot.redact(projected.text) : projected.text);
-        }
-        this.safe.set(item, projected);
-      }
+      // 按提交顺序预生成有状态脱敏结果，分页重读只取缓存。
+      for (const item of commit.items) this.project(item);
       this.audit.recordCoalesce(sessionId, commit.epoch, commit.items.length);
       if (publish) this.hub.publishCommit({ sessionId, ...commit });
     } catch {
@@ -90,11 +79,11 @@ export class TimelineSource {
   /** 释放外部代理会话对应的 Coalescer 与脱敏状态，防止长时运行内存泄露。 */
   detachExternal(sessionId: string): void {
     if (this.native.has(sessionId)) return;
-    this.redactor.clearSession(sessionId);
     this.failed.delete(sessionId);
     const stream = this.streams.get(sessionId);
     this.streams.delete(sessionId);
     void stream?.close();
+    this.redactor.clearSession(sessionId);
   }
 
   /** 在同一同步边界读取初始消息和订阅后续变化。历史重写必须换代，避免把旧分支拼到新分支。 */

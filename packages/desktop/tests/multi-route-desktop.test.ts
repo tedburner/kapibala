@@ -3,9 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
 import { parsePairingRoutes } from '@kiturone/kapibala-protocol/remote';
-import { afterEach, describe, expect, it } from 'vitest';
-import { MultiRouteCoordinator } from '../src/daemon/multi-route-listener.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as addresses from '../src/main/remote/addresses.js';
+import { currentRoutes } from '../src/main/remote/authorized-peer.js';
 import { RemoteHostStore } from '../src/main/remote/hosts.js';
+import { projectRemoteStatus } from '../src/main/remote/service-status.js';
 
 const tempDirs: string[] = [];
 function makeTempHome(): string {
@@ -78,45 +80,63 @@ describe('M3 桌面路由存储迁移与多线路共存协调', () => {
     expect(updated?.hostId).toBe(hostId);
   });
 
-  it('MultiRouteCoordinator 支持三线路共存、不自动开放未启用 LAN、网卡消失撤销与 v2 邀请签发', () => {
-    const coord = new MultiRouteCoordinator();
-
-    // 仅启用 Tailscale + Relay，绝不自动开放 LAN
-    const snap1 = coord.applyConfig({
-      tailscale: { enabled: true, publicUrl: 'wss://mac.tail1.ts.net/kapibala' },
-      relay: { enabled: true, url: 'wss://relay.example.com', routeId: '1234567890abcdef' },
-    });
-    expect(snap1.revision).toBe(1);
-    expect(snap1.lan).toBeUndefined();
-    expect(snap1.tailscale?.url).toBe('wss://mac.tail1.ts.net/kapibala');
-    expect(snap1.relay?.routeId).toBe('1234567890abcdef');
-
-    // 再显式启用 LAN：三线路共存
-    const snap2 = coord.applyConfig({
-      lan: { enabled: true, bindIp: '192.168.50.8', port: 4433 },
-      tailscale: { enabled: true, publicUrl: 'wss://mac.tail1.ts.net/kapibala' },
-      relay: { enabled: true, url: 'wss://relay.example.com', routeId: '1234567890abcdef' },
-    });
-    expect(snap2.revision).toBe(2);
-    expect(snap2.lan?.url).toBe('ws://192.168.50.8:4433/kapibala');
-
-    // 签发 v2 三线路邀请，不含任何注册密钥
-    const link = coord.issuePairingLink({
-      keyBase64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-      codeBase64Url: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-      name: 'Mac Mini',
-    });
-    expect(link).not.toContain('token=');
-    const parsed = parsePairingRoutes(new URL(link).searchParams);
-    expect(parsed.lan).toBe('ws://192.168.50.8:4433/kapibala');
-    expect(parsed.tailscale).toBe('wss://mac.tail1.ts.net/kapibala');
-    expect(parsed.relay?.routeId).toBe('1234567890abcdef');
-
-    // LAN 网卡消失：仅撤销 LAN，保留 Tailscale 与 Relay
-    const snap3 = coord.revokeRoute('lan');
-    expect(snap3.revision).toBe(3);
-    expect(snap3.lan).toBeUndefined();
-    expect(snap3.tailscale?.url).toBe('wss://mac.tail1.ts.net/kapibala');
-    expect(snap3.relay?.routeId).toBe('1234567890abcdef');
+  it('实际发布的三线路快照与邀请保持一致，未授权或消失的网卡不进入路由集', () => {
+    const lanServer = { host: '192.168.50.8', port: 4433, close: async () => {} };
+    const network = vi.spyOn(addresses, 'privateIpv4Addresses').mockReturnValue([lanServer.host]);
+    const relay = { relayUrl: 'wss://relay.example.com', relayRouteId: '1234567890abcdef' };
+    const sharing = {
+      ...relay,
+      tailnetUrl: 'wss://mac.tail1.ts.net/kapibala',
+      enabled: true,
+      allWorkspaces: false,
+      workspaces: [],
+      canSend: false,
+      canApprove: false,
+      allowLanAlongsideTailnet: false,
+    };
+    const grants = { sharing, routeRevision: 1, relayRoute: () => relay };
+    const server = { ...lanServer, host: '127.0.0.1' };
+    const snapshot = () =>
+      currentRoutes({ deps: { grants }, server, lanServer, relayActive: true });
+    try {
+      expect(snapshot().lan).toBeUndefined();
+      sharing.allowLanAlongsideTailnet = true;
+      grants.routeRevision++;
+      const active = snapshot();
+      expect(active.revision).toBe(2);
+      expect(active.lan?.url).toBe('ws://192.168.50.8:4433/kapibala');
+      const key = new Uint8Array(32).fill(7);
+      const status = projectRemoteStatus({
+        server,
+        lanServer,
+        listenPort: 4433,
+        hostName: 'Mac Mini',
+        sharing,
+        devices: [],
+        connections: 0,
+        hasRelayToken: true,
+        hasActiveRelay: true,
+        relayState: 'connected',
+        identity: { staticKey: key, staticPublicKey: key, deviceSecretKey: key, deviceKey: 'test' },
+        invitation: { code: key, createdAt: 1, expiresAt: 100 },
+      });
+      const link = status.invitation!.uri;
+      expect(link).not.toContain('token=');
+      expect(parsePairingRoutes(new URL(link).searchParams)).toEqual({
+        lan: active.lan?.url,
+        tailscale: sharing.tailnetUrl,
+        relay: { url: relay.relayUrl, routeId: relay.relayRouteId },
+      });
+      network.mockReturnValue([]);
+      grants.routeRevision++;
+      expect(snapshot().lan).toBeUndefined();
+      expect(snapshot()).toMatchObject({
+        revision: 3,
+        tailscale: { url: sharing.tailnetUrl },
+        relay: { routeId: relay.relayRouteId },
+      });
+    } finally {
+      network.mockRestore();
+    }
   });
 });

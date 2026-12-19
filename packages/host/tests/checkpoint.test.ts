@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionLock, toNativePhysicalPath } from '@kiturone/kapibala';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computeGroupedStructuredDiff } from '../src/host/checkpoint/diff-restore.js';
+import * as checkpointGit from '../src/host/checkpoint/git-exec.js';
 import {
   BUILTIN_EXCLUDES,
   CheckpointService,
@@ -13,6 +15,7 @@ import {
   isUnsafeCheckpointRoot,
   toSafeRefSegment,
 } from '../src/host/checkpoint/index.js';
+import { buildWorktreeGitEnv, runWorktreeGit } from '../src/host/worktree/git-exec.js';
 
 const tempDirs: string[] = [];
 
@@ -40,12 +43,13 @@ function gitIn(cwd: string, args: readonly string[]): string {
   }).trim();
 }
 
-function initSampleGitRepo(): string {
+function initSampleGitRepo(withTreeConflict = false): string {
   const repo = makeTempDir('kpbl-ckpt-repo-');
   gitIn(repo, ['init', '-b', 'main']);
   gitIn(repo, ['config', 'core.autocrlf', 'false']);
   fs.writeFileSync(path.join(repo, '.gitignore'), '*.secret\nignored_out/\n', 'utf8');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  if (withTreeConflict) fs.writeFileSync(path.join(repo, 'src', 'src'), 'file\n');
   fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const version = 0;\n', 'utf8');
   fs.writeFileSync(path.join(repo, 'src', 'keep.ts'), 'export const keep = true;\n', 'utf8');
   fs.writeFileSync(path.join(repo, 'src', 'legacy.ts'), 'export const legacy = 1;\n', 'utf8');
@@ -62,6 +66,85 @@ afterEach(() => {
 });
 
 describe('CheckpointService', () => {
+  it('keeps the full literal path diff when a file replaces a directory', async () => {
+    const repo = initSampleGitRepo(true);
+    const startTree = gitIn(repo, ['rev-parse', 'HEAD^{tree}']);
+    const endTree = gitIn(repo, ['rev-parse', 'HEAD:src']);
+    const { files } = await computeGroupedStructuredDiff({
+      sideGitDir: path.join(repo, '.git'),
+      groups: [{ startTree }],
+      endTree,
+    });
+    expect(files.find((file) => file.path === 'src')?.patch.trim()).toBe(
+      gitIn(repo, ['diff', '--no-renames', startTree, endTree, '--', 'src']),
+    );
+  });
+
+  it('isolates checkpoint identities and Git error domains from worktrees', async () => {
+    const base = { GIT_AUTHOR_NAME: 'User', Git_Dir: 'outer' };
+    expect(buildWorktreeGitEnv(base).GIT_AUTHOR_NAME).toBe('User');
+    expect(checkpointGit.buildCleanGitEnv(base).GIT_AUTHOR_NAME).toBe('Kapibala Checkpoint');
+    for (const env of [buildWorktreeGitEnv, checkpointGit.buildCleanGitEnv]) {
+      expect(env(base).Git_Dir).toBeUndefined();
+      expect(env(base, { GIT_AUTHOR_NAME: undefined }).GIT_AUTHOR_NAME).toBeUndefined();
+    }
+    const args = ['rev-parse', '--verify', 'refs/heads/nonexistent-test-ref'];
+    const cwd = makeTempDir('kpbl-git-env-');
+    await expect(runWorktreeGit({ args, cwd })).rejects.toMatchObject({
+      code: 'WORKTREE_GIT_FAILED',
+    });
+    await expect(checkpointGit.runGit({ args, cwd })).rejects.toMatchObject({
+      code: 'CHECKPOINT_GIT_FAILED',
+    });
+  });
+
+  it('batches text patches without changing per-file output or attribution', async () => {
+    const repo = initSampleGitRepo();
+    const startTree = gitIn(repo, ['rev-parse', 'HEAD^{tree}']);
+    const endTree = gitIn(repo, ['rev-parse', 'HEAD:src']);
+    const spy = vi.spyOn(checkpointGit, 'runGit');
+    try {
+      for (const paths of [undefined, new Set(['app.ts', 'src/keep.ts'])]) {
+        spy.mockClear();
+        const { files } = await computeGroupedStructuredDiff({
+          sideGitDir: path.join(repo, '.git'),
+          groups: [{ startTree, paths }],
+          endTree,
+        });
+        expect(files).toHaveLength(paths?.size ?? 7);
+        for (const file of files) {
+          expect(paths?.has(file.path) ?? true).toBe(true);
+          expect(file.patch.trim()).toBe(
+            gitIn(repo, ['diff', '--no-renames', startTree, endTree, '--', file.path]),
+          );
+        }
+        expect(spy.mock.calls).toHaveLength(1);
+      }
+      spy.mockClear();
+      const grouped = await computeGroupedStructuredDiff({
+        sideGitDir: path.join(repo, '.git'),
+        groups: [
+          { startTree, paths: new Set(['src/app.ts', 'src/keep.ts']) },
+          { startTree, paths: new Set(['app.ts', 'legacy.ts']) },
+        ],
+        endTree,
+      });
+      expect(grouped.files.map((f) => f.path)).toEqual([
+        'app.ts',
+        'legacy.ts',
+        'src/app.ts',
+        'src/keep.ts',
+      ]);
+      for (const file of grouped.files)
+        expect(file.patch.trim()).toBe(
+          gitIn(repo, ['diff', '--no-renames', startTree, endTree, '--', file.path]),
+        );
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('refuses filesystem root, $HOME, and top-level personal directories while allowing deep workspaces', async () => {
     const fakeHome = makeTempDir('kpbl-ckpt-home-');
     for (const sub of ['Desktop', 'Documents', 'Downloads', 'Library', 'AppData']) {

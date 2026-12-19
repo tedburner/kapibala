@@ -7,12 +7,63 @@ import type { PairedDevice } from './grants.js';
 import type { createStream } from './inbound-stream.js';
 import type { RemoteAccessDeps } from './service.js';
 import type { WebSocketLike, WebSocketServerHandle } from './websocket.js';
+/** 密文形成前检查真实发送窗口。暂停期间只记水位，低水位时发送一次追赶通知，不缓存正文。 */
+export function createTimelineDelivery(
+  peer: Pick<RemotePeer, 'emit' | 'canAccept' | 'bufferedBytes' | 'onDrain'>,
+) {
+  const paused = new Map<string, { sessionId: string; epoch: number; latestSeq: number }>();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  function clear(id: string) {
+    paused.delete(id);
+    if (!paused.size && timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  }
+  function drain() {
+    for (const [id, mark] of paused) {
+      if (peer.bufferedBytes() > 256 * 1024 || !peer.canAccept(1024)) return;
+      clear(id);
+      peer.emit(REMOTE_EVENTS.timelineResyncRequired, id, null, mark);
+    }
+  }
+  const off = peer.onDrain(drain);
+  return {
+    send(method: string, id: string, data: Record<string, unknown>) {
+      const seq = typeof data.seq === 'number' ? data.seq : null;
+      if (
+        method === REMOTE_EVENTS.timelineDelta &&
+        seq !== null &&
+        typeof data.sessionId === 'string' &&
+        typeof data.epoch === 'number'
+      ) {
+        if (paused.has(id) || !peer.canAccept(Buffer.byteLength(JSON.stringify(data)) + 512)) {
+          paused.set(id, { sessionId: data.sessionId, epoch: data.epoch, latestSeq: seq });
+          if (!timer) {
+            timer = setInterval(drain, 200);
+            timer.unref?.();
+          }
+          return;
+        }
+      } else clear(id);
+      peer.emit(method, id, seq, data);
+    },
+    clear,
+    close() {
+      off();
+      if (timer) clearInterval(timer);
+      paused.clear();
+    },
+  };
+}
+
 /** 一条已授权连接的主进程侧状态。 */
 export interface HostedConnection {
   readonly connectionId: string;
   readonly deviceKey: string;
   readonly deviceName: string;
   readonly peer: RemotePeer;
+  readonly timeline: ReturnType<typeof createTimelineDelivery>;
   readonly socket: WebSocketLike;
   readonly grantGeneration: number;
 }
@@ -22,6 +73,7 @@ export async function serveAuthorized(
   ctx: {
     deps: Omit<RemoteAccessDeps, 'audit'>;
     connections: Map<string, HostedConnection>;
+    relayActive: () => boolean;
     notifyStatus: () => void;
     server?: WebSocketServerHandle;
     lanServer?: WebSocketServerHandle;
@@ -60,6 +112,9 @@ export async function serveAuthorized(
   let deliver: ((ciphertext: Uint8Array) => void) | undefined;
   const wire: RemoteWire = {
     send: (frame) => socket.send(frame),
+    bufferedBytes: () => socket.bufferedBytes?.() ?? 0,
+    canAccept: (bytes) => socket.canAccept?.(bytes) ?? true,
+    onDrain: (fn) => socket.onDrain?.(fn) ?? (() => {}),
     onRecord: (listener) => {
       deliver = listener;
       return () => {
@@ -72,15 +127,20 @@ export async function serveAuthorized(
     channel,
     wire,
     {
-      onRequest: async (method, params) =>
-        await ctx.deps.link.call({
+      onRequest: async (method, params) => {
+        const result = await ctx.deps.link.call({
           kind: 'call',
           requestId: randomUUID(),
           connectionId,
           method,
           params,
-        }),
+        });
+        if (method === 'timeline.unsubscribe')
+          timeline.clear((params as { subscriptionId: string }).subscriptionId);
+        return result;
+      },
       onClose: (reason) => {
+        timeline.close();
         ctx.connections.delete(connectionId);
         void ctx.deps.link.call({ kind: 'unbind', connectionId, reason }).catch(() => {});
         ctx.notifyStatus();
@@ -88,7 +148,9 @@ export async function serveAuthorized(
     },
     { requestTimeoutMs: 30_000, heartbeat: true },
   );
+  const timeline = createTimelineDelivery(peer);
   ctx.connections.set(connectionId, {
+    timeline,
     connectionId,
     deviceKey: device.deviceKey,
     deviceName,
@@ -98,10 +160,15 @@ export async function serveAuthorized(
   });
   ctx.notifyStatus();
   // 只在已绑定的直连加密通道中更新备用地址，不经过业务端口或中继控制帧。
-  if (transport !== 'relay')
+  if (transport !== 'relay' && ctx.relayActive())
     peer.emit(REMOTE_EVENTS.relayRoute, null, null, ctx.deps.grants.relayRoute());
   // 在已认证且已绑定的通道发送全量快照，缺少某项即撤销。不能把回环地址作为远端候选。
-  peer.emit(REMOTE_EVENTS.routesUpdated, null, null, currentRoutes(ctx));
+  peer.emit(
+    REMOTE_EVENTS.routesUpdated,
+    null,
+    null,
+    currentRoutes({ ...ctx, relayActive: ctx.relayActive() }),
+  );
   stream.handoff(
     (bytes) => {
       let records: Uint8Array[];
@@ -125,13 +192,14 @@ export async function serveAuthorized(
 
 /** 只将本次仍在监听的私网地址与有效的加密端点写入完整快照，缺失项表示撤销。 */
 export function currentRoutes(ctx: {
-  deps: Pick<RemoteAccessDeps, 'grants'>;
+  relayActive: boolean;
+  deps: { grants: Pick<RemoteAccessDeps['grants'], 'sharing' | 'routeRevision' | 'relayRoute'> };
   server?: WebSocketServerHandle;
   lanServer?: WebSocketServerHandle;
 }) {
-  const lan = ctx.lanServer ?? ctx.server;
-  const tailscale = ctx.deps.grants.sharing.tailnetUrl;
-  const relay = ctx.deps.grants.relayRoute();
+  const { tailnetUrl: tailscale, allowLanAlongsideTailnet } = ctx.deps.grants.sharing;
+  const lan = tailscale && !allowLanAlongsideTailnet ? undefined : (ctx.lanServer ?? ctx.server);
+  const relay = ctx.relayActive ? ctx.deps.grants.relayRoute() : null;
   const updatedAt = Date.now();
   return {
     revision: ctx.deps.grants.routeRevision,

@@ -4,6 +4,7 @@ import {
   type RouteTarget,
   type TransportErrorCode,
   classifyTransportFailure,
+  higherPriorityTargets,
   orderedRemoteTargets,
 } from '@kiturone/kapibala-client';
 import {
@@ -13,6 +14,7 @@ import {
   initiateChannel,
   readAuthorizationResult,
 } from '@kiturone/kapibala-protocol/noise';
+import type { TimelineSubscribeResult } from '@kiturone/kapibala-protocol/remote';
 import {
   HostRoutesSnapshot,
   InboundQueue,
@@ -27,6 +29,7 @@ import {
 } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
+import { verifyHandoff } from '../../../packages/client/src/route-handoff';
 import { AndroidLanSocket } from './android-lan';
 import { openMobileWssSocket } from './native-wss';
 import { openMobileRelayChannel } from './relay-transport';
@@ -79,6 +82,29 @@ export class HostLink {
   private phase: LinkPhase = 'connecting';
   private reason: string | undefined;
   private activeRouteKind?: RouteTarget['kind'];
+  private requests = 0;
+  private revision = 0;
+  private attached?: {
+    workspaceId: string;
+    conversationId: string;
+    sessionEpoch: number;
+    subscriptionId: string;
+  };
+  private cursor?: TimelineSubscribeResult;
+  private live = false;
+
+  /** 只有活跃订阅已追平且探测期间无其他读写或推送，候选才可替换当前连接。 */
+  async prepareHandoff(next: HostLink) {
+    if (!this.canSwitchRoute || !next.canSwitchRoute) return false;
+    if (!this.attached) return true;
+    if (!this.cursor || !this.live || !this.peer) return false;
+    const before = this.revision;
+    return (
+      (await verifyHandoff(this.peer, next, this.attached, this.cursor)) &&
+      this.revision === before &&
+      this.canSwitchRoute
+    );
+  }
   private finished = false;
   private connecting?: Promise<void>;
 
@@ -97,11 +123,16 @@ export class HostLink {
     };
   }
 
-  /** 建立连接并完成多线路选路与 Noise v2 握手；失败后需要新建实例才能重试。 */
-  async connect(): Promise<void> {
+  /** 在途写操作的回执属于原连接，禁止在请求结束前主动断开。 */
+  get canSwitchRoute(): boolean {
+    return !this.finished && this.phase === 'connected' && this.requests === 0;
+  }
+
+  /** 首次连接使用全部线路，切回探测只尝试优先级更高的线路，沿用同一套失败分类。 */
+  async connect(upgradeFrom?: RouteTarget['kind']): Promise<void> {
     if (this.phase === 'connected' || this.finished) return;
     if (this.connecting) return this.connecting;
-    this.connecting = this.run().finally(() => {
+    this.connecting = this.run(upgradeFrom).finally(() => {
       this.connecting = undefined;
     });
     return this.connecting;
@@ -110,7 +141,36 @@ export class HostLink {
   /** 发起一次业务请求；未连接时按 `SERVICE_INVALIDATED` 拒绝。 */
   async request(method: string, params: unknown): Promise<unknown> {
     if (!this.peer || this.phase !== 'connected') throw new Error('SERVICE_INVALIDATED');
-    return await this.peer.request(method, params);
+    this.requests++;
+    try {
+      this.revision++;
+      const result = await this.peer.request(method, params);
+      const id = (params as { subscriptionId?: string } | null)?.subscriptionId;
+      if (
+        method === 'session.attach' ||
+        (method === 'session.detach' && id === this.attached?.subscriptionId)
+      ) {
+        this.attached = method === 'session.attach' ? (result as typeof this.attached) : undefined;
+        this.cursor = undefined;
+        this.live = false;
+      } else if (method === 'timeline.subscribe') {
+        this.cursor = result as TimelineSubscribeResult;
+        this.live = false;
+      } else if (this.cursor && id === this.cursor.subscriptionId) {
+        if (method === 'timeline.resume') {
+          const resume = result as { status: string; headSeq: number };
+          this.live = resume.status === 'live';
+          if (this.live)
+            this.cursor = {
+              ...this.cursor,
+              headSeq: Math.max(this.cursor.headSeq, resume.headSeq),
+            };
+        } else if (method === 'timeline.unsubscribe') this.cursor = undefined;
+      }
+      return result;
+    } finally {
+      this.requests--;
+    }
   }
 
   /** 主动关闭；幂等，不改变阶段也不再回调失败原因。 */
@@ -126,9 +186,13 @@ export class HostLink {
     }
   }
 
-  private async run(): Promise<void> {
+  private async run(upgradeFrom?: RouteTarget['kind']): Promise<void> {
     this.setPhase('connecting');
-    const targets = resolveCandidateTargets(this.options.url, this.options.routes);
+    const targets = upgradeFrom
+      ? this.options.routes
+        ? higherPriorityTargets(upgradeFrom, this.options.routes)
+        : []
+      : resolveCandidateTargets(this.options.url, this.options.routes);
     if (targets.length === 0) {
       this.fail(this.options.routes ? 'NO_ROUTES' : 'HOST_UNAVAILABLE');
       return;
@@ -237,6 +301,13 @@ export class HostLink {
             }
             this.options.onRoutesUpdated?.(parsed.data);
             return;
+          }
+          this.revision++;
+          if (this.cursor && subscriptionId === this.cursor.subscriptionId) {
+            if (method === 'timeline.delta') {
+              const head = (params as { seq: number }).seq;
+              if (head > this.cursor.headSeq) this.cursor = { ...this.cursor, headSeq: head };
+            } else this.live = false;
           }
           this.options.onEvent(method, subscriptionId, params, seq);
         },

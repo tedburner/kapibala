@@ -1,61 +1,27 @@
+import { writeWithReceipt } from '@kiturone/kapibala-client';
 import type { ViewImageAttachment, ViewMessage } from '@kiturone/kapibala-host/view-model';
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteExternalSnapshot } from '../../shared/remote-window.js';
 import type { RemoteWindowBridge } from './bridge.js';
 import {
+  type PendingCreatedSession,
   type RemoteClientState,
   type RemoteOpenResult,
   type RemoteSelectedHarness,
-  type RemoteWorkspaceSessions,
+  harnessFromSnapshot,
   keepCreatedSessionAfterAttachFailure,
+  operationId,
+  reusableCreatedSession,
 } from './remote-model.js';
 
-/** 已在主机落盘、但尚未成功发出首句的会话；仅供失败重试时复用。 */
-export interface PendingCreatedSession {
-  readonly workspaceId: string;
-  readonly conversationId: string;
-}
-
-/**
- * 判断待复用会话能否用于本次草稿发送。
- * 前置约束：必须与当前工作区一致。
- * 失败边界：会话已出现在列表且含消息（用户已在别处使用）时返回 undefined，改为新建。
- */
-export function reusableCreatedSession(
-  state: Pick<RemoteClientState, 'workspaceId' | 'sessionsByWorkspace'>,
-  pending: PendingCreatedSession | undefined,
-): PendingCreatedSession | undefined {
-  if (!pending || pending.workspaceId !== state.workspaceId) return undefined;
-  const listed: RemoteWorkspaceSessions | undefined =
-    state.sessionsByWorkspace[pending.workspaceId];
-  const item = listed?.items.find((entry) => entry.conversationId === pending.conversationId);
-  if (item && item.messageCount > 0) return undefined;
-  return pending;
-}
-
-function harnessFromSnapshot(snap: RemoteExternalSnapshot): RemoteSelectedHarness {
-  const opts = snap.configOptions ?? [];
-  const find = (cat: 'model' | 'mode' | 'thought_level') => opts.find((o) => o.category === cat);
-  const mOpt = find('model');
-  const tOpt = find('thought_level');
-  const modeOpt = find('mode');
-  const mName = mOpt?.options.find((o) => o.value === mOpt.currentValue)?.name;
-  const tName = tOpt?.options.find((o) => o.value === tOpt.currentValue)?.name;
-  const modeName = modeOpt?.options.find((o) => o.value === modeOpt.currentValue)?.name;
-  return {
-    id: snap.session.harnessId,
-    name: snap.session.harnessName,
-    ...(mOpt?.currentValue ? { modelId: mOpt.currentValue, modelName: mName } : {}),
-    ...(tOpt?.currentValue ? { thoughtLevel: tOpt.currentValue, thoughtLevelName: tName } : {}),
-    ...(modeOpt?.currentValue ? { modeId: modeOpt.currentValue, modeName } : {}),
-  };
-}
+export { type PendingCreatedSession, reusableCreatedSession } from './remote-model.js';
 
 /**
  * 远程会话创建、取消、重命名/置顶/删除与 ACP 外部代理操作 Hook。
  * 设计取舍：将写操作与外部代理状态归约拆离 `useRemoteClient`，保持单文件简洁并共用同一代际序号防并发竞态。
  */
 export function useRemoteActions({
+  pending,
   bridge,
   stateRef,
   generation,
@@ -69,6 +35,7 @@ export function useRemoteActions({
   refreshAllSessions,
   sendNative,
 }: {
+  readonly pending: Map<string, string>;
   readonly bridge: RemoteWindowBridge | undefined;
   readonly stateRef: RefObject<RemoteClientState>;
   readonly generation: RefObject<number>;
@@ -282,6 +249,7 @@ export function useRemoteActions({
     [applyExternalSnapshot, bridge, fail, patch, startNewSession, stateRef, subscription],
   );
 
+  const attempted = useRef<{ key: string; text: string } | undefined>(undefined);
   /** 统一发送入口：草稿态按所选模型/ACP 自动建会话并发送；已打开会话按类型分发。 */
   const sendMessage = useCallback(
     async (text: string, attachments?: readonly ViewImageAttachment[]): Promise<boolean> => {
@@ -359,10 +327,26 @@ export function useRemoteActions({
         if (!subId) return false;
         patch({ busy: true, error: undefined });
         try {
-          const snap = (await bridge.call('external.prompt', {
-            subscriptionId: subId,
-            text: trimmed,
-          })) as RemoteExternalSnapshot;
+          const key = JSON.stringify(['external.prompt', cur.workspaceId, cur.externalSessionId]);
+          if (!pending.has(key)) attempted.current = { key, text: trimmed };
+          const receipt = await writeWithReceipt(
+            pending,
+            key,
+            'external.prompt',
+            { subscriptionId: subId, text: trimmed },
+            operationId,
+            (method, params) => bridge.call(method, params),
+          );
+          if (subscription.current !== subId) return false;
+          if (receipt.recovered) {
+            const same = attempted.current?.key === key && attempted.current.text === trimmed;
+            attempted.current = undefined;
+            patch({ busy: false });
+            void refreshAllSessions();
+            return same;
+          }
+          attempted.current = undefined;
+          const snap = receipt.result as RemoteExternalSnapshot;
           applyExternalSnapshot(snap);
           return true;
         } catch (error) {
@@ -381,6 +365,7 @@ export function useRemoteActions({
       patch,
       refreshAllSessions,
       sendNative,
+      pending,
       stateRef,
       subscription,
     ],
@@ -405,17 +390,31 @@ export function useRemoteActions({
       const subId = subscription.current;
       if (!bridge || !subId) return;
       try {
-        await bridge.call('external.approve', {
-          subscriptionId: subId,
+        const { workspaceId, externalSessionId } = stateRef.current;
+        const key = JSON.stringify([
+          'external.approve',
+          workspaceId,
+          externalSessionId,
           approvalId,
-          ...(optionId ? { optionId } : {}),
-          ...(cancel !== undefined ? { cancel } : {}),
-        });
+        ]);
+        await writeWithReceipt(
+          pending,
+          key,
+          'external.approve',
+          {
+            subscriptionId: subId,
+            approvalId,
+            ...(optionId ? { optionId } : {}),
+            ...(cancel !== undefined ? { cancel } : {}),
+          },
+          operationId,
+          (method, params) => bridge.call(method, params),
+        );
       } catch (error) {
         fail(error);
       }
     },
-    [bridge, fail, subscription],
+    [bridge, fail, pending, stateRef, subscription],
   );
 
   return {

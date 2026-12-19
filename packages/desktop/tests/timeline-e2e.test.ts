@@ -66,6 +66,47 @@ class MockDeliveryPeer implements TimelineDeliveryPeer {
 }
 
 describe('M2 Timeline Coalescer、有状态跨片脱敏、分页背压与操作回执', () => {
+  it('合并到字节上限时只能保留连续前缀，不得跳过中间码点再拼尾部', async () => {
+    const rows: CoalescedRecord[] = [];
+    const stream = new TimelineCoalescer(
+      (batch) => {
+        rows.push(...batch);
+      },
+      { now: () => 1 },
+    );
+    const base = { sessionId: 's', epoch: 1, turnId: 't', kind: 'assistant_delta' as const };
+    const prefix = 'a'.repeat(256 * 1024 - 1);
+    for (const text of ['first', prefix, '中', 'b']) stream.push({ ...base, text });
+    await stream.close();
+    expect(rows[1]?.truncated).toBe(true);
+    expect(rows[1]?.text?.length).toBe(prefix.length);
+    expect(rows[1]?.text).toBe(prefix);
+  });
+
+  it('全局淘汰后先追加再读取，仍须从权威历史重建，重启也不能把残片当基线', () => {
+    const persistDir = makeTempDir();
+    const store = track(new TimelineStore({ persistDir, globalQuotaBytes: 300 }));
+    const row = {
+      sessionId: 'a',
+      epoch: 1,
+      turnId: 't',
+      kind: 'assistant_delta' as const,
+      createdAt: 1,
+      text: 'x'.repeat(100),
+    };
+    store.commit('a', [row]);
+    store.commit('b', [{ ...row, sessionId: 'b' }]);
+    store.commit('a', [{ ...row, text: 'tail' }]);
+    const request = { sessionId: 'a', subject: 'local', projectionId: 'p' };
+    expect(() => store.fetch(request)).toThrow('TIMELINE_REBUILD_REQUIRED');
+    store.close();
+    const reopened = track(new TimelineStore({ persistDir }));
+    reopened.registerRebuilder('a', () => {
+      reopened.commit('a', [{ ...row, epoch: 2, text: 'restored' }]);
+    });
+    expect(reopened.fetch(request)).toMatchObject({ epoch: 2, items: [{ text: 'restored' }] });
+  });
+
   it('60ms Coalescer：首片即发、窗口内合并同块文本、终态先 flush 并丢弃旧代迟到项', async () => {
     const batches: CoalescedRecord[][] = [];
     let clock = 1000;

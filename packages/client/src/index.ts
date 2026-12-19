@@ -1,3 +1,5 @@
+export { verifyHandoff } from './route-handoff.js';
+export { replyWithReceipt, writeWithReceipt } from './receipts.js';
 export {
   ROUTE_DIAL_TIMEOUT_MS,
   classifyTransportFailure,

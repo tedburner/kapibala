@@ -16,6 +16,7 @@ interface NativeWssModule {
 
 const VALID_NATIVE_CODES: ReadonlySet<string> = new Set([
   'network_unreachable',
+  'host_offline',
   'dns_failed',
   'dial_timeout',
   'tls_error',
@@ -48,291 +49,135 @@ export function openMobileWssSocket(url: string, timeoutMs: number): Promise<Mob
   }
 
   const native = requireOptionalNativeModule<NativeWssModule>('KapibalaWss');
-  if (native) {
-    return openViaNativeModule(native, url, timeoutMs);
-  }
-  return openViaFallbackWebSocket(url, timeoutMs);
-}
-
-function openViaNativeModule(
-  native: NativeWssModule,
-  url: string,
-  timeoutMs: number,
-): Promise<MobileWssSocket> {
-  const id = randomUUID();
-  const textListeners = new Set<(text: string) => void>();
-  const binaryListeners = new Set<(bytes: Uint8Array) => void>();
-  const closeListeners = new Set<(code: TransportErrorCode) => void>();
-
   return new Promise<MobileWssSocket>((resolve, reject) => {
     let opened = false;
     let closed = false;
+    let reason: TransportErrorCode | undefined;
+    let release: (() => void) | undefined;
+    let write: (data: string | Uint8Array) => void;
+    const listeners = new Set<(code: TransportErrorCode) => void>();
+    const timer = setTimeout(() => finish('dial_timeout'), timeoutMs);
+    const text = frames<string>();
+    const binary = frames<Uint8Array>();
 
-    const timer = setTimeout(() => {
-      if (opened || closed) return;
-      cleanup();
-      try {
-        native.close(id);
-      } catch {
-        // 原生模块已卸载时仍须结算拨号，关闭异常不能逃逸计时器回调。
-      }
-      reject(new NormalizedTransportError('dial_timeout'));
-    }, timeoutMs);
-    const MAX_EARLY_FRAMES = 64;
-    const earlyText: string[] = [];
-    const earlyBinary: Uint8Array[] = [];
-    let closedCode: TransportErrorCode | null = null;
-    const cleanup = () => {
-      clearTimeout(timer);
+    /** 在订阅回调安装前限制每种帧的积压。溢出必须关闭连接，不能静默丢弃有序帧。 */
+    function frames<T>() {
+      const early: T[] = [];
+      const sinks = new Set<(value: T) => void>();
+      return {
+        subscribe(fn: (value: T) => void) {
+          if (closed) return () => {};
+          sinks.add(fn);
+          for (const value of early.splice(0)) if (!closed) fn(value);
+          return () => sinks.delete(fn);
+        },
+        receive(value: T) {
+          if (closed) return;
+          if (sinks.size) for (const fn of [...sinks]) fn(value);
+          else if (early.length < 64) early.push(value);
+          else finish('transport_closed');
+        },
+        clear() {
+          sinks.clear();
+          early.length = 0;
+        },
+      };
+    }
+
+    /** 先标记终态再调用底层关闭，避免同步回调重入。主动关闭不通知拨号方重连。 */
+    function finish(code?: TransportErrorCode) {
       if (closed) return;
       closed = true;
-      sub.remove();
-      earlyText.length = 0;
-      earlyBinary.length = 0;
-      textListeners.clear();
-      binaryListeners.clear();
-      closeListeners.clear();
-    };
-
-    const socket: MobileWssSocket = {
-      sendText(text) {
-        if (!closed) {
-          try {
-            native.sendText(id, text);
-          } catch {
-            // 原生句柄在跨线程关闭窗口失效时由 close/error 事件收敛。
-          }
-        }
-      },
-      sendBinary(bytes) {
-        if (!closed) {
-          try {
-            native.sendBinary(id, toBase64(bytes));
-          } catch {
-            // 原生句柄在跨线程关闭窗口失效时由 close/error 事件收敛。
-          }
-        }
-      },
-      close() {
-        if (closed) return;
-        cleanup();
-        try {
-          native.close(id);
-        } catch {
-          // 忽略原生关闭异常
-        }
-      },
-      onText(listener) {
-        textListeners.add(listener);
-        if (earlyText.length > 0) {
-          const pending = earlyText.splice(0, earlyText.length);
-          for (const msg of pending) listener(msg);
-        }
-        return () => textListeners.delete(listener);
-      },
-      onBinary(listener) {
-        binaryListeners.add(listener);
-        if (earlyBinary.length > 0) {
-          const pending = earlyBinary.splice(0, earlyBinary.length);
-          for (const frame of pending) listener(frame);
-        }
-        return () => binaryListeners.delete(listener);
-      },
-      onClose(listener) {
-        if (closed && closedCode) {
-          const code = closedCode;
-          queueMicrotask(() => listener(code));
-          return () => {};
-        }
-        closeListeners.add(listener);
-        return () => closeListeners.delete(listener);
-      },
-    };
-
-    const sub = native.addListener('event', (ev) => {
-      if (ev.id !== id || closed) return;
-      if (ev.kind === 'open' && !opened) {
-        opened = true;
-        clearTimeout(timer);
-        resolve(socket);
-        return;
+      reason = code;
+      clearTimeout(timer);
+      text.clear();
+      binary.clear();
+      try {
+        release?.();
+      } catch {
+        /* 原生模块可能已卸载，仍要结算拨号。 */
       }
-      if (ev.kind === 'text') {
-        if (textListeners.size === 0) {
-          if (earlyText.length >= MAX_EARLY_FRAMES) {
-            closedCode = 'transport_closed';
-            cleanup();
-            try {
-              native.close(id);
-            } catch {
-              // 忽略原生关闭异常
-            }
-            return;
-          }
-          earlyText.push(ev.data);
-          return;
-        }
-        for (const l of [...textListeners]) l(ev.data);
-        return;
-      }
-      if (ev.kind === 'binary') {
-        let bytes: Uint8Array;
-        try {
-          bytes = fromBase64(ev.data);
-        } catch {
-          closedCode = 'transport_closed';
-          cleanup();
-          try {
-            native.close(id);
-          } catch {
-            // 忽略原生关闭异常
-          }
-          return;
-        }
-        if (binaryListeners.size === 0) {
-          if (earlyBinary.length >= MAX_EARLY_FRAMES) {
-            closedCode = 'transport_closed';
-            cleanup();
-            try {
-              native.close(id);
-            } catch {
-              // 忽略原生关闭异常
-            }
-            return;
-          }
-          earlyBinary.push(bytes);
-          return;
-        }
-        for (const l of [...binaryListeners]) l(bytes);
-        return;
-      }
-      if (ev.kind === 'error' || ev.kind === 'close') {
-        const code = normalizeNativeErrorCode(ev.errorCode);
-        closedCode = code;
-        cleanup();
-        if (!opened) {
-          reject(new NormalizedTransportError(code));
-        } else {
-          for (const l of [...closeListeners]) l(code);
-        }
-      }
-    });
-
-    try {
-      native.open(id, url, timeoutMs);
-    } catch {
-      cleanup();
-      reject(new NormalizedTransportError('wss_handshake_unknown'));
+      const callbacks = [...listeners];
+      listeners.clear();
+      if (!code) return;
+      if (!opened) reject(new NormalizedTransportError(code));
+      else for (const fn of callbacks) fn(code);
     }
-  });
-}
-
-function openViaFallbackWebSocket(url: string, timeoutMs: number): Promise<MobileWssSocket> {
-  const textListeners = new Set<(text: string) => void>();
-  const binaryListeners = new Set<(bytes: Uint8Array) => void>();
-  const closeListeners = new Set<(code: TransportErrorCode) => void>();
-
-  return new Promise<MobileWssSocket>((resolve, reject) => {
-    const ws = new WebSocket(url);
-    ws.binaryType = 'arraybuffer';
-    let opened = false;
-    let closed = false;
-
-    const timer = setTimeout(() => {
-      if (!opened && !closed) {
-        closed = true;
-        ws.close();
-        reject(new NormalizedTransportError('dial_timeout'));
-      }
-    }, timeoutMs);
-
-    const earlyText: string[] = [];
-    const earlyBinary: Uint8Array[] = [];
-    let closedCode: TransportErrorCode | null = null;
-
-    const socket: MobileWssSocket = {
-      sendText(text) {
-        if (!closed && ws.readyState === WebSocket.OPEN) ws.send(text);
-      },
-      sendBinary(bytes) {
-        if (!closed && ws.readyState === WebSocket.OPEN) ws.send(bytes);
-      },
-      close() {
-        if (closed) return;
-        closed = true;
-        clearTimeout(timer);
-        ws.close();
-      },
-      onText(listener) {
-        textListeners.add(listener);
-        if (earlyText.length > 0) {
-          const pending = earlyText.splice(0, earlyText.length);
-          for (const msg of pending) listener(msg);
-        }
-        return () => textListeners.delete(listener);
-      },
-      onBinary(listener) {
-        binaryListeners.add(listener);
-        if (earlyBinary.length > 0) {
-          const pending = earlyBinary.splice(0, earlyBinary.length);
-          for (const frame of pending) listener(frame);
-        }
-        return () => binaryListeners.delete(listener);
-      },
-      onClose(listener) {
-        if (closed && closedCode) {
-          const code = closedCode;
-          queueMicrotask(() => listener(code));
-          return () => {};
-        }
-        closeListeners.add(listener);
-        return () => closeListeners.delete(listener);
-      },
-    };
-
-    ws.onopen = () => {
+    function send(data: string | Uint8Array) {
       if (closed) return;
+      try {
+        write(data);
+      } catch {
+        finish('transport_closed');
+      }
+    }
+    function ready() {
+      if (closed || opened) return;
       opened = true;
       clearTimeout(timer);
-      resolve(socket);
-    };
-    ws.onmessage = (ev) => {
-      if (closed) return;
-      if (typeof ev.data === 'string') {
-        if (textListeners.size === 0) {
-          earlyText.push(ev.data);
-          return;
-        }
-        for (const l of [...textListeners]) l(ev.data);
-      } else if (ev.data instanceof ArrayBuffer) {
-        const bytes = new Uint8Array(ev.data);
-        if (binaryListeners.size === 0) {
-          earlyBinary.push(bytes);
-          return;
-        }
-        for (const l of [...binaryListeners]) l(bytes);
+      resolve({
+        sendText: send,
+        sendBinary: send,
+        close: () => finish(),
+        onText: text.subscribe,
+        onBinary: binary.subscribe,
+        onClose(fn) {
+          const code = reason;
+          if (code) queueMicrotask(() => fn(code));
+          if (!closed) listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      });
+    }
+    try {
+      if (native) {
+        const id = randomUUID();
+        const sub = native.addListener('event', (ev) => {
+          if (closed || ev.id !== id) return;
+          if (ev.kind === 'open') ready();
+          else if (ev.kind === 'text') text.receive(ev.data);
+          else if (ev.kind === 'binary') {
+            let bytes: Uint8Array;
+            try {
+              bytes = fromBase64(ev.data);
+            } catch {
+              finish('transport_closed');
+              return;
+            }
+            binary.receive(bytes);
+          } else if (ev.kind === 'error' || ev.kind === 'close')
+            finish(normalizeNativeErrorCode(ev.errorCode));
+        });
+        release = () => {
+          try {
+            sub.remove();
+          } finally {
+            native.close(id);
+          }
+        };
+        write = (data) =>
+          typeof data === 'string'
+            ? native.sendText(id, data)
+            : native.sendBinary(id, toBase64(data));
+        native.open(id, url, timeoutMs);
+      } else {
+        const ws = new WebSocket(url);
+        ws.binaryType = 'arraybuffer';
+        release = () => ws.close();
+        write = (data) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(data);
+        };
+        ws.onopen = ready;
+        ws.onmessage = ({ data }) => {
+          if (typeof data === 'string') text.receive(data);
+          else if (data instanceof ArrayBuffer) binary.receive(new Uint8Array(data));
+        };
+        // 回退实现没有可验证的 TLS 错误分类，握手失败须保守熔断。
+        ws.onerror = ws.onclose = () =>
+          finish(opened ? 'transport_closed' : 'wss_handshake_unknown');
       }
-    };
-    ws.onerror = () => {
-      clearTimeout(timer);
-      if (!opened && !closed) {
-        closed = true;
-        // 缺少原生结构化错误分类时保守熔断
-        reject(new NormalizedTransportError('wss_handshake_unknown'));
-      }
-    };
-    ws.onclose = () => {
-      clearTimeout(timer);
-      if (!opened && !closed) {
-        closed = true;
-        reject(new NormalizedTransportError('wss_handshake_unknown'));
-        return;
-      }
-      if (!closed) {
-        closed = true;
-        closedCode = 'transport_closed';
-        for (const l of [...closeListeners]) l('transport_closed');
-      }
-    };
+    } catch {
+      finish('wss_handshake_unknown');
+    }
   });
 }

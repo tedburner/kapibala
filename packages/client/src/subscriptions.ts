@@ -20,6 +20,7 @@ import {
   fastParseTimelineDelta,
   replaceBaseline,
   resetTransientBuffer,
+  snapshotOf,
 } from './timeline-view.js';
 import type { DaemonConnection, TimelineViewState } from './types.js';
 
@@ -67,7 +68,7 @@ export class OwnedSubscriptions {
       this.entries.set(sessionId, entry);
     }
     entry.observers.add(observer);
-    observer.onStateChange(this.snapshotOf(entry));
+    observer.onStateChange(snapshotOf(entry));
 
     if (this.connection && !entry.remoteSubscriptionId && !entry.syncingPromise) {
       void this.startRestore(entry, this.connectionGeneration, this.connection);
@@ -95,7 +96,7 @@ export class OwnedSubscriptions {
   /** 读取指定会话当前的视图快照。 */
   getState(sessionId: string): TimelineViewState | undefined {
     const entry = this.entries.get(sessionId);
-    return entry ? this.snapshotOf(entry) : undefined;
+    return entry ? snapshotOf(entry) : undefined;
   }
 
   /** 列出全部已登记会话标识。 */
@@ -417,7 +418,7 @@ export class OwnedSubscriptions {
 
       entry.retryAttempt = 0;
       entry.status = 'live';
-      const snap = this.snapshotOf(entry);
+      const snap = snapshotOf(entry);
       this.notify(entry);
       for (const observer of [...entry.observers]) observer.onRestored?.(entry.sessionId, snap);
     });
@@ -568,32 +569,9 @@ export class OwnedSubscriptions {
     );
   }
 
-  private snapshotOf(entry: OwnedEntry): TimelineViewState {
-    const c = entry.cachedSnapshot;
-    if (
-      c &&
-      c.status === entry.status &&
-      c.lastSeq === entry.lastSeq &&
-      c.epoch === entry.epoch &&
-      c.projectionId === entry.projectionId
-    ) {
-      return c;
-    }
-    const snap: TimelineViewState = {
-      sessionId: entry.sessionId,
-      epoch: entry.epoch,
-      projectionId: entry.projectionId,
-      lastSeq: entry.lastSeq,
-      items: entry.items,
-      status: entry.status,
-    };
-    entry.cachedSnapshot = snap;
-    return snap;
-  }
-
   private notify(entry: OwnedEntry): void {
     entry.cachedSnapshot = null;
-    const snap = this.snapshotOf(entry);
+    const snap = snapshotOf(entry);
     for (const observer of [...entry.observers]) observer.onStateChange(snap);
   }
 }

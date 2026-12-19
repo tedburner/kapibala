@@ -145,6 +145,8 @@ interface LiveSessionSlot {
  * 所有目录与环境注入均保持可显式覆写，供桌面主进程、本地守护进程与隔离单测共享同一套编排状态机。
  */
 export interface ExternalSessionServiceOptions {
+  /** 归档并释放活动槽位后，宿主按会话回收增量缓冲。 */
+  readonly onSessionClosed?: (id: string) => void;
   /** 仅传输展示增量。没有注册消费者时保留原有命令行快照流程。 */
   readonly onDelta?: (delta: ExternalIncrementalDelta) => void;
   /** 用户状态根目录（缺省取 `os.homedir()`，外部配置与快照落于其下 `.kapibala/external`）。 */
@@ -781,35 +783,11 @@ export class ExternalSessionService {
       }
     }
     if (!slot) {
-      if (this.openingSessions.has(resolvedId)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_SESSION_BUSY',
-          '当前外部会话正在握手恢复，请稍候再试',
-        );
-      }
-      const record = this.registry.getRecord(resolvedId);
-      if (!record) {
-        throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部会话 '${resolvedId}'`);
-      }
-      const { executionRoot: nativeResumeExec } = this.requireTrustedRecord(record);
-      if (normalizeProjectRoot(nativeResumeExec) !== normalizeProjectRoot(record.workspaceRoot)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_UNTRUSTED_WORKSPACE',
-          `工作区目录物理身份已变更，拒绝恢复外部会话 '${resolvedId}'`,
-        );
-      }
-      this.verifyExpectedWorkspace(this.recordProjectRootOf(record), input.expectedWorkspaceRoot);
-      if (record.owner) {
-        throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话由另一个宿主持有');
-      }
-      const def = this.requireEnabledHarnessDefinition(record.harnessId);
-      if (!this.canContinueRecord(record)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_PROTOCOL_ERROR',
-          '当前为外部代理只读历史归档，无法切换配置',
-        );
-      }
-      this.ensureProcessCapacity();
+      const { record, def } = this.prepareResume(
+        resolvedId,
+        input.expectedWorkspaceRoot,
+        '当前为外部代理只读历史归档，无法切换配置',
+      );
       const driver = this.requireDriver(def.transport);
       slot = await this.spawnAndBindSlot({
         record,
@@ -1051,35 +1029,11 @@ export class ExternalSessionService {
       }
     }
     if (!slot) {
-      if (this.openingSessions.has(resolvedId)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_SESSION_BUSY',
-          '当前外部会话正在握手恢复，请稍候再试',
-        );
-      }
-      const record = this.registry.getRecord(resolvedId);
-      if (!record) {
-        throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部会话 '${resolvedId}'`);
-      }
-      const { executionRoot: nativeResumeExec } = this.requireTrustedRecord(record);
-      if (normalizeProjectRoot(nativeResumeExec) !== normalizeProjectRoot(record.workspaceRoot)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_UNTRUSTED_WORKSPACE',
-          `工作区目录物理身份已变更，拒绝恢复外部会话 '${resolvedId}'`,
-        );
-      }
-      this.verifyExpectedWorkspace(this.recordProjectRootOf(record), input.expectedWorkspaceRoot);
-      if (record.owner) {
-        throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话由另一个宿主持有');
-      }
-      const def = this.requireEnabledHarnessDefinition(record.harnessId);
-      if (!this.canContinueRecord(record)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_PROTOCOL_ERROR',
-          '当前为外部代理只读历史归档（代理不支持恢复或启动配置已变更），如需继续请新建外部会话',
-        );
-      }
-      this.ensureProcessCapacity();
+      const { record, def, nativeResumeExec } = this.prepareResume(
+        resolvedId,
+        input.expectedWorkspaceRoot,
+        '当前为外部代理只读历史归档（代理不支持恢复或启动配置已变更），如需继续请新建外部会话',
+      );
       this.coordinator?.assertNotFenced(nativeResumeExec);
       this.ensureWorkspaceNotRunning(nativeResumeExec, resolvedId);
 
@@ -1773,6 +1727,42 @@ export class ExternalSessionService {
     this.sessionSubscribers.clear();
   }
 
+  /** 握手恢复前重新验证物理目录、所有权及驱动配置。全程同步，避免并发请求跨过准入检查。 */
+  private prepareResume(
+    resolvedId: string,
+    expectedWorkspaceRoot: string | undefined,
+    readOnlyMessage: string,
+  ) {
+    if (this.openingSessions.has(resolvedId)) {
+      throw new ExternalHarnessError(
+        'EXTERNAL_SESSION_BUSY',
+        '当前外部会话正在握手恢复，请稍候再试',
+      );
+    }
+    const record = this.registry.getRecord(resolvedId);
+    if (!record) {
+      throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部会话 '${resolvedId}'`);
+    }
+    const { executionRoot: nativeResumeExec } = this.requireTrustedRecord(record);
+    if (normalizeProjectRoot(nativeResumeExec) !== normalizeProjectRoot(record.workspaceRoot)) {
+      throw new ExternalHarnessError(
+        'EXTERNAL_UNTRUSTED_WORKSPACE',
+        `工作区目录物理身份已变更，拒绝恢复外部会话 '${resolvedId}'`,
+      );
+    }
+    this.verifyExpectedWorkspace(this.recordProjectRootOf(record), expectedWorkspaceRoot);
+    if (record.owner) {
+      throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话由另一个宿主持有');
+    }
+    const def = this.requireEnabledHarnessDefinition(record.harnessId);
+    if (!this.canContinueRecord(record)) {
+      throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', readOnlyMessage);
+    }
+
+    this.ensureProcessCapacity();
+    return { record, def, nativeResumeExec };
+  }
+
   private redactErrorInstance(err: unknown, secrets: readonly string[]): Error {
     if (err instanceof ExternalHarnessError) {
       const safeMsg = redactText(err.message, secrets);
@@ -2190,10 +2180,8 @@ export class ExternalSessionService {
   }
 
   private emitSnapshotImmediate(slot: LiveSessionSlot): void {
-    if (slot.coalesceTimer !== undefined) {
-      clearTimeout(slot.coalesceTimer);
-      slot.coalesceTimer = undefined;
-    }
+    clearTimeout(slot.coalesceTimer);
+    slot.coalesceTimer = undefined;
     this.emitSnapshot(slot);
   }
 
@@ -2239,18 +2227,14 @@ export class ExternalSessionService {
   }
 
   private clearIdleTimer(slot: LiveSessionSlot): void {
-    if (slot.idleTimer !== undefined) {
-      clearTimeout(slot.idleTimer);
-      slot.idleTimer = undefined;
-    }
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = undefined;
   }
 
   private clearSlotTimers(slot: LiveSessionSlot): void {
     this.clearIdleTimer(slot);
-    if (slot.coalesceTimer !== undefined) {
-      clearTimeout(slot.coalesceTimer);
-      slot.coalesceTimer = undefined;
-    }
+    clearTimeout(slot.coalesceTimer);
+    slot.coalesceTimer = undefined;
   }
 
   private cancelAllSlotApprovals(slot: LiveSessionSlot): void {
@@ -2321,6 +2305,7 @@ export class ExternalSessionService {
       this.updateSlotRecordSafe(slot, patch);
     } finally {
       this.liveSlots.delete(slot.record.id);
+      this.options.onSessionClosed?.(slot.record.id);
       this.flushSlotImmediate(slot);
     }
   }

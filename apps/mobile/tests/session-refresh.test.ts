@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   checkPendingOperation,
+  currentSnapshot,
   prependHistory,
   restoreHistory,
   summaryRefresh,
@@ -55,6 +56,11 @@ describe('手机连接级摘要与历史', () => {
       messages: prependHistory(messages('1', '2', '2'), messages('2', '3')),
     };
     expect(previous.messages).toEqual(messages('1', '2', '3'));
+    const streamed = { ...previous, messages: messages('1', '2', '3', '4') };
+    expect(currentSnapshot(previous, streamed)).toBe(streamed);
+    expect(currentSnapshot(previous, { ...streamed, subscriptionId: 'new' })).toBeUndefined();
+    expect(currentSnapshot(previous, { ...streamed, sessionEpoch: 2 })).toBeUndefined();
+    expect(currentSnapshot(previous, undefined)).toBeUndefined();
     const next = {
       ...previous,
       subscriptionId: 'b',
