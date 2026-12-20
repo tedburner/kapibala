@@ -225,7 +225,7 @@ export class TimelineSubscriptionHub {
     if (!sub) throw new Error('SUBSCRIPTION_UNKNOWN');
     const head = this.store.headOf(sub.sessionId);
 
-    if (input.epoch !== head.epoch) {
+    if (input.epoch !== head.epoch || input.throughSeq > head.headSeq) {
       return {
         status: 'reset',
         epoch: head.epoch,

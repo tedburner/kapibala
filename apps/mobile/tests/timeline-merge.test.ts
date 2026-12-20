@@ -1,6 +1,72 @@
 import { describe, expect, it } from 'vitest';
 import { applyTimelineDeltaToMessages, timelineAction } from '../src/timeline-merge';
 
+it('恢复缓存按 UTF-8 字节和帧数双重限流，溢出立即释放正文', async () => {
+  const { createRecoveryBuffer } = await import('../src/timeline-merge');
+  const buffer = createRecoveryBuffer('s');
+  const item = {
+    sessionId: 's',
+    epoch: 1,
+    seq: 1,
+    itemIndex: 0,
+    turnId: 't',
+    kind: 'assistant_delta' as const,
+    createdAt: 1,
+    text: '中'.repeat(120000),
+  };
+  const frame = { sessionId: 's', epoch: 1, prevSeq: 0, seq: 1, items: [item] };
+  buffer.push(frame);
+  buffer.push(frame);
+  expect(buffer.overflow).toBe(false);
+  buffer.push(frame);
+  expect(buffer.overflow).toBe(true);
+  expect(buffer.frames).toHaveLength(0);
+  const small = createRecoveryBuffer('s');
+  for (let n = 0; n < 129; n++) small.push({ ...frame, items: [] });
+  expect(small.overflow).toBe(true);
+  expect(small.frames).toHaveLength(0);
+});
+it('附带快照水位时一万条历史只需一次 resume，落后时按水位取尾段', async () => {
+  const { catchUpTimeline } = await import('../src/timeline-merge');
+  const cursor = {
+    subscriptionId: 'sub',
+    sessionId: 's',
+    projectionId: 'p',
+    epoch: 1,
+    headSeq: 10000,
+  };
+  for (const behind of [false, true]) {
+    const calls: string[] = [];
+    const result = await catchUpTimeline(
+      cursor,
+      [],
+      async (method, params) => {
+        calls.push(method);
+        if (method === 'timeline.fetch') {
+          expect(params).toMatchObject({ afterSeq: 10000 });
+          return {
+            mode: 'delta',
+            prevSeq: 10000,
+            throughSeq: 10001,
+            epoch: 1,
+            headSeq: 10001,
+            projectionId: 'p',
+            items: [],
+            hasMore: false,
+          };
+        }
+        return behind && calls.length === 1
+          ? { status: 'behind', latestSeq: 10001 }
+          : { status: 'live', headSeq: behind ? 10001 : 10000 };
+      },
+      'snapshot',
+    );
+    expect(result.cursor.headSeq).toBe(behind ? 10001 : 10000);
+    expect(calls).toEqual(
+      behind ? ['timeline.resume', 'timeline.fetch', 'timeline.resume'] : ['timeline.resume'],
+    );
+  }
+});
 it('按固定水位追平旧快照与订阅之间的增量，不重复已有前缀', async () => {
   const { catchUpTimeline } = await import('../src/timeline-merge');
   const cursor = { subscriptionId: 'sub', sessionId: 's', projectionId: 'p', epoch: 1, headSeq: 2 };

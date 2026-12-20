@@ -299,6 +299,10 @@ describe('M2 Timeline Coalescer、有状态跨片脱敏、分页背压与操作�
     expect(resyncs).toHaveLength(1);
     expect(resyncs[0]?.params).toEqual({ sessionId: 's-bp', epoch: 1, latestSeq: 1 });
 
+    // 客户端报出未来水位时不能误判已追平。
+    expect(
+      hub.resume({ subscriptionId: slowSub.subscriptionId, epoch: 1, throughSeq: 2 }),
+    ).toMatchObject({ status: 'reset', headSeq: 1 });
     // 慢端追页后提交 timeline.resume 切回 live
     const resumed = hub.resume({
       subscriptionId: slowSub.subscriptionId,

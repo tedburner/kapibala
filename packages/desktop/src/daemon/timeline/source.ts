@@ -28,6 +28,14 @@ export class TimelineSource {
     this.streamFor(sessionId).push({ ...event, epoch: this.store.headOf(sessionId).epoch });
   }
 
+  /** 返回前刷出正在合并的尾段。调用者须复核槽位和展示序号，避免跨异步边界混用正文与水位。 */
+  async flushSlot(slot: Slot) {
+    const id = slot.scope.sessionId;
+    if (this.native.get(id) !== slot) return false;
+    await this.streams.get(id)?.flush();
+    return this.native.get(id) === slot && !this.failed.has(id) && !this.redactor.hasPending(id);
+  }
+
   private streamFor(sessionId: string): TimelineCoalescer {
     let stream = this.streams.get(sessionId);
     if (!stream) {

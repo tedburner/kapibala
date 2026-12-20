@@ -143,6 +143,14 @@ export interface Subscription {
   streamRedactor?: StreamingTextRedactor;
   /** 当前数据源槽位；缺省表示只从落盘历史读取。 */
   slotId?: string;
+  /** 每个原生订阅仅持有一路时间线，随订阅失效同步释放。 */
+  timeline?: {
+    id: string;
+    sessionId: string;
+    projectionId: string;
+    peer: import('../../daemon/timeline/hub.js').TimelineDeliveryPeer;
+    exclusive: boolean;
+  };
   stopWatch: () => void;
   unsubscribeEvents?: () => void;
 }
@@ -192,6 +200,8 @@ export function projectSubscriptionEvents(
 ): Array<{ seq: number; projected: Record<string, unknown> }> {
   const out: Array<{ seq: number; projected: Record<string, unknown> }> = [];
   const pushProjected = (source: PresentationEvent, appendText?: string): void => {
+    // 增量客户端只维护跨帧脱敏缓冲，不生成第二份投影，也不消耗旧事件的序号。
+    if (subscription.timeline?.exclusive) return;
     const seq = subscription.seq + 1;
     const projected = projectEvent(source, redact, {
       sequence: seq,

@@ -120,56 +120,52 @@ export class RemoteHistory {
     loaded: LoadedHistory,
     redact: (text: string) => string,
     deviceKey = '',
-    live?: RemoteMessage[],
+    live?: Pick<readonly RemoteMessage[], 'length' | 'at'>,
   ): HistoryPage {
-    const projected =
-      live ??
-      projectCanonical(
-        loaded.messages,
-        redact,
-        JSON.stringify([loaded.conversationId, loaded.branchId ?? 'main']),
-      );
-    return this.slice(workspaceId, loaded, projected, projected.length, deviceKey);
+    if (live) return this.slice(workspaceId, loaded, deviceKey, live.length, (i) => live.at(i)!);
+    return this.page(workspaceId, loaded, redact, undefined, deviceKey);
   }
 
-  /** 按游标取一页更早的历史；缺省游标等价于首屏。 */
+  /** 先校验游标，再按全历史配对工具和计算稳定 ID。仅对当前页执行远程字段筛选和裁剪。 */
   page(
     workspaceId: string,
     loaded: LoadedHistory,
     redact: (text: string) => string,
-    cursor: string,
+    cursor?: string,
     deviceKey = '',
   ): HistoryPage {
-    const projected = projectCanonical(
+    const anchor =
+      cursor === undefined
+        ? undefined
+        : this.verify(cursor, workspaceId, loaded, deviceKey).beforeMessageId;
+    const views = projectHistory(
       loaded.messages,
-      redact,
       JSON.stringify([loaded.conversationId, loaded.branchId ?? 'main']),
+      redact,
     );
-    const payload = this.verify(cursor, workspaceId, loaded, deviceKey);
-    const endExclusive = projected.findIndex((message) => message.id === payload.beforeMessageId);
-    if (endExclusive < 0) throw new Error('HISTORY_STALE');
-    return this.slice(workspaceId, loaded, projected, endExclusive, deviceKey);
+    const end =
+      anchor === undefined ? views.length : views.findIndex((message) => message.id === anchor);
+    if (end < 0) throw new Error('HISTORY_STALE');
+    return this.slice(workspaceId, loaded, deviceKey, end, (i) => toRemoteMessage(views[i]!));
   }
 
-  /** 从右开边界向前取一页。 */
+  /** 从右开边界向前按需投影，达到条数预算后不读取上一页的正文。 */
   private slice(
     workspaceId: string,
     loaded: LoadedHistory,
-    projected: readonly RemoteMessage[],
-    endExclusive: number,
     deviceKey: string,
+    end: number,
+    at: (index: number) => RemoteMessage,
   ): HistoryPage {
-    const end = Math.min(endExclusive, projected.length);
     const messages: RemoteMessage[] = [];
     // 给游标、JSON 外壳和分隔符预留空间，首条同样不得突破预算。
     let bytes = 1024;
     let start = end;
-    for (let index = end - 1; index >= 0; index--) {
-      const message = projected[index]!;
+    for (let index = end - 1; index >= 0 && messages.length < REMOTE_LIMITS.pageMessages; index--) {
+      const message = at(index);
       const size = Buffer.byteLength(JSON.stringify(message), 'utf8') + 1;
       if (size + 1024 > REMOTE_LIMITS.pageBytes) throw new Error('PAYLOAD_TOO_LARGE');
-      if (messages.length >= REMOTE_LIMITS.pageMessages || bytes + size > REMOTE_LIMITS.pageBytes)
-        break;
+      if (bytes + size > REMOTE_LIMITS.pageBytes) break;
       messages.push(message);
       bytes += size;
       start = index;

@@ -16,7 +16,6 @@ import {
   WorkspaceListParams,
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
-import type { TimelineDeliveryPeer } from '../../daemon/timeline/hub.js';
 import type { Notification } from '../../shared/contracts.js';
 import type { Lane } from '../../shared/wire-peer.js';
 import type { Slot } from '../session-kernel/types.js';
@@ -34,7 +33,7 @@ import {
   ensureRemoteSlot,
   projectSubscriptionEvents,
 } from './subscription.js';
-import { remoteTimelinePeer } from './timeline-peer.js';
+import { subscribeRemoteTimeline } from './timeline-peer.js';
 import { registerRemoteWorkbenchMethods } from './workbench.js';
 import { RemoteWrites } from './writes.js';
 
@@ -50,10 +49,6 @@ export type { RemoteServiceHost } from './subscription.js';
  *   订阅失效只影响自己，慢端或队列溢出不会打断本地窗口与已受理的运行。
  */
 export class RemoteService {
-  private readonly liveTimelines = new Map<
-    string,
-    { native: Subscription; peer: TimelineDeliveryPeer; projectionId: string; sessionId: string }
-  >();
   private readonly subscriptions = new Map<string, Subscription>();
   private readonly byConnection = new Map<string, string>();
   private readonly connections = new Map<string, ConnectionRecord>();
@@ -108,32 +103,7 @@ export class RemoteService {
           throw new Error('FORBIDDEN');
         const slot = await ensureRemoteSlot(this.host.kernel, native);
         this.requireSubscription(native.id, context);
-        const sessionId = slot.scope.sessionId;
-        const projectionId = `remote:${context.connection.grantGeneration}:${sessionId}`;
-        for (const [id, existing] of this.liveTimelines)
-          if (existing.native === native) this.releaseTimeline(id);
-        const peer = remoteTimelinePeer(
-          connectionId,
-          p.sessionId,
-          () => this.ensureSubscriptionActive(native),
-          (method, id, data, lane) => this.emitTo(connectionId, method, id, data, lane),
-          () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
-        );
-        const sub = source.hub.subscribe({
-          sessionId,
-          subject: native.deviceKey,
-          projectionId,
-          mode: p.mode,
-          peer,
-          projectItem: source.project,
-        });
-        this.liveTimelines.set(sub.subscriptionId, {
-          native,
-          peer,
-          projectionId,
-          sessionId: p.sessionId,
-        });
-        return { ...sub, sessionId: p.sessionId };
+        return this.bindTimeline(native, context, slot, p);
       });
       reg('timeline.fetch', TimelineFetchParams, (ctx, p) => {
         const entry = this.requireTimeline(ctx, p.subscriptionId);
@@ -151,34 +121,22 @@ export class RemoteService {
         return { ...page, items: page.items.map((item) => ({ ...item, sessionId: p.sessionId })) };
       });
       reg('timeline.history', TimelineHistoryParams, (ctx, p) => {
-        const native = this.requireSubscription(
-          this.byConnection.get(ctx.connection.connectionId) ?? '',
-          ctx,
-        );
-        for (const [id, entry] of this.liveTimelines) {
-          if (
-            entry.native !== native ||
-            entry.sessionId !== p.sessionId ||
-            entry.projectionId !== p.projectionId
-          )
-            continue;
-          this.requireTimeline(ctx, id);
-          return source.store.history({
-            ...p,
-            subject: id,
-            sessionId: native.slotId!,
-            projectItem: (item) => ({ ...source.project(item), sessionId: p.sessionId }),
-          });
-        }
-        throw new Error('SUBSCRIPTION_UNKNOWN');
+        const { native, projectionId, sessionId, id } = this.requireTimeline(ctx);
+        if (sessionId !== p.sessionId || projectionId !== p.projectionId)
+          throw new Error('SUBSCRIPTION_UNKNOWN');
+        return source.store.history({
+          ...p,
+          subject: id,
+          sessionId: native.slotId!,
+          projectItem: (item) => ({ ...source.project(item), sessionId: p.sessionId }),
+        });
       });
       reg('timeline.resume', TimelineResumeParams, (ctx, p) => {
         this.requireTimeline(ctx, p.subscriptionId);
         return source.hub.resume(p);
       });
       reg('timeline.unsubscribe', TimelineUnsubscribeParams, (ctx, p) => {
-        this.requireTimeline(ctx, p.subscriptionId);
-        this.releaseTimeline(p.subscriptionId);
+        this.releaseTimeline(this.requireTimeline(ctx, p.subscriptionId).native);
         return { unsubscribed: true };
       });
     }
@@ -318,7 +276,7 @@ export class RemoteService {
 
   private async attach(
     context: RemoteCallContext,
-    params: { workspaceId: string; conversationId: string },
+    params: z.infer<typeof SessionAttachParams>,
     deviceKey: string,
   ): Promise<RemoteSnapshot> {
     this.requireWorkspace(deviceKey, params.workspaceId);
@@ -365,7 +323,34 @@ export class RemoteService {
     const slot = this.host.kernel.findSlot(params.workspaceId, loaded.conversationId);
     if (slot) this.attachSlot(subscription, slot);
     try {
-      return this.snapshot(subscription, redact);
+      // 未打开的会话可能只允许浏览归档，无法取得槽位时照常返回历史。
+      const source = this.host.timeline;
+      let timeline: RemoteSnapshot['timeline'];
+      if (params.withTimeline && source) {
+        const active =
+          slot ?? (await ensureRemoteSlot(this.host.kernel, subscription).catch(() => undefined));
+        this.requireSubscription(subscription.id, context);
+        if (active && active.scope.sessionId === subscription.slotId) {
+          const seq = active.handle.snapshot().sequence;
+          const flushed = await source.flushSlot(active);
+          this.requireSubscription(subscription.id, context);
+          if (
+            flushed &&
+            active === this.host.kernel.findSlot(params.workspaceId, loaded.conversationId) &&
+            active.handle.snapshot().sequence === seq
+          )
+            timeline = this.bindTimeline(subscription, context, active);
+        }
+      }
+      return buildSnapshot({
+        kernel: this.host.kernel,
+        history: this.host.history,
+        generation: this.host.generation(),
+        subscription,
+        approvals: (slot) => this.approvalsFor(slot),
+        redact,
+        timeline,
+      });
     } catch (error) {
       this.drop(subscription.id);
       throw error;
@@ -486,15 +471,26 @@ export class RemoteService {
     );
   }
 
-  private snapshot(subscription: Subscription, redact: (text: string) => string): RemoteSnapshot {
-    return buildSnapshot({
-      kernel: this.host.kernel,
-      history: this.host.history,
-      generation: this.host.generation(),
-      subscription,
-      approvals: (slot) => this.approvalsFor(slot),
-      redact,
-    });
+  /** 在快照读取的同一同步边界登记只读订阅。旧客户端单独订阅时仍保留原始事件流。 */
+  private bindTimeline(
+    native: Subscription,
+    context: RemoteCallContext,
+    slot: Slot,
+    request?: TimelineSubscribeParams,
+  ) {
+    this.releaseTimeline(native);
+    return subscribeRemoteTimeline(
+      this.host.timeline!,
+      native,
+      slot.scope.sessionId,
+      context.connection.grantGeneration,
+      request,
+      {
+        active: () => this.ensureSubscriptionActive(native),
+        send: (method, id, data, lane) => this.emitTo(native.connectionId, method, id, data, lane),
+        invalidate: () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
+      },
+    );
   }
 
   private approvalsFor(slot: Slot | undefined): RemoteApproval[] {
@@ -551,24 +547,28 @@ export class RemoteService {
   }
 
   /** 每次取页和恢复都重新检查原生订阅所属连接、设备代际及工作区授权。 */
-  private requireTimeline(ctx: RemoteCallContext, id: string) {
-    const entry = this.liveTimelines.get(id);
-    if (!entry || !entry.native.slotId) throw new Error('SUBSCRIPTION_UNKNOWN');
-    this.requireSubscription(entry.native.id, ctx);
-    this.host.timeline!.hub.authorize(entry.peer, id, entry.native.slotId, entry.projectionId);
-    return entry;
+  private requireTimeline(ctx: RemoteCallContext, id?: string) {
+    const native = this.requireSubscription(
+      this.byConnection.get(ctx.connection.connectionId) ?? '',
+      ctx,
+    );
+    const entry = native.timeline;
+    if (!native.slotId || !entry || (id !== undefined && entry.id !== id))
+      throw new Error('SUBSCRIPTION_UNKNOWN');
+    this.host.timeline!.hub.authorize(entry.peer, entry.id, native.slotId, entry.projectionId);
+    return { ...entry, native };
   }
 
-  private releaseTimeline(id: string): void {
-    this.liveTimelines.delete(id);
-    this.host.timeline?.hub.unsubscribe(id);
+  private releaseTimeline(native: Subscription) {
+    if (!native.timeline) return;
+    this.host.timeline?.hub.unsubscribe(native.timeline.id);
+    native.timeline = undefined;
   }
 
   private drop(subscriptionId: string): void {
-    for (const [id, entry] of this.liveTimelines)
-      if (entry.native.id === subscriptionId) this.releaseTimeline(id);
     const subscription = this.subscriptions.get(subscriptionId);
     if (!subscription) return;
+    this.releaseTimeline(subscription);
     this.subscriptions.delete(subscriptionId);
     if (this.byConnection.get(subscription.connectionId) === subscriptionId)
       this.byConnection.delete(subscription.connectionId);

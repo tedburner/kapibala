@@ -441,8 +441,12 @@ export const SessionListResult = z
   })
   .strict();
 
-/** `session.attach`：附着不打开会话；快照在同一水位捕获。 */
-export const SessionAttachParams = z.object({ workspaceId, conversationId: id }).strict();
+/** 默认仅浏览历史。主动请求时间线时可按订阅语义打开槽位，旧客户端仍只接收原有快照。 */
+export const SessionAttachParams = z.strictObject({
+  workspaceId,
+  conversationId: id,
+  withTimeline: z.literal(true).optional(),
+});
 export const SessionAttachResult = RemoteSnapshot;
 
 /** `session.detach`：释放该订阅，幂等。 */

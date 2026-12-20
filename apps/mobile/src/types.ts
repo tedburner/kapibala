@@ -52,8 +52,22 @@ export interface WorkspaceView {
 }
 
 /** 把协议消息投影成界面块；未知块按文字处理，不猜测含义。 */
-export function toMessages(raw: unknown): MessageView[] {
-  const messages = Array.isArray(raw) ? raw : [];
+export function toMessages(
+  raw: unknown,
+  pending?: unknown,
+  order?: readonly string[],
+): MessageView[] {
+  let messages = Array.isArray(raw) ? raw : [];
+  if (Array.isArray(pending) && pending.length) {
+    messages = messages.concat(pending);
+    // 中断的片段可能早于下一轮。旧宿主缺少顺序时保持原有排列，未登记的消息排在末尾。
+    if (Array.isArray(order)) {
+      const positions = new Map(order.map((id, i) => [id, i]));
+      messages.sort(
+        (a, b) => (positions.get(a.id) ?? order.length) - (positions.get(b.id) ?? order.length),
+      );
+    }
+  }
   return messages.map((item) => {
     const message = item as {
       id: string;

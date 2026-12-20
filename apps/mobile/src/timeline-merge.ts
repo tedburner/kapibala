@@ -1,3 +1,4 @@
+import { utf8 } from '@kiturone/kapibala-protocol';
 import { TimelineFetchResult, TimelineResumeResult } from '@kiturone/kapibala-protocol/remote';
 import type {
   TimelineDeltaEvent,
@@ -6,19 +7,51 @@ import type {
 } from '@kiturone/kapibala-protocol/remote';
 import type { MessageView } from './types';
 
-/** 只读订阅先按固定上界取完整投影，再补齐追赶期间的新帧。每一轮必须前进，跨投影或过期时要求重新附着。 */
+/** 仅暂存恢复回执前到达的实时帧。失效或超预算时立即释放，调用方重新拉取权威快照。 */
+export function createRecoveryBuffer(id: string) {
+  let bytes = 0;
+  const frames: TimelineDeltaEvent[] = [];
+  return {
+    id,
+    frames,
+    overflow: false,
+    push(frame?: TimelineDeltaEvent) {
+      if (this.overflow) return;
+      if (frame) bytes += utf8(JSON.stringify(frame)).length;
+      if (!frame || frames.length >= 128 || bytes > 1024 * 1024) {
+        this.overflow = true;
+        frames.length = 0;
+      } else frames.push(frame);
+    },
+  };
+}
+
+/** 同步快照可直接恢复，分步附着先按固定上界取完整投影。每轮必须前进，跨投影或过期时要求重新附着。 */
 export async function catchUpTimeline(
   cursor: TimelineSubscribeResult,
   current: readonly MessageView[],
   request: (method: string, params: unknown) => Promise<unknown>,
-  initial = true,
+  initial: boolean | 'snapshot' = true,
 ) {
   const { sessionId, subscriptionId, epoch, projectionId } = cursor;
   let through = cursor.headSeq;
   let messages = current;
   let controlChanged = false;
+  const resumeAtHead = async () => {
+    const resume = TimelineResumeResult.parse(
+      await request('timeline.resume', { subscriptionId, epoch, throughSeq: through }),
+    );
+    if (resume.status === 'live' && resume.headSeq === through)
+      return { messages, cursor: { ...cursor, headSeq: through }, controlChanged };
+    if (resume.status !== 'behind' || resume.latestSeq <= through) throw new Error('HISTORY_STALE');
+  };
+  // 新宿主已将快照与只读水位一起交付，先尝试恢复。只有确实落后时才发起补页。
+  if (initial === 'snapshot') {
+    const ready = await resumeAtHead();
+    if (ready) return ready;
+  }
   for (let round = 0; round < 16; round++) {
-    const reset = initial && round === 0;
+    const reset = initial === true && round === 0;
     const items: TimelineItem[] = [];
     const tokens = new Set<string>();
     let pageToken: string | undefined;
@@ -80,12 +113,8 @@ export async function catchUpTimeline(
       if (through !== upper) throw new Error('INVALID_PAGE');
       messages = applyTimelineDeltaToMessages(messages, items);
     }
-    const resume = TimelineResumeResult.parse(
-      await request('timeline.resume', { subscriptionId, epoch, throughSeq: through }),
-    );
-    if (resume.status === 'live' && resume.headSeq === through)
-      return { messages, cursor: { ...cursor, headSeq: through }, controlChanged };
-    if (resume.status !== 'behind' || resume.latestSeq <= through) throw new Error('HISTORY_STALE');
+    const ready = await resumeAtHead();
+    if (ready) return ready;
   }
   throw new Error('OUTPUT_CONGESTED');
 }

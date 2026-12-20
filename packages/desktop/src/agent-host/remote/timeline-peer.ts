@@ -1,8 +1,44 @@
-import { REMOTE_EVENTS } from '@kiturone/kapibala-protocol/remote';
+import { REMOTE_EVENTS, type TimelineSubscribeParams } from '@kiturone/kapibala-protocol/remote';
 import type { TimelineDeliveryPeer } from '../../daemon/timeline/hub.js';
+import type { TimelineSource } from '../../daemon/timeline/source.js';
 import type { Lane } from '../../shared/wire-peer.js';
+import type { Subscription } from './subscription.js';
+/** 保存与当前原生订阅绑定的槽位投影。单独订阅保留旧流，只有联合附着的客户端使用单路正文。 */
+export function subscribeRemoteTimeline(
+  source: TimelineSource,
+  native: Subscription,
+  slotId: string,
+  generation: number,
+  request: TimelineSubscribeParams | undefined,
+  delivery: {
+    active: () => boolean;
+    send: (method: string, id: string, data: Record<string, unknown>, lane: Lane) => unknown;
+    invalidate: () => void;
+  },
+) {
+  const { sessionId, mode } = request ?? { sessionId: native.conversationId, mode: 'readonly' };
+  const projectionId = `remote:${generation}:${slotId}`;
+  const peer = remoteTimelinePeer(
+    native.connectionId,
+    sessionId,
+    delivery.active,
+    delivery.send,
+    delivery.invalidate,
+  );
+  const sub = source.hub.subscribe({
+    sessionId: slotId,
+    subject: native.deviceKey,
+    projectionId,
+    mode,
+    peer,
+    projectItem: source.project,
+  });
+  native.timeline = { id: sub.subscriptionId, sessionId, projectionId, peer, exclusive: !request };
+  return { ...sub, sessionId };
+}
+
 /** 独立记录每个远程订阅的在途字节。投递失败时撤销原生订阅，避免无后续事件时静默停在旧水位。 */
-export function remoteTimelinePeer(
+function remoteTimelinePeer(
   connectionId: string,
   sessionId: string,
   active: () => boolean,
@@ -26,10 +62,8 @@ export function remoteTimelinePeer(
       };
       const data = {
         ...payload,
-        sessionId: sessionId,
-        ...(payload.items
-          ? { items: payload.items.map((item) => ({ ...item, sessionId: sessionId })) }
-          : {}),
+        sessionId,
+        ...(payload.items ? { items: payload.items.map((item) => ({ ...item, sessionId })) } : {}),
       };
       const size = Buffer.byteLength(JSON.stringify(data));
       const lane: Lane =

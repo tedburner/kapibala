@@ -33,6 +33,54 @@ function history(count: number, epoch = 'epoch-1') {
 }
 
 describe('RemoteHistory', () => {
+  it('活跃会话只转换首屏可见消息，游标仍能回翻同一份落盘历史', () => {
+    const loaded = history(100);
+    const messages = projectCanonical(loaded.messages, String, JSON.stringify(['c1', 'main']));
+    const order = messages.map((m) => m.id);
+    Object.defineProperty(order, 0, {
+      get: () => {
+        throw new Error('首屏不应遍历历史前缀');
+      },
+    });
+    const remote = new RemoteHistory(workspaces);
+    const redact = vi.fn((s: string) => s);
+    const snapshot = buildSnapshot({
+      kernel: {
+        findSlot: () => ({
+          handle: {
+            snapshot: () => ({
+              messages,
+              pendingMessages: [],
+              order,
+            }),
+          },
+        }),
+      } as unknown as SnapshotInput['kernel'],
+      history: remote,
+      generation: { hostInstanceId: 'h', controlEpoch: 1 },
+      subscription: {
+        id: 'sub',
+        deviceKey: 'd',
+        workspaceId: 'w',
+        workspaceName: 'w',
+        conversationId: 'c1',
+        title: 't',
+        sessionEpoch: 1,
+        seq: 0,
+        slotId: 'slot',
+        history: loaded,
+      },
+      approvals: () => [],
+      redact,
+    });
+    expect(redact).toHaveBeenCalledTimes(40);
+    expect(snapshot.messages).toEqual(messages.slice(-40));
+    expect(snapshot.order).toEqual(messages.slice(-40).map((m) => m.id));
+    expect(remote.page('w', loaded, String, snapshot.historyCursor!, 'd').messages).toEqual(
+      messages.slice(20, 60),
+    );
+  });
+
   it('首屏取最近 40 条并给出续读游标', () => {
     const remote = new RemoteHistory(workspaces);
     const page = remote.head('w1', history(50), (value) => value);

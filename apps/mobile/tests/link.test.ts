@@ -23,6 +23,23 @@ function makeLink() {
   });
 }
 
+it('老宿主只回退一次不支持的附着选项，撤权失败禁止重试', async () => {
+  const link = makeLink();
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('INVALID_REQUEST'))
+    .mockResolvedValue({ subscriptionId: 's' });
+  Object.assign(link, { phase: 'connected', peer: { request } });
+  await link.attachSession('w', 'c');
+  await link.attachSession('w', 'c');
+  expect(request.mock.calls.map((x) => x[1].withTimeline)).toEqual([true, undefined, undefined]);
+  const revoked = makeLink();
+  const reject = vi.fn().mockRejectedValue(new Error('FORBIDDEN'));
+  Object.assign(revoked, { phase: 'connected', peer: { request: reject } });
+  await expect(revoked.attachSession('w', 'c')).rejects.toThrow('FORBIDDEN');
+  expect(reject).toHaveBeenCalledTimes(1);
+});
+
 it('候选连接只尝试优先级更高的线路', async () => {
   const link = makeLink();
   const openTarget = vi.fn().mockRejectedValue(new Error('unexpected dial'));

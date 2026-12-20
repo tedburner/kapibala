@@ -42,14 +42,16 @@ export function redactRemoteText(text: string): {
 
 /** 每块只保留尚不能确认安全的词元。不可撤回的增量绝不先发送敏感前缀，超长词元吞至分隔符。 */
 export class StatefulBlockRedactor {
-  private readonly blocks = new Map<string, { tail: string; discard: boolean }>();
+  private readonly sessions = new Map<string, Map<string, { tail: string; discard: boolean }>>();
+
+  /** 有未发送的词元时，展示快照与远程增量边界不一致。 */
+  hasPending(sessionId: string) {
+    return this.sessions.has(sessionId);
+  }
 
   /** 清理某个会话的脱敏块状态（换代或权限变更时调用）。 */
   clearSession(sessionId: string): void {
-    const prefix = `${sessionId}:`;
-    for (const key of [...this.blocks.keys()]) {
-      if (key.startsWith(prefix)) this.blocks.delete(key);
-    }
+    this.sessions.delete(sessionId);
   }
 
   /** 对单条 TimelineItem 执行远程投影脱敏并按 128 KiB 远程预算裁剪。 */
@@ -63,8 +65,9 @@ export class StatefulBlockRedactor {
         item.messageId &&
         item.blockId
       ) {
-        const key = `${item.sessionId}:${JSON.stringify([item.epoch, item.messageId, item.blockId])}`;
-        const state = this.blocks.get(key) ?? { tail: '', discard: false };
+        const blocks = this.sessions.get(item.sessionId);
+        const key = JSON.stringify([item.epoch, item.messageId, item.blockId]);
+        const state = blocks?.get(key) ?? { tail: '', discard: false };
         let raw = state.tail + text;
         if (state.discard) {
           const end = raw.search(/\s/u);
@@ -91,8 +94,10 @@ export class StatefulBlockRedactor {
           state.discard = pem < 0;
           truncated = true;
         }
-        if (item.terminal || (!state.tail && !state.discard)) this.blocks.delete(key);
-        else this.blocks.set(key, state);
+        if (item.terminal || (!state.tail && !state.discard)) {
+          if (blocks?.delete(key) && !blocks.size) this.sessions.delete(item.sessionId);
+        } else if (blocks) blocks.set(key, state);
+        else this.sessions.set(item.sessionId, new Map([[key, state]]));
       } else {
         text = redactRemoteText(text).text;
       }

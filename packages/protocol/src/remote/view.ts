@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TimelineSubscribeResult } from './timeline.js';
 
 /**
  * 远程展示投影：与宿主本地视角同形，但显式收窄。
@@ -195,6 +196,8 @@ export type RemoteApproval = z.infer<typeof RemoteApproval>;
  */
 export const RemoteSnapshot = z
   .object({
+    /** 与正文同一读取边界的只读订阅，调用方须追平并恢复后才能消费实时增量。 */
+    timeline: TimelineSubscribeResult.optional(),
     hostInstanceId: z.string().max(256),
     controlEpoch: z.number().int().nonnegative(),
     subscriptionId: z.uuid(),

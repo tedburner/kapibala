@@ -13,6 +13,16 @@ function messages(...ids: string[]) {
 }
 
 describe('手机连接级摘要与历史', () => {
+  it('未落盘片段按宿主顺序插入，缺少顺序的旧快照仍保留所有消息', () => {
+    const saved = messages('first', 'last');
+    const pending = messages('middle');
+    expect(toMessages(saved, pending, ['first', 'middle', 'last'])).toEqual(
+      messages('first', 'middle', 'last'),
+    );
+    expect(toMessages(saved, pending)).toEqual(messages('first', 'last', 'middle'));
+    expect(saved).toEqual(messages('first', 'last'));
+  });
+
   it('同页合并通知，在途只补一次，退出页面取消排队任务', async () => {
     vi.useFakeTimers();
     try {

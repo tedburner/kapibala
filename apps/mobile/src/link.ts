@@ -84,6 +84,21 @@ export class HostLink {
   private activeRouteKind?: RouteTarget['kind'];
   private requests = 0;
   private revision = 0;
+  private legacyAttach = false;
+
+  /** 旧宿主的严格参数校验会拒绝新字段。仅在明确拒绝参数时降级，断线或权限变化不得重试。 */
+  async attachSession(workspaceId: string, conversationId: string) {
+    const params = { workspaceId, conversationId };
+    if (!this.legacyAttach) {
+      try {
+        return await this.request('session.attach', { ...params, withTimeline: true });
+      } catch (error) {
+        if (codeOf(error, '') !== 'INVALID_REQUEST') throw error;
+        this.legacyAttach = true;
+      }
+    }
+    return this.request('session.attach', params);
+  }
   private attached?: {
     workspaceId: string;
     conversationId: string;
@@ -151,7 +166,10 @@ export class HostLink {
         (method === 'session.detach' && id === this.attached?.subscriptionId)
       ) {
         this.attached = method === 'session.attach' ? (result as typeof this.attached) : undefined;
-        this.cursor = undefined;
+        this.cursor =
+          method === 'session.attach'
+            ? (result as { timeline?: TimelineSubscribeResult }).timeline
+            : undefined;
         this.live = false;
       } else if (method === 'timeline.subscribe') {
         this.cursor = result as TimelineSubscribeResult;

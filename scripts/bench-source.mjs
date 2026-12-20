@@ -9,6 +9,8 @@ import ts from 'typescript';
 const base = '7f2e8b70526ab52f62b91f2e49a01a6028ed59f0';
 const original = process.env.KPBL_BENCH_BASE === '1';
 const sources = new Set([
+  'packages/desktop/src/agent-host/remote/history.ts',
+  'packages/desktop/src/agent-host/remote/snapshot.ts',
   'apps/mobile/src/timeline-merge.ts',
   'packages/host/src/host/checkpoint/diff-restore.ts',
   'packages/host/src/host/checkpoint/git-exec.ts',

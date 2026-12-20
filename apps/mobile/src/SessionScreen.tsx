@@ -25,7 +25,12 @@ import {
   restoreHistory,
   summaryRefresh,
 } from './session-refresh';
-import { applyTimelineDeltaToMessages, catchUpTimeline, timelineAction } from './timeline-merge';
+import {
+  applyTimelineDeltaToMessages,
+  catchUpTimeline,
+  createRecoveryBuffer,
+  timelineAction,
+} from './timeline-merge';
 import type {
   ApprovalView,
   MessageView,
@@ -92,9 +97,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   const workspaceRef = useRef<string | undefined>(undefined);
   const snapshotRef = useRef<SnapshotView | undefined>(undefined);
   const timeline = useRef<TimelineSubscribeResult | undefined>(undefined);
-  const catching = useRef<
-    { id: string; frames: TimelineDeltaEvent[]; overflow: boolean } | undefined
-  >(undefined);
+  const catching = useRef<ReturnType<typeof createRecoveryBuffer> | undefined>(undefined);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRefresh = useRef(0);
 
@@ -141,14 +144,10 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   /** 暂存 resume 回执前抢到的实时帧，最后一次性发布。失效订阅禁止覆盖新快照。 */
   const synchronize = useCallback(
-    async (cursor: TimelineSubscribeResult, initial: boolean) => {
+    async (cursor: TimelineSubscribeResult, initial: boolean | 'snapshot') => {
       const start = snapshotRef.current;
       if (!start) return false;
-      const buffer: { id: string; frames: TimelineDeltaEvent[]; overflow: boolean } = {
-        id: cursor.subscriptionId,
-        frames: [],
-        overflow: false,
-      };
+      const buffer = createRecoveryBuffer(cursor.subscriptionId);
       catching.current = buffer;
       timeline.current = cursor;
       try {
@@ -156,6 +155,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           cursor,
           start.messages,
           (method, params) => {
+            if (buffer.overflow) throw new Error('OUTPUT_CONGESTED');
             if (catching.current !== buffer) throw new Error('SUBSCRIPTION_UNKNOWN');
             return link.request(method, params);
           },
@@ -177,8 +177,13 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
           )
             result.controlChanged = true;
         }
-        const updated = { ...latest, messages: prependHistory(latest.messages, result.messages) };
         timeline.current = result.cursor;
+        if (result.messages === start.messages) return result.controlChanged;
+        const updated = {
+          ...latest,
+          messages:
+            latest === start ? result.messages : prependHistory(latest.messages, result.messages),
+        };
         snapshotRef.current = updated;
         setSnapshot(updated);
         return result.controlChanged;
@@ -204,16 +209,15 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       try {
         await released;
         if (ticket !== generation.current) return;
-        const raw = (await link.request('session.attach', {
-          workspaceId: workspace,
-          conversationId,
-        })) as {
+        const raw = (await link.attachSession(workspace, conversationId)) as {
+          timeline?: TimelineSubscribeResult;
           sessionEpoch: number;
           subscriptionId: string;
           conversationId: string;
           title?: string;
           messages?: unknown;
           pendingMessages?: unknown;
+          order?: readonly string[];
           operation?: { phase: string };
           approvals?: ApprovalView[];
           historyCursor?: string;
@@ -231,19 +235,21 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             subscriptionId: raw.subscriptionId,
             conversationId: raw.conversationId,
             ...(raw.title ? { title: raw.title } : {}),
-            messages: [...toMessages(raw.messages), ...toMessages(raw.pendingMessages)],
+            messages: toMessages(raw.messages, raw.pendingMessages, raw.order),
             approvals: raw.approvals ?? [],
             ...(raw.historyCursor ? { historyCursor: raw.historyCursor } : {}),
             truncated: raw.truncated ?? false,
           }),
         );
-        // 同步建立实时增量 Timeline 订阅，流式输出期直接增量合并，无需每 1.5s 重复 detach+attach 全量重下。
-        void link
-          .request(REMOTE_METHODS.timelineSubscribe, {
-            sessionId: raw.conversationId,
-            workspaceId: workspace,
-            mode: 'readonly',
-          })
+        // 旧宿主分两步附着，首屏与时间线之间的缺口由完整基线弥合。
+        const subscribed = raw.timeline
+          ? Promise.resolve(raw.timeline)
+          : link.request(REMOTE_METHODS.timelineSubscribe, {
+              sessionId: raw.conversationId,
+              workspaceId: workspace,
+              mode: 'readonly',
+            });
+        void subscribed
           .then(async (res) => {
             const parsed = TimelineSubscribeResult.safeParse(res);
             if (!parsed.success) return;
@@ -256,7 +262,10 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
               return;
             }
             try {
-              if ((await synchronize(parsed.data, true)) && ticket === generation.current)
+              if (
+                (await synchronize(parsed.data, raw.timeline ? 'snapshot' : true)) &&
+                ticket === generation.current
+              )
                 void openSession(raw.conversationId, true);
             } catch {
               if (ticket !== generation.current) return;
@@ -501,8 +510,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         const parsed = TimelineDeltaEvent.safeParse(event.params);
         const buffer = catching.current;
         if (buffer?.id === cursor.subscriptionId) {
-          if (!parsed.success || buffer.frames.length >= 64) buffer.overflow = true;
-          else buffer.frames.push(parsed.data);
+          buffer.push(parsed.success ? parsed.data : undefined);
           return;
         }
         if (!parsed.success || timelineAction(cursor, parsed.data) === 'reset') {
@@ -533,7 +541,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         if (!cursor || event.subscriptionId !== cursor.subscriptionId) return;
         if (event.method === REMOTE_EVENTS.timelineInvalidated)
           void openSession(current.conversationId, true, true);
-        else if (catching.current) catching.current.overflow = true;
+        else if (catching.current) catching.current.push();
         else
           void synchronize(cursor, false)
             .catch(() => true)
