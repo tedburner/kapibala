@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { DesktopAPI } from '../shared/contracts.js';
 import * as Dialogs from './app/DesktopDialogs.js';
-import { HostRecoveryBanner, failureMessage } from './app/desktop-helpers.js';
+import {
+  HostRecoveryBanner,
+  classifyErrorBannerKind,
+  failureMessage,
+} from './app/desktop-helpers.js';
 import { useDesktopRuntime } from './app/useDesktopRuntime.js';
 import { useSessionActions } from './app/useSessionActions.js';
 import { useSessionCallbacks } from './app/useSessionCallbacks.js';
@@ -242,6 +246,7 @@ export function App() {
           (await api.reference.candidates({ workspaceId: wsId })).items,
         onSearchReferences: async (wsId, query) =>
           (await api.reference.search({ workspaceId: wsId, query })).hits,
+        queueAutoFlushBlocked: rt.facts.error ? true : undefined,
         onSend: actions.handleSend,
         onCancel: actions.cancelActiveRun,
         onDismissFeedback: actions.dismissFeedback,
@@ -295,16 +300,12 @@ export function App() {
           errorBannerText ? (
             <HostRecoveryBanner
               message={errorBannerText}
+              kind={classifyErrorBannerKind(errorBannerText, Boolean(rt.facts.error))}
               hasOpenSession={Boolean(rt.opened)}
-              onRefreshRun={() =>
-                rt.opened &&
-                void rt.act(() =>
-                  rt.client.refreshRun({
-                    workspaceId: rt.opened!.workspaceId,
-                    sessionId: rt.opened!.sessionId,
-                  }),
-                )
-              }
+              onDismiss={rt.facts.error ? undefined : () => rt.setError('')}
+              onRefreshRun={() => {
+                if (rt.opened) void rt.act(() => rt.client.refreshRun(rt.opened!));
+              }}
               onResync={() => void rt.act(() => rt.client.resync())}
               onOpenSettings={() => useShellStore.getState().openSettings('providers')}
               onReconnect={() =>

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
   type QueuedFollowUp,
@@ -18,29 +18,49 @@ export interface QueueFlushTracker {
 /**
  * 纯函数推进排队发送状态机：
  * - `scopeKey` 切换时仅重置跟踪基线，绝不把旧会话的运行结束误判为新会话的触发条件；
- * - 同一会话从 `isRunning: true -> false` 时置位 `pendingFlush`，若当下 `busy` 为真则保留待刷标志直至 `busy` 解除。
+ * - 同一会话从 `isRunning: true -> false` 且未受阻断（失败/中断/断线）时置位 `pendingFlush`，若当下 `busy` 为真则保留待刷标志直至 `busy` 解除；
+ * - 任一受阻断终态（`blocked: true`）立即清零 `pendingFlush` 并标记 `paused`，防止前序失败后继续连发后续追问。
  */
 export function stepQueueFlushTracker(
   prev: QueueFlushTracker,
-  next: { readonly scopeKey: string; readonly isRunning: boolean; readonly busy: boolean },
-): { readonly tracker: QueueFlushTracker; readonly shouldFlush: boolean } {
+  next: {
+    readonly scopeKey: string;
+    readonly isRunning: boolean;
+    readonly busy: boolean;
+    readonly blocked?: boolean;
+  },
+): {
+  readonly tracker: QueueFlushTracker;
+  readonly shouldFlush: boolean;
+  readonly paused: boolean;
+} {
   if (prev.scopeKey !== next.scopeKey) {
     return {
       tracker: { scopeKey: next.scopeKey, isRunning: next.isRunning, pendingFlush: false },
       shouldFlush: false,
+      paused: false,
     };
   }
   const justFinished = prev.isRunning && !next.isRunning;
+  if (next.blocked && !next.isRunning) {
+    return {
+      tracker: { scopeKey: next.scopeKey, isRunning: false, pendingFlush: false },
+      shouldFlush: false,
+      paused: justFinished || prev.pendingFlush,
+    };
+  }
   const pending = next.isRunning ? false : prev.pendingFlush || justFinished;
   if (pending && !next.isRunning && !next.busy) {
     return {
       tracker: { scopeKey: next.scopeKey, isRunning: false, pendingFlush: false },
       shouldFlush: true,
+      paused: false,
     };
   }
   return {
     tracker: { scopeKey: next.scopeKey, isRunning: next.isRunning, pendingFlush: pending },
     shouldFlush: false,
+    paused: false,
   };
 }
 
@@ -125,18 +145,25 @@ export function canEditQueued(text: string, references: number, attachments: num
   return !text && !references && !attachments;
 }
 
-/** 运行中排队追问预览条：展示队首摘要与剩余条数，提供「编辑」回填草稿与「取消」移除；发送被拒时自动回填草稿防丢字。 */
+/**
+ * 运行中排队追问预览条：
+ * - 正常完成后自动派发队首；前序失败、主动停止或断线时暂停队列，保留顺序并提供「继续发送」「清空」；
+ * - 多条排队时可展开列表逐条查看、编辑（仅空草稿可回填）或取消任意条目。
+ */
 export function QueuedSendBar(props: {
   readonly scopeKey: string;
   readonly isRunning: boolean;
   readonly busy: boolean;
+  readonly blocked?: boolean;
   readonly canEdit: boolean;
   readonly onDispatch: (payload: QueuedFollowUp) => Promise<boolean>;
   readonly onRestoreToDraft: (payload: QueuedFollowUp) => void;
 }) {
   const { t } = useI18n();
-  const { scopeKey, isRunning, busy, onDispatch, onRestoreToDraft } = props;
+  const { scopeKey, isRunning, busy, blocked = false, onDispatch, onRestoreToDraft } = props;
   const queue = useSessionStore((s) => s.queuedSendByKey[scopeKey]);
+  const [paused, setPaused] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const callbacksRef = useRef({ onDispatch, onRestoreToDraft });
   callbacksRef.current = { onDispatch, onRestoreToDraft };
   const trackerRef = useRef<QueueFlushTracker>({
@@ -145,82 +172,195 @@ export function QueuedSendBar(props: {
     pendingFlush: false,
   });
 
+  const dispatchHead = useCallback(
+    (item: QueuedFollowUp) => {
+      // 异步拒发时用户可能已切换会话或开始下一条草稿。仅空输入框可回填，否则放回原队首。
+      const restore = callbacksRef.current.onRestoreToDraft;
+      const recover = () => {
+        const state = useSessionStore.getState();
+        if (
+          trackerRef.current.scopeKey === scopeKey &&
+          !state.draftsByKey[scopeKey] &&
+          !selectReferenceChips(state, scopeKey).length &&
+          !selectImageAttachments(state, scopeKey).length
+        ) {
+          restore(item);
+        } else {
+          const queues = state.queuedSendByKey;
+          useSessionStore.setState({
+            queuedSendByKey: { ...queues, [scopeKey]: [item, ...(queues[scopeKey] ?? [])] },
+          });
+        }
+      };
+      void callbacksRef.current.onDispatch(item).then((accepted) => {
+        if (!accepted) {
+          setPaused(true);
+          recover();
+        }
+      });
+    },
+    [scopeKey],
+  );
+
   useEffect(() => {
-    const { tracker, shouldFlush } = stepQueueFlushTracker(trackerRef.current, {
+    const prevScope = trackerRef.current.scopeKey;
+    const {
+      tracker,
+      shouldFlush,
+      paused: nextPaused,
+    } = stepQueueFlushTracker(trackerRef.current, {
       scopeKey,
       isRunning,
       busy,
+      blocked,
     });
     trackerRef.current = tracker;
-    if (!shouldFlush) return;
+    if (prevScope !== scopeKey) {
+      setPaused(false);
+      setExpanded(false);
+      return;
+    }
+    if (isRunning) {
+      setPaused(false);
+      return;
+    }
     const store = useSessionStore.getState();
-    const wasCancelled = store.consumeScopeCancelled(scopeKey);
+    const hasQueued = (store.queuedSendByKey[scopeKey]?.length ?? 0) > 0;
+    if (nextPaused) {
+      store.consumeScopeCancelled(scopeKey);
+      if (hasQueued) setPaused(true);
+      return;
+    }
+    if (!shouldFlush) return;
+    if (store.consumeScopeCancelled(scopeKey)) {
+      if (hasQueued) setPaused(true);
+      return;
+    }
     const head = store.shiftQueuedSend(scopeKey);
     if (!head) return;
-    // 异步拒发时用户可能已切换会话或开始下一条草稿。仅空输入框可回填，否则放回原队首。
-    const restore = callbacksRef.current.onRestoreToDraft;
-    const recover = () => {
-      const state = useSessionStore.getState();
-      if (
-        trackerRef.current.scopeKey === scopeKey &&
-        !state.draftsByKey[scopeKey] &&
-        !selectReferenceChips(state, scopeKey).length &&
-        !selectImageAttachments(state, scopeKey).length
-      ) {
-        restore(head);
-      } else {
-        const queues = state.queuedSendByKey;
-        useSessionStore.setState({
-          queuedSendByKey: { ...queues, [scopeKey]: [head, ...(queues[scopeKey] ?? [])] },
-        });
-      }
-    };
-    if (wasCancelled) recover();
-    else
-      void callbacksRef.current.onDispatch(head).then((accepted) => {
-        if (!accepted) recover();
-      });
-  }, [busy, isRunning, scopeKey]);
+    dispatchHead(head);
+  }, [blocked, busy, dispatchHead, isRunning, scopeKey]);
 
   const head = queue?.[0];
-  if (!head) return null;
-  const extraCount = (queue?.length ?? 1) - 1;
-  const preview =
-    head.text.trim() ||
-    (head.attachments && head.attachments.length > 0
-      ? `[${head.attachments.length} ${t('composer.queuedImages')}]`
+  if (!head || !queue) return null;
+  const extraCount = queue.length - 1;
+  const previewOf = (item: QueuedFollowUp) =>
+    item.text.trim() ||
+    (item.attachments && item.attachments.length > 0
+      ? `[${item.attachments.length} ${t('composer.queuedImages')}]`
       : '');
+  const headPreview = previewOf(head);
+  const editAt = (index: number) => {
+    if (!props.canEdit) return;
+    const removed = useSessionStore.getState().removeQueuedSendAt(scopeKey, index);
+    if (removed) onRestoreToDraft(removed);
+  };
+  const cancelAt = (index: number) => {
+    useSessionStore.getState().removeQueuedSendAt(scopeKey, index);
+  };
   return (
-    <output className="kpbl-queued-bar">
-      <Icon name="alarm" size={13} />
-      <span className="kpbl-queued-label">{t('composer.queuedLabel')}</span>
-      {extraCount > 0 ? <Badge tone="neutral">{`+${extraCount}`}</Badge> : null}
-      <span className="kpbl-queued-text" title={preview}>
-        {preview}
-      </span>
-      <div className="inline-flex shrink-0 items-center gap-1">
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={!props.canEdit}
-          title={props.canEdit ? undefined : t('composer.queuedDraftOccupied')}
-          onClick={() => {
-            if (!props.canEdit) return;
-            const shifted = useSessionStore.getState().shiftQueuedSend(scopeKey);
-            if (shifted) onRestoreToDraft(shifted);
-          }}
-        >
-          {t('composer.queuedEdit')}
-        </Button>
-        <IconButton
-          size="xs"
-          icon="x"
-          aria-label={t('composer.queuedCancelAria')}
-          onClick={() => {
-            useSessionStore.getState().shiftQueuedSend(scopeKey);
-          }}
-        />
+    <output className="kpbl-queued-wrap">
+      <div className="kpbl-queued-bar">
+        <Icon name="alarm" size={13} />
+        <span className="kpbl-queued-label">
+          {paused ? t('composer.queuedPausedLabel') : t('composer.queuedLabel')}
+        </span>
+        {extraCount > 0 ? (
+          <button
+            type="button"
+            className="kpbl-queued-toggle"
+            aria-expanded={expanded}
+            aria-label={
+              expanded
+                ? t('composer.queuedCollapseAria')
+                : t('composer.queuedExpandAria', { count: queue.length })
+            }
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <Badge tone={paused ? 'warning' : 'neutral'}>{`+${extraCount}`}</Badge>
+          </button>
+        ) : null}
+        <span className="kpbl-queued-text" title={headPreview}>
+          {headPreview}
+        </span>
+        <div className="inline-flex shrink-0 items-center gap-1">
+          {paused ? (
+            <>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || isRunning}
+                onClick={() => {
+                  const nextHead = useSessionStore.getState().shiftQueuedSend(scopeKey);
+                  if (!nextHead) return;
+                  setPaused(false);
+                  dispatchHead(nextHead);
+                }}
+              >
+                {t('composer.queuedContinue')}
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setPaused(false);
+                  setExpanded(false);
+                  useSessionStore.getState().clearQueuedSend(scopeKey);
+                }}
+              >
+                {t('composer.queuedClear')}
+              </Button>
+            </>
+          ) : null}
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!props.canEdit}
+            title={props.canEdit ? undefined : t('composer.queuedDraftOccupied')}
+            onClick={() => editAt(0)}
+          >
+            {t('composer.queuedEdit')}
+          </Button>
+          <IconButton
+            size="xs"
+            icon="x"
+            aria-label={t('composer.queuedCancelAria')}
+            onClick={() => cancelAt(0)}
+          />
+        </div>
       </div>
+      {expanded && queue.length > 1 ? (
+        <ul className="kpbl-queued-list">
+          {queue.map((item, idx) => {
+            const text = previewOf(item);
+            return (
+              <li key={`${idx}:${text}`} className="kpbl-queued-item">
+                <span className="kpbl-queued-index">{idx + 1}.</span>
+                <span className="kpbl-queued-text" title={text}>
+                  {text}
+                </span>
+                <div className="inline-flex shrink-0 items-center gap-1">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={!props.canEdit}
+                    title={props.canEdit ? undefined : t('composer.queuedDraftOccupied')}
+                    onClick={() => editAt(idx)}
+                  >
+                    {t('composer.queuedEdit')}
+                  </Button>
+                  <IconButton
+                    size="xs"
+                    icon="x"
+                    aria-label={t('composer.queuedCancelAria')}
+                    onClick={() => cancelAt(idx)}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </output>
   );
 }

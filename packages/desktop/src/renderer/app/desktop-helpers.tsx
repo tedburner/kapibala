@@ -320,52 +320,11 @@ export function buildActiveThreadModel(params: {
   });
 }
 
-/** 宿主断连、上次未确认清理或展示失步时的主舞台顶部恢复横幅（保留 `role="alert"` 门禁契约）。 */
-export function HostRecoveryBanner({
-  message,
-  hasOpenSession,
-  onRefreshRun,
-  onResync,
-  onOpenSettings,
-  onReconnect,
-}: {
-  readonly message: string;
-  readonly hasOpenSession: boolean;
-  readonly onRefreshRun: () => void;
-  readonly onResync: () => void;
-  readonly onOpenSettings: () => void;
-  readonly onReconnect: () => void;
-}) {
-  return (
-    <div
-      role="alert"
-      className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5 text-xs"
-      style={{
-        borderColor: 'var(--kpbl-line-default)',
-        backgroundColor: 'var(--kpbl-status-warning-soft)',
-        color: 'var(--kpbl-ink-strong)',
-      }}
-    >
-      <span className="min-w-0 flex-1 break-words">{message}</span>
-      {hasOpenSession ? (
-        <Button size="xs" variant="outline" onClick={onRefreshRun}>
-          查询运行状态
-        </Button>
-      ) : null}
-      {hasOpenSession ? (
-        <Button size="xs" variant="outline" onClick={onResync}>
-          重新同步
-        </Button>
-      ) : null}
-      <Button size="xs" variant="ghost" onClick={onOpenSettings}>
-        检查设置
-      </Button>
-      <Button size="xs" variant="ghost" onClick={onReconnect}>
-        核查并重新连接
-      </Button>
-    </div>
-  );
-}
+export {
+  type ErrorBannerKind,
+  HostRecoveryBanner,
+  classifyErrorBannerKind,
+} from './HostRecoveryBanner.js';
 
 /** 斜杠命令触发的宿主交互请求（`question` / `secret` / `select`）单层原生模态框。 */
 export function InteractionPromptDialog({

@@ -43,6 +43,7 @@ import {
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
   ReferencePopover,
+  resolvePopoverKeyAction,
   useCompletionPopoverState,
 } from './ReferencePopover.js';
 import { isRasterImagePath } from './image-compress.js';
@@ -79,6 +80,8 @@ export interface OmniComposerProps
   readonly isOpenedSession?: boolean;
   readonly isRunning?: boolean;
   readonly isCancelling?: boolean;
+  /** 前序任务失败、中断或断线时阻断队列自动派发，保留队列顺序待用户确认。 */
+  readonly queueAutoFlushBlocked?: boolean;
   readonly busy?: boolean;
   readonly draft?: string;
   readonly placeholder?: string;
@@ -264,25 +267,24 @@ export function OmniComposer(props: OmniComposerProps) {
     if (e.nativeEvent.isComposing) return;
     const len = pop.entries.length;
     if (pop.activeTrigger) {
-      if (len > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      const action = resolvePopoverKeyAction({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        entryCount: len,
+        highlighted: pop.entries[pop.highlightIdx],
+        draft,
+        sendShortcut,
+      });
+      if (action !== 'none') {
         e.preventDefault();
-        pop.setHighlightIdx((pop.highlightIdx + (e.key === 'ArrowDown' ? 1 : len - 1)) % len);
-        return;
-      }
-      if (len > 0 && (e.key === 'Tab' || e.key === 'Enter')) {
-        e.preventDefault();
-        const cur = pop.entries[pop.highlightIdx];
-        const runCmd =
-          e.key === 'Enter' &&
-          (cur?.kind === 'command' || cur?.kind === 'skill') &&
-          cur.insertText.trim() === draft.trim();
-        if (runCmd) submitNow();
-        else acceptEntry(cur);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        pop.dismissTrigger();
+        if (action === 'next' || action === 'prev') {
+          pop.setHighlightIdx((pop.highlightIdx + (action === 'next' ? 1 : len - 1)) % len);
+        } else if (action === 'submit') submitNow();
+        else if (action === 'accept') acceptEntry(pop.entries[pop.highlightIdx]);
+        else pop.dismissTrigger();
         return;
       }
     }
@@ -296,32 +298,19 @@ export function OmniComposer(props: OmniComposerProps) {
     } else if (e.key === 'ArrowDown' && browsing && s === end && s === value.length) {
       e.preventDefault();
       stepHistory(1);
-    } else if (
-      shouldSubmitComposerKey(
-        {
-          key: e.key,
-          shiftKey: e.shiftKey,
-          metaKey: e.metaKey,
-          ctrlKey: e.ctrlKey,
-          isComposing: false,
-        },
-        sendShortcut,
-      )
-    ) {
+    } else if (shouldSubmitComposerKey(e, sendShortcut)) {
       e.preventDefault();
       submitNow();
     }
   };
 
-  const placeholderText =
-    isRunning && !props.placeholder
-      ? t('composer.placeholderRunning')
-      : resolveComposerPlaceholder({
-          isOpenedSession,
-          placeholder: props.placeholder,
-          sendShortcut,
-          locale,
-        });
+  const placeholderText = resolveComposerPlaceholder({
+    isOpenedSession,
+    isRunning,
+    placeholder: props.placeholder,
+    sendShortcut,
+    locale,
+  });
   const showMissingKey = !props.hideMissingKeyGuidance && missingKeyBlocked;
   const guidance = pickOmniGuidance(untrustedBlocked, showMissingKey, props, locale);
   const removeChip =
@@ -392,6 +381,7 @@ export function OmniComposer(props: OmniComposerProps) {
           scopeKey={scopeKey}
           isRunning={isRunning}
           busy={busy}
+          blocked={props.queueAutoFlushBlocked}
           onDispatch={(q) => dispatchPayload(q, false)}
           onRestoreToDraft={restoreQueuedToDraft}
         />

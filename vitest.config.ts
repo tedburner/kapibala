@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split('.').map(Number);
@@ -7,7 +8,35 @@ const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split('.').map(Numb
 // 桌面测试由 Node 24 的三平台 job 与桌面 job 全量执行。
 const desktopTestsRunnable = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 12);
 
+const fromRoot = (relativePath: string) => fileURLToPath(new URL(relativePath, import.meta.url));
+
 export default defineConfig({
+  // `apps/mobile` 独立排除在 `pnpm-workspace.yaml` 之外，CI 仅安装根工作区依赖，
+  // 不会生成 `apps/mobile/node_modules`；为根 Vitest 补齐私有协议与客户端包映射，避免跨平台门禁缺包失败。
+  resolve: {
+    alias: [
+      {
+        find: /^@kiturone\/kapibala-protocol\/noise$/,
+        replacement: fromRoot('./packages/protocol/src/noise/index.ts'),
+      },
+      {
+        find: /^@kiturone\/kapibala-protocol\/remote$/,
+        replacement: fromRoot('./packages/protocol/src/remote/index.ts'),
+      },
+      {
+        find: /^@kiturone\/kapibala-protocol\/relay$/,
+        replacement: fromRoot('./packages/protocol/src/relay/index.ts'),
+      },
+      {
+        find: /^@kiturone\/kapibala-protocol$/,
+        replacement: fromRoot('./packages/protocol/src/index.ts'),
+      },
+      {
+        find: /^@kiturone\/kapibala-client$/,
+        replacement: fromRoot('./packages/client/src/index.ts'),
+      },
+    ],
+  },
   test: {
     globals: true,
     environment: 'node',

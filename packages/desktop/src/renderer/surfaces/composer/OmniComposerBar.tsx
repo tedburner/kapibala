@@ -192,6 +192,9 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
           onSelectRole={isOpenedSession ? props.onSelectRole : undefined}
           onSelectHarness={(c) => props.onSelectHarness?.(c)}
         />
+      </div>
+
+      <div className="inline-flex shrink-0 items-center gap-1.5">
         {(props.canSwitchPermissionMode ?? true) && !props.selectedHarness ? (
           <BarMenu
             label={t('composer.modeMenuLabel')}
@@ -202,9 +205,6 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
             items={modeItems}
           />
         ) : null}
-      </div>
-
-      <div className="inline-flex shrink-0 items-center gap-1.5">
         {!props.selectedHarness ? (
           <AttachImageButton
             disabled={busy || untrustedBlocked}

@@ -257,12 +257,14 @@ test.describe
       await expect(page.getByRole('article', { name: '你的消息' }).first()).toBeVisible({
         timeout: 15_000,
       });
+      await expect(page.getByRole('button', { name: '停止' })).toHaveCount(0, { timeout: 15_000 });
       await expect(input).toBeEnabled({ timeout: 15_000 });
       await input.fill('第二个问题');
       await input.press('Enter');
       await expect(page.getByRole('article', { name: '你的消息' })).toHaveCount(2, {
         timeout: 15_000,
       });
+      await expect(page.getByRole('button', { name: '停止' })).toHaveCount(0, { timeout: 15_000 });
       await expect(input).toBeEnabled({ timeout: 15_000 });
       // 空输入框光标在开头：↑ 依次召回最近与更早的问句，到顶后停住。
       await input.press('ArrowUp');

@@ -50,11 +50,13 @@ export {
   buildCompletionEntries,
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
+  type PopoverKeyAction,
   type ReferenceMessageHit,
   ReferencePopover,
   type ReferencePopoverProps,
   type ReferenceSessionCandidate,
   resolveActiveTrigger,
+  resolvePopoverKeyAction,
   type SkillCatalogOption,
   type SlashCommandOption,
 } from './ReferencePopover.js';

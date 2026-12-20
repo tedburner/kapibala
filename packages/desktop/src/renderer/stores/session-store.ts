@@ -112,6 +112,7 @@ export interface SessionStoreState {
   clearStagedSelection: (scopeKey: string) => void;
   enqueueQueuedSend: (scopeKey: string, payload: QueuedFollowUp) => void;
   shiftQueuedSend: (scopeKey: string) => QueuedFollowUp | undefined;
+  removeQueuedSendAt: (scopeKey: string, index: number) => QueuedFollowUp | undefined;
   clearQueuedSend: (scopeKey: string) => void;
   markScopeCancelled: (scopeKey: string) => void;
   consumeScopeCancelled: (scopeKey: string) => boolean;
@@ -335,6 +336,20 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         return { queuedSendByKey: next };
       });
       return head;
+    },
+
+    removeQueuedSendAt: (scopeKey, index) => {
+      const current = get().queuedSendByKey[scopeKey];
+      if (!current || index < 0 || index >= current.length) return undefined;
+      const removed = current[index];
+      const rest = current.filter((_, i) => i !== index);
+      set((state) => {
+        const next = { ...state.queuedSendByKey };
+        if (rest.length === 0) delete next[scopeKey];
+        else next[scopeKey] = rest;
+        return { queuedSendByKey: next };
+      });
+      return removed;
     },
 
     clearQueuedSend: (scopeKey) =>

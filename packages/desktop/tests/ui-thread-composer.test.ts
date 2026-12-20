@@ -53,7 +53,12 @@ interface LoadedComposerModule {
       readonly isRunning: boolean;
       readonly pendingFlush: boolean;
     },
-    next: { readonly scopeKey: string; readonly isRunning: boolean; readonly busy: boolean },
+    next: {
+      readonly scopeKey: string;
+      readonly isRunning: boolean;
+      readonly busy: boolean;
+      readonly blocked?: boolean;
+    },
   ) => {
     readonly tracker: {
       readonly scopeKey: string;
@@ -61,7 +66,9 @@ interface LoadedComposerModule {
       readonly pendingFlush: boolean;
     };
     readonly shouldFlush: boolean;
+    readonly paused: boolean;
   };
+  readonly resolvePopoverKeyAction: (params: Record<string, unknown>) => string;
   readonly dispatchComposerPayload: (params: Record<string, unknown>) => Promise<boolean>;
   readonly resolveActiveTrigger: (
     draft: string,
@@ -1286,5 +1293,233 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
       },
     });
     expect(threw).toBe(false);
+  });
+
+  it('前序失败或中断时暂停队列、支持按索引撤回，且不破坏其余排队顺序', async () => {
+    const { createSessionStore } = await import('../src/renderer/stores/session-store.js');
+
+    const failedEnd = composerMod.stepQueueFlushTracker(
+      { scopeKey: 's1', isRunning: true, pendingFlush: false },
+      { scopeKey: 's1', isRunning: false, busy: false, blocked: true },
+    );
+    expect(failedEnd.shouldFlush).toBe(false);
+    expect(failedEnd.paused).toBe(true);
+    expect(failedEnd.tracker.pendingFlush).toBe(false);
+
+    const blockedPending = composerMod.stepQueueFlushTracker(
+      { scopeKey: 's1', isRunning: false, pendingFlush: true },
+      { scopeKey: 's1', isRunning: false, busy: false, blocked: true },
+    );
+    expect(blockedPending.shouldFlush).toBe(false);
+    expect(blockedPending.paused).toBe(true);
+    expect(blockedPending.tracker.pendingFlush).toBe(false);
+
+    const store = createSessionStore();
+    store.getState().enqueueQueuedSend('s1', { text: '追问 1', references: [] });
+    store.getState().enqueueQueuedSend('s1', { text: '追问 2', references: [] });
+    store.getState().enqueueQueuedSend('s1', { text: '追问 3', references: [] });
+    expect(store.getState().removeQueuedSendAt('s1', 2)?.text).toBe('追问 3');
+    expect(store.getState().queuedSendByKey.s1?.map((item) => item.text)).toEqual([
+      '追问 1',
+      '追问 2',
+    ]);
+  });
+
+  it('补全弹层放行 Shift+Enter 换行，命令提交与运行中占位提示均遵循 sendShortcut', async () => {
+    const modeLabelsEntry: string = '../src/renderer/mode-labels.js';
+    const { resolveComposerPlaceholder } = (await import(modeLabelsEntry)) as {
+      readonly resolveComposerPlaceholder: (params: Record<string, unknown>) => string;
+    };
+    const cmdEntry = { kind: 'command', insertText: '/help' };
+    const fileEntry = { kind: 'file', insertText: '@demo.ts' };
+
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Enter',
+        shiftKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        entryCount: 1,
+        highlighted: fileEntry,
+        draft: '@dem',
+        sendShortcut: 'enter',
+      }),
+    ).toBe('none');
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Enter',
+        shiftKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        entryCount: 1,
+        highlighted: cmdEntry,
+        draft: '/help',
+        sendShortcut: 'enter',
+      }),
+    ).toBe('none');
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Tab',
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        entryCount: 1,
+        highlighted: fileEntry,
+        draft: '@dem',
+        sendShortcut: 'enter',
+      }),
+    ).toBe('accept');
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        entryCount: 1,
+        highlighted: cmdEntry,
+        draft: '/help',
+        sendShortcut: 'enter',
+      }),
+    ).toBe('submit');
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        entryCount: 1,
+        highlighted: cmdEntry,
+        draft: '/help',
+        sendShortcut: 'mod-enter',
+      }),
+    ).toBe('none');
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: true,
+        entryCount: 1,
+        highlighted: cmdEntry,
+        draft: '/help',
+        sendShortcut: 'mod-enter',
+      }),
+    ).toBe('submit');
+    expect(
+      composerMod.resolvePopoverKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        isComposing: true,
+        entryCount: 1,
+        highlighted: cmdEntry,
+        draft: '/help',
+        sendShortcut: 'enter',
+      }),
+    ).toBe('none');
+
+    expect(
+      resolveComposerPlaceholder({
+        isOpenedSession: true,
+        isRunning: true,
+        sendShortcut: 'mod-enter',
+        locale: 'zh-CN',
+      }),
+    ).toContain('Ctrl+Enter');
+  });
+
+  it('重选当前空间不触发切换、普通命令错误不渲染重连按钮、权限模式独立于滚动区', async () => {
+    const modeLabelsEntry: string = '../src/renderer/mode-labels.js';
+    const { buildOmniBarMenus } = (await import(modeLabelsEntry)) as {
+      readonly buildOmniBarMenus: (
+        spaces: readonly Record<string, unknown>[],
+        onSelectWorkspace?: (sp: { readonly id: string }) => void,
+        onCreateProject?: () => void,
+        onSelectPermissionMode?: (m: string) => void,
+        locale?: string,
+        selected?: { readonly workspaceId?: string },
+      ) => { readonly spaceItems: readonly Record<string, unknown>[] };
+    };
+    const bannerEntry: string = '../src/renderer/app/HostRecoveryBanner.js';
+    const { HostRecoveryBanner, classifyErrorBannerKind } = (await import(bannerEntry)) as {
+      readonly HostRecoveryBanner: FunctionComponent<Record<string, unknown>>;
+      readonly classifyErrorBannerKind: (message: string, isHostFactError: boolean) => string;
+    };
+
+    const selected: string[] = [];
+    const { spaceItems } = buildOmniBarMenus(
+      [
+        {
+          id: 'ws-1',
+          kind: 'default',
+          name: '默认空间',
+          root: '/tmp/a',
+          trusted: true,
+          trustToken: 't1',
+        },
+        {
+          id: 'ws-2',
+          kind: 'project',
+          name: '项目 B',
+          root: '/tmp/b',
+          trusted: true,
+          trustToken: 't2',
+        },
+      ],
+      (sp) => selected.push(sp.id),
+      undefined,
+      undefined,
+      'zh-CN',
+      { workspaceId: 'ws-1' },
+    );
+    const first = spaceItems[0] as { readonly onSelect?: () => void } | undefined;
+    const second = spaceItems[1] as { readonly onSelect?: () => void } | undefined;
+    first?.onSelect?.();
+    second?.onSelect?.();
+    expect(selected).toEqual(['ws-2']);
+
+    expect(classifyErrorBannerKind('斜杠命令需要在已打开的会话中使用。', false)).toBe('notice');
+    expect(classifyErrorBannerKind('还没有可用模型，请先在设置中为模型填写密钥。', false)).toBe(
+      'config',
+    );
+    expect(classifyErrorBannerKind('Host 已断开', true)).toBe('recovery');
+
+    const noticeHtml = renderToStaticMarkup(
+      createElement(HostRecoveryBanner, {
+        message: '斜杠命令需要在已打开的会话中使用。',
+        kind: 'notice',
+        hasOpenSession: false,
+        onRefreshRun: () => {},
+        onResync: () => {},
+        onOpenSettings: () => {},
+        onReconnect: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    expect(noticeHtml).toContain('关闭');
+    expect(noticeHtml).not.toContain('核查并重新连接');
+    expect(noticeHtml).not.toContain('检查设置');
+
+    const omniHtml = renderToStaticMarkup(
+      createElement(composerMod.OmniComposer, {
+        isOpenedSession: true,
+        draft: '',
+        models: [
+          {
+            id: 'm1',
+            name: 'Super-Long-Model-Name-For-Overflow-Check-2026',
+            modelName: 'long-model',
+            providerKey: 'p',
+          },
+        ],
+        selectedModel: { id: 'm1', name: 'Super-Long-Model-Name-For-Overflow-Check-2026' },
+        onSend: () => {},
+      }),
+    );
+    const controlsEnd = omniHtml.indexOf('</div><div class="inline-flex shrink-0');
+    const modeIdx = omniHtml.indexOf('会话模式：');
+    expect(controlsEnd).toBeGreaterThan(-1);
+    expect(modeIdx).toBeGreaterThan(controlsEnd);
   });
 });

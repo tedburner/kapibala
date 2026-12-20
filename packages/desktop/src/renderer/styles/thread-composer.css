@@ -801,17 +801,56 @@
     color: var(--kpbl-ink-strong);
   }
 
-  .kpbl-queued-bar {
+  .kpbl-queued-wrap {
     display: flex;
+    flex-direction: column;
+    gap: 4px;
     min-width: 0;
-    align-items: center;
-    gap: 6px;
     padding: 6px 8px;
     border: 1px solid var(--kpbl-line-subtle);
     border-radius: var(--kpbl-r-sm);
     background-color: var(--kpbl-bg-canvas);
     color: var(--kpbl-ink-default);
     font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-queued-bar {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .kpbl-queued-toggle {
+    display: inline-flex;
+    flex: none;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .kpbl-queued-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 2px 0 0;
+    padding: 6px 0 0;
+    border-top: 1px solid var(--kpbl-line-subtle);
+    list-style: none;
+  }
+
+  .kpbl-queued-item {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .kpbl-queued-index {
+    flex: none;
+    color: var(--kpbl-ink-faint);
+    font-variant-numeric: tabular-nums;
   }
 
   .kpbl-queued-label {

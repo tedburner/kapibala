@@ -134,7 +134,14 @@ export const EN_MESSAGES = {
     'Describe a task, type / for skills, or @ to reference files & sessions…',
   'composer.placeholderRunning':
     'Task running - type your next message (Enter to queue, auto-sends when done)…',
+  'composer.placeholderRunningModEnter':
+    'Task running - type your next message ({mod}Enter to queue, auto-sends when done)…',
   'composer.queuedLabel': 'Queued',
+  'composer.queuedPausedLabel': 'Queue paused',
+  'composer.queuedContinue': 'Continue',
+  'composer.queuedClear': 'Clear',
+  'composer.queuedExpandAria': 'Show all {count} queued messages',
+  'composer.queuedCollapseAria': 'Collapse queued messages',
   'composer.queuedDraftOccupied':
     'Clear the current draft, references and attachments before editing a queued message.',
   'composer.queuedEdit': 'Edit',

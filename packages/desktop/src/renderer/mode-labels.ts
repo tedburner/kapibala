@@ -103,7 +103,11 @@ export function buildOmniBarMenus(
     label: sp.name,
     icon: 'folder',
     checked: selected?.workspaceId === sp.id,
-    onSelect: () => onSelectWorkspace?.(sp),
+    onSelect: () => {
+      // 重选当前已激活空间只关闭菜单，避免打断当前会话与草稿。
+      if (selected?.workspaceId === sp.id) return;
+      onSelectWorkspace?.(sp);
+    },
   }));
   if (onCreateProject) {
     if (spaces.length > 0) spaceItems.push({ type: 'separator', id: 'sep-proj' });
@@ -137,23 +141,29 @@ const ROLE_LABELS_EN = {
   fast: 'Fast',
 } as const;
 
-/** 解析输入框占位文案，在 `mod-enter` 模式下追加对应系统修饰键提示后缀。 */
+/** 解析输入框占位文案，运行中与空闲态均按 `sendShortcut` 与系统平台呈现对应修饰键提示。 */
 export function resolveComposerPlaceholder(params: {
   readonly isOpenedSession: boolean;
+  readonly isRunning?: boolean;
   readonly placeholder?: string;
   readonly sendShortcut: 'enter' | 'mod-enter';
   readonly locale: ResolvedDesktopLocale;
 }): string {
   if (params.placeholder) return params.placeholder;
+  const mod =
+    typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin'
+      ? '⌘'
+      : 'Ctrl+';
+  if (params.isRunning) {
+    return params.sendShortcut === 'mod-enter'
+      ? translateDesktop(params.locale, 'composer.placeholderRunningModEnter', { mod })
+      : translateDesktop(params.locale, 'composer.placeholderRunning');
+  }
   const base = translateDesktop(
     params.locale,
     params.isOpenedSession ? 'composer.placeholderOpen' : 'composer.placeholderNew',
   );
   if (params.sendShortcut !== 'mod-enter') return base;
-  const mod =
-    typeof document !== 'undefined' && document.documentElement.dataset.platform === 'darwin'
-      ? '⌘'
-      : 'Ctrl+';
   return `${base}${translateDesktop(params.locale, 'composer.placeholderModEnterSuffix', { mod })}`;
 }
 
