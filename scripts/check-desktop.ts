@@ -278,6 +278,27 @@ export function checkDesktop(artifacts = false): void {
       `${relative}: Electron 启动环境必须用 launch-env 的白名单构造，禁止继承整个 process.env`,
     );
   }
+  for (const file of [
+    ...files(path.join(desktop, 'e2e')).filter((item) => item.endsWith('.spec.ts')),
+    ...files(path.join(desktop, 'packaged-e2e')).filter((item) => item.endsWith('.spec.ts')),
+  ]) {
+    const source = fs.readFileSync(file, 'utf8');
+    const relative = path.relative(desktop, file).replaceAll('\\', '/');
+    insist(
+      !/\bwaitForTimeout\s*\(/.test(source),
+      `${relative}: 禁止 waitForTimeout，改用可观察状态断言`,
+    );
+    insist(!/\.(?:only|fixme)\s*\(/.test(source), `${relative}: 禁止提交 .only / .fixme`);
+    insist(
+      !/\bhttp\.createServer\s*\(/.test(source) && !/\.listen\s*\(/.test(source),
+      `${relative}: 本地夹具服务必须经 e2e/support/desktop.ts 的 startLocalServer 创建`,
+    );
+    insist(
+      !/^import\s+(?!type\b)[^\n]*from '@playwright\/test';/m.test(source),
+      `${relative}: 必须从 support/test.js 导入 test/expect 以启用失败诊断`,
+    );
+    insist(!/\b_electron\b/.test(source), `${relative}: 仅 desktop-app.ts 可直接使用 _electron`);
+  }
   for (const launcher of ['scripts/dev.mjs', 'scripts/try-packaged.mjs'])
     insist(
       fs

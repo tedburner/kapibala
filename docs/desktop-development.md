@@ -288,6 +288,8 @@ About 读取实际应用/运行时版本、平台与通知/托盘支持状态，
 
 E2E 在 app ready 前设置隔离 Electron userData，在任何 Host、Session 或日志器创建前注入隔离 homeDirectory 及其全部派生用户路径，各测试使用独立临时项目。清除或替换真实 Provider 环境凭证，隔离全局指令、Skill/MCP 配置、日志和审计恢复；本地夹具不访问付费 API。真实用户目录的无访问断言覆盖父会话、子代理和异常清理，不靠替换进程 HOME 或只隔离 SessionManager 通过。测试结束关闭窗口、Host、工具后代和订阅，失败时也执行清理并保留证据。
 
+E2E 夹具集中在 `packages/desktop/e2e/support/`：隔离 home、全局配置落盘、回环 HTTP/SSE 桩服务与 Electron 退出统一走 `desktop.ts`，spec 从 `test.ts` 导入 `test` / `expect`，失败时自动附加 `app-N-main.log`（主进程 stdout/stderr）与 `app-N-renderer.log`（渲染层 console/pageerror）。轮次终态用正向信号判定（助手回复落屏、产物落盘），不要把「停止按钮数量为 0」这类负向断言当作完成信号。`pnpm check-desktop` 静态禁止 `waitForTimeout`、`.only` / `.fixme`、spec 内直接 `http.createServer` / `.listen`，以及绕过 `support/test.ts` 直接导入 `@playwright/test`。
+
 根 `pnpm verify` 按 `typecheck → test → lint` 执行，已纳入桌面静态检查（`check-desktop`）、可观测性 AST 门禁（`check-observability`，覆盖 `terminal-service.ts` 等）和桌面单测；Vitest 排除 Playwright 用例。E2E 与安装后 smoke 单列，避免将无界面 CI 的通过当成桌面交付完成。Windows、macOS、Linux 在各自平台运行，Linux 使用图形测试环境，不能添加 `--no-sandbox` 消除启动错误。
 
 ## 7. 提交前与正式交付

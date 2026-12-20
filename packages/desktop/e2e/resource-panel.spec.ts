@@ -1,47 +1,36 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import type { ElectronApplication } from '@playwright/test';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, stopDesktop } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
-
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
 
 test.describe
   .serial('资源管理面板', () => {
     let home: string;
     let userData: string;
+    let dispose: () => void;
     let app: ElectronApplication;
     let page: ReturnType<typeof firstWindow> extends Promise<infer T> ? T : never;
 
     test.beforeEach(async () => {
-      home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-resource-'));
-      userData = path.join(home, 'desktop-state');
+      const isolated = createIsolatedHome('kpbl-electron-resource-');
+      home = isolated.home;
+      userData = isolated.userData;
+      dispose = isolated.dispose;
       execFileSync('git', ['init', '--quiet', home]);
-      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByRole('button', { name: '打开设置' })).toBeVisible();
     });
 
     test.afterEach(async () => {
-      await stop(app);
-      fs.rmSync(home, { recursive: true, force: true });
+      await stopDesktop(app);
+      dispose();
     });
 
     test('空态、新增 stdio 服务器与校验拒绝', async () => {

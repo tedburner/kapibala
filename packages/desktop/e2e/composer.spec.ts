@@ -1,45 +1,57 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import type { ElectronApplication } from '@playwright/test';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  type LocalServer,
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
-
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
 
 test.describe
   .serial('composer 输入增强', () => {
     let home: string;
     let userData: string;
-    let server: http.Server;
+    let dispose: () => void;
+    let server: LocalServer;
     let app: ElectronApplication;
+    let replyOk: boolean;
+    let replyCount: number;
     let page: ReturnType<typeof firstWindow> extends Promise<infer T> ? T : never;
 
     test.beforeEach(async () => {
-      home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-composer-'));
-      userData = path.join(home, 'desktop-state');
+      const isolated = createIsolatedHome('kpbl-electron-composer-');
+      home = isolated.home;
+      userData = isolated.userData;
+      dispose = isolated.dispose;
       execFileSync('git', ['init', '--quiet', home]);
-      // 本地零重试快速失败端点：HTTP 401 属于不可重试错误（避免 5xx 触发指数退避重试，也避免关闭端口的 Windows SYN 超时）。
-      server = http.createServer(async (req, res) => {
+      // 默认零重试快速失败端点：HTTP 401 属于不可重试错误（避免 5xx 触发指数退避重试，也避免关闭端口的 Windows SYN 超时）。
+      // 需要验证「一轮真正走完」的用例把 replyOk 置真，改用成功 SSE 流（仍零重试、零延迟），
+      // 用助手回复作为本轮进入终态的确定性正信号。
+      replyOk = false;
+      replyCount = 0;
+      server = await startLocalServer(async (req, res) => {
         for await (const _chunk of req) {
           /* drain */
+        }
+        if (replyOk) {
+          replyCount += 1;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: `第${replyCount}轮回复` }, finish_reason: null }] })}\n\n`,
+          );
+          res.end(
+            `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
         }
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(
@@ -52,31 +64,26 @@ test.describe
           }),
         );
       });
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const { port } = server.address() as { port: number };
       // 文件清单在应用挂载时缓存：补全候选文件必须先于启动创建
       const workspaceRoot = path.join(home, '.kapibala/workspaces/default');
       fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
       fs.writeFileSync(path.join(workspaceRoot, 'src/demo.ts'), 'demo');
       fs.writeFileSync(path.join(workspaceRoot, 'README.md'), 'demo readme');
-      fs.writeFileSync(
-        path.join(home, '.kapibala/settings.json'),
-        JSON.stringify({
-          profiles: [
-            {
-              id: 'offline-fixture',
-              name: '离线验收模型',
-              provider: 'openai-compatible',
-              modelName: 'offline',
-              baseURL: `http://127.0.0.1:${port}/v1`,
-              apiKeyEnv: 'KPBL_COMPOSER_FIXTURE_KEY',
-              apiKey: 'test-only-local-credential',
-              contextWindow: 32000,
-            },
-          ],
-          defaultModel: 'offline-fixture',
-        }),
-      );
+      writeSettings(home, {
+        profiles: [
+          {
+            id: 'offline-fixture',
+            name: '离线验收模型',
+            provider: 'openai-compatible',
+            modelName: 'offline',
+            baseURL: `${server.baseURL}/v1`,
+            apiKeyEnv: 'KPBL_COMPOSER_FIXTURE_KEY',
+            apiKey: 'test-only-local-credential',
+            contextWindow: 32000,
+          },
+        ],
+        defaultModel: 'offline-fixture',
+      });
       // 全局技能目录（~/.kapibala/skills）：会话打开时由运行时 registry 扫描装载
       const skillDir = path.join(home, '.kapibala/skills/demo-skill');
       fs.mkdirSync(skillDir, { recursive: true });
@@ -93,7 +100,7 @@ test.describe
           `---\nname: ${name}\ndescription: 补全滚动验收\n---\n演示正文。`,
         );
       }
-      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByLabel('发送消息')).toBeVisible();
       await expect(page.getByLabel('发送消息')).toBeEnabled({ timeout: 15_000 });
@@ -105,9 +112,9 @@ test.describe
     });
 
     test.afterEach(async () => {
-      await stop(app);
-      server.close();
-      fs.rmSync(home, { recursive: true, force: true });
+      await stopDesktop(app);
+      await server.close();
+      dispose();
     });
 
     test('@ 触发沙箱内文件补全且确认后以轻量语义进入草稿', async () => {
@@ -251,12 +258,17 @@ test.describe
     });
 
     test('↑/↓ 召回本会话已发送问句并保留未提交草稿', async () => {
+      replyOk = true;
       const input = page.getByLabel('发送消息');
       await input.fill('第一个问题');
       await input.press('Enter');
       await expect(page.getByRole('article', { name: '你的消息' }).first()).toBeVisible({
         timeout: 15_000,
       });
+      // 首发用户消息是乐观回显，此时本轮可能尚未进入运行态、停止按钮还没挂载；
+      // 只用「停止按钮数量为 0」判断本轮结束会提前通过，第二条问句会在首轮运行中被投入追问队列，
+      // 首轮失败后队列暂停（失败不再自动派发），第二条永远发不出去。必须以助手回复落屏这一正信号确认终态。
+      await expect(page.getByText('第1轮回复').first()).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole('button', { name: '停止' })).toHaveCount(0, { timeout: 15_000 });
       await expect(input).toBeEnabled({ timeout: 15_000 });
       await input.fill('第二个问题');
@@ -264,6 +276,7 @@ test.describe
       await expect(page.getByRole('article', { name: '你的消息' })).toHaveCount(2, {
         timeout: 15_000,
       });
+      await expect(page.getByText('第2轮回复').first()).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole('button', { name: '停止' })).toHaveCount(0, { timeout: 15_000 });
       await expect(input).toBeEnabled({ timeout: 15_000 });
       // 空输入框光标在开头：↑ 依次召回最近与更早的问句，到顶后停住。

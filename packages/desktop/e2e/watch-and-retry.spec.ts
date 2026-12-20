@@ -1,36 +1,25 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('回答级重试（重新生成回答）替换旧回复、更新 Token 消耗并在新重试分支继续对话', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-retry-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-retry-');
   execFileSync('git', ['init', '--quiet', home]);
 
   let callCount = 0;
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     for await (const _chunk of request) {
       /* drain */
     }
@@ -66,29 +55,23 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
     );
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'retry-fixture',
-          name: '重试验收模型',
-          provider: 'openai-compatible',
-          modelName: 'retry-fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'KPBL_RETRY_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'retry-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'retry-fixture',
+        name: '重试验收模型',
+        provider: 'openai-compatible',
+        modelName: 'retry-fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_RETRY_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'retry-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
 
@@ -121,15 +104,14 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
       animations: 'disabled',
     });
   } finally {
-    await stop(app);
-    server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await server.close();
+    dispose();
   }
 });
 
 test('会话级文件监视（watch_start）命中后自动落盘通知并触发桌面自动续跑', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-watch-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-watch-');
   execFileSync('git', ['init', '--quiet', home]);
   const workspaceRoot = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(workspaceRoot, { recursive: true });
@@ -137,7 +119,7 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
   fs.writeFileSync(watchedFile, 'v1');
 
   let requestIndex = 0;
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk.toString('utf8');
     requestIndex++;
@@ -229,29 +211,23 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
     );
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'watch-fixture',
-          name: '监视验收模型',
-          provider: 'openai-compatible',
-          modelName: 'watch-fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'KPBL_WATCH_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'watch-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'watch-fixture',
+        name: '监视验收模型',
+        provider: 'openai-compatible',
+        modelName: 'watch-fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_WATCH_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'watch-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
 
@@ -293,8 +269,8 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
       animations: 'disabled',
     });
   } finally {
-    await stop(app);
-    server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await server.close();
+    dispose();
   }
 });

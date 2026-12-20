@@ -1,32 +1,19 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string, exportPath: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-    KPBL_DESKTOP_E2E_EXPORT_PATH: exportPath,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('诊断监控台展示三进程运行与安全审计日志、支持多维过滤展开与脱敏诊断包导出', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-diag-logs-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-diag-logs-');
   const exportPath = path.join(home, 'bundle-export.json');
   const todayTag = new Date().toISOString().slice(0, 10);
 
@@ -35,24 +22,21 @@ test('诊断监控台展示三进程运行与安全审计日志、支持多维�
   fs.mkdirSync(logsDir, { recursive: true });
   fs.mkdirSync(auditDir, { recursive: true });
 
-  fs.writeFileSync(
-    path.join(home, '.kapibala', 'settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线诊断模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-diag-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线诊断模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-diag-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
 
   fs.writeFileSync(
     path.join(logsDir, `operation-${todayTag}-001.jsonl`),
@@ -99,7 +83,7 @@ test('诊断监控台展示三进程运行与安全审计日志、支持多维�
 
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, userData, exportPath),
+    env: desktopEnvironment(home, userData, { KPBL_DESKTOP_E2E_EXPORT_PATH: exportPath }),
   });
   try {
     const page = await firstWindow(app);
@@ -153,9 +137,9 @@ test('诊断监控台展示三进程运行与安全审计日志、支持多维�
     expect(rawBundle).not.toContain('test-only-diag-credential');
     expect(rawBundle).not.toContain(home);
 
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });

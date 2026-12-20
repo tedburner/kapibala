@@ -1,29 +1,19 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
-
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
 
 function initGitRepoWithCommit(repoDir: string, relFile: string, content: string): void {
   fs.mkdirSync(path.dirname(path.join(repoDir, relFile)), { recursive: true });
@@ -36,14 +26,14 @@ function initGitRepoWithCommit(repoDir: string, relFile: string, content: string
 }
 
 test('新会话首页可以浏览和预览工作区文件', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-home-preview-'));
+  const { home, dispose } = createIsolatedHome('kpbl-e2e-home-preview-');
   const workspace = path.join(home, '.kapibala', 'workspaces', 'default');
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(path.join(workspace, 'welcome.md'), '# 工作区预览验收\n');
   fs.writeFileSync(path.join(workspace, 'notes.md'), '# 另一份文档\n');
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, path.join(home, 'state')),
+    env: desktopEnvironment(home, path.join(home, 'state')),
   });
   try {
     const page = await firstWindow(app);
@@ -98,20 +88,19 @@ test('新会话首页可以浏览和预览工作区文件', async () => {
     await page.keyboard.press('ControlOrMeta+j');
     await expect(panel.getByRole('heading', { name: '工作区预览验收' })).toBeVisible();
     await expect(panel).toBeInViewport({ ratio: 0.99 });
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还原、文件检视引用、PTY 保活终端与回环预览守卫', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-wb016-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-e2e-wb016-');
   const projectDir = path.join(home, 'wb-repo');
   initGitRepoWithCommit(projectDir, 'src/app.ts', 'export const version = 1;\n');
 
-  const modelServer = http.createServer(async (request, response) => {
+  const modelServer = await startLocalServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk.toString('utf8');
     const body = JSON.parse(raw);
@@ -159,37 +148,28 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     );
   });
 
-  const loopbackPreviewServer = http.createServer((_req, res) => {
+  const loopbackPreviewServer = await startLocalServer((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end('<!doctype html><html><body><h1>KPBL_LOOPBACK_PREVIEW_OK</h1></body></html>');
   });
 
-  await new Promise<void>((resolve) => modelServer.listen(0, '127.0.0.1', resolve));
-  await new Promise<void>((resolve) => loopbackPreviewServer.listen(0, '127.0.0.1', resolve));
-  const modelPort = (modelServer.address() as { port: number }).port;
-  const previewPort = (loopbackPreviewServer.address() as { port: number }).port;
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'wb-fixture',
+        name: '工作台验收模型',
+        provider: 'openai-compatible',
+        modelName: 'wb-fixture',
+        baseURL: `${modelServer.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_WB_FIXTURE_KEY',
+        apiKey: 'test-only-wb-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'wb-fixture',
+  });
 
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'wb-fixture',
-          name: '工作台验收模型',
-          provider: 'openai-compatible',
-          modelName: 'wb-fixture',
-          baseURL: `http://127.0.0.1:${modelPort}/v1`,
-          apiKeyEnv: 'KPBL_WB_FIXTURE_KEY',
-          apiKey: 'test-only-wb-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'wb-fixture',
-    }),
-  );
-
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -348,7 +328,7 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     const urlInput = workbench.getByRole('textbox', { name: '本地服务或网页地址', exact: true });
     await expect(urlInput).toBeHidden();
     await workbench.getByRole('button', { name: '打开本地服务', exact: true }).click();
-    await urlInput.fill(`http://127.0.0.1:${previewPort}`);
+    await urlInput.fill(loopbackPreviewServer.baseURL);
     await workbench.getByRole('button', { name: '前往', exact: true }).click();
     await expect(
       page.frameLocator('iframe[title="本地服务预览"]').getByText('KPBL_LOOPBACK_PREVIEW_OK'),
@@ -358,18 +338,15 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
     await workbench.getByRole('button', { name: '前往', exact: true }).click();
     await expect(workbench.getByRole('alert')).toBeVisible();
   } finally {
-    await stop(app);
-    modelServer.closeAllConnections();
-    loopbackPreviewServer.closeAllConnections();
-    await new Promise<void>((resolve) => modelServer.close(() => resolve()));
-    await new Promise<void>((resolve) => loopbackPreviewServer.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await modelServer.close();
+    await loopbackPreviewServer.close();
+    dispose();
   }
 });
 
 test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流自动重置重试不残留半截脏文本', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-ref-retry-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-e2e-ref-retry-');
   const defaultRoot = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(defaultRoot, { recursive: true });
 
@@ -391,7 +368,7 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
 
   let attempt = 0;
   let capturedReferenceXml = false;
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk.toString('utf8');
     if (raw.includes('<session-reference')) {
@@ -432,28 +409,23 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
     );
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'ref-retry-fixture',
-          name: '引用与重试验收模型',
-          provider: 'openai-compatible',
-          modelName: 'ref-retry-fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'KPBL_REF_RETRY_KEY',
-          apiKey: 'test-only-ref-retry-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'ref-retry-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'ref-retry-fixture',
+        name: '引用与重试验收模型',
+        provider: 'openai-compatible',
+        modelName: 'ref-retry-fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_REF_RETRY_KEY',
+        apiKey: 'test-only-ref-retry-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'ref-retry-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });
@@ -499,20 +471,18 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
     await expect(evidenceBoard).toBeVisible();
     await expect(evidenceBoard.getByText('2 条')).toBeVisible({ timeout: 10_000 });
   } finally {
-    await stop(app);
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await server.close();
+    dispose();
   }
 });
 
 test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（未提交改动自动打包合并回主工作区）', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-wt-merge-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-e2e-wt-merge-');
   const projectDir = path.join(home, 'wt-repo');
   initGitRepoWithCommit(projectDir, 'src/feature.ts', 'export const featureFlag = 0;\n');
 
-  const modelServer = http.createServer(async (request, response) => {
+  const modelServer = await startLocalServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk.toString('utf8');
     const body = JSON.parse(raw);
@@ -566,29 +536,23 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
     );
   });
 
-  await new Promise<void>((resolve) => modelServer.listen(0, '127.0.0.1', resolve));
-  const { port } = modelServer.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'wt-fixture',
-          name: '工作树验收模型',
-          provider: 'openai-compatible',
-          modelName: 'wt-fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'KPBL_WT_FIXTURE_KEY',
-          apiKey: 'test-only-wt-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'wt-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'wt-fixture',
+        name: '工作树验收模型',
+        provider: 'openai-compatible',
+        modelName: 'wt-fixture',
+        baseURL: `${modelServer.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_WT_FIXTURE_KEY',
+        apiKey: 'test-only-wt-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'wt-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -648,9 +612,8 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
       fs.readFileSync(path.join(projectDir, 'src/feature.ts'), 'utf8').replace(/\r\n/g, '\n'),
     ).toBe('export const featureFlag = 42;\n');
   } finally {
-    await stop(app);
-    modelServer.closeAllConnections();
-    await new Promise<void>((resolve) => modelServer.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await modelServer.close();
+    dispose();
   }
 });

@@ -1,54 +1,38 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('权限设置页支持新增与删除规则，并支持批准项目 .kapibala/permissions.json 待确认摘要', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-perm-home-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-perm-home-');
   const projectDir = path.join(home, 'demo-project');
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
   fs.mkdirSync(path.join(projectDir, '.kapibala'), { recursive: true });
 
   // 预置模型配置（项目信任通过真实「新建项目 → 信任文件夹并创建」交互完成）
-  fs.writeFileSync(
-    path.join(home, '.kapibala', 'settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线权限测试模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-perm-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线权限测试模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-perm-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
 
   fs.writeFileSync(
     path.join(projectDir, '.kapibala', 'permissions.json'),
@@ -79,7 +63,7 @@ test('权限设置页支持新增与删除规则，并支持批准项目 .kapiba
 
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, userData),
+    env: desktopEnvironment(home, userData),
   });
 
   try {
@@ -139,9 +123,9 @@ test('权限设置页支持新增与删除规则，并支持批准项目 .kapiba
       .click();
     await expect(page.getByText('pnpm test*', { exact: true })).toHaveCount(0);
 
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });

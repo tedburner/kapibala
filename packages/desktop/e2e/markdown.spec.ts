@@ -1,32 +1,21 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { captureClipboard, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX 守卫与思考块紧凑渲染', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-md-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-md-');
   execFileSync('git', ['init', '--quiet', home]);
 
   const replyBody = [
@@ -69,7 +58,7 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
 
   const thinkingBody = '思考步骤：\n- 检查 **Streamdown** 管线\n- 校验 `katex` 守卫';
 
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     for await (const _chunk of request) {
       // 消费请求体即可，本用例固定返回富格式验收负载。
     }
@@ -97,29 +86,23 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
     );
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'md-fixture',
-          name: 'Markdown 验收模型',
-          provider: 'openai-compatible',
-          modelName: 'md-fixture',
-          baseURL: `http://127.0.0.1:${address.port}/v1`,
-          apiKeyEnv: 'KPBL_MD_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'md-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'md-fixture',
+        name: 'Markdown 验收模型',
+        provider: 'openai-compatible',
+        modelName: 'md-fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_MD_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'md-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const pageErrors: string[] = [];
@@ -241,8 +224,8 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
 
     expect(pageErrors).toEqual([]);
   } finally {
-    await stop(app);
-    server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await server.close();
+    dispose();
   }
 });

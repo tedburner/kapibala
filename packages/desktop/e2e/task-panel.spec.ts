@@ -1,45 +1,32 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { launchDesktop } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, writeSettings } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-/** 启动环境走白名单助手，宿主注入的 NODE_OPTIONS / ELECTRON_RUN_AS_NODE 不能进主进程。 */
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
 test('任务面板：pill 进度、浮层四态与底栏状态条', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-todos-'));
+  const { home, dispose } = createIsolatedHome('kpbl-electron-todos-');
   const root = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线观察模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线观察模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
 
   // 直接落一条成功 todo_write 历史：离线模型无法在线调用工具，靠历史重放验证投影。
   const handle = await new SessionManager({
@@ -82,7 +69,7 @@ test('任务面板：pill 进度、浮层四态与底栏状态条', async () => 
 
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, path.join(home, 'desktop-state')),
+    env: desktopEnvironment(home, path.join(home, 'desktop-state')),
   });
   try {
     const page = await app.firstWindow();
@@ -129,32 +116,29 @@ test('任务面板：pill 进度、浮层四态与底栏状态条', async () => 
     await expect(panel).toBeHidden();
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('后续轮次自动收起已完成任务看板，且继续历史会话支持 ↑/↓ 召回历史问句', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-todos-settled-'));
+  const { home, dispose } = createIsolatedHome('kpbl-electron-todos-settled-');
   const root = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线观察模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线观察模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
 
   // 构造两轮历史：第 1 轮任务清单全部完成，第 2 轮用户继续提问且未再写新清单。
   const handle = await new SessionManager({
@@ -210,7 +194,7 @@ test('后续轮次自动收起已完成任务看板，且继续历史会话支�
 
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, path.join(home, 'desktop-state')),
+    env: desktopEnvironment(home, path.join(home, 'desktop-state')),
   });
   try {
     const page = await app.firstWindow();
@@ -237,6 +221,6 @@ test('后续轮次自动收起已完成任务看板，且继续历史会话支�
     await expect(input).toHaveValue('');
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });

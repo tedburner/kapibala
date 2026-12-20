@@ -1,10 +1,7 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import { RemoteHostStore } from '../src/main/remote/hosts.js';
 import { loadRemoteIdentity } from '../src/main/remote/identity.js';
@@ -12,32 +9,22 @@ import type { RemoteServiceLink } from '../src/main/remote/service-link.js';
 import { RemoteAccessService } from '../src/main/remote/service.js';
 import type { RemoteHostRequest } from '../src/shared/remote-contracts.js';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, stopDesktop } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
 
 /**
  * 远程访问入口的桌面回归：默认不监听、不写配对记录，并把无效邀请挡在设置页内。
  * 只覆盖 UI 与持久化边界；真实双机握手由 `packages/desktop/tests/remote-link.test.ts` 覆盖。
  */
 test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-remote-home-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-remote-home-');
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
 
   const app = await launchDesktop({
     args: [entry],
-    env: desktopLaunchEnv(process.env, {
-      KPBL_DESKTOP_E2E: '1',
-      KPBL_DESKTOP_HOME: home,
-      KPBL_DESKTOP_USER_DATA: userData,
-    }),
+    env: desktopEnvironment(home, userData),
   });
 
   try {
@@ -168,28 +155,22 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
       'aria-selected',
       'true',
     );
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('同窗口切换主机时释放订阅、核对在途消息并保留本机控制链路', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-remote-home-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-remote-home-');
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
 
   const { guest, service, sent, subscriptions, detached, queried, completeSend } =
     await loopback(home);
   const app = await launchDesktop({
     args: [entry],
-    env: desktopLaunchEnv(process.env, {
-      KPBL_DESKTOP_E2E: '1',
-      KPBL_DESKTOP_HOME: home,
-      KPBL_DESKTOP_USER_DATA: userData,
-    }),
+    env: desktopEnvironment(home, userData),
   });
 
   try {
@@ -279,12 +260,12 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
     await page.getByRole('button', { name: '返回工作台' }).click();
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     await expect(page.locator('.kpbl-remote-root')).toHaveCount(0);
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     completeSend();
     await service.stop();
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 

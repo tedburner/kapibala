@@ -1,39 +1,31 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type Locator, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import type { Locator } from '@playwright/test';
 import { launchDesktop, showTestWindows } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, writeSettings } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 test('全局浮层密度在常规、最窄、最低和最小窗口下保持边界与可操作性', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-visual-'));
+  const { home, dispose } = createIsolatedHome('kpbl-visual-');
   const artifacts = path.resolve('../../.workbuddy/desktop-stage-e');
-  fs.mkdirSync(path.join(home, '.kapibala'));
   fs.mkdirSync(artifacts, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '本地界面验收',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-visual-fixture',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
-  const env = desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: path.join(home, 'state'),
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '本地界面验收',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-visual-fixture',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
   });
+  const env = desktopEnvironment(home, path.join(home, 'state'));
   const app = await launchDesktop({ args: [path.resolve('.')], env });
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -246,6 +238,6 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     );
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });

@@ -1,31 +1,18 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, stopDesktop } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('打包态 kapibala-app:// 窗口经两步同步注票直连 Local Daemon 回环 WS 并完成 Timeline 订阅', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-daemon-home-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-daemon-home-');
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
 
   const app = await launchDesktop({
     args: [entry],
-    env: desktopLaunchEnv(process.env, {
-      KPBL_DESKTOP_E2E: '1',
-      KPBL_DESKTOP_HOME: home,
-      KPBL_DESKTOP_USER_DATA: userData,
-    }),
+    env: desktopEnvironment(home, userData),
   });
 
   try {
@@ -112,7 +99,7 @@ test('打包态 kapibala-app:// 窗口经两步同步注票直连 Local Daemon �
     expect(result.replay.opened).toBe(false);
     expect(result.withQuery.opened).toBe(false);
   } finally {
-    await stop(app);
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    dispose();
   }
 });

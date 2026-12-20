@@ -1,36 +1,27 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { captureClipboard, firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 const artifacts = path.resolve('../../.workbuddy/desktop-stage-e');
-// 环境构造统一走白名单助手：宿主注入的 NODE_OPTIONS / ELECTRON_RUN_AS_NODE 不能进主进程。
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
 test('隔离默认空间的真实窗口、发送与清理', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-');
   const requests: unknown[] = [];
   let cancelled = 0;
   execFileSync('git', ['init', '--quiet', home]);
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let data = '';
     for await (const chunk of request) data += chunk;
     const body = JSON.parse(data);
@@ -111,37 +102,31 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       `data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
     );
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'));
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'unconfigured-fixture',
-          name: '未配置的验收模型',
-          provider: 'openai-compatible',
-          modelName: 'unconfigured',
-          baseURL: 'http://localhost:1/v1',
-          apiKeyEnv: 'KPBL_MISSING_FIXTURE_KEY',
-          contextWindow: 32000,
-        },
-        {
-          id: 'fixture',
-          name: '本地验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: `http://127.0.0.1:${address.port}/v1`,
-          apiKeyEnv: 'KPBL_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'unconfigured-fixture',
-    }),
-  );
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'unconfigured-fixture',
+        name: '未配置的验收模型',
+        provider: 'openai-compatible',
+        modelName: 'unconfigured',
+        baseURL: 'http://localhost:1/v1',
+        apiKeyEnv: 'KPBL_MISSING_FIXTURE_KEY',
+        contextWindow: 32000,
+      },
+      {
+        id: 'fixture',
+        name: '本地验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'unconfigured-fixture',
+  });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -595,39 +580,34 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       scroll: document.documentElement.scrollWidth,
     }));
     expect(bounds.scroll).toBeLessThanOrEqual(bounds.width);
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
     await app.close().catch(() => {});
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await server.close();
+    dispose();
   }
 });
 
 test('常规设置（三卡配色、中英双语、字体字号、恢复默认）与会话归档只读内容预览恢复', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-general-archive-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-general-archive-');
   const defaultRoot = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(defaultRoot, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
   const seeded = await new SessionManager({
     workspaceRoot: defaultRoot,
     projectRootMode: 'exact',
@@ -662,7 +642,7 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
   });
   await seeded.release();
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     const convBtn = page.getByRole('button', { name: '归档内容验收会话', exact: true });
@@ -754,21 +734,20 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
     await expect(convBtn).toBeVisible();
     await expect(page.getByText('关键结论', { exact: true })).toBeVisible();
 
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('默认目录不可用时保持阻断且可使用项目入口，不回退到 home', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-unavailable-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-unavailable-');
   fs.mkdirSync(path.join(home, '.kapibala'));
   fs.writeFileSync(path.join(home, '.kapibala/workspaces'), 'occupied');
   const project = path.join(home, 'project');
   fs.mkdirSync(project);
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('alert')).toContainText('无法使用默认空间');
@@ -792,18 +771,17 @@ test('默认目录不可用时保持阻断且可使用项目入口，不回退�
       .click();
     expect(fs.readFileSync(path.join(home, '.kapibala/workspaces'), 'utf8')).toBe('occupied');
     expect(fs.existsSync(path.join(home, 'proof.txt'))).toBe(false);
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-crash-'));
-  const userData = path.join(home, 'desktop-state');
-  let app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-crash-');
+  let app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     let page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -818,8 +796,8 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     });
-    await stop(app);
-    app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+    await stopDesktop(app);
+    app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
     page = await firstWindow(app);
     await expect(page.getByRole('alert')).toContainText('上次执行未确认完成清理');
     expect(
@@ -829,18 +807,17 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
       ),
     ).toBe(0);
     expect(fs.readFileSync(path.join(userData, 'host-guard.json'), 'utf8')).toBe(record);
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(true);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('Host 端口失联后可清理旧进程并重新连接', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-port-loss-'));
-  const userData = path.join(home, 'desktop-state');
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-port-loss-');
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -879,36 +856,33 @@ test('Host 端口失联后可清理旧进程并重新连接', async () => {
       reason: 'POST_FAILED',
     });
     expect(diagnostic).not.toContain('private provider data');
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发器焦点返回', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-history-'));
+  const { home, dispose } = createIsolatedHome('kpbl-electron-history-');
   const root = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线观察模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线观察模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
   const handle = await new SessionManager({
     workspaceRoot: root,
     projectRootMode: 'exact',
@@ -973,7 +947,7 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
   }
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, path.join(home, 'desktop-state')),
+    env: desktopEnvironment(home, path.join(home, 'desktop-state')),
   });
   try {
     const page = await firstWindow(app);
@@ -1173,17 +1147,16 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     await page.getByRole('button', { name: '返回底部', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Markdown 验收', exact: true })).toBeVisible();
     await page.screenshot({ path: path.join(artifacts, 'history-virtualized.png') });
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('渲染层异常由错误边界兜底，恢复界面可重载回正常会话', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-boundary-'));
-  const userData = path.join(home, 'desktop-state');
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-boundary-');
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -1203,19 +1176,18 @@ test('渲染层异常由错误边界兜底，恢复界面可重载回正常会�
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     // 边界捕获的渲染错误不是未处理异常，不应产生 pageerror。
     expect(errors).toEqual([]);
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('项目工作区写入图片后自动预览并保留 chip 入口', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-artifact-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-artifact-');
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-artifact-project-'));
   execFileSync('git', ['init', '--quiet', project]);
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let data = '';
     for await (const chunk of request) data += chunk;
     const body = JSON.parse(data);
@@ -1234,28 +1206,22 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
       `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: '本地链路验证完成。' }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
     );
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'));
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '本地验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: `http://127.0.0.1:${address.port}/v1`,
-          apiKeyEnv: 'KPBL_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '本地验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -1309,11 +1275,11 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
       'aria-selected',
       'true',
     );
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await server.close();
+    dispose();
     fs.rmSync(project, { recursive: true, force: true });
   }
 });
