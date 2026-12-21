@@ -9,7 +9,12 @@ import type { RemoteServiceLink } from '../src/main/remote/service-link.js';
 import { RemoteAccessService } from '../src/main/remote/service.js';
 import type { RemoteHostRequest } from '../src/shared/remote-contracts.js';
 import { firstWindow, launchDesktop } from './desktop-app.js';
-import { createIsolatedHome, desktopEnvironment, stopDesktop } from './support/desktop.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  stopDesktop,
+  testArtifacts,
+} from './support/desktop.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -18,8 +23,10 @@ const entry = path.resolve('.');
  * 远程访问入口的桌面回归：默认不监听、不写配对记录，并把无效邀请挡在设置页内。
  * 只覆盖 UI 与持久化边界；真实双机握手由 `packages/desktop/tests/remote-link.test.ts` 覆盖。
  */
-test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', async () => {
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', async ({}, testInfo) => {
   const { home, userData, dispose } = createIsolatedHome('kpbl-electron-remote-home-');
+  const artifacts = testArtifacts(testInfo);
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
 
   const app = await launchDesktop({
@@ -45,13 +52,13 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await expect(paste).toBeFocused();
     await expect(invite).toBeVisible();
     await chooser.screenshot({
-      path: path.resolve('../../.workbuddy/desktop-stage-e/host-methods.png'),
+      path: path.join(artifacts, 'host-methods.png'),
     });
     await paste.click();
     const add = page.getByRole('dialog', { name: '粘贴配对链接' });
     const input = add.getByRole('textbox', { name: '邀请链接' });
     await expect(input).toBeFocused();
-    await page.screenshot({ path: path.resolve('../../.workbuddy/desktop-stage-e/add-host.png') });
+    await page.screenshot({ path: path.join(artifacts, 'add-host.png') });
     await input.fill('https://example.com/pair');
     await input.press('Enter');
     await expect(add.getByRole('alert')).toHaveText('邀请链接无效，请重新复制完整链接。');
@@ -67,7 +74,7 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
     await expect(sharing).not.toBeChecked();
     await expect(local.getByRole('button', { name: '生成邀请码' })).toBeHidden();
     await local.screenshot({
-      path: path.resolve('../../.workbuddy/desktop-stage-e/host-invite.png'),
+      path: path.join(artifacts, 'host-invite.png'),
     });
     await local.getByRole('button', { name: '返回' }).click();
     await paste.click();
@@ -162,7 +169,9 @@ test('远程访问设置页默认关闭共享，并拒绝无效邀请链接', as
   }
 });
 
-test('同窗口切换主机时释放订阅、核对在途消息并保留本机控制链路', async () => {
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('同窗口切换主机时释放订阅、核对在途消息并保留本机控制链路', async ({}, testInfo) => {
+  const artifacts = testArtifacts(testInfo);
   const { home, userData, dispose } = createIsolatedHome('kpbl-electron-remote-home-');
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
 
@@ -191,7 +200,7 @@ test('同窗口切换主机时释放订阅、核对在途消息并保留本机�
     // 启动后后台自动连接已配对主机，主机列表直接反映在线状态与传输路径。
     await expect(host).toContainText('已连接');
     await expect(host).toContainText('经由局域网');
-    await page.screenshot({ path: path.resolve('../../.workbuddy/desktop-stage-e/host-menu.png') });
+    await page.screenshot({ path: path.join(artifacts, 'host-menu.png') });
     await host.click();
     // 切换主机在当前主窗口内完成，不再新开独立窗口。
     await expect(page.locator('.kpbl-remote-root')).toBeVisible();

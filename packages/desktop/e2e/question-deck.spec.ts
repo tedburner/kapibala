@@ -8,6 +8,7 @@ import {
   stopDesktop,
   writeSettings,
 } from './support/desktop.js';
+import { replyText, replyToolCalls } from './support/sse.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -22,48 +23,31 @@ test('底部输入坞内联澄清提问叠卡 QuestionDeck：在 Plan 模式下�
       rawBody += String(chunk);
     }
     requestStep += 1;
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
 
     if (requestStep === 1) {
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'q-e2e-1',
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_e2e_ask_1',
-                    type: 'function',
-                    function: {
-                      name: 'ask_question',
-                      arguments: JSON.stringify({
-                        questions: [
-                          {
-                            id: 'storage_engine',
-                            header: '持久化引擎',
-                            question: '请选择会话存储实现方式：',
-                            options: [
-                              { label: 'JSONL 追加流', description: '零外部原生依赖且崩溃安全' },
-                              { label: 'SQLite WAL', description: '单文件事务索引' },
-                            ],
-                          },
-                        ],
-                      }),
-                    },
-                  },
+      replyToolCalls(
+        response,
+        {
+          id: 'call_e2e_ask_1',
+          name: 'ask_question',
+          arguments: {
+            questions: [
+              {
+                id: 'storage_engine',
+                header: '持久化引擎',
+                question: '请选择会话存储实现方式：',
+                options: [
+                  { label: 'JSONL 追加流', description: '零外部原生依赖且崩溃安全' },
+                  { label: 'SQLite WAL', description: '单文件事务索引' },
                 ],
               },
-              finish_reason: null,
-            },
-          ],
-        })}\n\ndata: ${JSON.stringify({
+            ],
+          },
+        },
+        {
           id: 'q-e2e-1',
-          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
           usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
-        })}\n\ndata: [DONE]\n\n`,
+        },
       );
       return;
     }
@@ -76,24 +60,10 @@ test('底部输入坞内联澄清提问叠卡 QuestionDeck：在 Plan 模式下�
     const selected = toolPayload?.answers?.storage_engine?.selectedLabels?.join(',') ?? '';
     const custom = toolPayload?.answers?.storage_engine?.customText ?? '';
 
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'q-e2e-2',
-        choices: [
-          {
-            index: 0,
-            delta: {
-              content: `规划已锁定方案：${selected}（备注：${custom}）。`,
-            },
-            finish_reason: null,
-          },
-        ],
-      })}\n\ndata: ${JSON.stringify({
-        id: 'q-e2e-2',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 180, completion_tokens: 30, total_tokens: 210 },
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, `规划已锁定方案：${selected}（备注：${custom}）。`, {
+      id: 'q-e2e-2',
+      usage: { prompt_tokens: 180, completion_tokens: 30, total_tokens: 210 },
+    });
   });
 
   writeSettings(home, {

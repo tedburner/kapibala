@@ -52,6 +52,19 @@ describe('桌面端零依赖强类型双语词典与排版工具（shared/i18n�
     );
   });
 
+  it('英文词典不包含误拷入的 CJK 字符或全角标点（语言自称白名单除外）', () => {
+    const cjkOrFullwidth =
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65]/u;
+    const allowlist = new Set<string>([
+      // 语言选择器始终以母语自称展示「简体中文」，方便英文界面用户找回中文入口。
+      'general.languageZh',
+    ]);
+    const leaked = Object.entries(EN_MESSAGES)
+      .filter(([key, value]) => !allowlist.has(key) && cjkOrFullwidth.test(value))
+      .map(([key, value]) => `${key}: ${value}`);
+    expect(leaked).toEqual([]);
+  });
+
   it('安全解析界面与代码等宽字体栈，剥离非法 CSS 注入字符并夹紧字号边界', () => {
     expect(resolveSansFontStack('system')).toContain('PingFang SC');
     expect(resolveMonoFontStack('jetbrains-mono')).toContain('"JetBrains Mono"');

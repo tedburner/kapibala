@@ -12,6 +12,7 @@ import {
   stopDesktop,
   writeSettings,
 } from './support/desktop.js';
+import { replyText } from './support/sse.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -44,13 +45,7 @@ test.describe
         }
         if (replyOk) {
           replyCount += 1;
-          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-          res.write(
-            `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: `第${replyCount}轮回复` }, finish_reason: null }] })}\n\n`,
-          );
-          res.end(
-            `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-          );
+          replyText(res, `第${replyCount}轮回复`, { id: 'fixture' });
           return;
         }
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -242,19 +237,21 @@ test.describe
     });
 
     test('技能无任务直发：新对话与已打开会话均发送即执行', async () => {
-      // 1. 新对话草稿态直接发送 /skill demo-skill：自动创建会话并执行，不再报「需在已打开会话中使用」
-      await page.getByLabel('发送消息').fill('/skill demo-skill');
-      await page.getByLabel('发送消息').press('Enter');
-      await expect(page.getByText(/斜杠命令需要在已打开的会话中使用/)).toHaveCount(0);
-      await expect(page.getByText(/请输入合法技能名和非空任务/)).toHaveCount(0);
-      await expect(page.getByLabel('发送消息')).toHaveValue('', { timeout: 10_000 });
-      await expect(page.getByLabel('发送消息')).toBeEnabled({ timeout: 15_000 });
+      await test.step('新对话草稿态直接发送 /skill demo-skill：自动创建会话并执行，不再报「需在已打开会话中使用」', async () => {
+        await page.getByLabel('发送消息').fill('/skill demo-skill');
+        await page.getByLabel('发送消息').press('Enter');
+        await expect(page.getByText(/斜杠命令需要在已打开的会话中使用/)).toHaveCount(0);
+        await expect(page.getByText(/请输入合法技能名和非空任务/)).toHaveCount(0);
+        await expect(page.getByLabel('发送消息')).toHaveValue('', { timeout: 10_000 });
+        await expect(page.getByLabel('发送消息')).toBeEnabled({ timeout: 15_000 });
+      });
 
-      // 2. 已打开会话内再次无任务直发 /skill demo-skill 同样走通收据管线
-      await page.getByLabel('发送消息').fill('/skill demo-skill');
-      await page.getByLabel('发送消息').press('Enter');
-      await expect(page.getByText(/请输入合法技能名和非空任务/)).toHaveCount(0);
-      await expect(page.getByLabel('发送消息')).toHaveValue('', { timeout: 10_000 });
+      await test.step('已打开会话内再次无任务直发 /skill demo-skill 同样走通收据管线', async () => {
+        await page.getByLabel('发送消息').fill('/skill demo-skill');
+        await page.getByLabel('发送消息').press('Enter');
+        await expect(page.getByText(/请输入合法技能名和非空任务/)).toHaveCount(0);
+        await expect(page.getByLabel('发送消息')).toHaveValue('', { timeout: 10_000 });
+      });
     });
 
     test('↑/↓ 召回本会话已发送问句并保留未提交草稿', async () => {

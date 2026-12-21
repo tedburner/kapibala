@@ -220,7 +220,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-node24
-          path: |
-            packages/desktop/test-results
-            .workbuddy/desktop-stage-b/*.png
+          # 失败截图、trace 与 testArtifacts 产物都按用例落在 test-results/<用例>/ 下，随该目录一并归档。
+          path: packages/desktop/test-results
           if-no-files-found: ignore

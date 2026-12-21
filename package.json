@@ -51,6 +51,8 @@
     "typecheck:mobile": "pnpm --dir apps/mobile typecheck",
     "check-desktop": "tsx scripts/check-desktop.ts",
     "verify:desktop": "pnpm build:desktop && pnpm typecheck:desktop && pnpm check-desktop --artifacts && pnpm exec vitest run packages/desktop/tests && pnpm --filter @kiturone/kapibala-desktop e2e",
+    "e2e:desktop": "pnpm --filter @kiturone/kapibala-desktop exec playwright test",
+    "e2e:desktop:repeat": "pnpm --filter @kiturone/kapibala-desktop exec playwright test --repeat-each=3",
     "pack:desktop": "tsx scripts/desktop-package.ts"
   },
   "devDependencies": {

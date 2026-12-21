@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { launchDesktop } from '../e2e/desktop-app.js';
+import { firstWindow, launchDesktop } from '../e2e/desktop-app.js';
 import { startLocalServer, writeSettings } from '../e2e/support/desktop.js';
+import { replyText, replyToolCalls } from '../e2e/support/sse.js';
 import { expect, test } from '../e2e/support/test.js';
 
 test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PATH，移除应用保留数据', async () => {
@@ -42,28 +43,18 @@ test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PAT
     let text = '';
     for await (const part of request) text += part;
     const input = JSON.parse(text);
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const delta =
-      input.messages.at(-1)?.role === 'tool'
-        ? { content: '安装后链路通过。' }
-        : {
-            tool_calls: [
-              {
-                index: 0,
-                id: 'installed-write',
-                type: 'function',
-                function: {
-                  name: 'write_file',
-                  arguments: JSON.stringify({
-                    path: 'installed-proof.txt',
-                    content: 'packaged-tool-proof',
-                  }),
-                },
-              },
-            ],
-          };
-    response.end(
-      `data: ${JSON.stringify({ id: 'installed', choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'installed', choices: [{ index: 0, delta: {}, finish_reason: input.messages.at(-1)?.role === 'tool' ? 'stop' : 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+    if (input.messages.at(-1)?.role === 'tool') {
+      replyText(response, '安装后链路通过。', { id: 'installed' });
+      return;
+    }
+    replyToolCalls(
+      response,
+      {
+        id: 'installed-write',
+        name: 'write_file',
+        arguments: { path: 'installed-proof.txt', content: 'packaged-tool-proof' },
+      },
+      { id: 'installed' },
     );
   });
   const settings = path.join(home, '.kapibala/settings.json');
@@ -119,7 +110,7 @@ test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PAT
     env,
   });
   try {
-    const page = await app.firstWindow();
+    const page = await firstWindow(app);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const identity = await app.evaluate(({ app }) => ({

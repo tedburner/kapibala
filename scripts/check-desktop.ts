@@ -298,6 +298,14 @@ export function checkDesktop(artifacts = false): void {
       `${relative}: 必须从 support/test.js 导入 test/expect 以启用失败诊断`,
     );
     insist(!/\b_electron\b/.test(source), `${relative}: 仅 desktop-app.ts 可直接使用 _electron`);
+    insist(
+      !/\.firstWindow\s*\(/.test(source),
+      `${relative}: 必须调用 desktop-app.ts 的 firstWindow(app)，统一保留 reducedMotion 与窗口诊断`,
+    );
+    insist(
+      !/text\/event-stream|chat\.completion\.chunk|\[DONE\]/.test(source),
+      `${relative}: SSE 响应必须经 e2e/support/sse.ts 的剧本桩构造，禁止手写协议帧`,
+    );
   }
   for (const launcher of ['scripts/dev.mjs', 'scripts/try-packaged.mjs'])
     insist(

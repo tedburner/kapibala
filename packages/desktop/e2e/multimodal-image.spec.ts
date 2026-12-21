@@ -9,6 +9,7 @@ import {
   stopDesktop,
   writeSettings,
 } from './support/desktop.js';
+import { replyText } from './support/sse.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -44,24 +45,13 @@ test('多模态图片输入闭环：选图/粘贴挂载缩略图胶囊、非视�
     } catch {
       /* ignore */
     }
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.end(
-      `data: ${JSON.stringify({
+    replyText(
+      response,
+      receivedImageUrl ? '已收到并解析你发送的 PNG 图片。' : '未检测到图片负载。',
+      {
         id: 'mm-e2e-1',
-        choices: [
-          {
-            index: 0,
-            delta: {
-              content: receivedImageUrl ? '已收到并解析你发送的 PNG 图片。' : '未检测到图片负载。',
-            },
-            finish_reason: null,
-          },
-        ],
-      })}\n\ndata: ${JSON.stringify({
-        id: 'mm-e2e-1',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
         usage: { prompt_tokens: 90, completion_tokens: 20, total_tokens: 110 },
-      })}\n\ndata: [DONE]\n\n`,
+      },
     );
   });
 

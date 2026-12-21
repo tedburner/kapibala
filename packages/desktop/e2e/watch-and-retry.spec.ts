@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { launchDesktop } from './desktop-app.js';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 import {
   createIsolatedHome,
   desktopEnvironment,
@@ -10,6 +10,7 @@ import {
   stopDesktop,
   writeSettings,
 } from './support/desktop.js';
+import { replyText, replyToolCalls } from './support/sse.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -33,26 +34,14 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
           : '新分支后续追问回答';
     const promptTokens = current === 1 ? 100 : current === 2 ? 120 : 160;
     const completionTokens = current === 1 ? 50 : current === 2 ? 80 : 40;
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.write(
-      `data: ${JSON.stringify({
-        id: `retry-${current}`,
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: { content }, finish_reason: null }],
-      })}\n\n`,
-    );
-    response.end(
-      `data: ${JSON.stringify({
-        id: `retry-${current}`,
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        usage: {
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          total_tokens: promptTokens + completionTokens,
-        },
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, content, {
+      id: `retry-${current}`,
+      usage: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: promptTokens + completionTokens,
+      },
+    });
   });
 
   writeSettings(home, {
@@ -72,8 +61,7 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
   });
 
   const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const page = await firstWindow(app);
 
   try {
     const input = page.getByRole('textbox', { name: '发送消息' });
@@ -123,70 +111,29 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
     let raw = '';
     for await (const chunk of request) raw += chunk.toString('utf8');
     requestIndex++;
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
 
     if (requestIndex === 1) {
       // 第 1 次模型请求：调用 watch_start 监视 watched.txt
-      const args = JSON.stringify({
-        kind: 'file_change',
-        target: 'watched.txt',
-        intervalMs: 2000,
-        deadlineAt: Date.now() + 60_000,
-      });
-      response.write(
-        `data: ${JSON.stringify({
-          id: 'watch-1',
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_watch_1',
-                    type: 'function',
-                    function: { name: 'watch_start', arguments: args },
-                  },
-                ],
-              },
-              finish_reason: null,
-            },
-          ],
-        })}\n\n`,
-      );
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'watch-1',
-          object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-        })}\n\ndata: [DONE]\n\n`,
+      replyToolCalls(
+        response,
+        {
+          id: 'call_watch_1',
+          name: 'watch_start',
+          arguments: JSON.stringify({
+            kind: 'file_change',
+            target: 'watched.txt',
+            intervalMs: 2000,
+            deadlineAt: Date.now() + 60_000,
+          }),
+        },
+        { id: 'watch-1' },
       );
       return;
     }
 
     if (requestIndex === 2) {
       // 工具执行成功后的同轮收尾回答
-      response.write(
-        `data: ${JSON.stringify({
-          id: 'watch-2',
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              index: 0,
-              delta: { content: '已登记文件监视，等待 watched.txt 变更。' },
-              finish_reason: null,
-            },
-          ],
-        })}\n\n`,
-      );
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'watch-2',
-          object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        })}\n\ndata: [DONE]\n\n`,
-      );
+      replyText(response, '已登记文件监视，等待 watched.txt 变更。', { id: 'watch-2' });
       return;
     }
 
@@ -195,20 +142,7 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
     const resumeReply = hasWatchPayload
       ? '检测到 watched.txt 外部更新，已完成自动续跑处理！'
       : '错误：未在上下文中看到 watch-event 通知';
-    response.write(
-      `data: ${JSON.stringify({
-        id: 'watch-3',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: { content: resumeReply }, finish_reason: null }],
-      })}\n\n`,
-    );
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'watch-3',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, resumeReply, { id: 'watch-3' });
   });
 
   writeSettings(home, {
@@ -228,8 +162,7 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
   });
 
   const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const page = await firstWindow(app);
 
   try {
     const input = page.getByRole('textbox', { name: '发送消息' });

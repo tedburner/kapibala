@@ -18,6 +18,7 @@ interface DesktopDiagnostics {
   label: string;
   main: string[];
   renderer: string[];
+  pageErrors: string[];
 }
 
 const diagnostics: DesktopDiagnostics[] = [];
@@ -53,8 +54,18 @@ function attachPageDiagnostics(application: ElectronApplication, page: Page): vo
     appendBounded(capture.renderer, `[console.${message.type()}] ${message.text()}\n`);
   });
   page.on('pageerror', (error) => {
-    appendBounded(capture.renderer, `[pageerror] ${error.stack ?? error.message}\n`);
+    const detail = error.stack ?? error.message;
+    appendBounded(capture.renderer, `[pageerror] ${detail}\n`);
+    capture.pageErrors.push(`[${capture.label}] ${error.message}`);
   });
+}
+
+/**
+ * 返回当前用例期间各 Electron 渲染窗口捕获到的全部未处理 `pageerror`。
+ * 供 `e2e/support/test.ts` 的自动夹具在用例收尾阶段执行零容忍断言，避免渲染异常被静默吞掉。
+ */
+export function collectPageErrors(): string[] {
+  return diagnostics.flatMap((capture) => capture.pageErrors);
 }
 
 /**
@@ -95,6 +106,7 @@ export async function launchDesktop(options: LaunchOptions & { env: Record<strin
     label: `app-${diagnostics.length + 1}`,
     main: [],
     renderer: [],
+    pageErrors: [],
   };
   diagnostics.push(capture);
   const child = application.process();

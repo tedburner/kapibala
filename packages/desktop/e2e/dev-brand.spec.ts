@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { developmentExecutable } from '../scripts/dev-runtime.mjs';
-import { launchDesktop } from './desktop-app.js';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 import { createIsolatedHome, desktopEnvironment } from './support/desktop.js';
 import { expect, test } from './support/test.js';
 
@@ -34,7 +34,7 @@ test('macOS 开发应用包使用 Kapibala 名称且不改变原 Electron 包', 
       env: desktopEnvironment(home, path.join(home, 'state')),
     });
     try {
-      const window = await app.firstWindow();
+      const window = await firstWindow(app);
       await expect(window.getByRole('button', { name: '打开设置' })).toBeVisible();
       expect(await app.evaluate(({ app }) => app.getName())).toBe('Kapibala');
       expect(

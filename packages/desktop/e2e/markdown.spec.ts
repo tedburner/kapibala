@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { captureClipboard, launchDesktop } from './desktop-app.js';
+import { captureClipboard, firstWindow, launchDesktop } from './desktop-app.js';
 import {
   createIsolatedHome,
   desktopEnvironment,
@@ -10,6 +10,7 @@ import {
   stopDesktop,
   writeSettings,
 } from './support/desktop.js';
+import { sseChunk, sseDone } from './support/sse.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -62,28 +63,11 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
     for await (const _chunk of request) {
       // 消费请求体即可，本用例固定返回富格式验收负载。
     }
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.write(
-      `data: ${JSON.stringify({
-        id: 'md-fixture',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: { reasoning_content: thinkingBody }, finish_reason: null }],
-      })}\n\n`,
-    );
-    response.write(
-      `data: ${JSON.stringify({
-        id: 'md-fixture',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: { content: replyBody }, finish_reason: null }],
-      })}\n\n`,
-    );
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'md-fixture',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    sseChunk(response, { reasoning_content: thinkingBody }, { id: 'md-fixture' });
+    sseChunk(response, { content: replyBody }, { id: 'md-fixture' });
+    sseChunk(response, {}, { id: 'md-fixture', finishReason: 'stop' });
+    sseDone(response);
+    response.end();
   });
 
   writeSettings(home, {
@@ -103,7 +87,7 @@ test('Streamdown 正文排版、全语言高亮、折行开关、Mermaid、KaTeX
   });
 
   const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
-  const page = await app.firstWindow();
+  const page = await firstWindow(app);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));

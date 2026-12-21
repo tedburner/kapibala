@@ -33,7 +33,7 @@ pnpm verify
 
 根 `pnpm build` 保持四包构建（`core` / `mcp` / `host` / `cli`），不调用 Electron/Vite；`pnpm verify` 纳入桌面类型、纯逻辑测试及源码边界，真实 GUI 回归单独走 `verify:desktop`。CI 新增 macOS/Windows 桌面任务，与 Node 20 的 CLI/SDK 门禁分开。
 
-Electron E2E 默认在后台运行。测试窗口保持隐藏，Playwright 仍可操作界面和保存截图。需要观察窗口时，在启动测试前设置 `KPBL_DESKTOP_E2E_SHOW=1`。后台复制测试使用页面内的剪贴板替身，有窗口调试使用系统剪贴板。
+Electron E2E 默认在后台运行。测试窗口保持隐藏，Playwright 仍可操作界面和保存截图。需要观察窗口时，在启动测试前设置 `KPBL_DESKTOP_E2E_SHOW=1`。后台复制测试使用页面内的剪贴板替身，有窗口调试使用系统剪贴板。只跑真实窗口用例用 `pnpm e2e:desktop`（`-g "标题关键字"` 或传 spec 路径缩小，需先 `pnpm build:desktop`）；`pnpm e2e:desktop:repeat` 以 `--repeat-each=3` 抽检 flake；失败截图、`trace.zip` 与用例自写产物落在 `packages/desktop/test-results/<用例>/`。用例索引、夹具约定与证红（负控）纪律见 [packages/desktop/e2e/README.md](../packages/desktop/e2e/README.md)。
 
 `dev:desktop` 使用 `packages/desktop/scripts/dev.mjs`：先构建共享产物，启动仅绑定 loopback 的 Vite Renderer，再通过私有父子 IPC 请求 Main 正常退出，等待工具清理、Host 正常退出及 guard 清除后才重建并启动。源码内容指纹过滤构建器产生的元数据事件；Renderer 更新走 Vite，不以强杀 Host 换取热更新。清理失败停止重启，保留 guard。该开发 IPC 仅在非打包、Node 父子 IPC 和随机开发令牌同时存在时启用，不暴露给 Renderer。macOS 开发入口会在 `.workbuddy/desktop-dev-runtime/` 缓存独立的 Electron 应用包副本，将菜单栏与 Dock 名称设为 Kapibala 并重新签名；不修改依赖中的 Electron 包。
 
@@ -288,9 +288,9 @@ About 读取实际应用/运行时版本、平台与通知/托盘支持状态，
 
 E2E 在 app ready 前设置隔离 Electron userData，在任何 Host、Session 或日志器创建前注入隔离 homeDirectory 及其全部派生用户路径，各测试使用独立临时项目。清除或替换真实 Provider 环境凭证，隔离全局指令、Skill/MCP 配置、日志和审计恢复；本地夹具不访问付费 API。真实用户目录的无访问断言覆盖父会话、子代理和异常清理，不靠替换进程 HOME 或只隔离 SessionManager 通过。测试结束关闭窗口、Host、工具后代和订阅，失败时也执行清理并保留证据。
 
-E2E 夹具集中在 `packages/desktop/e2e/support/`：隔离 home、全局配置落盘、回环 HTTP/SSE 桩服务与 Electron 退出统一走 `desktop.ts`，spec 从 `test.ts` 导入 `test` / `expect`，失败时自动附加 `app-N-main.log`（主进程 stdout/stderr）与 `app-N-renderer.log`（渲染层 console/pageerror）。轮次终态用正向信号判定（助手回复落屏、产物落盘），不要把「停止按钮数量为 0」这类负向断言当作完成信号。`pnpm check-desktop` 静态禁止 `waitForTimeout`、`.only` / `.fixme`、spec 内直接 `http.createServer` / `.listen`，以及绕过 `support/test.ts` 直接导入 `@playwright/test`。
+E2E 夹具集中在 `packages/desktop/e2e/support/`：隔离 home、全局配置落盘、回环 HTTP 桩服务、`testArtifacts`（按用例独占 `test-results/<用例>/artifacts`）与 Electron 退出统一走 `desktop.ts`；OpenAI 兼容 SSE 协议帧（`replyText` / `replyToolCalls` 及中途暂停的 `createSseGate`）只经 `sse.ts` 构造；spec 从 `test.ts` 导入 `test` / `expect`，失败时自动附加 `app-N-main.log`（主进程 stdout/stderr）与 `app-N-renderer.log`（渲染层 console/pageerror），并保留失败截图与 `trace.zip`。真实窗口统一经 `desktop-app.ts` 的 `firstWindow(app)` 获取（保留 `reducedMotion` 模拟与窗口诊断）。长流程用例用 `test.step` 分段，轮次终态用正向信号判定（助手回复落屏、产物落盘），不要把「停止按钮数量为 0」这类负向断言当作完成信号。新增或修改用例须做证红（负控）验证：先让用例在预期断言上真实失败，再恢复并复跑通过；疑似 flake 用 `--repeat-each=3` 复现根因，不靠重试或 `waitForTimeout` 掩盖。`pnpm check-desktop` 静态禁止 `waitForTimeout`、`.only` / `.fixme`、spec 内直接 `http.createServer` / `.listen`、绕过 `support/test.ts` 直接导入 `@playwright/test`、spec 内直接 `.firstWindow(` 以及手写 SSE 协议帧字面量。
 
-根 `pnpm verify` 按 `typecheck → test → lint` 执行，已纳入桌面静态检查（`check-desktop`）、可观测性 AST 门禁（`check-observability`，覆盖 `terminal-service.ts` 等）和桌面单测；Vitest 排除 Playwright 用例。E2E 与安装后 smoke 单列，避免将无界面 CI 的通过当成桌面交付完成。Windows、macOS、Linux 在各自平台运行，Linux 使用图形测试环境，不能添加 `--no-sandbox` 消除启动错误。
+根 `pnpm verify` 按 `typecheck → test → lint` 执行，已纳入桌面静态检查（`check-desktop`）、可观测性 AST 门禁（`check-observability`，覆盖 `terminal-service.ts` 等）和桌面单测；Vitest 排除 Playwright 用例。E2E 与安装后 smoke 单列，避免将无界面 CI 的通过当成桌面交付完成。`verify` 工作流的 `desktop` 任务只在 `macos-latest` 与 `windows-latest` 运行 `pnpm verify:desktop`（归档 `packages/desktop/test-results`）；Linux 不在真实窗口全量 E2E 矩阵内，覆盖来自打包链路（`desktop-package.yml` / `release.yml` / `desktop-candidate.yml`）在 `xvfb-run` 下执行的安装副本冒烟。Linux 本地可在图形会话中运行 `verify:desktop`，不能添加 `--no-sandbox` 消除启动错误，也不把无图形环境下的跳过记作通过。
 
 ## 7. 提交前与正式交付
 

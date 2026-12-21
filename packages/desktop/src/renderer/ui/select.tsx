@@ -139,7 +139,7 @@ export function Select<T extends string>({
           onClick={() => openAndSyncHighlight(!open)}
           onKeyDown={handleKeyDown}
         >
-          <span className="truncate">{selected ? selected.label : placeholder}</span>
+          <span className="truncate leading-normal">{selected ? selected.label : placeholder}</span>
         </Button>
       }
     >
@@ -301,7 +301,7 @@ export function Combobox<T extends string>({
           className={className}
           onClick={() => handleOpenChange(!open)}
         >
-          <span className="truncate">{selected ? selected.label : placeholder}</span>
+          <span className="truncate leading-normal">{selected ? selected.label : placeholder}</span>
         </Button>
       }
     >

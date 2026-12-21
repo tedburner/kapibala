@@ -8,6 +8,7 @@ import {
   stopDesktop,
   writeSettings,
 } from './support/desktop.js';
+import { replyText } from './support/sse.js';
 import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
@@ -19,28 +20,15 @@ test('右侧工作台常驻「上下文」标签与状态条胶囊：8 维 Token
     for await (const _chunk of request) {
       // 消费请求体，确保连接干净结束
     }
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'ctx-1',
-        choices: [
-          {
-            index: 0,
-            delta: { content: '已完成上下文与缓存命中对账验证。' },
-            finish_reason: null,
-          },
-        ],
-      })}\n\ndata: ${JSON.stringify({
-        id: 'ctx-1',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        usage: {
-          prompt_tokens: 2400,
-          completion_tokens: 180,
-          total_tokens: 2580,
-          prompt_tokens_details: { cached_tokens: 1800 },
-        },
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, '已完成上下文与缓存命中对账验证。', {
+      id: 'ctx-1',
+      usage: {
+        prompt_tokens: 2400,
+        completion_tokens: 180,
+        total_tokens: 2580,
+        prompt_tokens_details: { cached_tokens: 1800 },
+      },
+    });
   });
 
   writeSettings(home, {

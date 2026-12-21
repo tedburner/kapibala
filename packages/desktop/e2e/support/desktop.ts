@@ -3,7 +3,7 @@ import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { ElectronApplication } from '@playwright/test';
+import type { ElectronApplication, TestInfo } from '@playwright/test';
 import { desktopLaunchEnv } from '../../scripts/launch-env.mjs';
 
 /**
@@ -54,6 +54,18 @@ export function createIsolatedHome(prefix: string): IsolatedHome {
 export function writeSettings(home: string, settings: unknown): void {
   fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
   fs.writeFileSync(path.join(home, '.kapibala/settings.json'), JSON.stringify(settings));
+}
+
+/**
+ * 返回当前用例独占的截图与测量产物目录（`test-results/<用例>/artifacts`），并确保已创建。
+ *
+ * 前置约束：只能在 Playwright 用例内调用；不再写入 `.workbuddy/desktop-stage-e` 这类跨用例
+ * 共享路径，避免并行 worker 或重复运行时相互覆盖。产物随 `test-results` 目录被 CI 归档。
+ */
+export function testArtifacts(testInfo: TestInfo): string {
+  const directory = testInfo.outputPath('artifacts');
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
 }
 
 /**

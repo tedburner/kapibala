@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { launchDesktop } from './desktop-app.js';
+import { firstWindow, launchDesktop } from './desktop-app.js';
 import { createIsolatedHome, desktopEnvironment, writeSettings } from './support/desktop.js';
 import { expect, test } from './support/test.js';
 
@@ -72,8 +72,7 @@ test('任务面板：pill 进度、浮层四态与底栏状态条', async () => 
     env: desktopEnvironment(home, path.join(home, 'desktop-state')),
   });
   try {
-    const page = await app.firstWindow();
-    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const page = await firstWindow(app);
     await page.getByRole('button', { name: '搜索或运行命令' }).click();
     const palette = page.getByRole('dialog', { name: '命令面板', exact: true });
     await palette.getByRole('combobox', { name: '搜索会话或命令' }).fill('任务面板验收');
@@ -197,8 +196,7 @@ test('后续轮次自动收起已完成任务看板，且继续历史会话支�
     env: desktopEnvironment(home, path.join(home, 'desktop-state')),
   });
   try {
-    const page = await app.firstWindow();
-    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const page = await firstWindow(app);
     await page.getByRole('button', { name: '历史第一问：升级依赖版本', exact: true }).click();
 
     await expect(page.getByText('需要从编译期和运行期两个层面验证。')).toBeVisible({
