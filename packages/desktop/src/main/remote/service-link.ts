@@ -4,7 +4,7 @@ import {
   type RemoteHostEvent,
   type RemoteHostRequest,
 } from '../../shared/remote-contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
+import type { ControlIdentity } from '../../shared/wire-peer.js';
 import { type MainFallbackLogInput, digestMainValue } from '../main-logger.js';
 
 /** 主进程一端的远程专用端口；Electron 的 MessagePortMain 满足该形状，测试可用 Node MessagePort 适配。 */

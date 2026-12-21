@@ -184,6 +184,23 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['automation.triggered', 'automation.completed', 'automation.failed'],
     description: '本地跨进程原子锁 Cron 调度器、活跃运行认领恢复、Worktree 安全清理与防自繁殖护栏',
   },
+  daemon: {
+    kind: 'subsystem',
+    domain: 'desktop.host',
+    auditEvents: [
+      'daemon.lifecycle',
+      'daemon.ws_auth',
+      'remote.route_switch',
+      'remote.security_abort',
+    ],
+    description: '桌面 Local Daemon 实例锁、回环 WS 票据鉴权、多线路切换与安全熔断审计',
+  },
+  timeline: {
+    kind: 'subsystem',
+    domain: 'desktop.host',
+    auditEvents: ['timeline.resync'],
+    description: '统一增量 Timeline 60ms 合并提交（运行日志）、持久化水位与单连接背压恢复审计',
+  },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
   read_file: {

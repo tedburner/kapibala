@@ -1,10 +1,11 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
-import { launchDesktop } from '../e2e/desktop-app.js';
+import { firstWindow, launchDesktop } from '../e2e/desktop-app.js';
+import { startLocalServer, writeSettings } from '../e2e/support/desktop.js';
+import { replyText, replyToolCalls } from '../e2e/support/sse.js';
+import { expect, test } from '../e2e/support/test.js';
 
 test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PATH，移除应用保留数据', async () => {
   const source = process.env.KPBL_PACKAGED_SOURCE;
@@ -38,56 +39,40 @@ test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PAT
       : process.platform === 'win32'
         ? path.join(target, `${executableName}.exe`)
         : path.join(target, candidate ? 'kapibala' : 'kapibala-test');
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let text = '';
     for await (const part of request) text += part;
     const input = JSON.parse(text);
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const delta =
-      input.messages.at(-1)?.role === 'tool'
-        ? { content: '安装后链路通过。' }
-        : {
-            tool_calls: [
-              {
-                index: 0,
-                id: 'installed-write',
-                type: 'function',
-                function: {
-                  name: 'write_file',
-                  arguments: JSON.stringify({
-                    path: 'installed-proof.txt',
-                    content: 'packaged-tool-proof',
-                  }),
-                },
-              },
-            ],
-          };
-    response.end(
-      `data: ${JSON.stringify({ id: 'installed', choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'installed', choices: [{ index: 0, delta: {}, finish_reason: input.messages.at(-1)?.role === 'tool' ? 'stop' : 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+    if (input.messages.at(-1)?.role === 'tool') {
+      replyText(response, '安装后链路通过。', { id: 'installed' });
+      return;
+    }
+    replyToolCalls(
+      response,
+      {
+        id: 'installed-write',
+        name: 'write_file',
+        arguments: { path: 'installed-proof.txt', content: 'packaged-tool-proof' },
+      },
+      { id: 'installed' },
     );
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'));
   const settings = path.join(home, '.kapibala/settings.json');
-  fs.writeFileSync(
-    settings,
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '安装包验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-installed-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '安装包验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-installed-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
   const env: Record<string, string> = {
     PATH:
       process.platform === 'win32'
@@ -125,7 +110,7 @@ test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PAT
     env,
   });
   try {
-    const page = await app.firstWindow();
+    const page = await firstWindow(app);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const identity = await app.evaluate(({ app }) => ({
@@ -245,8 +230,7 @@ test('复制安装后的应用使用自身依赖、隔离历史和受限 GUI PAT
       );
   } finally {
     await app.close().catch(() => {});
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await server.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

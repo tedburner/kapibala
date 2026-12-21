@@ -7,7 +7,7 @@ import type {
 } from '@kiturone/kapibala';
 import { sanitizeDisplayText } from '@kiturone/kapibala-host/internal';
 import { LIMITS, type Notification, type Params } from '../../shared/contracts.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { Workspaces } from '../workspaces.js';
 import type { PendingApproval, PendingInteraction, PendingQuestionEntry, Slot } from './types.js';
 
@@ -33,6 +33,19 @@ export interface InteractionGateHost {
  * 设计取舍：三类待办分表存放，键空间互不重叠，避免一张表的清理误伤另一张表的在途请求。
  */
 export class InteractionGate {
+  private readonly cards = new Map<string, Notification>();
+
+  /** 仅向重新订阅的本地控制端重放已脱敏卡片，沿用原身份和截止时间。关闭事件与重放同走控制通道。 */
+  replayPending(deliver: (event: Notification, lane: Lane) => Promise<void>): void {
+    for (const card of this.cards.values()) void deliver(card, 'control').catch(() => {});
+  }
+
+  /** 先保存最终投影，再尝试通知。窗口离线不会影响宿主已有的超时和取消处理。 */
+  private announce(id: string, card: Notification): void {
+    this.cards.set(id, card);
+    void this.host.notify(card, 'control').catch(() => {});
+  }
+
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly pendingQuestions = new Map<string, PendingQuestionEntry>();
   private readonly interactions = new Map<string, PendingInteraction>();
@@ -64,7 +77,7 @@ export class InteractionGate {
   /**
    * 把模型侧的一次权限请求挂起为待审批。
    * 前置约束：槽位仍在内核登记中且未在关闭；总量到达上限时直接拒绝而不是排队。
-   * 失败边界：超时、中止或通知投递失败都按 `deny_once` 收口，绝不出现无人处理的悬空请求。
+   * 失败边界：超时或中止都按 `deny_once` 收口，绝不出现无人处理的悬空请求。
    */
   approve(slot: Slot, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalChoice> {
     this.kernel.settleIfDone(slot);
@@ -99,6 +112,7 @@ export class InteractionGate {
     return new Promise((resolve) => {
       const finish = (choice: ApprovalChoice, reason: 'resolved' | 'timeout' | 'aborted') => {
         if (!this.approvals.delete(approvalId)) return;
+        this.cards.delete(`approval:${approvalId}`);
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         this.kernel.runtimeChanged();
@@ -146,52 +160,46 @@ export class InteractionGate {
           maxClass: request.suggestedRule.maxClass,
         };
       })();
-      void this.host
-        .notify(
-          {
-            type: 'approval.requested',
-            workspaceName: ws.name,
-            workspaceRoot: ws.root,
-            conversationId: slot.handle.conversationId,
-            ...slot.scope,
-            runId,
-            approvalId,
-            toolName: slot.redact(request.toolName),
-            capabilities: [...(request.capabilities ?? [])],
-            description: slot.redact(JSON.stringify(request.input ?? {})).slice(0, 10_000),
-            sessionAllowed: request.sessionAllowed === true,
-            projectRuleAllowed,
-            ...(request.riskClass ? { riskClass: request.riskClass } : {}),
-            ...(safeSuggestedRule ? { suggestedRule: safeSuggestedRule } : {}),
-            ...(request.impact
-              ? {
-                  impact: {
-                    writes: clampWrites(request.impact.writes),
-                    network: request.impact.network,
-                  },
-                }
-              : {}),
-            ...(request.batchItems && request.batchItems.length > 0
-              ? {
-                  batchItems: request.batchItems.slice(0, 32).map((item) => ({
-                    id: item.id,
-                    toolName: slot.redact(item.toolName),
-                    summary:
-                      sanitizeDisplayText(slot.redact(item.summary), 400) ||
-                      slot.redact(item.toolName),
-                    impact: {
-                      writes: clampWrites(item.impact.writes),
-                      network: item.impact.network,
-                    },
-                  })),
-                }
-              : {}),
-            expiresAt,
-            ...(subagentOrigin ? { subagentOrigin } : {}),
-          },
-          'control',
-        )
-        .catch(abort);
+      this.announce(`approval:${approvalId}`, {
+        type: 'approval.requested',
+        workspaceName: ws.name,
+        workspaceRoot: ws.root,
+        conversationId: slot.handle.conversationId,
+        ...slot.scope,
+        runId,
+        approvalId,
+        toolName: slot.redact(request.toolName),
+        capabilities: [...(request.capabilities ?? [])],
+        description: slot.redact(JSON.stringify(request.input ?? {})).slice(0, 10_000),
+        sessionAllowed: request.sessionAllowed === true,
+        projectRuleAllowed,
+        ...(request.riskClass ? { riskClass: request.riskClass } : {}),
+        ...(safeSuggestedRule ? { suggestedRule: safeSuggestedRule } : {}),
+        ...(request.impact
+          ? {
+              impact: {
+                writes: clampWrites(request.impact.writes),
+                network: request.impact.network,
+              },
+            }
+          : {}),
+        ...(request.batchItems && request.batchItems.length > 0
+          ? {
+              batchItems: request.batchItems.slice(0, 32).map((item) => ({
+                id: item.id,
+                toolName: slot.redact(item.toolName),
+                summary:
+                  sanitizeDisplayText(slot.redact(item.summary), 400) || slot.redact(item.toolName),
+                impact: {
+                  writes: clampWrites(item.impact.writes),
+                  network: item.impact.network,
+                },
+              })),
+            }
+          : {}),
+        expiresAt,
+        ...(subagentOrigin ? { subagentOrigin } : {}),
+      });
     });
   }
 
@@ -236,11 +244,15 @@ export class InteractionGate {
     ) {
       return Promise.resolve({ status: 'unavailable', answers: {} });
     }
-    const requestId = request.requestId || randomUUID();
+    const requestedId = request.requestId?.trim();
+    const requestId =
+      requestedId && !this.pendingQuestions.has(requestedId) ? requestedId : randomUUID();
     const runId = slot.run && slot.run.phase !== 'idle' ? slot.run.runId : (request.runId ?? 'run');
     return new Promise((resolve) => {
       const finish = (resolution: QuestionResolution, reason: 'resolved' | 'aborted') => {
         if (!this.pendingQuestions.delete(requestId)) return;
+        this.cards.delete(`question:${requestId}`);
+        clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
         if (!this.kernel.dead) {
           void this.host
@@ -250,42 +262,35 @@ export class InteractionGate {
         resolve(resolution);
       };
       const abort = () => finish({ status: 'skipped', answers: {} }, 'aborted');
+      const timer = setTimeout(abort, LIMITS.approvalTimeout);
       this.pendingQuestions.set(requestId, {
         slot,
         runId,
         finish,
       });
       signal?.addEventListener('abort', abort, { once: true });
-      void this.host
-        .notify(
-          {
-            type: 'question.requested',
-            ...slot.scope,
-            conversationId: slot.handle.conversationId,
-            runId,
-            requestId,
-            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-            questions: request.questions.map((q) => ({
-              id: q.id,
-              ...(q.header
-                ? { header: sanitizeDisplayText(slot.redact(q.header), 120) ?? q.id }
-                : {}),
-              question: sanitizeDisplayText(slot.redact(q.question), 1_000) ?? q.id,
-              ...(q.multiSelect ? { multiSelect: true } : {}),
-              options: q.options.map((opt) => ({
-                label: sanitizeDisplayText(slot.redact(opt.label), 240) ?? opt.label.slice(0, 240),
-                ...(opt.description
-                  ? {
-                      description:
-                        sanitizeDisplayText(slot.redact(opt.description), 800) ?? undefined,
-                    }
-                  : {}),
-              })),
-            })),
-          },
-          'control',
-        )
-        .catch(abort);
+      this.announce(`question:${requestId}`, {
+        type: 'question.requested',
+        ...slot.scope,
+        conversationId: slot.handle.conversationId,
+        runId,
+        requestId,
+        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        questions: request.questions.map((q) => ({
+          id: q.id,
+          ...(q.header ? { header: sanitizeDisplayText(slot.redact(q.header), 120) ?? q.id } : {}),
+          question: sanitizeDisplayText(slot.redact(q.question), 1_000) ?? q.id,
+          ...(q.multiSelect ? { multiSelect: true } : {}),
+          options: q.options.map((opt) => ({
+            label: sanitizeDisplayText(slot.redact(opt.label), 240) ?? opt.label.slice(0, 240),
+            ...(opt.description
+              ? {
+                  description: sanitizeDisplayText(slot.redact(opt.description), 800) ?? undefined,
+                }
+              : {}),
+          })),
+        })),
+      });
     });
   }
 
@@ -299,6 +304,9 @@ export class InteractionGate {
     prompt: string,
     options?: { value: string; label: string }[],
   ): Promise<string | undefined> {
+    if (this.kernel.dead || slot.closing || !this.kernel.hasSession(slot.scope.sessionId)) {
+      return undefined;
+    }
     if (this.interactions.size >= LIMITS.approvals) throw new Error('INTERACTION_LIMIT');
     const requestId = randomUUID();
     const promise = new Promise<string | undefined>((resolve) => {
@@ -306,6 +314,7 @@ export class InteractionGate {
         const pending = this.interactions.get(requestId);
         if (pending) {
           this.interactions.delete(requestId);
+          this.cards.delete(requestId);
           pending.resolve(undefined);
           this.host
             .notify(
@@ -315,30 +324,26 @@ export class InteractionGate {
                 requestId,
                 reason: 'timeout',
               },
-              'data',
+              'control',
             )
             .catch(() => {});
         }
       }, LIMITS.approvalTimeout);
       this.interactions.set(requestId, {
         sessionId: slot.scope.sessionId,
+        workspaceId: slot.scope.workspaceId,
         timer,
         resolve,
       });
     });
-    this.host
-      .notify(
-        {
-          ...slot.scope,
-          type: 'interaction.requested',
-          requestId,
-          kind,
-          prompt,
-          ...(options ? { options } : {}),
-        },
-        'data',
-      )
-      .catch(() => {});
+    this.announce(requestId, {
+      ...slot.scope,
+      type: 'interaction.requested',
+      requestId,
+      kind,
+      prompt,
+      ...(options ? { options } : {}),
+    });
     return await promise;
   }
 
@@ -355,16 +360,18 @@ export class InteractionGate {
     if (!pending || pending.sessionId !== p.sessionId) throw new Error('INTERACTION_UNKNOWN');
     clearTimeout(pending.timer);
     this.interactions.delete(p.requestId);
+    this.cards.delete(p.requestId);
     pending.resolve(p.value);
     this.host
       .notify(
         {
-          ...p,
+          workspaceId: p.workspaceId,
+          sessionId: p.sessionId,
           type: 'interaction.closed',
           requestId: p.requestId,
           reason: 'resolved',
         },
-        'data',
+        'control',
       )
       .catch(() => {});
   }
@@ -381,8 +388,20 @@ export class InteractionGate {
     for (const [reqId, pending] of [...this.interactions.entries()]) {
       if (pending.sessionId === slot.scope.sessionId) {
         this.interactions.delete(reqId);
+        this.cards.delete(reqId);
         clearTimeout(pending.timer);
         pending.resolve(undefined);
+        this.host
+          .notify(
+            {
+              ...slot.scope,
+              type: 'interaction.closed',
+              requestId: reqId,
+              reason: 'aborted',
+            },
+            'control',
+          )
+          .catch(() => {});
       }
     }
   }
@@ -395,8 +414,23 @@ export class InteractionGate {
     }
     for (const [reqId, pending] of [...this.interactions.entries()]) {
       this.interactions.delete(reqId);
+      this.cards.delete(reqId);
       clearTimeout(pending.timer);
       pending.resolve(undefined);
+      if (pending.workspaceId) {
+        this.host
+          .notify(
+            {
+              workspaceId: pending.workspaceId,
+              sessionId: pending.sessionId,
+              type: 'interaction.closed',
+              requestId: reqId,
+              reason: 'aborted',
+            },
+            'control',
+          )
+          .catch(() => {});
+      }
     }
   }
 }

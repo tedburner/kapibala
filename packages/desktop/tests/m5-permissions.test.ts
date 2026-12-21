@@ -201,8 +201,8 @@ describe('M5.3 Desktop permissions IPC, ApprovalDeck & PermissionRulesSection', 
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('src/a.ts');
     expect(html).toContain('src/b.ts');
-    expect(html).toContain('当前项目允许');
-    expect(html).toContain('全局允许');
+    expect(html).toContain('aria-label="更多授权范围"');
+    expect(html).toContain('更多授权');
   });
 
   it('renders PermissionRulesSection with pending project SHA-256 banner and rule rows', () => {

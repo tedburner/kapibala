@@ -18,32 +18,13 @@ import {
   SettingSection,
   TextField,
 } from '../../ui/index.js';
-import { withSettingsWatchdog } from './settings-helpers.js';
+import {
+  buildPermissionActionOptions,
+  buildPermissionRiskOptions,
+  withSettingsWatchdog,
+} from './settings-helpers.js';
 
 type RuleFilterScope = 'all' | ViewPermissionRuleScope;
-
-const ALL_RISK_CLASSES: readonly { value: ViewPermissionRiskClass; label: string }[] = [
-  { value: 'read', label: 'read' },
-  { value: 'workspace-write', label: 'workspace-write' },
-  { value: 'vcs-write', label: 'vcs-write' },
-  { value: 'network', label: 'network' },
-  { value: 'destructive', label: 'destructive' },
-  { value: 'escape', label: 'escape' },
-];
-
-const PROJECT_ALLOW_RISK_CLASSES: readonly { value: ViewPermissionRiskClass; label: string }[] = [
-  { value: 'read', label: 'read' },
-  { value: 'workspace-write', label: 'workspace-write' },
-];
-
-const ACTION_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: 'run_command', label: 'run_command' },
-  { value: 'write_file', label: 'write_file' },
-  { value: 'edit_file', label: 'edit_file' },
-  { value: 'multi_edit', label: 'multi_edit' },
-  { value: 'apply_patch', label: 'apply_patch' },
-  { value: 'web_fetch', label: 'web_fetch' },
-];
 
 /**
  * `PermissionRulesSection` 入参契约（019 §0.2 & §6）：
@@ -71,7 +52,7 @@ export function PermissionRulesSection({
   initialSnapshot,
   report,
 }: PermissionRulesSectionProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [snapshot, setSnapshot] = useState<ViewPermissionRulesSnapshot | undefined>(
     initialSnapshot,
   );
@@ -122,7 +103,11 @@ export function PermissionRulesSection({
   }, [initialSnapshot, loadRules]);
 
   const isProjectAllowCapped = formScope === 'project' && formEffect === 'allow';
-  const riskOptions = isProjectAllowCapped ? PROJECT_ALLOW_RISK_CLASSES : ALL_RISK_CLASSES;
+  const riskOptions = useMemo(
+    () => buildPermissionRiskOptions(locale, isProjectAllowCapped),
+    [isProjectAllowCapped, locale],
+  );
+  const actionOptions = useMemo(() => buildPermissionActionOptions(locale), [locale]);
 
   useEffect(() => {
     if (isProjectAllowCapped && formMaxClass !== 'read' && formMaxClass !== 'workspace-write') {
@@ -402,7 +387,7 @@ export function PermissionRulesSection({
               setFormAction(nextAction);
               if (nextAction === 'web_fetch' && !isProjectAllowCapped) setFormMaxClass('network');
             }}
-            options={ACTION_OPTIONS}
+            options={actionOptions}
           />
           <Select<ViewPermissionRiskClass>
             aria-label={t('permissions.rules.maxClass')}

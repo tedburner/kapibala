@@ -61,21 +61,12 @@ export function RemoteWindowApp({
     () => (key, params) => translateDesktop(locale, key, params),
     [locale],
   );
-  const [now, setNow] = useState(() => Date.now());
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [renaming, setRenaming] = useState<{
     workspaceId: string;
     conversationId: string;
     title: string;
   } | null>(null);
-
-  // 倒计时只在存在待审批时启动：没有审批就不需要每秒重绘整棵树。
-  useEffect(() => {
-    if (state.approvals.length === 0 && state.externalApprovals.length === 0) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [state.approvals.length, state.externalApprovals.length]);
 
   const connected = state.phase === 'connected';
   const attached = state.attached && connected && !state.loading;
@@ -98,17 +89,20 @@ export function RemoteWindowApp({
           ? 'warning'
           : 'running';
 
-  const banner = state.error
-    ? t('remote.window.error', { code: state.error })
-    : state.phase === 'failed'
-      ? state.reason === 'INVITATION_INVALID' ||
-        state.reason === 'DEVICE_REVOKED' ||
-        state.reason === 'REMOTE_UNAUTHORIZED'
-        ? t('remote.pairAgain')
-        : t('remote.window.failed', { reason: state.reason ?? 'HOST_UNAVAILABLE' })
-      : state.phase === 'pairing'
-        ? t('remote.window.pairing')
-        : undefined;
+  const banner =
+    state.reason === 'PROTOCOL_VERSION_MISMATCH'
+      ? t('remote.window.versionMismatch')
+      : state.error
+        ? t('remote.window.error', { code: state.error })
+        : state.phase === 'failed'
+          ? state.reason === 'INVITATION_INVALID' ||
+            state.reason === 'DEVICE_REVOKED' ||
+            state.reason === 'REMOTE_UNAUTHORIZED'
+            ? t('remote.pairAgain')
+            : t('remote.window.failed', { reason: state.reason ?? 'HOST_UNAVAILABLE' })
+          : state.phase === 'pairing'
+            ? t('remote.window.pairing')
+            : undefined;
 
   const transportLabel =
     state.phase === 'connected' && state.transport
@@ -339,7 +333,6 @@ export function RemoteWindowApp({
                   hasRetry={Boolean(state.retryStatus)}
                   truncated={state.truncated}
                   busy={state.busy || !attached}
-                  now={now}
                   t={t}
                   onLoadEarlier={() => void client.loadEarlier()}
                   onReply={(approval, choice) => void client.reply(approval, choice)}

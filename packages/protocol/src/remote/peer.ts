@@ -1,3 +1,4 @@
+import { fromUtf8, utf8 } from '../bytes.js';
 import type { SecureChannel } from '../noise/channel.js';
 import { openRecord, sealRecord } from '../noise/records.js';
 import { FrameAssembler, REMOTE_MESSAGE, splitFrames } from './envelope.js';
@@ -14,6 +15,12 @@ export interface RemoteWire {
   /** 订阅密文记录；返回取消函数。 */
   onRecord(listener: (ciphertext: Uint8Array) => void): () => void;
   close(reason: string): void;
+  /** 可选：读取当前底层待写/在途字节数，供背压水位判断。 */
+  bufferedBytes?: () => number;
+  /** 可选：在分片加密前查询底层是否可继续接纳预计字节数。 */
+  canAccept?: (estimatedBytes: number) => boolean;
+  /** 可选：订阅底层发送队列排空或信用额度恢复通知。 */
+  onDrain?: (listener: () => void) => () => void;
 }
 
 /** 生成一个 UUID v4 形状的标识；Hermes 没有 `crypto.randomUUID` 时由平台适配器注入。 */
@@ -119,6 +126,23 @@ export class RemotePeer {
     return await response;
   }
 
+  /** 查询当前底层待写字节数；未提供背压钩子的传输返回 0。 */
+  bufferedBytes(): number {
+    return this.wire.bufferedBytes?.() ?? 0;
+  }
+
+  /** 在分片、加密和分配 Noise 序号前判断是否允许接纳预计字节数的实时增量。 */
+  canAccept(estimatedBytes: number): boolean {
+    if (this.closed) return false;
+    return this.wire.canAccept ? this.wire.canAccept(estimatedBytes) : true;
+  }
+
+  /** 订阅底层发送队列排空通知；返回取消订阅函数。 */
+  onDrain(listener: () => void): () => void {
+    if (this.closed || !this.wire.onDrain) return () => {};
+    return this.wire.onDrain(listener);
+  }
+
   /** 推送一条事件；连接已关闭时静默丢弃，不向调用方抛错。 */
   emit(method: string, subscriptionId: string | null, seq: number | null, params: unknown): void {
     if (this.closed) return;
@@ -143,11 +167,7 @@ export class RemotePeer {
       this.channel.maxRecordPlaintext,
     )) {
       this.wire.send(
-        sealRecord(
-          this.channel.send,
-          new TextEncoder().encode(JSON.stringify(frame)),
-          this.channel.maxRecordPlaintext,
-        ),
+        sealRecord(this.channel.send, utf8(JSON.stringify(frame)), this.channel.maxRecordPlaintext),
       );
     }
   }
@@ -163,7 +183,7 @@ export class RemotePeer {
     }
     let message: unknown;
     try {
-      message = this.assembler.push(JSON.parse(new TextDecoder().decode(plaintext)));
+      message = this.assembler.push(JSON.parse(fromUtf8(plaintext)));
     } catch {
       this.shutdown('PROTOCOL_ERROR');
       return;

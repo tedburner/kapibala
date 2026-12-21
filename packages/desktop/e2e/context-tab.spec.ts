@@ -1,92 +1,60 @@
 /// <reference path="../src/renderer/global.d.ts" />
-import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { replyText } from './support/sse.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('右侧工作台常驻「上下文」标签与状态条胶囊：8 维 Token 构成、缓存命中成本账本、DNA 模式切换与 Ctrl+4 快捷键', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-ctx-tab-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-e2e-ctx-tab-');
 
-  const modelServer = http.createServer(async (request, response) => {
+  const modelServer = await startLocalServer(async (request, response) => {
     for await (const _chunk of request) {
       // 消费请求体，确保连接干净结束
     }
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'ctx-1',
-        choices: [
-          {
-            index: 0,
-            delta: { content: '已完成上下文与缓存命中对账验证。' },
-            finish_reason: null,
-          },
-        ],
-      })}\n\ndata: ${JSON.stringify({
-        id: 'ctx-1',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        usage: {
-          prompt_tokens: 2400,
-          completion_tokens: 180,
-          total_tokens: 2580,
-          prompt_tokens_details: { cached_tokens: 1800 },
-        },
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, '已完成上下文与缓存命中对账验证。', {
+      id: 'ctx-1',
+      usage: {
+        prompt_tokens: 2400,
+        completion_tokens: 180,
+        total_tokens: 2580,
+        prompt_tokens_details: { cached_tokens: 1800 },
+      },
+    });
   });
 
-  await new Promise<void>((resolve) => modelServer.listen(0, '127.0.0.1', resolve));
-  const modelPort = (modelServer.address() as { port: number }).port;
-
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala', 'settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'ctx-fixture',
-          name: '上下文对账模型',
-          provider: 'openai-compatible',
-          modelName: 'ctx-fixture',
-          baseURL: `http://127.0.0.1:${modelPort}/v1`,
-          apiKeyEnv: 'KPBL_CTX_FIXTURE_KEY',
-          apiKey: 'test-only-ctx-credential',
-          contextWindow: 64000,
-          supportsVision: true,
-          pricing: {
-            currency: 'CNY',
-            inputPerMillion: 2,
-            outputPerMillion: 8,
-            cacheReadPerMillion: 0.5,
-          },
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'ctx-fixture',
+        name: '上下文对账模型',
+        provider: 'openai-compatible',
+        modelName: 'ctx-fixture',
+        baseURL: `${modelServer.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_CTX_FIXTURE_KEY',
+        apiKey: 'test-only-ctx-credential',
+        contextWindow: 64000,
+        supportsVision: true,
+        pricing: {
+          currency: 'CNY',
+          inputPerMillion: 2,
+          outputPerMillion: 8,
+          cacheReadPerMillion: 0.5,
         },
-      ],
-      defaultModel: 'ctx-fixture',
-    }),
-  );
+      },
+    ],
+    defaultModel: 'ctx-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });
@@ -147,8 +115,8 @@ test('右侧工作台常驻「上下文」标签与状态条胶囊：8 维 Token
       'true',
     );
   } finally {
-    await stop(app);
-    await new Promise<void>((resolve) => modelServer.close(() => resolve()));
-    fs.rmSync(rawHome, { recursive: true, force: true });
+    await stopDesktop(app);
+    await modelServer.close();
+    dispose();
   }
 });

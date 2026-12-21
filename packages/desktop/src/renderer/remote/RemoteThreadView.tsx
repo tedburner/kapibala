@@ -1,5 +1,5 @@
 import type { ViewMessage } from '@kiturone/kapibala-host/view-model';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { TranslationKey } from '../../shared/i18n/index.js';
 import type { RemoteApproval, RemoteExternalApproval } from '../../shared/remote-window.js';
 import { type UnifiedThreadViewModel, buildUnifiedTurns } from '../adapters/index.js';
@@ -23,7 +23,6 @@ export interface RemoteThreadViewProps {
   readonly hasRetry?: boolean;
   readonly truncated: boolean;
   readonly busy: boolean;
-  readonly now: number;
   readonly t: RemoteTranslate;
   readonly onLoadEarlier: () => void;
   readonly onReply: (approval: RemoteApproval, choice: 'allow_once' | 'deny_once') => void;
@@ -47,7 +46,6 @@ export function RemoteThreadView({
   hasRetry = false,
   truncated,
   busy,
-  now,
   t,
   onLoadEarlier,
   onReply,
@@ -95,89 +93,120 @@ export function RemoteThreadView({
         onReport={onReport}
       />
       {hasPendingApprovals ? (
-        <div className="kpbl-remote-approvals">
-          {approvals.map((approval) => {
-            const remaining = Math.max(0, Math.ceil((approval.expiresAt - now) / 1_000));
-            return (
-              <section key={approval.approvalId} className="kpbl-remote-approval" role="alert">
-                <header className="kpbl-remote-approval-head">
-                  <Badge tone="warning">{t('remote.window.approvalTitle')}</Badge>
-                  <span className="kpbl-mono-inline">{approval.toolName}</span>
-                  <span className="kpbl-remote-message-state">
-                    {t('remote.window.approvalExpires', { seconds: remaining })}
-                  </span>
-                </header>
-                <p className="kpbl-remote-approval-body">{approval.description}</p>
-                {approval.remoteSettleable ? (
-                  <div className="kpbl-remote-approval-actions">
-                    <Button
-                      variant="solid"
-                      size="sm"
-                      disabled={busy || remaining <= 0}
-                      onClick={() => onReply(approval, 'allow_once')}
-                    >
-                      {t('remote.window.allowOnce')}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || remaining <= 0}
-                      onClick={() => onReply(approval, 'deny_once')}
-                    >
-                      {t('remote.window.denyOnce')}
-                    </Button>
-                  </div>
-                ) : (
-                  <p className="kpbl-remote-message-state">
-                    {t('remote.window.approvalLocalOnly')}
-                  </p>
-                )}
-              </section>
-            );
-          })}
-          {externalApprovals.map((approval) => {
-            const remaining = Math.max(0, Math.ceil((approval.expiresAt - now) / 1_000));
-            return (
-              <section key={approval.approvalId} className="kpbl-remote-approval" role="alert">
-                <header className="kpbl-remote-approval-head">
-                  <Badge tone="warning">{t('remote.window.approvalTitle')}</Badge>
-                  <span className="kpbl-mono-inline">{approval.toolTitle}</span>
-                  <span className="kpbl-remote-message-state">
-                    {t('remote.window.approvalExpires', { seconds: remaining })}
-                  </span>
-                </header>
-                {approval.target ? (
-                  <code className="kpbl-mono-inline">{approval.target}</code>
-                ) : null}
-                {approval.warning ? (
-                  <p className="kpbl-remote-approval-body">{approval.warning}</p>
-                ) : null}
-                <div className="kpbl-remote-approval-actions">
-                  {approval.options.map((opt) => (
-                    <Button
-                      key={opt.optionId}
-                      size="sm"
-                      variant={opt.kind.includes('reject') ? 'outline' : 'solid'}
-                      disabled={busy || remaining <= 0}
-                      onClick={() => onReplyExternal?.(approval.approvalId, opt.optionId)}
-                    >
-                      {opt.label}
-                    </Button>
-                  ))}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => onReplyExternal?.(approval.approvalId, undefined, true)}
-                  >
-                    {t('general.cancel')}
-                  </Button>
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <RemoteApprovalList
+          approvals={approvals}
+          externalApprovals={externalApprovals}
+          busy={busy}
+          t={t}
+          onReply={onReply}
+          onReplyExternal={onReplyExternal}
+        />
       ) : null}
+    </div>
+  );
+}
+
+/** 局部 1Hz 审批倒计时列表，避免每秒重渲染整棵远程窗口与消息树。 */
+function RemoteApprovalList({
+  approvals,
+  externalApprovals,
+  busy,
+  t,
+  onReply,
+  onReplyExternal,
+}: {
+  readonly approvals: readonly RemoteApproval[];
+  readonly externalApprovals: readonly RemoteExternalApproval[];
+  readonly busy: boolean;
+  readonly t: RemoteTranslate;
+  readonly onReply: (approval: RemoteApproval, choice: 'allow_once' | 'deny_once') => void;
+  readonly onReplyExternal?: (approvalId: string, optionId?: string, cancel?: boolean) => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="kpbl-remote-approvals">
+      {approvals.map((approval) => {
+        const remaining = Math.max(0, Math.ceil((approval.expiresAt - now) / 1_000));
+        return (
+          <section key={approval.approvalId} className="kpbl-remote-approval" role="alert">
+            <header className="kpbl-remote-approval-head">
+              <Badge tone="warning">{t('remote.window.approvalTitle')}</Badge>
+              <span className="kpbl-mono-inline">{approval.toolName}</span>
+              <span className="kpbl-remote-message-state">
+                {t('remote.window.approvalExpires', { seconds: remaining })}
+              </span>
+            </header>
+            <p className="kpbl-remote-approval-body">{approval.description}</p>
+            {approval.remoteSettleable ? (
+              <div className="kpbl-remote-approval-actions">
+                <Button
+                  variant="solid"
+                  size="sm"
+                  disabled={busy || remaining <= 0}
+                  onClick={() => onReply(approval, 'allow_once')}
+                >
+                  {t('remote.window.allowOnce')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || remaining <= 0}
+                  onClick={() => onReply(approval, 'deny_once')}
+                >
+                  {t('remote.window.denyOnce')}
+                </Button>
+              </div>
+            ) : (
+              <p className="kpbl-remote-message-state">{t('remote.window.approvalLocalOnly')}</p>
+            )}
+          </section>
+        );
+      })}
+      {externalApprovals.map((approval) => {
+        const remaining = Math.max(0, Math.ceil((approval.expiresAt - now) / 1_000));
+        return (
+          <section key={approval.approvalId} className="kpbl-remote-approval" role="alert">
+            <header className="kpbl-remote-approval-head">
+              <Badge tone="warning">{t('remote.window.approvalTitle')}</Badge>
+              <span className="kpbl-mono-inline">{approval.toolTitle}</span>
+              <span className="kpbl-remote-message-state">
+                {t('remote.window.approvalExpires', { seconds: remaining })}
+              </span>
+            </header>
+            {approval.target ? <code className="kpbl-mono-inline">{approval.target}</code> : null}
+            {approval.warning ? (
+              <p className="kpbl-remote-approval-body">{approval.warning}</p>
+            ) : null}
+            <div className="kpbl-remote-approval-actions">
+              {approval.options.map((opt) => (
+                <Button
+                  key={opt.optionId}
+                  size="sm"
+                  variant={opt.kind.includes('reject') ? 'outline' : 'solid'}
+                  disabled={busy || remaining <= 0}
+                  onClick={() => onReplyExternal?.(approval.approvalId, opt.optionId)}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => onReplyExternal?.(approval.approvalId, undefined, true)}
+              >
+                {t('general.cancel')}
+              </Button>
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

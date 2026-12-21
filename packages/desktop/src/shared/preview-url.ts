@@ -259,11 +259,14 @@ export function classifyPreviewUrl(
 /**
  * 判断主进程 `webRequest` 与 `will-frame-navigate` 拦截器中的子帧（iframe）请求是否属于受允许的本机回环开发服务请求。
  * 仅放行 `http:` 与 `ws:` 协议下的 `localhost` / `127.0.0.1` / `[::1]` 显式安全开发端口，
- * 拒绝认证凭据、混淆主机名、尾随点号以及与宿主自身 `hostOrigin` 同端口的回环请求（防子帧重定向至开发渲染服务暴露特权桥）。
+ * 拒绝认证凭据、混淆主机名、尾随点号以及与宿主 `hostOrigin` 或 `blockedOrigins`（如 Local Daemon 回环端口）同端口的请求。
  */
 export function isAllowedLoopbackSubframeUrl(
   rawUrl: string,
-  options?: { readonly hostOrigin?: string },
+  options?: {
+    readonly hostOrigin?: string;
+    readonly blockedOrigins?: readonly (string | null | undefined)[];
+  },
 ): boolean {
   if (hasObfuscatedNumericAuthorityHost(rawUrl)) {
     return false;
@@ -285,6 +288,9 @@ export function isAllowedLoopbackSubframeUrl(
     return false;
   }
   if (matchesHostLoopbackPort(port, options?.hostOrigin)) {
+    return false;
+  }
+  if (options?.blockedOrigins?.some((origin) => origin && matchesHostLoopbackPort(port, origin))) {
     return false;
   }
   return true;

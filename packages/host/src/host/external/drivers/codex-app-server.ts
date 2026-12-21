@@ -36,10 +36,9 @@ import {
   isValidNativeSessionId,
 } from '../types.js';
 import { normalizeAcpPlanUpdate } from './acp/tolerance.js';
+import { type ManagedTurn, superviseTurns } from './lifecycle.js';
 import {
   ApprovalGate,
-  DEFAULT_CANCEL_SETTLE_GRACE_MS,
-  TurnWatchdog,
   asRecord,
   clampCallId,
   pruneCompletedTools,
@@ -49,7 +48,7 @@ import {
 const DEFAULT_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
-const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
+
 const OUTPUT_REDACT_OVERLAP_CHARS = 256;
 const MAX_TOOL_OUTPUT_CHARS = 256 * 1024;
 
@@ -754,19 +753,13 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
       { view: ViewTool; startedAt: number; outputBuffer: string }
     >();
 
-    interface ActiveCodexTurn {
+    interface ActiveCodexTurn extends ManagedTurn {
       turnId?: string;
-      cancelled: boolean;
       latestUsage?: ViewUsage;
       readonly streamedAgentTextLen: Map<string, number>;
       fallbackStreamedTextLen: number;
       readonly streamedReasoningIds: Set<string>;
       sawFallbackReasoning: boolean;
-      readonly watchdog: TurnWatchdog;
-      bumpActivity: () => void;
-      resolve: (res: ExternalTurnResult) => void;
-      reject: (err: unknown) => void;
-      cleanup: () => void;
     }
 
     let activeTurn: ActiveCodexTurn | undefined;
@@ -1205,33 +1198,23 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
       },
     });
 
-    void proc.waitForClose().then(async (exit) => {
-      const tail = exit.stderrTail ? `：${exit.stderrTail}` : '';
-      const closeErr = new ExternalHarnessError(
-        'EXTERNAL_PROTOCOL_ERROR',
-        `Codex app-server 进程已退出（code=${exit.code ?? 'null'}${exit.signal ? `, signal=${exit.signal}` : ''}）${tail}`,
-        { processTerminated: true },
-      );
-      await channel.drainAndClose(closeErr);
-      settleAllApprovalsCancelled();
-      if (activeTurn) {
-        const turn = activeTurn;
+    const lifecycle = superviseTurns({
+      name: 'Codex app-server',
+      timeoutName: 'Codex',
+      proc,
+      channel,
+      onEvent: (event) => input.onEvent(event),
+      hasApproval: () => approvalGate.hasPending(),
+      clearApprovals: () => settleAllApprovalsCancelled(),
+
+      current: () => activeTurn,
+      clear: () => {
         activeTurn = undefined;
-        turn.cleanup();
-        if (turn.cancelled || closingByClient) {
-          turn.resolve({ stopReason: 'cancelled', processTerminated: true });
-        } else {
-          turn.reject(closeErr);
-        }
-      }
-      if (!closingByClient) {
-        input.onEvent({
-          type: 'closed',
-          code: exit.code,
-          signal: exit.signal,
-          stderrTail: proc.getStderrTail() || undefined,
-        });
-      }
+      },
+      closing: () => closingByClient,
+      markClosing: () => {
+        closingByClient = true;
+      },
     });
 
     const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
@@ -1415,48 +1398,20 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
         }
 
         return await new Promise<ExternalTurnResult>((resolve, reject) => {
-          const watchdog = new TurnWatchdog({
-            timeoutMs: turnWatchdogMs,
-            isPaused: () => approvalGate.hasPending(),
-            onTimeout: () => {
-              const turn = activeTurn;
-              activeTurn = undefined;
-              turn?.cleanup();
-              settleAllApprovalsCancelled();
-              const timeoutErr = new ExternalHarnessError(
-                'EXTERNAL_TIMEOUT',
-                `Codex 超过 ${Math.round(turnWatchdogMs / 1000)} 秒无响应进展，已中止当前轮次`,
-                { processTerminated: true },
-              );
-              closingByClient = true;
-              channel.close(timeoutErr);
-              void proc.close().finally(() => {
-                reject(timeoutErr);
-              });
-            },
-          });
-
-          const onAbort = (): void => {
-            void handle.cancel();
-          };
-          signal?.addEventListener('abort', onAbort, { once: true });
-
-          const cleanup = (): void => {
-            watchdog.dispose();
-            signal?.removeEventListener('abort', onAbort);
-          };
-
+          const managed = lifecycle.start(
+            turnWatchdogMs,
+            signal,
+            () => handle.cancel(),
+            resolve,
+            reject,
+          );
+          const { cleanup } = managed;
           const currentTurn: ActiveCodexTurn = {
-            cancelled: false,
+            ...managed,
             streamedAgentTextLen: new Map(),
             fallbackStreamedTextLen: 0,
             streamedReasoningIds: new Set(),
             sawFallbackReasoning: false,
-            watchdog,
-            bumpActivity: () => watchdog.bump(),
-            resolve,
-            reject,
-            cleanup,
           };
           activeTurn = currentTurn;
 
@@ -1611,19 +1566,7 @@ export class CodexAppServerDriver implements ExternalHarnessDriver {
             .catch(() => {});
         }
 
-        const snapshotTurn = activeTurn;
-        snapshotTurn.watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
-          if (activeTurn === snapshotTurn) {
-            activeTurn = undefined;
-            snapshotTurn.cleanup();
-            settleAllApprovalsCancelled();
-            closingByClient = true;
-            channel.close();
-            void proc.close().finally(() => {
-              snapshotTurn.resolve({ stopReason: 'cancelled', processTerminated: true });
-            });
-          }
-        });
+        lifecycle.cancelAfterGrace(activeTurn);
       },
       async close(): Promise<void> {
         closingByClient = true;

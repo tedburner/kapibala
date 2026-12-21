@@ -26,7 +26,7 @@ it('utility Host 清理首次失败后，显式退出可重试未完成清理', 
     .mockResolvedValue(undefined);
   Object.defineProperty(process, 'parentPort', { value: parent, configurable: true });
   try {
-    await import('../src/agent-host/index.js');
+    (await import('../src/agent-host/index.js')).installHost(undefined, async () => {});
     parent.emit('message', {
       data: { kind: 'attach', hostInstanceId: 'host', controlEpoch: 1, homeDirectory: home },
       ports: [port, remotePort],

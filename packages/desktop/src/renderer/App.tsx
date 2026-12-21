@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { DesktopAPI } from '../shared/contracts.js';
 import * as Dialogs from './app/DesktopDialogs.js';
-import { HostRecoveryBanner, failureMessage } from './app/desktop-helpers.js';
+import {
+  HostRecoveryBanner,
+  classifyErrorBannerKind,
+  failureMessage,
+} from './app/desktop-helpers.js';
 import { useDesktopRuntime } from './app/useDesktopRuntime.js';
 import { useSessionActions } from './app/useSessionActions.js';
 import { useSessionCallbacks } from './app/useSessionCallbacks.js';
@@ -26,11 +30,8 @@ import type { ToastItem } from './ui/index.js';
 const api: DesktopAPI = window.kapibala;
 
 function detectPlatform(): 'darwin' | 'win32' | 'linux' {
-  if (typeof document !== 'undefined') {
-    const p = document.documentElement.dataset.platform;
-    if (p === 'darwin' || p === 'win32' || p === 'linux') return p;
-  }
-  return 'win32';
+  const p = typeof document !== 'undefined' ? document.documentElement.dataset.platform : undefined;
+  return p === 'darwin' || p === 'win32' || p === 'linux' ? p : 'win32';
 }
 
 /**
@@ -202,6 +203,7 @@ export function App() {
         worktreeId: rt.activeWorktreeId ?? null,
         spaces: wsSpaces,
         busy: rt.busy || isReadonlyExternalArchive,
+        hideMissingKeyGuidance: !rt.activeThread,
         placeholder: isReadonlyExternalArchive
           ? t('composer.readonlyArchivePlaceholder')
           : undefined,
@@ -244,6 +246,7 @@ export function App() {
           (await api.reference.candidates({ workspaceId: wsId })).items,
         onSearchReferences: async (wsId, query) =>
           (await api.reference.search({ workspaceId: wsId, query })).hits,
+        queueAutoFlushBlocked: rt.facts.error ? true : undefined,
         onSend: actions.handleSend,
         onCancel: actions.cancelActiveRun,
         onDismissFeedback: actions.dismissFeedback,
@@ -297,16 +300,12 @@ export function App() {
           errorBannerText ? (
             <HostRecoveryBanner
               message={errorBannerText}
+              kind={classifyErrorBannerKind(errorBannerText, Boolean(rt.facts.error))}
               hasOpenSession={Boolean(rt.opened)}
-              onRefreshRun={() =>
-                rt.opened &&
-                void rt.act(() =>
-                  rt.client.refreshRun({
-                    workspaceId: rt.opened!.workspaceId,
-                    sessionId: rt.opened!.sessionId,
-                  }),
-                )
-              }
+              onDismiss={rt.facts.error ? undefined : () => rt.setError('')}
+              onRefreshRun={() => {
+                if (rt.opened) void rt.act(() => rt.client.refreshRun(rt.opened!));
+              }}
               onResync={() => void rt.act(() => rt.client.resync())}
               onOpenSettings={() => useShellStore.getState().openSettings('providers')}
               onReconnect={() =>
@@ -328,6 +327,8 @@ export function App() {
             spaces={wsSpaces}
             activeWorkspaceId={rt.workspace?.id ?? null}
             draft={launchpadDraft}
+            missingApiKey={!actions.composerHarness && actions.usableModels.length === 0}
+            onOpenModelSettings={() => useShellStore.getState().openSettings('providers')}
             composerSlot={composerDock}
           />
         }

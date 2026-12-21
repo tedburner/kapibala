@@ -3,14 +3,9 @@ import type { Output } from '../../../shared/contracts.js';
 import { useI18n } from '../../i18n.js';
 import { Button, EmptyState, ModalDialog } from '../../ui/index.js';
 import { SkillsSection } from './McpServerSection.js';
-import {
-  SkillImportPanel,
-  type SkillImportResultView,
-  type SkillImportScanView,
-  resourceImportKey,
-} from './ResourceImportPanels.js';
 import { SkillRemotePanel } from './SkillRemotePanel.js';
 import { type McpCatalog, type SkillsCatalog, withSettingsWatchdog } from './settings-helpers.js';
+import { useSkillImport } from './useSkillImport.js';
 
 /** `SkillsPage` 入参契约：独立承载技能开关、4 层技能来源视图、诊断与跨工具导入面板。 */
 export interface SkillsPageProps {
@@ -37,15 +32,6 @@ export function SkillsPage({
   const [resBusy, setResBusy] = useState(false);
   const [resError, setResError] = useState('');
 
-  const skillImportTriggerRef = useRef<HTMLButtonElement>(null);
-  const [skillImportOpen, setSkillImportOpen] = useState(false);
-  const [skillImportScope, setSkillImportScope] = useState<'global' | 'project'>('global');
-  const [skillImportBusy, setSkillImportBusy] = useState(false);
-  const [skillImportError, setSkillImportError] = useState('');
-  const [skillImportScan, setSkillImportScan] = useState<SkillImportScanView>();
-  const [skillImportSelected, setSkillImportSelected] = useState<ReadonlySet<string>>(new Set());
-  const [skillImportResult, setSkillImportResult] = useState<SkillImportResultView>();
-
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteScope, setRemoteScope] = useState<'global' | 'project'>('global');
   const [remoteSource, setRemoteSource] = useState('');
@@ -64,7 +50,6 @@ export function SkillsPage({
   useEffect(() => {
     if (resMcp && !resMcp.projectTrusted) {
       setRemoteScope('global');
-      setSkillImportScope('global');
     }
   }, [resMcp]);
 
@@ -96,74 +81,6 @@ export function SkillsPage({
         report?.(msg);
       })
       .finally(() => setResBusy(false));
-  }
-
-  const scanSkillImport = useCallback(
-    (scope: 'global' | 'project') => {
-      if (!workspaceId || typeof window === 'undefined' || !window.kapibala) return;
-      setSkillImportScan(undefined);
-      setSkillImportResult(undefined);
-      setSkillImportError('');
-      setSkillImportBusy(true);
-      void withSettingsWatchdog(
-        window.kapibala.resources.inspectSkills(workspaceId, scope),
-        '技能来源扫描超时',
-        30_000,
-      )
-        .then((scan) => {
-          setSkillImportScan(scan);
-          setSkillImportSelected(new Set(scan.candidates.map(resourceImportKey)));
-        })
-        .catch((err: unknown) =>
-          setSkillImportError(err instanceof Error ? err.message : '扫描技能失败。'),
-        )
-        .finally(() => setSkillImportBusy(false));
-    },
-    [workspaceId],
-  );
-
-  function executeSkillImport(singleKey?: string): void {
-    if (!workspaceId || !skillImportScan || skillImportBusy) return;
-    if (typeof window === 'undefined' || !window.kapibala) return;
-    const picked = skillImportScan.candidates
-      .filter((item) =>
-        singleKey
-          ? resourceImportKey(item) === singleKey
-          : skillImportSelected.has(resourceImportKey(item)),
-      )
-      .map((item) => ({
-        harness: item.harness,
-        name: item.name,
-        expectedSourceRef: item.sourceRef,
-      }));
-    if (picked.length === 0) {
-      setSkillImportError('请至少选择一个候选技能。');
-      return;
-    }
-    setSkillImportBusy(true);
-    setSkillImportError('');
-    void withSettingsWatchdog(
-      window.kapibala.resources.importSkills({
-        workspaceId,
-        scope: skillImportScope,
-        items: picked,
-      }),
-      '技能导入超时',
-      30_000,
-    )
-      .then((result) => {
-        setSkillImportResult(result);
-        loadSkills();
-      })
-      .catch((err: unknown) =>
-        setSkillImportError(err instanceof Error ? err.message : '导入技能失败。'),
-      )
-      .finally(() => setSkillImportBusy(false));
-  }
-
-  function closeSkillImport(): void {
-    setSkillImportOpen(false);
-    skillImportTriggerRef.current?.focus();
   }
 
   const runRemoteInstall = useCallback(() => {
@@ -261,37 +178,14 @@ export function SkillsPage({
       .finally(() => setRemoteBusy(false));
   }, [hostDown, loadSkills, pendingUninstall, remoteBusy, report, workspaceId]);
 
-  const skillImportPanel = skillImportOpen ? (
-    <SkillImportPanel
-      projectTrusted={Boolean(resMcp?.projectTrusted)}
-      scope={skillImportScope}
-      busy={skillImportBusy}
-      error={skillImportError || undefined}
-      scan={skillImportScan}
-      selectedKeys={skillImportSelected}
-      result={skillImportResult}
-      onClose={closeSkillImport}
-      onScopeChange={(next) => {
-        setSkillImportScope(next);
-        scanSkillImport(next);
-      }}
-      onToggleKey={(key) =>
-        setSkillImportSelected((curr) => {
-          const next = new Set(curr);
-          if (next.has(key)) next.delete(key);
-          else next.add(key);
-          return next;
-        })
-      }
-      onSelectAll={() => {
-        if (skillImportScan) {
-          setSkillImportSelected(new Set(skillImportScan.candidates.map(resourceImportKey)));
-        }
-      }}
-      onClearSelection={() => setSkillImportSelected(new Set())}
-      onRunImport={executeSkillImport}
-    />
-  ) : null;
+  const {
+    skillImportPanel,
+    skillImportBusy,
+    skillImportTriggerRef,
+    skillImportOpen,
+    setSkillImportOpen,
+    toggleImport,
+  } = useSkillImport(workspaceId, Boolean(resMcp?.projectTrusted), loadSkills);
 
   const remotePanel = remoteOpen ? (
     <SkillRemotePanel
@@ -345,14 +239,8 @@ export function SkillsPage({
             remoteInstallOpen={remoteOpen}
             remoteBusy={remoteBusy}
             onToggleImport={() => {
-              if (skillImportOpen) {
-                closeSkillImport();
-                return;
-              }
               setRemoteOpen(false);
-              setSkillImportOpen(true);
-              setSkillImportScope('global');
-              scanSkillImport('global');
+              toggleImport();
             }}
             onToggleRemoteInstall={() => {
               setSkillImportOpen(false);

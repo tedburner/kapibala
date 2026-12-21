@@ -36,6 +36,7 @@ export interface PairedDevice {
 
 interface StoredGrants {
   readonly version: 1 | 2;
+  readonly routeRevision?: number;
   readonly relayCredentialId?: string;
   readonly sharing: SharingSettings;
   readonly devices: PairedDevice[];
@@ -86,6 +87,18 @@ export class RemoteGrantStore {
   relayRoute(): RelayRouteEvent {
     const { relayUrl, relayRouteId } = this.state.sharing;
     return relayUrl && relayRouteId && this.relayToken() ? { relayUrl, relayRouteId } : null;
+  }
+
+  /** 已落盘的监听拓扑修订，旧格式首次启动前视为零。 */
+  get routeRevision(): number {
+    return this.state.routeRevision ?? 0;
+  }
+
+  /** 每次监听拓扑改变先持久化单调修订。进程重启或时钟回拨均不能让已撤销的地址重新生效。 */
+  advanceRoutes(): void {
+    const routeRevision = Math.max(Date.now(), this.routeRevision + 1);
+    if (!Number.isSafeInteger(routeRevision)) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    this.write({ ...this.state, routeRevision });
   }
 
   /** 当前共享设置副本。 */
@@ -140,6 +153,10 @@ export class RemoteGrantStore {
       canApprove: patch.canApprove ?? this.state.sharing.canApprove,
       workspaces: patch.workspaces ? [...new Set(patch.workspaces)] : this.state.sharing.workspaces,
       ...(nextTailnetUrl ? { tailnetUrl: nextTailnetUrl } : {}),
+      ...(nextTailnetUrl &&
+      (patch.allowLanAlongsideTailnet ?? this.state.sharing.allowLanAlongsideTailnet) === true
+        ? { allowLanAlongsideTailnet: true }
+        : {}),
       ...(nextRelayUrl ? { relayUrl: nextRelayUrl } : {}),
       ...(nextRelayRouteId ? { relayRouteId: nextRelayRouteId } : {}),
     };
@@ -297,6 +314,8 @@ export class RemoteGrantStore {
       const parsed = JSON.parse(raw) as StoredGrants;
       if (
         (parsed.version !== 1 && parsed.version !== 2) ||
+        (parsed.routeRevision !== undefined &&
+          (!Number.isSafeInteger(parsed.routeRevision) || parsed.routeRevision < 0)) ||
         !parsed.sharing ||
         (parsed.sharing.tailnetUrl !== undefined &&
           (typeof parsed.sharing.tailnetUrl !== 'string' ||
@@ -326,8 +345,12 @@ export class RemoteGrantStore {
         throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return {
         version: 2,
+        routeRevision: parsed.routeRevision,
         relayCredentialId: parsed.relayCredentialId,
         sharing: {
+          ...(parsed.sharing.tailnetUrl && parsed.sharing.allowLanAlongsideTailnet === true
+            ? { allowLanAlongsideTailnet: true }
+            : {}),
           ...(parsed.sharing.tailnetUrl ? { tailnetUrl: parsed.sharing.tailnetUrl } : {}),
           ...(parsed.sharing.relayUrl
             ? { relayUrl: normalizeRelayUrl(parsed.sharing.relayUrl)! }

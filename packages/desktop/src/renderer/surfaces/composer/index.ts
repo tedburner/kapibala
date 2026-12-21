@@ -40,15 +40,23 @@ export {
 } from './OmniComposer.js';
 export { QuestionDeck, type QuestionDeckProps } from './QuestionDeck.js';
 export {
+  type QueueFlushTracker,
+  QueuedSendBar,
+  dispatchComposerPayload,
+  stepQueueFlushTracker,
+} from './QueuedSendBar.js';
+export {
   type AtReferenceTab,
   buildCompletionEntries,
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
+  type PopoverKeyAction,
   type ReferenceMessageHit,
   ReferencePopover,
   type ReferencePopoverProps,
   type ReferenceSessionCandidate,
   resolveActiveTrigger,
+  resolvePopoverKeyAction,
   type SkillCatalogOption,
   type SlashCommandOption,
 } from './ReferencePopover.js';

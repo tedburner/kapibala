@@ -100,6 +100,7 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     const host = deps.hosts().prepare({
       name: invitation.name,
       url: invitation.url,
+      routes: invitation.routes,
       ...(invitation.relayUrl && invitation.relayRouteId
         ? { relayUrl: invitation.relayUrl, relayRouteId: invitation.relayRouteId }
         : {}),
@@ -133,12 +134,13 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
     guard(event);
     deps.windows().detachMain(event.sender.id);
   });
-  // 远程窗口只允许绑定自身：来源必须是已登记窗口，且发送帧与创建时的入口 URL 一致。
+  // 远程窗口只允许绑定自身：来源必须是已登记窗口的主框架，且发送帧与创建时的入口 URL 一致。
   ipcMain.handle('kpbl:remote.window-binding', (event) => {
     const manager = deps.windows();
     if (!manager.isRemoteWindow(event.sender.id)) throw new Error('FORBIDDEN');
     if (
       !event.senderFrame ||
+      event.senderFrame !== event.sender.mainFrame ||
       deps.normalizeUrl(event.senderFrame.url) !== manager.expectedUrl(event.sender.id)
     )
       throw new Error('FORBIDDEN');

@@ -254,6 +254,7 @@ export const ExternalAttachParams = z.object({ workspaceId, sessionId: id }).str
 /** `external.prompt`：向已附着的外部代理会话发送一轮文字输入。 */
 export const ExternalPromptParams = z
   .object({
+    operationId: operationId.optional(),
     subscriptionId,
     text: z.string().min(1),
     configOverrides: z
@@ -284,6 +285,7 @@ export const ExternalSetConfigParams = z
 /** `external.approve`：结算外部代理审批请求。 */
 export const ExternalApproveParams = z
   .object({
+    operationId: operationId.optional(),
     subscriptionId,
     approvalId: id,
     optionId: id.optional(),
@@ -439,8 +441,12 @@ export const SessionListResult = z
   })
   .strict();
 
-/** `session.attach`：附着不打开会话；快照在同一水位捕获。 */
-export const SessionAttachParams = z.object({ workspaceId, conversationId: id }).strict();
+/** 默认仅浏览历史。主动请求时间线时可按订阅语义打开槽位，旧客户端仍只接收原有快照。 */
+export const SessionAttachParams = z.strictObject({
+  workspaceId,
+  conversationId: id,
+  withTimeline: z.literal(true).optional(),
+});
 export const SessionAttachResult = RemoteSnapshot;
 
 /** `session.detach`：释放该订阅，幂等。 */
@@ -494,6 +500,7 @@ export const OperationGetResult = z
 /** `approval.reply`：只接受一次性决定，复用主机统一截止时间与结算点。 */
 export const ApprovalReplyParams = z
   .object({
+    operationId: operationId.optional(),
     subscriptionId,
     approvalId: z.uuid(),
     runId: z.string().min(1).max(256),
@@ -547,6 +554,12 @@ export const RunChangedEvent = z.object({ receipt: RemoteRunReceipt }).strict();
 
 /** 远程方法名；主机白名单与访问端能力协商共用这一份字面量。 */
 export const REMOTE_METHODS = Object.freeze({
+  remoteCapabilities: 'remote.capabilities',
+  timelineSubscribe: 'timeline.subscribe',
+  timelineUnsubscribe: 'timeline.unsubscribe',
+  timelineFetch: 'timeline.fetch',
+  timelineResume: 'timeline.resume',
+  timelineHistory: 'timeline.history',
   workspaceList: 'workspace.list',
   workspaceListFiles: 'workspace.listFiles',
   workspaceReadFile: 'workspace.readFile',

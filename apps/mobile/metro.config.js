@@ -7,6 +7,18 @@ const projectRoot = __dirname;
 const repositoryRoot = path.resolve(projectRoot, '../..');
 const config = getDefaultConfig(projectRoot);
 
-config.watchFolders = [path.join(repositoryRoot, 'packages/protocol')];
+config.watchFolders = [
+  path.join(repositoryRoot, 'packages/protocol'),
+  path.join(repositoryRoot, 'packages/client'),
+  path.join(repositoryRoot, 'node_modules'),
+];
+config.resolver.unstable_enableSymlinks = true;
+config.resolver.unstable_enablePackageExports = true;
+config.resolver.nodeModulesPaths = [
+  path.join(projectRoot, 'node_modules'),
+  path.join(repositoryRoot, 'packages/protocol/node_modules'),
+  path.join(repositoryRoot, 'packages/client/node_modules'),
+  path.join(repositoryRoot, 'node_modules'),
+];
 
 module.exports = config;

@@ -1,22 +1,25 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   ApprovalReplyParams,
   MessageSendParams,
   ModelListParams,
   REMOTE_EVENTS,
   type RemoteApproval,
-  type RemoteImageAttachment,
-  type RemoteRunReceipt,
   type RemoteSnapshot,
   SessionAttachParams,
   SessionDetachParams,
+  TimelineFetchParams,
+  TimelineHistoryParams,
+  TimelineResumeParams,
+  TimelineSubscribeParams,
+  TimelineUnsubscribeParams,
   WorkspaceListParams,
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
 import type { Notification } from '../../shared/contracts.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { Slot } from '../session-kernel/types.js';
-import { modelCatalog, resolveTurnBinding } from './catalog.js';
+import { modelCatalog } from './catalog.js';
 import { StreamingTextRedactor } from './display-text.js';
 import { RemoteExternalCoordinator } from './external.js';
 import type { RemoteCallContext, RemoteMethodTable } from './host-endpoint.js';
@@ -28,10 +31,11 @@ import {
   type RemoteServiceHost,
   type Subscription,
   ensureRemoteSlot,
-  operationScope,
   projectSubscriptionEvents,
 } from './subscription.js';
+import { subscribeRemoteTimeline } from './timeline-peer.js';
 import { registerRemoteWorkbenchMethods } from './workbench.js';
+import { RemoteWrites } from './writes.js';
 
 export type { RemoteServiceHost } from './subscription.js';
 
@@ -82,10 +86,64 @@ export class RemoteService {
     reg('model.list', ModelListParams, (_c, p, key) => this.listModels(p, key));
     reg('session.attach', SessionAttachParams, (c, p, key) => this.attach(c, p, key));
     reg('session.detach', SessionDetachParams, (c, p) => this.detach(c, p));
-    reg('message.send', MessageSendParams, (c, p, key) => this.send(c, p, key));
-    reg('approval.reply', ApprovalReplyParams, (c, p, key) => this.reply(c, p, key));
+    const writes = new RemoteWrites(this.host, this.approvals, (id, ctx) =>
+      this.requireSubscription(id, ctx),
+    );
+    reg('message.send', MessageSendParams, (c, p, key) => writes.send(c, p, key));
+    reg('approval.reply', ApprovalReplyParams, (c, p, key) => writes.reply(c, p, key));
+    const source = this.host.timeline;
+    if (source) {
+      reg('timeline.subscribe', TimelineSubscribeParams, async (context, p) => {
+        const connectionId = context.connection.connectionId;
+        const native = this.requireSubscription(this.byConnection.get(connectionId) ?? '', context);
+        if (
+          (p.workspaceId && p.workspaceId !== native.workspaceId) ||
+          (p.sessionId !== native.conversationId && p.sessionId !== native.slotId)
+        )
+          throw new Error('FORBIDDEN');
+        const slot = await ensureRemoteSlot(this.host.kernel, native);
+        this.requireSubscription(native.id, context);
+        return this.bindTimeline(native, context, slot, p);
+      });
+      reg('timeline.fetch', TimelineFetchParams, (ctx, p) => {
+        const entry = this.requireTimeline(ctx, p.subscriptionId);
+        if (entry.sessionId !== p.sessionId) throw new Error('SUBSCRIPTION_UNKNOWN');
+        const page = source.store.fetch({
+          ...p,
+          subject: p.subscriptionId,
+          sessionId: entry.native.slotId!,
+          projectionId: entry.projectionId,
+          ...(p.projectionId !== entry.projectionId
+            ? { epoch: undefined, afterSeq: undefined }
+            : {}),
+          projectItem: source.project,
+        });
+        return { ...page, items: page.items.map((item) => ({ ...item, sessionId: p.sessionId })) };
+      });
+      reg('timeline.history', TimelineHistoryParams, (ctx, p) => {
+        const { native, projectionId, sessionId, id } = this.requireTimeline(ctx);
+        if (sessionId !== p.sessionId || projectionId !== p.projectionId)
+          throw new Error('SUBSCRIPTION_UNKNOWN');
+        return source.store.history({
+          ...p,
+          subject: id,
+          sessionId: native.slotId!,
+          projectItem: (item) => ({ ...source.project(item), sessionId: p.sessionId }),
+        });
+      });
+      reg('timeline.resume', TimelineResumeParams, (ctx, p) => {
+        this.requireTimeline(ctx, p.subscriptionId);
+        return source.hub.resume(p);
+      });
+      reg('timeline.unsubscribe', TimelineUnsubscribeParams, (ctx, p) => {
+        this.releaseTimeline(this.requireTimeline(ctx, p.subscriptionId).native);
+        return { unsubscribed: true };
+      });
+    }
     const lc = {
       host: this.host,
+      externalOperation: (context: RemoteCallContext, id: string, op: string) =>
+        this.external.lookupOperation(context, id, op),
       requireWorkspace: (key: string, wsId: string) => this.requireWorkspace(key, wsId),
       requireSubscription: (id: string, ctx: RemoteCallContext) =>
         this.requireSubscription(id, ctx),
@@ -218,7 +276,7 @@ export class RemoteService {
 
   private async attach(
     context: RemoteCallContext,
-    params: { workspaceId: string; conversationId: string },
+    params: z.infer<typeof SessionAttachParams>,
     deviceKey: string,
   ): Promise<RemoteSnapshot> {
     this.requireWorkspace(deviceKey, params.workspaceId);
@@ -265,7 +323,34 @@ export class RemoteService {
     const slot = this.host.kernel.findSlot(params.workspaceId, loaded.conversationId);
     if (slot) this.attachSlot(subscription, slot);
     try {
-      return this.snapshot(subscription, redact);
+      // 未打开的会话可能只允许浏览归档，无法取得槽位时照常返回历史。
+      const source = this.host.timeline;
+      let timeline: RemoteSnapshot['timeline'];
+      if (params.withTimeline && source) {
+        const active =
+          slot ?? (await ensureRemoteSlot(this.host.kernel, subscription).catch(() => undefined));
+        this.requireSubscription(subscription.id, context);
+        if (active && active.scope.sessionId === subscription.slotId) {
+          const seq = active.handle.snapshot().sequence;
+          const flushed = await source.flushSlot(active);
+          this.requireSubscription(subscription.id, context);
+          if (
+            flushed &&
+            active === this.host.kernel.findSlot(params.workspaceId, loaded.conversationId) &&
+            active.handle.snapshot().sequence === seq
+          )
+            timeline = this.bindTimeline(subscription, context, active);
+        }
+      }
+      return buildSnapshot({
+        kernel: this.host.kernel,
+        history: this.host.history,
+        generation: this.host.generation(),
+        subscription,
+        approvals: (slot) => this.approvalsFor(slot),
+        redact,
+        timeline,
+      });
     } catch (error) {
       this.drop(subscription.id);
       throw error;
@@ -285,102 +370,6 @@ export class RemoteService {
   /** 通知授权设备某个工作区的会话列表摘要已变化（供外部会话变更转发）。 */
   workspaceSummaryChanged(workspaceId: string): void {
     this.bumpSummary(workspaceId);
-  }
-
-  private async send(
-    context: RemoteCallContext,
-    params: {
-      subscriptionId: string;
-      operationId: string;
-      text: string;
-      modelId?: string;
-      modelRevision?: string;
-      attachments?: RemoteImageAttachment[];
-    },
-    deviceKey: string,
-  ): Promise<RemoteRunReceipt> {
-    if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
-    const subscription = this.requireSubscription(params.subscriptionId, context);
-    // 回执优先：同一操作在槽位回收后重放时仍返回原结果，而不是被当作新发送。
-    const scope = operationScope(context, subscription, params.operationId);
-    const digest = createHash('sha256')
-      .update(
-        JSON.stringify([
-          params.text,
-          params.modelId,
-          params.modelRevision,
-          params.attachments?.map((a) => a.blobSha256),
-        ]),
-      )
-      .digest('hex');
-    const known = this.host.kernel.runs.findRemote(scope, digest);
-    if (known) return toRemoteReceipt(known);
-    const slot = await ensureRemoteSlot(this.host.kernel, subscription);
-    this.requireSubscription(params.subscriptionId, context);
-    if (!this.host.grants.allowsSend(deviceKey)) throw new Error('FORBIDDEN');
-    const turnModelBinding = params.modelId
-      ? resolveTurnBinding(
-          this.host.settings,
-          this.host.workspaces,
-          subscription.workspaceId,
-          params.modelId,
-          params.modelRevision,
-        )
-      : undefined;
-    const receipt = await this.host.kernel.runs.start(
-      {
-        workspaceId: subscription.workspaceId,
-        sessionId: slot.scope.sessionId,
-        operationId: params.operationId,
-        input: params.text,
-        ...(params.attachments && params.attachments.length > 0
-          ? { attachments: params.attachments }
-          : {}),
-        ...(turnModelBinding ? { turnModelBinding } : {}),
-      },
-      undefined,
-      { requireLocalView: false, remote: { scope, digest } },
-    );
-    this.audit('remote.run_accepted', {
-      transport: subscription.transport,
-      deviceDigest: subscription.deviceKey,
-      status: receipt.phase,
-    });
-    return toRemoteReceipt(receipt);
-  }
-
-  private reply(
-    context: RemoteCallContext,
-    params: {
-      subscriptionId: string;
-      approvalId: string;
-      runId: string;
-      choice: 'allow_once' | 'deny_once';
-    },
-    deviceKey: string,
-  ): { settled: boolean } {
-    if (!this.host.grants.allowsApprove(deviceKey)) throw new Error('FORBIDDEN');
-    const subscription = this.requireSubscription(params.subscriptionId, context);
-    const pending = this.host.kernel.interactions.approval(params.approvalId);
-    if (!pending || pending.expiresAt <= Date.now()) throw new Error('APPROVAL_EXPIRED');
-    if (pending.slot.scope.workspaceId !== subscription.workspaceId) throw new Error('FORBIDDEN');
-    if (pending.slot.handle.conversationId !== subscription.conversationId)
-      throw new Error('FORBIDDEN');
-    const projection = this.approvals.get(params.approvalId);
-    if (!projection?.value.remoteSettleable) throw new Error('FORBIDDEN');
-    this.host.kernel.interactions.settleApproval(pending.slot, {
-      workspaceId: subscription.workspaceId,
-      sessionId: pending.slot.scope.sessionId,
-      approvalId: params.approvalId,
-      runId: params.runId,
-      choice: params.choice,
-    });
-    this.audit('remote.approval_settled', {
-      transport: subscription.transport,
-      deviceDigest: deviceKey,
-      decision: params.choice,
-    });
-    return { settled: true };
   }
 
   private requireSubscription(subscriptionId: string, context: RemoteCallContext): Subscription {
@@ -482,15 +471,26 @@ export class RemoteService {
     );
   }
 
-  private snapshot(subscription: Subscription, redact: (text: string) => string): RemoteSnapshot {
-    return buildSnapshot({
-      kernel: this.host.kernel,
-      history: this.host.history,
-      generation: this.host.generation(),
-      subscription,
-      approvals: (slot) => this.approvalsFor(slot),
-      redact,
-    });
+  /** 在快照读取的同一同步边界登记只读订阅。旧客户端单独订阅时仍保留原始事件流。 */
+  private bindTimeline(
+    native: Subscription,
+    context: RemoteCallContext,
+    slot: Slot,
+    request?: TimelineSubscribeParams,
+  ) {
+    this.releaseTimeline(native);
+    return subscribeRemoteTimeline(
+      this.host.timeline!,
+      native,
+      slot.scope.sessionId,
+      context.connection.grantGeneration,
+      request,
+      {
+        active: () => this.ensureSubscriptionActive(native),
+        send: (method, id, data, lane) => this.emitTo(native.connectionId, method, id, data, lane),
+        invalidate: () => this.invalidateSubscription(native.id, 'OUTPUT_CONGESTED'),
+      },
+    );
   }
 
   private approvalsFor(slot: Slot | undefined): RemoteApproval[] {
@@ -546,9 +546,29 @@ export class RemoteService {
     );
   }
 
+  /** 每次取页和恢复都重新检查原生订阅所属连接、设备代际及工作区授权。 */
+  private requireTimeline(ctx: RemoteCallContext, id?: string) {
+    const native = this.requireSubscription(
+      this.byConnection.get(ctx.connection.connectionId) ?? '',
+      ctx,
+    );
+    const entry = native.timeline;
+    if (!native.slotId || !entry || (id !== undefined && entry.id !== id))
+      throw new Error('SUBSCRIPTION_UNKNOWN');
+    this.host.timeline!.hub.authorize(entry.peer, entry.id, native.slotId, entry.projectionId);
+    return { ...entry, native };
+  }
+
+  private releaseTimeline(native: Subscription) {
+    if (!native.timeline) return;
+    this.host.timeline?.hub.unsubscribe(native.timeline.id);
+    native.timeline = undefined;
+  }
+
   private drop(subscriptionId: string): void {
     const subscription = this.subscriptions.get(subscriptionId);
     if (!subscription) return;
+    this.releaseTimeline(subscription);
     this.subscriptions.delete(subscriptionId);
     if (this.byConnection.get(subscription.connectionId) === subscriptionId)
       this.byConnection.delete(subscription.connectionId);
@@ -563,17 +583,5 @@ export class RemoteService {
 
   private bumpEpoch(key: string): void {
     this.epochs.set(key, this.epoch(key) + 1);
-  }
-
-  private audit(event: string, fields: Record<string, string | number>): void {
-    void this.host.logger
-      ?.recordAudit({
-        level: 'info',
-        domain: 'host.remote',
-        event,
-        sessionId: 'desktop-remote',
-        fields,
-      })
-      .catch(() => {});
   }
 }

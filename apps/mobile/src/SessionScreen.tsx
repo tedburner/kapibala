@@ -1,5 +1,11 @@
+import {
+  REMOTE_EVENTS,
+  REMOTE_METHODS,
+  TimelineDeltaEvent,
+  TimelineSubscribeResult,
+} from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -13,10 +19,18 @@ import {
 import type { HostLink } from './link';
 import {
   checkPendingOperation,
+  currentSnapshot,
   prependHistory,
+  replyWithReceipt,
   restoreHistory,
   summaryRefresh,
 } from './session-refresh';
+import {
+  applyTimelineDeltaToMessages,
+  catchUpTimeline,
+  createRecoveryBuffer,
+  timelineAction,
+} from './timeline-merge';
 import type {
   ApprovalView,
   MessageView,
@@ -27,7 +41,7 @@ import type {
 } from './types';
 import { toMessages } from './types';
 
-/** 增量到达后的重新附着节流；移动端只取权威快照，不自己合并宿主增量。 */
+/** 普通流式正文直接合并，仅对控制事件引起的权威快照刷新做节流。 */
 const REFRESH_THROTTLE_MS = 1_500;
 
 export interface SessionScreenProps {
@@ -51,8 +65,7 @@ const pending = new Map<string, string>();
  * 会话与消息视图。
  * 前置约束：只在连接已认证后挂载；切换会话必须先释放旧订阅。
  * 失败边界：任何调用失败都只显示一行错误，保留当前快照，不清空已读内容。
- * 设计取舍：移动端不引入宿主展示归约器，改为按节流重新附着取权威快照——
- *   少一份合并实现，代价是流式更新粒度较粗，但不会出现与主机不一致的中间状态。
+ * 设计取舍：流式正文与在途操作共用订阅代际，翻页和审批回执以最新正文为准。
  */
 export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: SessionScreenProps) {
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
@@ -79,8 +92,12 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
 
   const paging = useRef<string | undefined>(undefined);
   const listTicket = useRef(0);
+  const restoredLink = useRef(link);
+  const selectedConversation = useRef<string | undefined>(undefined);
   const workspaceRef = useRef<string | undefined>(undefined);
   const snapshotRef = useRef<SnapshotView | undefined>(undefined);
+  const timeline = useRef<TimelineSubscribeResult | undefined>(undefined);
+  const catching = useRef<ReturnType<typeof createRecoveryBuffer> | undefined>(undefined);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastRefresh = useRef(0);
 
@@ -100,6 +117,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       replying.current = undefined;
       setBusy(false);
       if (!refresh) {
+        selectedConversation.current = undefined;
         pendingDraft.current = undefined;
         setDraft('');
         setModelId('');
@@ -107,12 +125,71 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       }
 
       const current = snapshotRef.current;
+      const timelineSubId = timeline.current?.subscriptionId;
+      timeline.current = undefined;
+      catching.current = undefined;
       snapshotRef.current = undefined;
       if (!refresh) setSnapshot(undefined);
+      if (timelineSubId)
+        await link
+          .request(REMOTE_METHODS.timelineUnsubscribe, { subscriptionId: timelineSubId })
+          .catch(() => {});
       if (current)
         await link
           .request('session.detach', { subscriptionId: current.subscriptionId })
           .catch(() => {});
+    },
+    [link],
+  );
+
+  /** 暂存 resume 回执前抢到的实时帧，最后一次性发布。失效订阅禁止覆盖新快照。 */
+  const synchronize = useCallback(
+    async (cursor: TimelineSubscribeResult, initial: boolean | 'snapshot') => {
+      const start = snapshotRef.current;
+      if (!start) return false;
+      const buffer = createRecoveryBuffer(cursor.subscriptionId);
+      catching.current = buffer;
+      timeline.current = cursor;
+      try {
+        const result = await catchUpTimeline(
+          cursor,
+          start.messages,
+          (method, params) => {
+            if (buffer.overflow) throw new Error('OUTPUT_CONGESTED');
+            if (catching.current !== buffer) throw new Error('SUBSCRIPTION_UNKNOWN');
+            return link.request(method, params);
+          },
+          initial,
+        );
+        const latest = currentSnapshot(start, snapshotRef.current);
+        if (!latest || catching.current !== buffer) return false;
+        if (buffer.overflow) throw new Error('OUTPUT_CONGESTED');
+        for (const frame of buffer.frames) {
+          const action = timelineAction(result.cursor, frame);
+          if (action === 'ignore') continue;
+          if (action === 'reset') throw new Error('HISTORY_STALE');
+          result.messages = applyTimelineDeltaToMessages(result.messages, frame.items);
+          result.cursor.headSeq = frame.seq;
+          if (
+            frame.items.some((i) =>
+              ['turn_settled', 'approval_changed', 'question_changed'].includes(i.kind),
+            )
+          )
+            result.controlChanged = true;
+        }
+        timeline.current = result.cursor;
+        if (result.messages === start.messages) return result.controlChanged;
+        const updated = {
+          ...latest,
+          messages:
+            latest === start ? result.messages : prependHistory(latest.messages, result.messages),
+        };
+        snapshotRef.current = updated;
+        setSnapshot(updated);
+        return result.controlChanged;
+      } finally {
+        if (catching.current === buffer) catching.current = undefined;
+      }
     },
     [link],
   );
@@ -123,6 +200,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       const workspace = workspaceRef.current;
       if (!workspace) return;
       const released = detach(refresh);
+      selectedConversation.current = conversationId;
       const ticket = generation.current;
       if (!refresh) {
         setBusy(true);
@@ -131,16 +209,15 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       try {
         await released;
         if (ticket !== generation.current) return;
-        const raw = (await link.request('session.attach', {
-          workspaceId: workspace,
-          conversationId,
-        })) as {
+        const raw = (await link.attachSession(workspace, conversationId)) as {
+          timeline?: TimelineSubscribeResult;
           sessionEpoch: number;
           subscriptionId: string;
           conversationId: string;
           title?: string;
           messages?: unknown;
           pendingMessages?: unknown;
+          order?: readonly string[];
           operation?: { phase: string };
           approvals?: ApprovalView[];
           historyCursor?: string;
@@ -158,12 +235,50 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             subscriptionId: raw.subscriptionId,
             conversationId: raw.conversationId,
             ...(raw.title ? { title: raw.title } : {}),
-            messages: [...toMessages(raw.messages), ...toMessages(raw.pendingMessages)],
+            messages: toMessages(raw.messages, raw.pendingMessages, raw.order),
             approvals: raw.approvals ?? [],
             ...(raw.historyCursor ? { historyCursor: raw.historyCursor } : {}),
             truncated: raw.truncated ?? false,
           }),
         );
+        // 旧宿主分两步附着，首屏与时间线之间的缺口由完整基线弥合。
+        const subscribed = raw.timeline
+          ? Promise.resolve(raw.timeline)
+          : link.request(REMOTE_METHODS.timelineSubscribe, {
+              sessionId: raw.conversationId,
+              workspaceId: workspace,
+              mode: 'readonly',
+            });
+        void subscribed
+          .then(async (res) => {
+            const parsed = TimelineSubscribeResult.safeParse(res);
+            if (!parsed.success) return;
+            if (ticket !== generation.current || parsed.data.sessionId !== raw.conversationId) {
+              void link
+                .request(REMOTE_METHODS.timelineUnsubscribe, {
+                  subscriptionId: parsed.data.subscriptionId,
+                })
+                .catch(() => {});
+              return;
+            }
+            try {
+              if (
+                (await synchronize(parsed.data, raw.timeline ? 'snapshot' : true)) &&
+                ticket === generation.current
+              )
+                void openSession(raw.conversationId, true);
+            } catch {
+              if (ticket !== generation.current) return;
+              timeline.current = undefined;
+              void link
+                .request(REMOTE_METHODS.timelineUnsubscribe, {
+                  subscriptionId: parsed.data.subscriptionId,
+                })
+                .catch(() => {});
+              if (!resetHistory) void openSession(raw.conversationId, true, true);
+            }
+          })
+          .catch(() => {});
         setRunning(Boolean(raw.operation && raw.operation.phase !== 'idle'));
         // 回执仅用于核对发送结果，权限收窄不能撤下已合法取得的只读快照。
         const key = JSON.stringify([hostId, workspace, conversationId]);
@@ -219,7 +334,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         }
       }
     },
-    [applySnapshot, detach, link, hostId],
+    [applySnapshot, detach, link, hostId, synchronize],
   );
 
   /** 仅刷新当前工作区的模型目录，清理已失效的模型选择，保留草稿供用户确认后重发。 */
@@ -300,7 +415,19 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         };
         if (!active || ticket !== revision) return;
         setWorkspaces(result.workspaces);
-        if (result.workspaces.some((item) => item.id === workspaceRef.current)) return;
+        const changed = restoredLink.current !== link;
+        restoredLink.current = link;
+        const current = workspaceRef.current;
+        if (current && result.workspaces.some((item) => item.id === current)) {
+          if (changed) {
+            const conversation = selectedConversation.current;
+            if (conversation) {
+              await openSession(conversation, true, true);
+              if (active) await refreshModels(current);
+            } else await loadWorkspace(current);
+          }
+          return;
+        }
         const first = result.workspaces[0];
         if (first) await loadWorkspace(first.id);
         else if (workspaceRef.current) {
@@ -328,7 +455,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       generation.current++;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
-  }, [link, loadWorkspace, subscribe, detach]);
+  }, [link, loadWorkspace, subscribe, detach, openSession, refreshModels]);
 
   /** 摘要是连接级事件。首页未附着时也要更新审批数，后台刷新不触碰草稿和活动订阅。 */
   useEffect(() => {
@@ -365,7 +492,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     };
   }, [link, workspaceId, page, subscribe]);
 
-  /** 事件只用来触发「重新取快照」；不在此处解释宿主增量。 */
+  /** 优先消费 `timeline.delta` 增量直接合并消息流；仅在审批变化、换代、背压重同步或终态时轻刷权威快照。 */
   useEffect(() => {
     return subscribe((event) => {
       if (event.method === 'model.changed') {
@@ -376,11 +503,67 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         return;
       const current = snapshotRef.current;
       if (!current) return;
-      if (event.subscriptionId && event.subscriptionId !== current.subscriptionId) return;
+
+      const cursor = timeline.current;
+      if (event.method === REMOTE_EVENTS.timelineDelta) {
+        if (!cursor || event.subscriptionId !== cursor.subscriptionId) return;
+        const parsed = TimelineDeltaEvent.safeParse(event.params);
+        const buffer = catching.current;
+        if (buffer?.id === cursor.subscriptionId) {
+          buffer.push(parsed.success ? parsed.data : undefined);
+          return;
+        }
+        if (!parsed.success || timelineAction(cursor, parsed.data) === 'reset') {
+          void openSession(current.conversationId, true, true);
+          return;
+        }
+        if (parsed.data.seq <= cursor.headSeq) return;
+        timeline.current = { ...cursor, headSeq: parsed.data.seq };
+        const merged = applyTimelineDeltaToMessages(current.messages, parsed.data.items);
+        if (merged !== current.messages) {
+          const updated: SnapshotView = { ...current, messages: merged };
+          snapshotRef.current = updated;
+          setSnapshot(updated);
+        }
+        const needsControlRefresh = parsed.data.items.some(
+          (item) =>
+            item.kind === 'approval_changed' ||
+            item.kind === 'question_changed' ||
+            item.kind === 'turn_settled',
+        );
+        if (!needsControlRefresh) return;
+      }
+
+      if (
+        event.method === REMOTE_EVENTS.timelineInvalidated ||
+        event.method === REMOTE_EVENTS.timelineResyncRequired
+      ) {
+        if (!cursor || event.subscriptionId !== cursor.subscriptionId) return;
+        if (event.method === REMOTE_EVENTS.timelineInvalidated)
+          void openSession(current.conversationId, true, true);
+        else if (catching.current) catching.current.push();
+        else
+          void synchronize(cursor, false)
+            .catch(() => true)
+            .then((refresh) => {
+              if (refresh && timeline.current?.subscriptionId === cursor.subscriptionId)
+                void openSession(current.conversationId, true, true);
+            });
+        return;
+      }
+
+      if (
+        event.subscriptionId &&
+        event.subscriptionId !== current.subscriptionId &&
+        event.subscriptionId !== cursor?.subscriptionId
+      )
+        return;
       if (event.method === 'run.changed') {
         const receipt = (event.params as { receipt?: { phase?: string } } | null)?.receipt;
         if (receipt?.phase) setRunning(receipt.phase !== 'idle');
       }
+      // 当已建立增量 Timeline 订阅时，普通流式 `session.event` 不再触发每 1.5s 全量 detach+attach。
+      if (event.method === 'session.event' && cursor) return;
       if (event.method === 'service.invalidated' || event.method === 'session.invalidated') {
         if (event.method === 'session.invalidated') {
           void openSession(current.conversationId, true, true);
@@ -409,7 +592,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
       };
       refreshTimer.current = setTimeout(refresh, wait);
     });
-  }, [openSession, subscribe, detach, refreshModels]);
+  }, [openSession, subscribe, detach, refreshModels, synchronize]);
 
   // 审批倒计时只在存在待审批时运行。
   useEffect(() => {
@@ -442,18 +625,19 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         messages: unknown;
         nextCursor?: string;
       };
-      if (snapshotRef.current !== current) return;
+      const latest = currentSnapshot(current, snapshotRef.current);
+      if (!latest) return;
       const updated = {
-        ...current,
+        ...latest,
         expanded: true,
-        messages: prependHistory(toMessages(result.messages), current.messages),
+        messages: prependHistory(toMessages(result.messages), latest.messages),
         historyCursor: result.nextCursor,
         truncated: Boolean(result.nextCursor),
       };
       snapshotRef.current = updated;
       setSnapshot(updated);
     } catch (err) {
-      if (snapshotRef.current !== current) return;
+      if (!currentSnapshot(current, snapshotRef.current)) return;
       if (messageOf(err) === 'HISTORY_STALE') await openSession(current.conversationId, true, true);
       else setError(messageOf(err));
     } finally {
@@ -490,24 +674,36 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         ...(modelId && modelRevision ? { modelId, modelRevision } : {}),
       });
       if (pending.get(key) === id) pending.delete(key);
-      if (snapshotRef.current !== current) return;
-      setDraft('');
-      setModelId('');
+      if (!currentSnapshot(current, snapshotRef.current)) return;
+      if (
+        pendingDraft.current?.id === id &&
+        pendingDraft.current.revision === draftRevision.current
+      ) {
+        setDraft('');
+        setModelId('');
+      }
       setRunning(true);
     } catch (err) {
       const code = messageOf(err);
       if (
         pending.get(key) === id &&
-        !['HOST_UNAVAILABLE', 'SERVICE_INVALIDATED', 'TRANSPORT_CLOSED'].includes(code)
+        ![
+          'HOST_UNAVAILABLE',
+          'SERVICE_INVALIDATED',
+          'TRANSPORT_CLOSED',
+          'CLIENT_CLOSED',
+          'HEARTBEAT_TIMEOUT',
+          'REQUEST_TIMEOUT',
+        ].includes(code)
       )
         pending.delete(key);
       if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {
         void refreshModels(workspace);
       }
-      if (snapshotRef.current === current) setError(code);
+      if (currentSnapshot(current, snapshotRef.current)) setError(code);
     } finally {
       sending.current = false;
-      if (snapshotRef.current === current) setBusy(false);
+      if (currentSnapshot(current, snapshotRef.current)) setBusy(false);
     }
   }
 
@@ -525,21 +721,35 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     replying.current = current.subscriptionId;
     setBusy(true);
     try {
-      await link.request('approval.reply', {
-        subscriptionId: current.subscriptionId,
-        approvalId: approval.approvalId,
-        runId: approval.runId,
-        choice,
-      });
-      if (snapshotRef.current !== current) return;
+      const key = JSON.stringify([
+        hostId,
+        workspaceRef.current,
+        current.conversationId,
+        approval.runId,
+        approval.approvalId,
+      ]);
+      await replyWithReceipt(
+        pending,
+        key,
+        {
+          subscriptionId: current.subscriptionId,
+          approvalId: approval.approvalId,
+          runId: approval.runId,
+          choice,
+        },
+        () => Crypto.randomUUID(),
+        (method, params) => link.request(method, params),
+      );
+      const latest = currentSnapshot(current, snapshotRef.current);
+      if (!latest) return;
       const updated = {
-        ...current,
-        approvals: current.approvals.filter((item) => item.approvalId !== approval.approvalId),
+        ...latest,
+        approvals: latest.approvals.filter((item) => item.approvalId !== approval.approvalId),
       };
       snapshotRef.current = updated;
       setSnapshot(updated);
     } catch (err) {
-      if (snapshotRef.current === current) setError(messageOf(err));
+      if (currentSnapshot(current, snapshotRef.current)) setError(messageOf(err));
     } finally {
       if (replying.current === current.subscriptionId) {
         replying.current = undefined;
@@ -606,7 +816,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             </Pressable>
           ) : null}
           <FlatList
-            data={[...snapshot.messages]}
+            data={snapshot.messages}
             maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
             ListHeaderComponent={
               snapshot.historyCursor ? (
@@ -726,7 +936,11 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
   );
 }
 
-function MessageBubble({ message }: { readonly message: MessageView }) {
+const MessageBubble = memo(function MessageBubble({
+  message,
+}: {
+  readonly message: MessageView;
+}) {
   const mine = message.role === 'user';
   return (
     <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleHost]}>
@@ -744,7 +958,7 @@ function MessageBubble({ message }: { readonly message: MessageView }) {
       )}
     </View>
   );
-}
+});
 
 function ApprovalCard({
   busy,

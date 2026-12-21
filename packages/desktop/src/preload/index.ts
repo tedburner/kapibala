@@ -32,7 +32,20 @@ void ready.catch(() => {});
 // 注意：Windows CI 安装副本 smoke 的稳定失败并非启动慢，而是 8.3 短名里的 ~ 被 pathToFileURL
 // 编码成 %7E、与 Chromium 帧 URL 的字面 ~ 不等，kpbl:ready 守卫静默拒绝、连接端口永不投递
 // （见 main/url.ts 的 normalizeUrl）；放宽超时不是该失败的修复。
-const timeout = setTimeout(() => rejectReady(new Error('Host connection timeout')), 90000);
+let requested = false;
+let timeout: ReturnType<typeof setTimeout>;
+/**
+ * 常规启动由首个 onEvent 先登记消费者再握手，避免重载期间常驻宿主的通知抢在 React 前到达，
+ * 被误判为无人消费的协议错误。独立调用 ready 或 RPC 的诊断页也可发起握手，同一文档只请求一次。
+ */
+function requestConnection(): Promise<void> {
+  if (!requested) {
+    requested = true;
+    timeout = setTimeout(() => rejectReady(new Error('Host connection timeout')), 90000);
+    ipcRenderer.send('kpbl:ready');
+  }
+  return ready;
+}
 ipcRenderer.once(
   'kpbl:connected',
   (event, identity: { hostInstanceId: string; controlEpoch: number }) => {
@@ -97,7 +110,7 @@ ipcRenderer.once(
   },
 );
 async function call<M extends Method>(method: M, params: Params<M>): Promise<Output<M>> {
-  await ready;
+  await requestConnection();
   if (!rpc) throw new Error('Host unavailable');
   return rpc.call(method, params);
 }
@@ -223,7 +236,7 @@ const remotePort = (() => {
 
 const api: DesktopAPI = {
   initialTheme: () => initialMode,
-  ready: () => ready,
+  ready: requestConnection,
   app: {
     getInfo: () => call('app.getInfo', {}),
     checkUpdate: () => call('app.checkUpdate', {}),
@@ -537,6 +550,7 @@ const api: DesktopAPI = {
   onEvent(listener) {
     if (listeners.size >= 16) throw new Error('Subscriber limit');
     listeners.add(listener);
+    void requestConnection();
     if (initialFault) void Promise.resolve(listener(initialFault)).catch(() => {});
     return () => {
       listeners.delete(listener);
@@ -544,4 +558,7 @@ const api: DesktopAPI = {
   },
 };
 contextBridge.exposeInMainWorld('kapibala', api);
-ipcRenderer.send('kpbl:ready');
+contextBridge.exposeInMainWorld('kapibalaDaemon', {
+  prepareLocalConnect: () =>
+    ipcRenderer.invoke('kpbl:daemon.prepare-local-connect') as Promise<{ readonly url: string }>,
+});

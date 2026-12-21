@@ -33,6 +33,7 @@ export const EN_MESSAGES = {
   'rail.settingsLabel': 'Settings',
   'rail.hosts': 'Hosts',
   'rail.localHost': 'This computer',
+  'rail.localHostTooltip': 'Running on this local machine',
   'rail.currentWindow': 'Current window',
   'rail.addHost': 'Add host',
   'rail.remoteSettings': 'Remote access settings',
@@ -96,6 +97,8 @@ export const EN_MESSAGES = {
 
   'launchpad.landmark': 'New Chat Launchpad',
   'launchpad.greetingDefault': 'What would you like to build today?',
+  'launchpad.setupModelHint': 'Configure a model provider and API key to start chatting',
+  'launchpad.setupModelBtn': 'Configure Model',
   'launchpad.greetingWorkspace': 'Start a new task in {name}',
   'launchpad.needTrust': 'Untrusted',
 
@@ -129,6 +132,22 @@ export const EN_MESSAGES = {
   'composer.placeholderOpen': 'Reply, type / for skills, or @ to reference files & sessions…',
   'composer.placeholderNew':
     'Describe a task, type / for skills, or @ to reference files & sessions…',
+  'composer.placeholderRunning':
+    'Task running - type your next message (Enter to queue, auto-sends when done)…',
+  'composer.placeholderRunningModEnter':
+    'Task running - type your next message ({mod}Enter to queue, auto-sends when done)…',
+  'composer.queuedLabel': 'Queued',
+  'composer.queuedPausedLabel': 'Queue paused',
+  'composer.queuedContinue': 'Continue',
+  'composer.queuedClear': 'Clear',
+  'composer.queuedExpandAria': 'Show all {count} queued messages',
+  'composer.queuedCollapseAria': 'Collapse queued messages',
+  'composer.queuedDraftOccupied':
+    'Clear the current draft, references and attachments before editing a queued message.',
+  'composer.queuedEdit': 'Edit',
+  'composer.queuedCancelAria': 'Cancel queued message',
+  'composer.queuedImages': 'images',
+  'composer.queueSendBtn': 'Queue next message',
   'composer.placeholderModEnterSuffix': ' ({mod}Enter to send)',
   'composer.worktreeToggle': 'New worktree',
   'composer.worktreeMoreSettings': 'More settings',
@@ -195,6 +214,8 @@ export const EN_MESSAGES = {
   'approval.allowSession': 'Allow for Session',
   'approval.allowProject': 'Allow for Project',
   'approval.allowGlobal': 'Allow Globally',
+  'approval.moreScopesAria': 'More authorization scopes',
+  'approval.moreScopesBtn': 'More scopes',
   'approval.deny': 'Deny',
   'approval.suggestedRule': 'Remember rule: {action} ({resource}) · max {maxClass}',
   'approval.batchToggle': 'Batched {count} similar approval requests',
@@ -259,6 +280,8 @@ export const EN_MESSAGES = {
   'status.contextPercentTitle': 'Context usage: {percent}% (click to inspect context)',
   'status.openContextAria': 'Open Context Inspection tab',
   'status.turnStepPill': '{turns}T {steps}S',
+  'status.turnStepTitle': '{turns} turns and {steps} tool steps completed in this session',
+  'status.branchTitle': 'Current Git branch: {branch}',
   'status.turnStepSpeedPill': '{turns}T {steps}S · {speed} tok/s',
   'status.tokenCachePill': '{tokens} tok · Cache {cache}%',
   'status.tokenOnlyPill': '{tokens} tok total',
@@ -497,7 +520,7 @@ export const EN_MESSAGES = {
     'Click any tool row or approval Details button in the thread to inspect full inputs, outputs, and sandbox paths.',
 
   'evidence.sectionAria': 'Session Evidence',
-  'evidence.title': 'Session Evidence Dashboard',
+  'evidence.title': 'Session Summary & Changes',
   'evidence.reloadBtn': 'Reload',
   'evidence.emptyTitle': 'Evidence Not Loaded Yet',
   'evidence.emptyDesc':
@@ -521,6 +544,7 @@ export const EN_MESSAGES = {
   'evidence.mcpFailedBadge': '{failed} failed',
   'evidence.delegationsHeading': 'Delegated Tasks',
   'evidence.noDelegations': 'No delegated child sessions.',
+  'evidence.allEmptyHint': 'No file changes, references, MCP calls, or subagents recorded yet.',
   'evidence.openDelegationBtn': 'Open Delegation',
 
   'palette.title': 'Command Palette',
@@ -539,6 +563,7 @@ export const EN_MESSAGES = {
   'settings.railAria': 'Settings Navigation',
   'settings.tablistAria': 'Settings Categories',
   'settings.backBtn': 'Back to Workspace',
+  'settings.pendingApprovalAlert': '{count} pending approval(s) · Return to review',
   'settings.searchAria': 'Search Settings',
   'settings.searchPlaceholder': 'Search settings',
   'settings.searchEmpty': 'No matching settings categories.',
@@ -612,8 +637,9 @@ export const EN_MESSAGES = {
   'remote.bridgeMissing':
     'This client build exposes no remote access bridge, so sharing settings cannot be read or changed.',
   'remote.tailnet': 'Tailscale WSS address',
+  'remote.lanAlongside': 'Also allow LAN devices to connect over a private address',
   'remote.tailnetDesc':
-    'Turn off sharing to edit and save. Leave blank for LAN. With Tailscale, forward HTTPS to 127.0.0.1 on port 47831. Only loopback will listen. Issue a new invitation after saving.',
+    'Turn off sharing to edit and save. Leave blank for LAN. With Tailscale, forward HTTPS to 127.0.0.1 on port 47831. Only loopback listens by default. Issue a new invitation after saving.',
   'remote.saveEndpoint': 'Save address',
   'remote.scan': 'Scan this invitation with your phone',
   'remote.localSection': 'This Machine',
@@ -774,6 +800,7 @@ export const EN_MESSAGES = {
   'remote.window.retry': 'Reconnect',
   'remote.window.close': 'Close window',
   'remote.window.dismiss': 'Dismiss',
+  'remote.window.versionMismatch': 'Protocol versions differ. Update both devices and reconnect.',
   'remote.window.failed': 'Connection failed: {reason}',
   'remote.window.error': 'Action failed: {code}',
   'remote.window.pairing': 'Confirm this pairing on the other computer within 120 seconds.',
@@ -1175,6 +1202,9 @@ export const EN_MESSAGES = {
   'skillRemote.uninstallConfirm': 'Confirm Uninstall',
 
   'perm.defaultModeTitle': 'Default Approval Mode for New Sessions',
+  'perm.sessionOverrideTitle': 'Current Session Override',
+  'perm.sessionOverrideDesc':
+    'Applies only to the currently open session and is never saved as the global default.',
   'perm.defaultModeDesc':
     'Shared with CLI global settings and saved immediately; already open sessions keep their current mode.',
   'perm.currentDefault': 'Current Default',
@@ -1185,6 +1215,57 @@ export const EN_MESSAGES = {
     'Skips routine tool approvals and is never persisted as global default; use only inside fully trusted isolated repositories.',
   'perm.fullAccessEnabled': 'Full Access Enabled',
   'perm.fullAccessEnable': 'Enable Full Access',
+  'perm.mode.Plan.label': 'Plan Mode',
+  'perm.mode.Plan.hint': 'Generate a read-only execution plan before making any file changes.',
+  'perm.mode.Approval.label': 'Confirm Before Changes',
+  'perm.mode.Approval.hint':
+    'Recommended: ask for confirmation before editing files or running side-effect commands.',
+  'perm.mode.Auto.label': 'Autonomous Mode',
+  'perm.mode.Auto.hint':
+    'Auto-allow workspace file access and common read-only commands; still prompt for network, unknown writes, or escapes.',
+  'perm.modeSaveTimeout': 'Timed out while updating default approval mode.',
+  'perm.modeSaved': 'Default approval mode for new sessions updated.',
+  'perm.modeSaveFailed': 'Failed to update default approval mode.',
+  'perm.fullAccessTimeout': 'Timed out while enabling Full Access for this session.',
+  'perm.fullAccessSaved': 'Full Access enabled for the current session.',
+  'perm.fullAccessFailed': 'Failed to enable Full Access.',
+  'perm.trustTimeout': 'Timed out while updating workspace trust.',
+  'perm.trustAccepted': 'Trusted workspace "{name}".',
+  'perm.trustRevoked': 'Revoked trust for "{name}".',
+  'perm.trustFailed': 'Failed to update workspace trust.',
+  'perm.workspaceTrustTitle': 'Workspace Directory Trust',
+  'perm.workspaceTrustDesc':
+    'Only trusted projects load local instructions, skills, and project MCP declarations; trust can be revoked anytime.',
+  'perm.workspaceTrustEmptyTitle': 'No registered project workspaces',
+  'perm.workspaceTrustEmptyDesc':
+    'Add a local folder from the composer or sidebar to verify its path and grant trust.',
+  'perm.builtinSpaceBadge': 'Built-in Managed Space',
+  'perm.trusted': 'Trusted',
+  'perm.untrusted': 'Untrusted',
+  'perm.revokeTrustBtn': 'Revoke Trust',
+  'perm.grantTrustBtn': 'Grant Trust',
+  'perm.revokeTrustAria': 'Revoke trust for {name}',
+  'perm.grantTrustAria': 'Grant trust for {name}',
+  'perm.protectedTitle': 'Protected Path Boundaries',
+  'perm.protectedDesc':
+    'Regardless of session mode, these sensitive boundaries are always protected by sandbox and host rules:',
+  'perm.boundary.git.title': 'Git Repository Metadata (.git)',
+  'perm.boundary.git.desc':
+    'Blocks direct overwrites of .git/config, .git/hooks, and refs to prevent persistent script injection.',
+  'perm.boundary.env.title': 'Local Environment & Auto-Exec Files (.env* / .envrc)',
+  'perm.boundary.env.desc':
+    'Blocks writes to .env, .env.local, and .envrc secrets/scripts (.env.example/.sample/.template exempt).',
+  'perm.boundary.kapibala.title': 'Kapibala Host Config Directory (.kapibala/**)',
+  'perm.boundary.kapibala.desc':
+    'Protects settings.json, permissions.json, hooks.json, mcp.json, and session evidence from agent tampering.',
+  'perm.boundary.agents.title': 'Cross-Tool Skills & Instructions (.agents/**)',
+  'perm.boundary.agents.desc':
+    'Blocks writes to workspace .agents/** to prevent persistent injection while keeping read/load working.',
+  'perm.badge.writeProtected': 'Write Protected',
+  'perm.badge.hostExclusive': 'Host Exclusive',
+  'perm.trustConfirmLabel': 'Trust & Enable',
+  'perm.trustBusyLabel': 'Trusting…',
+  'perm.trustCloseLabel': 'Cancel',
 
   'rail.automationsAria': 'Automations & Scheduled Tasks',
   'rail.automationsLabel': 'Automations',

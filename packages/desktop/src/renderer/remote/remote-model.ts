@@ -260,3 +260,45 @@ export function reduceRemoteEvent(
   const next = reducePresentation(base, event);
   return next === base ? { status: 'ignored' } : { status: 'updated', state: next };
 }
+
+/** 已在主机落盘、但尚未成功发出首句的会话；仅供失败重试时复用。 */
+export interface PendingCreatedSession {
+  readonly workspaceId: string;
+  readonly conversationId: string;
+}
+
+/**
+ * 判断待复用会话能否用于本次草稿发送。
+ * 前置约束：必须与当前工作区一致。
+ * 失败边界：会话已出现在列表且含消息（用户已在别处使用）时返回 undefined，改为新建。
+ */
+export function reusableCreatedSession(
+  state: Pick<RemoteClientState, 'workspaceId' | 'sessionsByWorkspace'>,
+  pending: PendingCreatedSession | undefined,
+): PendingCreatedSession | undefined {
+  if (!pending || pending.workspaceId !== state.workspaceId) return undefined;
+  const listed: RemoteWorkspaceSessions | undefined =
+    state.sessionsByWorkspace[pending.workspaceId];
+  const item = listed?.items.find((entry) => entry.conversationId === pending.conversationId);
+  if (item && item.messageCount > 0) return undefined;
+  return pending;
+}
+
+/** 仅投影已选配置，缺失的目录选项不推断默认值。 */
+export function harnessFromSnapshot(snap: RemoteExternalSnapshot): RemoteSelectedHarness {
+  const opts = snap.configOptions ?? [];
+  const find = (cat: 'model' | 'mode' | 'thought_level') => opts.find((o) => o.category === cat);
+  const mOpt = find('model');
+  const tOpt = find('thought_level');
+  const modeOpt = find('mode');
+  const mName = mOpt?.options.find((o) => o.value === mOpt.currentValue)?.name;
+  const tName = tOpt?.options.find((o) => o.value === tOpt.currentValue)?.name;
+  const modeName = modeOpt?.options.find((o) => o.value === modeOpt.currentValue)?.name;
+  return {
+    id: snap.session.harnessId,
+    name: snap.session.harnessName,
+    ...(mOpt?.currentValue ? { modelId: mOpt.currentValue, modelName: mName } : {}),
+    ...(tOpt?.currentValue ? { thoughtLevel: tOpt.currentValue, thoughtLevelName: tName } : {}),
+    ...(modeOpt?.currentValue ? { modeId: modeOpt.currentValue, modeName } : {}),
+  };
+}

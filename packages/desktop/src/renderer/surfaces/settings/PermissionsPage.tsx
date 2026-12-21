@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type KeyboardEvent, useRef, useState } from 'react';
 import type { Workspace } from '../../../shared/contracts.js';
 import { useI18n } from '../../i18n.js';
 import { useWorkspaceStore } from '../../stores/index.js';
@@ -15,50 +15,35 @@ import { PermissionRulesSection } from './PermissionRulesSection.js';
 import { type SettingsCatalog, withSettingsWatchdog } from './settings-helpers.js';
 
 const DEFAULT_MODES = [
-  {
-    mode: 'Plan',
-    label: '计划模式',
-    hint: '编辑前先生成只读执行计划，确认后再落盘改动。',
-  },
-  {
-    mode: 'Approval',
-    label: '变更前确认',
-    hint: '默认安全档位：修改文件或执行副作用命令前请求人工确认。',
-  },
-  {
-    mode: 'Auto',
-    label: '自主模式',
-    hint: '工作区内文件读写与常见只读命令自动放行；网络、写入类未知命令与越界访问仍会询问。',
-  },
+  { mode: 'Plan', labelKey: 'perm.mode.Plan.label', hintKey: 'perm.mode.Plan.hint' },
+  { mode: 'Approval', labelKey: 'perm.mode.Approval.label', hintKey: 'perm.mode.Approval.hint' },
+  { mode: 'Auto', labelKey: 'perm.mode.Auto.label', hintKey: 'perm.mode.Auto.hint' },
 ] as const;
 
 const PROTECTED_BOUNDARIES = [
   {
     pattern: '.git',
-    title: 'Git 版本库元数据（.git）',
-    description: '强制阻断直接覆写 .git/config、.git/hooks 等钩子与引用，防止植入持久化执行脚本。',
-    badge: '强制写保护',
+    titleKey: 'perm.boundary.git.title',
+    descKey: 'perm.boundary.git.desc',
+    badgeKey: 'perm.badge.writeProtected',
   },
   {
     pattern: '.env* / .envrc',
-    title: '本地环境变量与自动执行文件（.env* / .envrc）',
-    description:
-      '强制禁止写入 .env、.env.local、.envrc 等凭证与 direnv 脚本（豁免 .env.example / .env.sample / .env.template）。',
-    badge: '强制写保护',
+    titleKey: 'perm.boundary.env.title',
+    descKey: 'perm.boundary.env.desc',
+    badgeKey: 'perm.badge.writeProtected',
   },
   {
     pattern: '.kapibala/**',
-    title: 'Kapibala 宿主受控配置目录（.kapibala/**）',
-    description:
-      '保护 settings.json、permissions.json、hooks.json、mcp.json 与会话证据不被代理篡改。',
-    badge: '宿主独占',
+    titleKey: 'perm.boundary.kapibala.title',
+    descKey: 'perm.boundary.kapibala.desc',
+    badgeKey: 'perm.badge.hostExclusive',
   },
   {
     pattern: '.agents/**',
-    title: '跨工具技能与指令目录（.agents/**）',
-    description:
-      '强制禁止写入工作区内 .agents/** 防止跨工具持久化注入，只读读取与技能加载保持正常。',
-    badge: '强制写保护',
+    titleKey: 'perm.boundary.agents.title',
+    descKey: 'perm.boundary.agents.desc',
+    badgeKey: 'perm.badge.writeProtected',
   },
 ] as const;
 
@@ -105,6 +90,7 @@ export function PermissionsPage({
   const [fullAccessBusy, setFullAccessBusy] = useState(false);
   const [fullAccessError, setFullAccessError] = useState('');
   const [notice, setNotice] = useState('');
+  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const activeDefaultMode = catalog?.permissionMode ?? 'Approval';
   const activeRulesWorkspaceId = activeSessionScope?.workspaceId ?? workspaceId;
@@ -119,12 +105,12 @@ export function PermissionsPage({
     try {
       await withSettingsWatchdog(
         window.kapibala.settings.setPermissionMode(mode),
-        '写入默认审批档位超时。',
+        t('perm.modeSaveTimeout'),
       );
       await reload?.();
-      setNotice('已更新新建会话的默认审批档位。');
+      setNotice(t('perm.modeSaved'));
     } catch (error) {
-      report?.(error instanceof Error ? error.message : '更新默认审批档位失败。');
+      report?.(error instanceof Error ? error.message : t('perm.modeSaveFailed'));
     } finally {
       setSavingMode(false);
     }
@@ -144,13 +130,13 @@ export function PermissionsPage({
             mode: 'FullAccess',
             confirmFullAccess: true,
           }),
-          '启用本会话完全访问超时。',
+          t('perm.fullAccessTimeout'),
         );
       }
       setFullAccessDialogOpen(false);
-      setNotice('已为当前会话启用完全访问（FullAccess）。');
+      setNotice(t('perm.fullAccessSaved'));
     } catch (error) {
-      const msg = error instanceof Error ? error.message : '启用完全访问失败。';
+      const msg = error instanceof Error ? error.message : t('perm.fullAccessFailed');
       setFullAccessError(msg);
       report?.(msg);
     } finally {
@@ -170,13 +156,17 @@ export function PermissionsPage({
           trustToken: space.trustToken,
           accept,
         }),
-        '更新工作区信任状态超时。',
+        t('perm.trustTimeout'),
       );
       setPendingTrustSpace(undefined);
       await onSpacesChanged?.(updated);
-      setNotice(accept ? `已授权信任「${space.name}」。` : `已撤销「${space.name}」目录信任。`);
+      setNotice(
+        accept
+          ? t('perm.trustAccepted', { name: space.name })
+          : t('perm.trustRevoked', { name: space.name }),
+      );
     } catch (error) {
-      const msg = error instanceof Error ? error.message : '更新工作区信任状态失败。';
+      const msg = error instanceof Error ? error.message : t('perm.trustFailed');
       setTrustError(msg);
       report?.(msg);
     } finally {
@@ -193,32 +183,75 @@ export function PermissionsPage({
       ) : null}
 
       <SettingSection title={t('perm.defaultModeTitle')} description={t('perm.defaultModeDesc')}>
-        {DEFAULT_MODES.map((option) => {
-          const isCurrent = activeDefaultMode === option.mode;
-          return (
-            <SettingRow
-              key={option.mode}
-              title={option.label}
-              description={option.hint}
-              control={
-                isCurrent ? (
-                  <Badge tone="info">{t('perm.currentDefault')}</Badge>
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={option.label}
-                    disabled={savingMode || hostDown}
-                    onClick={() => void selectDefaultMode(option.mode)}
-                  >
-                    {t('perm.setAs', { label: option.label })}
-                  </Button>
-                )
+        <div
+          role="radiogroup"
+          aria-label={t('perm.defaultModeTitle')}
+          className="kpbl-perm-radio-group"
+          onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+            if (savingMode || hostDown) return;
+            const currentIdx = Math.max(
+              0,
+              DEFAULT_MODES.findIndex((m) => m.mode === activeDefaultMode),
+            );
+            let nextIdx = -1;
+            if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+              nextIdx = (currentIdx + 1) % DEFAULT_MODES.length;
+            } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+              nextIdx = (currentIdx - 1 + DEFAULT_MODES.length) % DEFAULT_MODES.length;
+            } else if (event.key === 'Home') {
+              nextIdx = 0;
+            } else if (event.key === 'End') {
+              nextIdx = DEFAULT_MODES.length - 1;
+            }
+            if (nextIdx >= 0) {
+              event.preventDefault();
+              const target = DEFAULT_MODES[nextIdx];
+              radioRefs.current[nextIdx]?.focus();
+              if (target && target.mode !== activeDefaultMode) {
+                void selectDefaultMode(target.mode);
               }
-            />
-          );
-        })}
+            }
+          }}
+        >
+          {DEFAULT_MODES.map((option, idx) => {
+            const isCurrent = activeDefaultMode === option.mode;
+            return (
+              <button
+                key={option.mode}
+                ref={(node) => {
+                  radioRefs.current[idx] = node;
+                }}
+                type="button"
+                // biome-ignore lint/a11y/useSemanticElements: 单选卡行需完整承载标题、说明与当前徽章，采用 WAI-ARIA radio 模式。
+                role="radio"
+                aria-checked={isCurrent}
+                aria-label={t(option.labelKey)}
+                tabIndex={isCurrent ? 0 : -1}
+                data-selected={isCurrent ? 'true' : undefined}
+                disabled={savingMode || hostDown}
+                className="kpbl-perm-radio-row"
+                onClick={() => {
+                  if (!isCurrent) void selectDefaultMode(option.mode);
+                }}
+              >
+                <span className="kpbl-perm-radio-indicator" aria-hidden="true" />
+                <span className="kpbl-perm-radio-copy">
+                  <span className="kpbl-row-title-line">
+                    <span className="kpbl-setting-row-title">{t(option.labelKey)}</span>
+                    {isCurrent ? <Badge tone="info">{t('perm.currentDefault')}</Badge> : null}
+                  </span>
+                  <span className="kpbl-setting-row-desc">{t(option.hintKey)}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </SettingSection>
 
+      <SettingSection
+        title={t('perm.sessionOverrideTitle')}
+        description={t('perm.sessionOverrideDesc')}
+      >
         <SettingRow
           title={
             <span className="kpbl-row-title-line">
@@ -257,13 +290,13 @@ export function PermissionsPage({
       />
 
       <SettingSection
-        title="工作区目录信任"
-        description="仅受信项目才加载目录内的项目指令、技能与项目级 MCP 声明；随时可撤销信任。"
+        title={t('perm.workspaceTrustTitle')}
+        description={t('perm.workspaceTrustDesc')}
       >
         {resolvedSpaces.length === 0 ? (
           <SettingRow
-            title="暂无已登记项目工作区"
-            description="在对话输入坞或侧栏添加本地项目文件夹时，将按原生路径身份校验并询问信任。"
+            title={t('perm.workspaceTrustEmptyTitle')}
+            description={t('perm.workspaceTrustEmptyDesc')}
           />
         ) : (
           resolvedSpaces.map((space) => (
@@ -273,11 +306,11 @@ export function PermissionsPage({
                 <span className="kpbl-row-title-line">
                   <span>{space.name}</span>
                   {space.kind === 'default' ? (
-                    <Badge tone="success">内置受控空间</Badge>
+                    <Badge tone="success">{t('perm.builtinSpaceBadge')}</Badge>
                   ) : (
                     <StatusDot
                       status={space.trusted ? 'success' : 'warning'}
-                      label={space.trusted ? '已信任' : '未信任'}
+                      label={space.trusted ? t('perm.trusted') : t('perm.untrusted')}
                       showLabel
                     />
                   )}
@@ -290,18 +323,18 @@ export function PermissionsPage({
                     <Button
                       variant="outline"
                       size="xs"
-                      aria-label={`撤销信任 ${space.name}`}
+                      aria-label={t('perm.revokeTrustAria', { name: space.name })}
                       loading={trustBusyId === space.id}
                       disabled={hostDown}
                       onClick={() => void updateWorkspaceTrust(space, false)}
                     >
-                      撤销信任
+                      {t('perm.revokeTrustBtn')}
                     </Button>
                   ) : (
                     <Button
                       variant="outline"
                       size="xs"
-                      aria-label={`授权信任 ${space.name}`}
+                      aria-label={t('perm.grantTrustAria', { name: space.name })}
                       loading={trustBusyId === space.id}
                       disabled={hostDown}
                       onClick={() => {
@@ -309,7 +342,7 @@ export function PermissionsPage({
                         setPendingTrustSpace(space);
                       }}
                     >
-                      授权信任
+                      {t('perm.grantTrustBtn')}
                     </Button>
                   )
                 ) : undefined
@@ -319,21 +352,18 @@ export function PermissionsPage({
         )}
       </SettingSection>
 
-      <SettingSection
-        title="受保护路径边界"
-        description="无论会话处于何种常规档位，以下敏感边界始终受沙箱与宿主级安全规则保护："
-      >
+      <SettingSection title={t('perm.protectedTitle')} description={t('perm.protectedDesc')}>
         {PROTECTED_BOUNDARIES.map((rule) => (
           <SettingRow
             key={rule.pattern}
             title={
               <span className="kpbl-row-title-line">
                 <code className="kpbl-mono-inline">{rule.pattern}</code>
-                <span>{rule.title}</span>
+                <span>{t(rule.titleKey)}</span>
               </span>
             }
-            description={rule.description}
-            control={<Badge tone="warning">{rule.badge}</Badge>}
+            description={t(rule.descKey)}
+            control={<Badge tone="warning">{t(rule.badgeKey)}</Badge>}
           />
         ))}
       </SettingSection>
@@ -357,9 +387,9 @@ export function PermissionsPage({
         rootPath={pendingTrustSpace?.root}
         busy={Boolean(pendingTrustSpace && trustBusyId === pendingTrustSpace.id)}
         error={trustError || undefined}
-        confirmLabel="信任并启用"
-        busyLabel="授权中…"
-        closeLabel="取消信任"
+        confirmLabel={t('perm.trustConfirmLabel')}
+        busyLabel={t('perm.trustBusyLabel')}
+        closeLabel={t('perm.trustCloseLabel')}
         onCancel={() => setPendingTrustSpace(undefined)}
         onConfirm={() => {
           if (pendingTrustSpace) void updateWorkspaceTrust(pendingTrustSpace, true);

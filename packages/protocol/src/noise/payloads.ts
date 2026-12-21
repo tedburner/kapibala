@@ -3,8 +3,8 @@ import { ProtocolError } from './primitives.js';
 import { DEVICE_KEY_LENGTH, DEVICE_PROOF_LENGTH } from './proof.js';
 import { MAX_RECORD_PLAINTEXT } from './records.js';
 
-/** 远程握手轮廓的版本；两端必须一致，不做向前兼容式协商。 */
-export const REMOTE_PROTOCOL_VERSION = 1;
+/** 远程握手轮廓的版本；直接升级至 v2，两端必须一致，不做旧端兼容式协商。 */
+export const REMOTE_PROTOCOL_VERSION = 2;
 /** 邀请码固定 32 字节，由主机 CSPRNG 生成。 */
 export const INVITATION_CODE_LENGTH = 32;
 /** 设备名的 UTF-8 上限。 */

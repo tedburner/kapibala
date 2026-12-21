@@ -12,6 +12,7 @@ import {
 } from '../src/noise/channel.js';
 import { NkHandshake } from '../src/noise/handshake.js';
 import {
+  REMOTE_PROTOCOL_VERSION,
   decodeAuthorizationResult,
   encodeDeviceIntroduction,
   encodeLinkPreamble,
@@ -127,7 +128,10 @@ it('证明无效时主机回 DEVICE_PROOF_INVALID 且不进入裁决；裁决抛
   });
   client.send(
     handshake.writeFirstMessage(
-      encodeLinkPreamble({ version: 1, maxRecordPlaintext: MAX_RECORD_PLAINTEXT }),
+      encodeLinkPreamble({
+        version: REMOTE_PROTOCOL_VERSION,
+        maxRecordPlaintext: MAX_RECORD_PLAINTEXT,
+      }),
     ),
   );
   const { payload, complete } = handshake.readSecondMessage(await client.receive());

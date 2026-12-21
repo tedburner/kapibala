@@ -122,7 +122,10 @@ export function registerRemoteWorkbenchMethods(
     };
   });
 
-  reg('external.quota', ExternalQuotaParams, async (_c, p) => {
+  reg('external.quota', ExternalQuotaParams, async (_c, p, key) => {
+    if (ctx.host.grants.listWorkspaces(key, ctx.host.workspaces).workspaces.length === 0) {
+      throw new Error('FORBIDDEN');
+    }
     if (!ctx.host.external) throw new Error('UNSUPPORTED_METHOD');
     return await ctx.host.external.queryQuota(p.harnessId);
   });

@@ -1,7 +1,7 @@
 import type { RemoteApproval, RemoteSnapshot } from '@kiturone/kapibala-protocol/remote';
 import { LIMITS } from '../../shared/contracts.js';
 import type { Notification } from '../../shared/contracts.js';
-import type { ControlIdentity } from '../../shared/transport.js';
+import type { ControlIdentity } from '../../shared/wire-peer.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
 import type { Slot } from '../session-kernel/types.js';
 import { clampText, remoteText } from './display-text.js';
@@ -11,6 +11,7 @@ import { type RemoteOperationView, toRemoteMessage } from './projection.js';
 /** 快照投影所需的只读输入；不包含任何可变订阅状态。 */
 export interface SnapshotInput {
   readonly kernel: DesktopSessionKernel;
+  readonly timeline?: RemoteSnapshot['timeline'];
   readonly history: RemoteHistory;
   readonly generation: ControlIdentity;
   readonly subscription: {
@@ -55,11 +56,24 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
     subscription.history,
     input.redact,
     subscription.deviceKey,
-    state?.messages.map((m) => toRemoteMessage(m, input.redact)),
+    state && {
+      length: state.messages.length,
+      at: (i) => toRemoteMessage(state.messages[i]!, input.redact),
+    },
   );
   const messages = page.messages;
   const pendingMessages = state?.pendingMessages.map((m) => toRemoteMessage(m, input.redact)) ?? [];
-  const ids = new Set([...messages, ...pendingMessages].map((m) => m.id));
+  // 临时片段可能穿插在已提交消息之间。从尾部取齐本页 ID 后无需再扫描历史前缀。
+  const order = messages.map((m) => m.id);
+  if (state) {
+    const ids = new Set([...order, ...pendingMessages.map((m) => m.id)]);
+    order.length = 0;
+    for (let i = state.order.length - 1; i >= 0 && ids.size; i--) {
+      const id = state.order[i]!;
+      if (ids.delete(id)) order.push(id);
+    }
+    order.reverse();
+  }
   const operation: RemoteOperationView | undefined = state?.operation
     ? {
         id: state.operation.id,
@@ -69,6 +83,7 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
     : undefined; // 运行准入可能早于展示操作；混入 runId 会让归约器拒绝真正的启动事件。
   const generation = input.generation;
   const snapshot: RemoteSnapshot = {
+    ...(input.timeline ? { timeline: input.timeline } : {}),
     hostInstanceId: generation.hostInstanceId,
     controlEpoch: generation.controlEpoch,
     subscriptionId: subscription.id,
@@ -80,7 +95,7 @@ export function buildSnapshot(input: SnapshotInput): RemoteSnapshot {
     title: subscription.title,
     messages,
     pendingMessages,
-    order: state ? state.order.filter((id) => ids.has(id)) : messages.map((message) => message.id),
+    order,
     ...(operation ? { operation } : {}),
     notices: [],
     approvals: subscription.slotId ? input.approvals(slot) : [],

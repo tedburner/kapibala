@@ -110,3 +110,5 @@ export const RELAY_REGISTER_MS = 10_000;
 export const RELAY_HANDSHAKE_MS = 10_000;
 /** 未注册连接到期回收窗口：无数据且未注册的连接不再延长。 */
 export const RELAY_IDLE_TTL_MS = 60_000;
+
+export { MAX_RELAY_CHUNK_BYTES, RelaySendWindow } from './window.js';

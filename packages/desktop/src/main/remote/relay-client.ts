@@ -9,7 +9,7 @@ import {
 import { isRelayRouteId, isRelayUrl } from '@kiturone/kapibala-protocol/remote';
 import type { RelaySocketFactory, RelayTransportSocket } from './relay-host.js';
 
-import { RelaySendWindow } from './relay-window.js';
+import { RelaySendWindow } from '@kiturone/kapibala-protocol/relay';
 
 const CONNECT_TIMEOUT_MS = 10_000;
 const SOCKET_OPEN = 1;

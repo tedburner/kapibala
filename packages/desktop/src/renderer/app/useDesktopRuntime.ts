@@ -180,6 +180,8 @@ export function useDesktopRuntime(api: DesktopAPI) {
         setTrustTarget(space);
         return;
       }
+      // 重选当前已信任空间保持原会话、草稿与滚动位置，不退回新任务首页。
+      if (currentSpaceRef.current?.id === space.id && currentSpaceRef.current.trusted) return;
       await detachActiveExternal();
       await client.clear();
       currentSpaceRef.current = space;

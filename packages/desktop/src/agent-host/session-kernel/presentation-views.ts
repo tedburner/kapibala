@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
 import { LIMITS, type Notification, type Params, encodedBytes } from '../../shared/contracts.js';
 import { snapshotChunks } from '../../shared/snapshots.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { Slot, View } from './types.js';
 
 /** 展示视图回读内核存活状态的窄接口；失联后不再向任何订阅投递。 */

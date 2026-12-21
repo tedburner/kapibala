@@ -8,7 +8,7 @@ import { normalizeRelayUrl } from '@kiturone/kapibala-protocol/remote';
 import type { RemoteRelayProbeResult, RemoteRelayState } from '../../shared/remote-contracts.js';
 import type { WebSocketLike } from './websocket.js';
 
-import { RelaySendWindow } from './relay-window.js';
+import { RelaySendWindow } from '@kiturone/kapibala-protocol/relay';
 
 const PING_INTERVAL_MS = 25_000;
 const INITIAL_RECONNECT_MS = 1_000;
@@ -320,6 +320,16 @@ class ChildConnection implements RelayVirtualSocket {
     private readonly onHostClose: (reason: string) => void,
   ) {}
 
+  /** 子连接各自按在途额度限流，禁止慢设备挤占其他连接的预算。 */
+  bufferedBytes() {
+    return this.window.bufferedBytes;
+  }
+  canAccept(bytes: number) {
+    return !this.closed && this.window.canAccept(bytes);
+  }
+  onDrain(listener: () => void) {
+    return this.window.onDrain(listener);
+  }
   send(frame: Uint8Array): void {
     if (this.closed) return;
     if (!this.window.send(frame)) this.close('BACKPRESSURE');

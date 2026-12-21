@@ -12,6 +12,7 @@ const DEFAULT_PORT = 47831;
 /** 状态投影只接受密钥存在标记，禁止把私有凭据传入邀请与渲染器。 */
 export interface RemoteStatusProjectionInput {
   readonly server?: WebSocketServerHandle;
+  readonly lanServer?: WebSocketServerHandle;
   readonly listenPort: number;
   readonly hostName: string;
   readonly identity?: RemoteIdentity;
@@ -39,6 +40,7 @@ export function projectRemoteStatus(input: RemoteStatusProjectionInput): RemoteS
   if (input.server) {
     if (sharing.tailnetUrl) {
       addresses.push(sharing.tailnetUrl);
+      if (input.lanServer) addresses.unshift(`${input.lanServer.host}:${input.lanServer.port}`);
     } else if (input.server.host !== '127.0.0.1') {
       addresses.push(`${input.server.host}:${input.server.port}`);
     }
@@ -65,7 +67,7 @@ export function projectRemoteStatus(input: RemoteStatusProjectionInput): RemoteS
             code: Buffer.from(input.invitation.code).toString('base64url'),
             expiresAt: input.invitation.expiresAt,
             uri: buildInvitationUri(
-              input.server,
+              input.lanServer ?? input.server,
               input.identity,
               input.hostName,
               sharing,
@@ -96,7 +98,9 @@ function buildInvitationUri(
   hasActiveRelay: boolean,
   invitation: Invitation,
 ): string {
-  const hasLan = !sharing.tailnetUrl && privateIpv4Addresses().includes(server.host);
+  const hasLan =
+    (!sharing.tailnetUrl || sharing.allowLanAlongsideTailnet) &&
+    privateIpv4Addresses().includes(server.host);
   return buildPairingLink({
     ...(hasLan ? { host: server.host, port: server.port } : {}),
     ...(sharing.tailnetUrl ? { tailnetUrl: sharing.tailnetUrl } : {}),

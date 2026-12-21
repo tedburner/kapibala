@@ -12,6 +12,7 @@ import { Button, Icon, ModalDialog } from '../../ui/index.js';
 import type { SessionTarget } from '../dialogs/index.js';
 import type { ArchivedWorkspaceGroup, ManagedWorktreeSummary } from './ArchivesPage.js';
 import type { PreferredShellId } from './GeneralPage.js';
+import { SettingsPendingApprovalChip } from './SettingsPendingApprovalChip.js';
 import { SettingsStageContent } from './SettingsStageContent.js';
 import type { ExternalHarnessItem, ExternalTemplateItem } from './external-helpers.js';
 import {
@@ -35,6 +36,7 @@ export interface SettingsStageProps {
   readonly onInitialTabConsumed?: () => void;
   readonly onTabChange?: (tab: SettingsTabId) => void;
   readonly onBack?: () => void;
+  readonly onOpenWaitingSession?: (sessionKey: string, workspaceId: string) => void;
   readonly catalog?: SettingsCatalog;
   readonly reloadCatalog?: () => Promise<void>;
   readonly report?: (message: string) => void;
@@ -78,6 +80,7 @@ export function SettingsStage({
   onInitialTabConsumed,
   onTabChange,
   onBack,
+  onOpenWaitingSession,
   catalog,
   reloadCatalog,
   report,
@@ -141,11 +144,8 @@ export function SettingsStage({
   }, [initialTab, onInitialTabConsumed]);
 
   useEffect(() => {
-    if (!controlledTab && !initialTab) {
-      setUncontrolledTab(storeTab);
-    }
+    if (!controlledTab && !initialTab) setUncontrolledTab(storeTab);
   }, [controlledTab, initialTab, storeTab]);
-
   const activeTab: SettingsTabId = controlledTab
     ? normalizeSettingsTab(controlledTab)
     : uncontrolledTab;
@@ -154,18 +154,15 @@ export function SettingsStage({
   const panelId = `${baseId}-panel-${activeMeta.id}`;
   const activeTabDomId = `${baseId}-tab-${activeMeta.id}`;
   const headingId = `${baseId}-heading-${activeMeta.id}`;
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换设置分类时恢复正文顶部，滚动容器会复用。
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [activeTab]);
-
   function selectTab(nextTab: SettingsTabId): void {
     setUncontrolledTab(nextTab);
     useShellStore.getState().setSettingsTab(nextTab);
     onTabChange?.(nextTab);
   }
-
   function handleBack(): void {
     useShellStore.getState().returnToWorkspace();
     onBack?.();
@@ -258,6 +255,11 @@ export function SettingsStage({
         >
           {t('settings.backBtn')}
         </Button>
+
+        <SettingsPendingApprovalChip
+          onReturnToWorkspace={handleBack}
+          onOpenWaitingSession={onOpenWaitingSession}
+        />
 
         <div className="kpbl-settings-search">
           <Icon name="magnifying-glass" size={14} />

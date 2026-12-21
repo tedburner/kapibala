@@ -64,6 +64,13 @@ export interface SessionStoreBridge {
   }) => Promise<void>;
 }
 
+/** 任务运行中排队的下一条追问载荷，运行正常结束后自动派发。 */
+export interface QueuedFollowUp {
+  readonly text: string;
+  readonly references: readonly ReferenceChip[];
+  readonly attachments?: readonly ViewImageAttachment[];
+}
+
 /** `SessionStore` 状态与动作契约（017 §5.1）。 */
 export interface SessionStoreState {
   /** 当前活跃会话键：`native:<ws>:<conv>` | `external:<id>` | `null`（Launchpad 启动台）。 */
@@ -72,6 +79,8 @@ export interface SessionStoreState {
   readonly draftsByKey: Readonly<Record<string, string>>;
   readonly referencesByKey: Readonly<Record<string, readonly ReferenceChip[]>>;
   readonly attachmentsByKey: Readonly<Record<string, readonly StagedImageAttachment[]>>;
+  readonly queuedSendByKey: Readonly<Record<string, readonly QueuedFollowUp[]>>;
+  readonly cancelledScopes: Readonly<Record<string, boolean>>;
   readonly promptHistoryByKey: Readonly<Record<string, PromptHistoryState>>;
   readonly stagedSelectionsByKey: Readonly<Record<string, StagedNextTurnSelection>>;
   readonly worktreeEnabled: boolean;
@@ -89,7 +98,7 @@ export interface SessionStoreState {
     direction: -1 | 1,
   ) => { readonly consumed: boolean; readonly value?: string };
   seedSessionPromptHistory: (scopeKey: string, messages: readonly ViewMessage[]) => void;
-  recordSubmittedPrompt: (scopeKey: string, text: string) => void;
+  recordSubmittedPrompt: (scopeKey: string, text: string, preserveDraft?: boolean) => void;
   addReferenceChip: (scopeKey: string, chip: ReferenceChip) => void;
   removeReferenceChip: (scopeKey: string, chipId: string) => void;
   clearReferenceChips: (scopeKey: string) => void;
@@ -101,6 +110,12 @@ export interface SessionStoreState {
   setWorktreeBaseRef: (baseRef: string) => void;
   stageNextTurnSelection: (scopeKey: string, selection: StagedNextTurnSelection) => void;
   clearStagedSelection: (scopeKey: string) => void;
+  enqueueQueuedSend: (scopeKey: string, payload: QueuedFollowUp) => void;
+  shiftQueuedSend: (scopeKey: string) => QueuedFollowUp | undefined;
+  removeQueuedSendAt: (scopeKey: string, index: number) => QueuedFollowUp | undefined;
+  clearQueuedSend: (scopeKey: string) => void;
+  markScopeCancelled: (scopeKey: string) => void;
+  consumeScopeCancelled: (scopeKey: string) => boolean;
   replyApproval: (approvalId: string, actionId: string) => Promise<boolean>;
   answerQuestion: (requestId: string, resolution: ViewQuestionResolution) => Promise<boolean>;
 }
@@ -145,6 +160,8 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
     draftsByKey: {},
     referencesByKey: {},
     attachmentsByKey: {},
+    queuedSendByKey: {},
+    cancelledScopes: {},
     promptHistoryByKey: {},
     stagedSelectionsByKey: {},
     worktreeEnabled: false,
@@ -215,9 +232,9 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         };
       }),
 
-    recordSubmittedPrompt: (scopeKey, text) =>
+    recordSubmittedPrompt: (scopeKey, text, preserveDraft) =>
       set((state) => ({
-        draftsByKey: { ...state.draftsByKey, [scopeKey]: '' },
+        draftsByKey: preserveDraft ? state.draftsByKey : { ...state.draftsByKey, [scopeKey]: '' },
         promptHistoryByKey: {
           ...state.promptHistoryByKey,
           [scopeKey]: rememberPromptEntry(state.promptHistoryByKey[scopeKey], text),
@@ -299,6 +316,64 @@ export function createSessionStore(initialBridge: SessionStoreBridge = {}) {
         delete next[scopeKey];
         return { stagedSelectionsByKey: next };
       }),
+
+    enqueueQueuedSend: (scopeKey, payload) =>
+      set((state) => {
+        const current = state.queuedSendByKey[scopeKey] ?? [];
+        return {
+          queuedSendByKey: { ...state.queuedSendByKey, [scopeKey]: [...current, payload] },
+        };
+      }),
+
+    shiftQueuedSend: (scopeKey) => {
+      const current = get().queuedSendByKey[scopeKey];
+      if (!current || current.length === 0) return undefined;
+      const [head, ...rest] = current;
+      set((state) => {
+        const next = { ...state.queuedSendByKey };
+        if (rest.length === 0) delete next[scopeKey];
+        else next[scopeKey] = rest;
+        return { queuedSendByKey: next };
+      });
+      return head;
+    },
+
+    removeQueuedSendAt: (scopeKey, index) => {
+      const current = get().queuedSendByKey[scopeKey];
+      if (!current || index < 0 || index >= current.length) return undefined;
+      const removed = current[index];
+      const rest = current.filter((_, i) => i !== index);
+      set((state) => {
+        const next = { ...state.queuedSendByKey };
+        if (rest.length === 0) delete next[scopeKey];
+        else next[scopeKey] = rest;
+        return { queuedSendByKey: next };
+      });
+      return removed;
+    },
+
+    clearQueuedSend: (scopeKey) =>
+      set((state) => {
+        if (!(scopeKey in state.queuedSendByKey)) return state;
+        const next = { ...state.queuedSendByKey };
+        delete next[scopeKey];
+        return { queuedSendByKey: next };
+      }),
+
+    markScopeCancelled: (scopeKey) =>
+      set((state) => ({
+        cancelledScopes: { ...state.cancelledScopes, [scopeKey]: true },
+      })),
+
+    consumeScopeCancelled: (scopeKey) => {
+      if (!get().cancelledScopes[scopeKey]) return false;
+      set((state) => {
+        const next = { ...state.cancelledScopes };
+        delete next[scopeKey];
+        return { cancelledScopes: next };
+      });
+      return true;
+    },
 
     replyApproval: async (approvalId, actionId) => {
       const state = get();

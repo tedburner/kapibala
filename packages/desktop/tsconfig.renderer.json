@@ -10,6 +10,7 @@
     "jsx": "react-jsx",
     "allowJs": true,
     "paths": {
+      "@kiturone/kapibala-client": ["../client/src/index.ts"],
       "@kiturone/kapibala-host/view-model": ["../host/src/view-model/index.ts"],
       "@kiturone/kapibala-protocol": ["../protocol/src/index.ts"],
       "@kiturone/kapibala-protocol/noise": ["../protocol/src/noise/index.ts"],

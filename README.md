@@ -245,13 +245,15 @@ See the [SDK guide](docs/sdk.md) for custom tools (`defineTool`), lifecycle hook
 
 ## Architecture and local development
 
-The repository is a pnpm workspace. Package boundaries, observability, and process isolation are statically enforced by gate scripts (`check-architecture`, `check-desktop`, `check-observability`, `check-protocol-contract`, `check-public-api`):
+The repository is a pnpm workspace. Package boundaries, observability, and process isolation are statically enforced by gate scripts (`check-architecture`, `check-client-boundary`, `check-desktop`, `check-observability`, `check-protocol-contract`, `check-public-api`, `check-invariants`):
 
 | Path | Package | Distribution | Responsibility boundary |
 |---|---|---|---|
-| `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron desktop workbench: four-layer isolation across Main / Preload / `utilityProcess` Agent Host / sandboxed Renderer |
+| `packages/desktop` | `@kiturone/kapibala-desktop` | GitHub Release | Electron desktop workbench: Main / Preload / Local Daemon (`utilityProcess`) / sandboxed Renderer isolation |
 | `packages/cli` | [`@kiturone/kapibala-cli`](https://www.npmjs.com/package/@kiturone/kapibala-cli) | npm public package | CLI tool `kpbl`: interactive REPL, full slash command set, local daemon, and client subpath exports |
 | `packages/host` | `@kiturone/kapibala-host` | Private shared layer | Cross-surface host source of truth: Wire v2 protocol, zero-Node-dependency pure `ViewModel`, managed session assembly, external agent orchestration, and watches |
+| `packages/client` | `@kiturone/kapibala-client` | Private shared layer | Cross-platform zero-Node client runtime: `ClientRuntime`, incremental timeline subscription recovery, and multi-route failover/failback policy |
+| `packages/protocol` | `@kiturone/kapibala-protocol` | Private shared layer | Remote access v2 wire contracts, Noise NK handshake/record framing, Relay v1 framing, and pairing/route validators |
 | `packages/core` | [`@kiturone/kapibala`](https://www.npmjs.com/package/@kiturone/kapibala) | npm public package | Headless core: agent loop, tools and risk permission decisions, JSONL causal sessions, two-stage compaction, and multi-protocol providers (0 dependencies) |
 | `packages/mcp` | [`@kiturone/kapibala-mcp`](https://www.npmjs.com/package/@kiturone/kapibala-mcp) | npm public package | MCP client plugin: Stdio / Streamable HTTP transports, process tree reclamation, and controlled prompts |
 
@@ -276,7 +278,7 @@ See the **[GitHub Releases changelog](https://github.com/tedburner/kapibala/rele
 
 | Document | Contents |
 |---|---|
-| [Releases and roadmap](docs/RELEASES.md) | Delivery details for each version and future plans (`v0.1.7` full-stack logging/context dashboard/multimodal/permissions P1/Hooks and the `v0.1.8–v0.1.9` roadmap) |
+| [Releases and roadmap](docs/RELEASES.md) | Version numbering rules, delivery history through `v0.1.12`, and the `v0.1.13` Local Daemon / remote multi-route plan |
 | [Desktop development guide](docs/desktop-development.md) | Desktop four-process boundaries, development debugging, and the [desktop release process](docs/desktop-release.md) |
 | [CLI guide](docs/cli.md) | Command-line options, full slash command set, and terminal shortcuts |
 | [Configuration](docs/configuration.md) | Configuration layers, `$schema` completion, built-in model catalog, and automatic migration |

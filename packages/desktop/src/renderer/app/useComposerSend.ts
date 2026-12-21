@@ -142,6 +142,7 @@ export async function executeComposerSend(params: {
     finalInput,
     attachments,
     snapshotChips: payload.references,
+    queued: payload.queued,
     references,
     activeExtStaged,
     activeStagedToExt,
@@ -205,7 +206,7 @@ export async function executeComposerSend(params: {
       }
       handledOk = true;
       if (result.feedback.length > 0) pushCommandFeedback(result.feedback);
-      sessStore.recordSubmittedPrompt(openScope, rawInput);
+      sessStore.recordSubmittedPrompt(openScope, rawInput, payload.queued);
     });
     return handledOk;
   }
@@ -219,10 +220,12 @@ export async function executeComposerSend(params: {
       buildNativeSessionKey(target.workspaceId, target.conversationId),
       target.workspaceId,
     );
-    if (rawInput) sessStore.recordSubmittedPrompt(scopeKey, rawInput);
-    else sessStore.setDraft(scopeKey, '');
-    sessStore.clearReferenceChips(scopeKey);
-    sessStore.clearImageAttachments(scopeKey);
+    if (rawInput) sessStore.recordSubmittedPrompt(scopeKey, rawInput, payload.queued);
+    if (!payload.queued) {
+      if (!rawInput) sessStore.setDraft(scopeKey, '');
+      sessStore.clearReferenceChips(scopeKey);
+      sessStore.clearImageAttachments(scopeKey);
+    }
     let dispatched = false;
     await rt.act(async () => {
       try {
@@ -233,6 +236,7 @@ export async function executeComposerSend(params: {
         });
         dispatched = true;
       } catch (err) {
+        if (payload.queued) throw err;
         restoreDraftAndChips(scopeKey, rawInput, payload.references);
         for (const att of attachments) {
           useSessionStore.getState().addImageAttachment(scopeKey, { attachment: att });

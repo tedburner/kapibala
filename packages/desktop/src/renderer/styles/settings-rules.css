@@ -70,4 +70,86 @@
     color: var(--kpbl-ink-faint);
     user-select: none;
   }
+
+  /* 权限审批默认档位单选组 */
+  .kpbl-perm-radio-group {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .kpbl-perm-radio-row {
+    display: flex;
+    width: 100%;
+    align-items: flex-start;
+    gap: var(--kpbl-space-3);
+    padding: var(--kpbl-space-3) var(--kpbl-space-4);
+    border: 0;
+    background-color: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition-property: background-color;
+    transition-duration: var(--kpbl-duration-fast);
+    transition-timing-function: var(--kpbl-ease-standard);
+  }
+
+  .kpbl-perm-radio-row + .kpbl-perm-radio-row {
+    border-top: 1px solid var(--kpbl-line-subtle);
+  }
+
+  .kpbl-perm-radio-row:hover:not(:disabled) {
+    background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-perm-radio-row[data-selected="true"] {
+    background-color: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-perm-radio-indicator {
+    position: relative;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    border: 1.5px solid var(--kpbl-line-strong);
+    border-radius: var(--kpbl-r-full);
+    background-color: var(--kpbl-bg-surface);
+  }
+
+  .kpbl-perm-radio-row[data-selected="true"] .kpbl-perm-radio-indicator {
+    border-color: var(--kpbl-control-solid);
+    box-shadow: inset 0 0 0 4px var(--kpbl-control-solid);
+  }
+
+  .kpbl-perm-radio-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  /* 设置页侧栏待审批提醒胶囊 */
+  .kpbl-settings-approval-alert {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    padding: 7px 10px;
+    border: 1px solid var(--kpbl-pulse);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-pulse-soft);
+    color: var(--kpbl-ink-strong);
+    font-size: var(--kpbl-text-xs);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition-property: background-color;
+    transition-duration: var(--kpbl-duration-fast);
+    transition-timing-function: var(--kpbl-ease-standard);
+  }
+
+  .kpbl-settings-approval-alert:hover {
+    background-color: var(--kpbl-bg-active);
+  }
 }

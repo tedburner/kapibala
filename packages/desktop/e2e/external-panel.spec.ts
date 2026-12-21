@@ -1,56 +1,46 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, expect, test } from '@playwright/test';
+import type { ElectronApplication } from '@playwright/test';
 import { saveHarnessConfigCache } from '../../host/src/host/external/config-cache.js';
 import {
   computeHarnessConfigDigest,
   listResolvedExternalHarnesses,
 } from '../../host/src/host/external/config.js';
-import { desktopExternalLaunchEnv, desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import { desktopExternalLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, stopDesktop } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 const fakeAcpScript = path.resolve('../host/tests/fixtures/fake-acp-agent.mjs');
 const fakeCodexScript = path.resolve('../host/tests/fixtures/fake-codex-app-server.mjs');
 const fakeAgyQuota = path.resolve('../host/tests/fixtures/fake-agy-quota.mjs');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test.describe
   .serial('外部代理设置面板与会话审批工作台', () => {
     let home: string;
     let userData: string;
+    let dispose: () => void;
     let app: ElectronApplication;
     let page: ReturnType<typeof firstWindow> extends Promise<infer T> ? T : never;
 
     test.beforeEach(async () => {
-      home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-external-'));
-      userData = path.join(home, 'desktop-state');
+      const isolated = createIsolatedHome('kpbl-electron-external-');
+      home = isolated.home;
+      userData = isolated.userData;
+      dispose = isolated.dispose;
       execFileSync('git', ['init', '--quiet', home]);
-      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+      app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
       page = await firstWindow(app);
       await expect(page.getByRole('button', { name: '打开设置' })).toBeVisible();
     });
 
     test.afterEach(async () => {
-      await stop(app);
-      fs.rmSync(home, { recursive: true, force: true });
+      await stopDesktop(app);
+      dispose();
     });
 
     test('设置页「外部代理」图形化启停、模板回填、保存前握手测试与配置落盘', async () => {
@@ -152,8 +142,8 @@ test.describe
           options: [{ value: 'gemini-demo', name: 'Gemini Demo' }],
         },
       ]);
-      await stop(app);
-      app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+      await stopDesktop(app);
+      app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
       page = await firstWindow(app);
 
       const quota = page.getByRole('button', { name: /^模型额度/ });
@@ -238,10 +228,10 @@ test.describe
         },
         home,
       );
-      await stop(app);
+      await stopDesktop(app);
       app = await launchDesktop({
         args: [entry],
-        env: { ...environment(home, userData), ...externalEnv },
+        env: { ...desktopEnvironment(home, userData), ...externalEnv },
       });
       page = await firstWindow(app);
 

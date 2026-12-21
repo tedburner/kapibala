@@ -19,8 +19,16 @@ export type RelayRouteEvent = z.infer<typeof RelayRouteEvent>;
  * 两者在协议层用同一套 `emit` 承载，由名字区分归属，避免为「有没有订阅」再发明一种帧。
  */
 export const REMOTE_EVENTS = Object.freeze({
-  /** 直连授权后的备用中继路由。 */
+  /** 直连授权后的备用中继路由（保留用于单线路兼容更新）。 */
   relayRoute: 'relay.route',
+  /** 已认证主机推送的完整多线路路由快照（带持久化递增 revision）。 */
+  routesUpdated: 'routes.updated',
+  /** 统一增量 Timeline 推送；订阅级，覆盖 `(prevSeq, seq]`。 */
+  timelineDelta: 'timeline.delta',
+  /** 背压恢复后的追页通知；订阅级，单次暂停只发送一次。 */
+  timelineResyncRequired: 'timeline.resyncRequired',
+  /** 换代或投影失效通知；订阅级，收到后重建基线。 */
+  timelineInvalidated: 'timeline.invalidated',
   /** 会话展示增量；订阅级，带 `sessionEpoch` 与单调水位。 */
   sessionEvent: 'session.event',
   /** 外部代理（ACP/CLI）会话快照更新；订阅级。 */

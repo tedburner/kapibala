@@ -44,11 +44,14 @@ interface LoadedSurfaces {
   readonly dispatchAppShellShortcut: (
     event: {
       readonly key: string;
+      readonly code?: string;
       readonly metaKey?: boolean;
       readonly ctrlKey?: boolean;
       readonly altKey?: boolean;
       readonly shiftKey?: boolean;
       readonly isEditableTarget?: boolean;
+      readonly isTerminalTarget?: boolean;
+      readonly isInsideApprovalDeck?: boolean;
       readonly hasOpenNativeModalOrPopover?: boolean;
       preventDefault?: () => void;
     },
@@ -521,7 +524,7 @@ describe('UnifiedThread 适配器：本地与四类外部代理会话同构投�
     expect(vm.approvals[0]?.summaryCode).not.toContain('/repo/kapibala');
     expect(vm.approvals[0]?.actions.map((a) => `${a.label}:${a.shortcutHint}`)).toEqual([
       '拒绝:N',
-      '本会话允许相同调用:S',
+      '本会话允许相同调用:undefined',
       '批准一次:Y',
     ]);
     expect(vm.approvals[0]?.inspectorPayload.workspaceRoot).toBe('/repo/kapibala');
@@ -637,7 +640,7 @@ describe('UnifiedThread 适配器：本地与四类外部代理会话同构投�
       });
       expect(vm.approvals[0]?.source).toBe('external');
       expect(vm.approvals[0]?.summaryCode).toBe('scripts/dev.mjs --verify-only');
-      expect(vm.approvals[0]?.actions.map((a) => a.shortcutHint)).toEqual(['N', 'Y', 'S']);
+      expect(vm.approvals[0]?.actions.map((a) => a.shortcutHint)).toEqual(['N', 'Y', undefined]);
     }
   });
 });
@@ -861,7 +864,7 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
     await settingsStore.getState().probeHarness('claude-cli');
     expect(settingsStore.getState().harnesses[0]?.probe?.status).toBe('ready');
 
-    /* 验证焦点不在输入框时按 Y 触发批准，在输入框内按 Y 不误触。 */
+    /* 验证审批快捷键：审批卡内单键 Y/N 与非终端全局 Ctrl/Cmd+Shift+Y/N（按 code 匹配）生效，Alt/S/终端/散焦单键均不误触。 */
     const onApproval = vi.fn();
     const ctx = {
       viewportWidth: 1280,
@@ -871,6 +874,7 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
         id: 'ap-1',
         actions: [
           { id: 'deny_once', shortcutHint: 'N' as const },
+          { id: 'allow_session' },
           { id: 'allow_once', shortcutHint: 'Y' as const },
         ],
       },
@@ -887,12 +891,61 @@ describe('四域 Zustand Stores 与全局快捷键契约（017 §2.3 & §5.1）'
     expect(surfaces.dispatchAppShellShortcut({ key: 'y', isEditableTarget: true }, ctx)).toBe(
       false,
     );
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        { key: 'y', isEditableTarget: false, isInsideApprovalDeck: false },
+        ctx,
+      ),
+    ).toBe(false);
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        { key: 's', isEditableTarget: false, isInsideApprovalDeck: true },
+        ctx,
+      ),
+    ).toBe(false);
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        { key: 'y', altKey: true, isEditableTarget: false, isInsideApprovalDeck: false },
+        ctx,
+      ),
+    ).toBe(false);
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        {
+          key: 'Y',
+          code: 'KeyY',
+          ctrlKey: true,
+          shiftKey: true,
+          isEditableTarget: true,
+          isTerminalTarget: true,
+        },
+        ctx,
+      ),
+    ).toBe(false);
     expect(onApproval).not.toHaveBeenCalled();
 
-    expect(surfaces.dispatchAppShellShortcut({ key: 'y', isEditableTarget: false }, ctx)).toBe(
-      true,
-    );
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        { key: 'y', isEditableTarget: false, isInsideApprovalDeck: true },
+        ctx,
+      ),
+    ).toBe(true);
     expect(onApproval).toHaveBeenCalledWith('ap-1', 'allow_once');
+
+    expect(
+      surfaces.dispatchAppShellShortcut(
+        {
+          key: 'Dead',
+          code: 'KeyN',
+          metaKey: true,
+          shiftKey: true,
+          isEditableTarget: true,
+          isTerminalTarget: false,
+        },
+        ctx,
+      ),
+    ).toBe(true);
+    expect(onApproval).toHaveBeenCalledWith('ap-1', 'deny_once');
     expect(surfaces.resolveViewportTier(1440)).toBe('standard');
     expect(surfaces.resolveViewportTier(1100)).toBe('compact');
     expect(surfaces.resolveViewportTier(820)).toBe('minimal');
@@ -1061,7 +1114,9 @@ describe('Stage 2 Shell & Launchpad SSR 可访问名契约与 450 行体积防�
         worktreeEnabled: true,
       }),
     );
-    expect(launchpadHtml).toContain('在 kapibala 开始新任务');
+    expect(launchpadHtml).toContain('kpbl-launchpad-space-chip');
+    expect(launchpadHtml).toContain('kapibala');
+    expect(launchpadHtml).toContain('开始新任务');
     expect(launchpadHtml).toContain('新建工作树');
     expect(launchpadHtml).toContain('aria-label="发送消息"');
     expect(launchpadHtml).toContain('aria-label="发送"');

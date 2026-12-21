@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import type { UnifiedApprovalItem } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
 import { useSessionStore, useShellStore } from '../../stores/index.js';
-import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
+import { ActionMenu, Badge, Button, Icon, IconButton } from '../../ui/index.js';
 
 const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const WIN_ABS_PATH_RE = /\b[A-Za-z]:\\(?:[^\\\s"'`]+\\)*([^\\\s"'`]+)/g;
 const POSIX_HOST_PATH_RE =
   /(?:^|(?<=[\s"'`=]))\/(?:Users|home|var\/folders|private\/var|private\/tmp|tmp)(?:\/[^\s"'`]+)*\/([^\s/"'`]+)/g;
+
+const OVERFLOW_APPROVAL_ACTION_IDS = new Set(['allow_project', 'allow_global']);
 
 /** 将权限风险枚举与能力标识翻译为面向用户的中文标签；未登记的文案保持原样。 */
 const RISK_LABEL_TEXT: Readonly<Record<string, string>> = {
@@ -269,30 +271,77 @@ export function ApprovalDeck({
           />
 
           <div className="inline-flex flex-wrap items-center gap-2">
-            {topApproval.actions.map((action) => {
-              const variant =
-                action.intent === 'primary'
-                  ? 'solid'
-                  : action.intent === 'danger'
-                    ? 'danger'
-                    : 'outline';
-              const actionText = localizeActionLabel(action);
-              return (
-                <Button
-                  key={action.id}
-                  size="sm"
-                  variant={variant}
-                  aria-label={actionText}
-                  title={
-                    action.shortcutHint ? `${actionText}（${action.shortcutHint}）` : actionText
-                  }
-                  disabled={effectiveReplying || isExpired}
-                  onClick={() => handleAction(action.id)}
-                >
-                  <span>{actionText}</span>
-                </Button>
+            {(() => {
+              const primaryActions = topApproval.actions.filter(
+                (a) => !OVERFLOW_APPROVAL_ACTION_IDS.has(a.id),
               );
-            })}
+              const overflowActions = topApproval.actions.filter((a) =>
+                OVERFLOW_APPROVAL_ACTION_IDS.has(a.id),
+              );
+              return (
+                <>
+                  {overflowActions.length > 0 ? (
+                    <ActionMenu
+                      label={t('approval.moreScopesAria')}
+                      placement="top-end"
+                      items={overflowActions.map((act) => ({
+                        id: act.id,
+                        label: localizeActionLabel(act),
+                        icon: act.id === 'allow_global' ? 'globe' : 'folder',
+                        danger: act.id === 'allow_global',
+                        disabled: effectiveReplying || isExpired,
+                        onSelect: () => handleAction(act.id),
+                      }))}
+                      renderTrigger={(mp) => (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          trailingIcon="caret-down"
+                          aria-label={t('approval.moreScopesAria')}
+                          aria-haspopup={mp['aria-haspopup']}
+                          aria-expanded={mp['aria-expanded']}
+                          disabled={effectiveReplying || isExpired}
+                          onClick={mp.toggle}
+                        >
+                          {t('approval.moreScopesBtn')}
+                        </Button>
+                      )}
+                    />
+                  ) : null}
+                  {primaryActions.map((action) => {
+                    const variant =
+                      action.intent === 'primary'
+                        ? 'solid'
+                        : action.intent === 'danger'
+                          ? 'danger'
+                          : 'outline';
+                    const actionText = localizeActionLabel(action);
+                    const shortcutPrefix =
+                      typeof document !== 'undefined' &&
+                      document.documentElement.dataset.platform === 'darwin'
+                        ? '⌘⇧'
+                        : 'Ctrl+Shift+';
+                    return (
+                      <Button
+                        key={action.id}
+                        size="sm"
+                        variant={variant}
+                        aria-label={actionText}
+                        title={
+                          action.shortcutHint
+                            ? `${actionText}（${shortcutPrefix}${action.shortcutHint}）`
+                            : actionText
+                        }
+                        disabled={effectiveReplying || isExpired}
+                        onClick={() => handleAction(action.id)}
+                      >
+                        <span>{actionText}</span>
+                      </Button>
+                    );
+                  })}
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>

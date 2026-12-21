@@ -11,7 +11,7 @@ import {
   type RemoteHostRequest,
   type RemoteTransport,
 } from '../../shared/remote-contracts.js';
-import type { ControlIdentity, Lane } from '../../shared/transport.js';
+import type { ControlIdentity, Lane } from '../../shared/wire-peer.js';
 
 /** 远程专用端口的最小传输面；Electron MessagePort 与测试用的 Node MessagePort 都能适配。 */
 export interface RemotePortTransport {
@@ -255,6 +255,8 @@ export class RemoteHostEndpoint {
       return {
         hostInstanceId: this.generation.hostInstanceId,
         controlEpoch: this.generation.controlEpoch,
+        version: 2,
+        features: this.methods.has('timeline.subscribe') ? ['timeline'] : [],
         methods: this.methods.names(),
       };
     return await handler!({ generation: this.generation, connection, params: call.params });

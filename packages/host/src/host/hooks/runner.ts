@@ -157,9 +157,10 @@ export async function executeHookCommand(
   };
 
   const nativeGroup = createNativeBashGroup(options.shell);
+  // 两代 PowerShell 的 -Command 都会把原生命令的非零退出码折叠为 1，须显式保留 2 的阻断语义。
   const wrappedCommand = nativeGroup
     ? `printf '${nativeGroup.token}:%s\\n' "$$" >&2\n${hook.command}`
-    : options.shell.kind === 'powershell'
+    : options.shell.kind === 'powershell' || options.shell.kind === 'pwsh'
       ? `$global:LASTEXITCODE = 0\n${hook.command}\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }`
       : hook.command;
 

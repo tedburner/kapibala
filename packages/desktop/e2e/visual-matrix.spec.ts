@@ -1,42 +1,63 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { type Locator, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
-import { launchDesktop, showTestWindows } from './desktop-app.js';
+import type { Locator } from '@playwright/test';
+import { firstWindow, launchDesktop, showTestWindows } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  testArtifacts,
+  writeSettings,
+} from './support/desktop.js';
+import {
+  inspectButtonAlignment,
+  inspectControlClashes,
+  inspectInkClips,
+  measureThemeSwitchFrames,
+} from './support/layout-guards.js';
+import { expect, test } from './support/test.js';
 
-test('全局浮层密度在常规、最窄、最低和最小窗口下保持边界与可操作性', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-visual-'));
-  const artifacts = path.resolve('../../.workbuddy/desktop-stage-e');
-  fs.mkdirSync(path.join(home, '.kapibala'));
-  fs.mkdirSync(artifacts, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '本地界面验收',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-visual-fixture',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
-  const env = desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: path.join(home, 'state'),
+/** 支持本地通过 `KPBL_E2E_VIEWPORTS=800x600,1280x800` 窄化视口矩阵以加速复现。 */
+function resolveViewportMatrix(): Array<[number, number]> {
+  const raw = process.env.KPBL_E2E_VIEWPORTS?.trim();
+  if (!raw) {
+    return [
+      [1280, 800],
+      [800, 800],
+      [1280, 600],
+      [800, 600],
+    ];
+  }
+  const parsed = raw
+    .split(',')
+    .map((entry) => entry.trim().match(/^(\d+)x(\d+)$/i))
+    .filter((match): match is RegExpMatchArray => match !== null)
+    .map((match): [number, number] => [Number(match[1]), Number(match[2])]);
+  return parsed.length > 0 ? parsed : [[1280, 800]];
+}
+
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('全局浮层密度在常规、最窄、最低和最小窗口下保持边界与可操作性', async ({}, testInfo) => {
+  const { home, dispose } = createIsolatedHome('kpbl-visual-');
+  const artifacts = testArtifacts(testInfo);
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '本地界面验收',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-visual-fixture',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
   });
+  const env = desktopEnvironment(home, path.join(home, 'state'));
   const app = await launchDesktop({ args: [path.resolve('.')], env });
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const page = await firstWindow(app);
   const measurements: unknown[] = [];
   async function checkSurface(surface: Locator, name: string, expectedMaxWidth?: number) {
     await expect(surface).toBeVisible();
@@ -55,10 +76,21 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     // Windows 分数缩放下 innerWidth/innerHeight 取整，而 fixed/dialog 的亚像素盒宽可能高出 <1px。
     expect(box!.x + box!.width).toBeLessThanOrEqual((await page.evaluate(() => innerWidth)) + 1);
     expect(box!.y + box!.height).toBeLessThanOrEqual((await page.evaluate(() => innerHeight)) + 1);
+    const clashes = await inspectControlClashes(surface);
+    expect(clashes.count, `${name}: 未检测到可见交互控件`).toBeGreaterThan(0);
+    expect(clashes.crossed, `${name}: 交互控件发生几何重叠`).toEqual([]);
+    expect(clashes.covered, `${name}: 交互控件中心点被遮挡`).toEqual([]);
+    const inkClips = await inspectInkClips(surface);
+    expect(inkClips.clipped, `${name}: 单行文本字形被祖先 overflow-y 裁切`).toEqual([]);
+    const buttonAlignment = await inspectButtonAlignment(surface);
+    expect(buttonAlignment.misaligned, `${name}: 单行按钮文字垂直偏心或溢出`).toEqual([]);
     measurements.push({
       name,
       box,
       window: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
+      controls: clashes.count,
+      inkChecked: inkClips.checked,
+      buttonsChecked: buttonAlignment.checked,
     });
   }
   try {
@@ -112,8 +144,12 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       path: path.join(artifacts, 'sidebar-light-1280.png'),
       animations: 'disabled',
     });
-    await page.evaluate(() => window.kapibala.preferences.update('dark'));
-    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    const themeFrames = await measureThemeSwitchFrames(page, async () => {
+      await page.evaluate(() => window.kapibala.preferences.update('dark'));
+      await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    });
+    expect(themeFrames.changedCount, '切换深色主题时页面应有可见元素变色').toBeGreaterThan(0);
+    expect(themeFrames.late, '主题切换应在首帧同步到位，不应有局部区域滞后变色').toEqual([]);
     await page.screenshot({
       path: path.join(artifacts, 'sidebar-dark-1280.png'),
       animations: 'disabled',
@@ -154,12 +190,7 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       animations: 'disabled',
     });
     // 在四档视口矩阵下测量项目创建模态框、壳内设置舞台（region[name="设置中心"]）与完全访问确认框。
-    for (const [width, height] of [
-      [1280, 800],
-      [800, 800],
-      [1280, 600],
-      [800, 600],
-    ]) {
+    for (const [width, height] of resolveViewportMatrix()) {
       await app.evaluate(
         ({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h),
         [width, height],
@@ -224,6 +255,30 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       460,
     );
     await page.getByRole('button', { name: '取消完全访问', exact: true }).click();
+    await test.step('英文界面最小窗口（800×600）布局与几何不变量巡检', async () => {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 600));
+      await inlineRail.getByRole('button', { name: '打开设置', exact: true }).click();
+      const settingsZh = page.getByRole('region', { name: '设置中心', exact: true });
+      await expect(settingsZh).toBeVisible();
+      await settingsZh.getByRole('combobox', { name: '界面语言', exact: true }).click();
+      await page.getByRole('option', { name: 'English', exact: true }).click();
+      const settingsEn = page.getByRole('region', { name: 'Settings Center', exact: true });
+      await expect(settingsEn.getByRole('tab', { name: 'General', exact: true })).toBeVisible();
+      await checkSurface(settingsEn, 'en-settings-general-800-600');
+      await settingsEn.getByRole('tab', { name: 'Models & Providers', exact: true }).click();
+      await checkSurface(settingsEn, 'en-settings-providers-800-600');
+      await page.screenshot({
+        path: path.join(artifacts, 'settings-en-800-600.png'),
+        animations: 'disabled',
+      });
+      await settingsEn.getByRole('button', { name: 'Back to Workspace', exact: true }).click();
+      await expect(inlineRail).toBeVisible();
+      await inlineRail.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+      const drawerRailEn = page.locator('aside.kpbl-nav-rail[data-drawer="true"]');
+      await checkSurface(drawerRailEn, 'en-drawer-rail-800-600');
+      await drawerRailEn.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+      await expect(drawerRailEn).toHaveCount(0);
+    });
     if (!showTestWindows) {
       const windowState = await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().map((window) => ({
@@ -246,6 +301,6 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
     );
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });

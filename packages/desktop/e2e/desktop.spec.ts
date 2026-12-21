@@ -1,152 +1,250 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
+import type { TestInfo } from '@playwright/test';
 import { captureClipboard, firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  testArtifacts,
+  writeSettings,
+} from './support/desktop.js';
+import { replyText, replyToolCalls, sseChunk } from './support/sse.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
-const artifacts = path.resolve('../../.workbuddy/desktop-stage-e');
-// 环境构造统一走白名单助手：宿主注入的 NODE_OPTIONS / ELECTRON_RUN_AS_NODE 不能进主进程。
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
+
+type DesktopFixtureApp = Awaited<ReturnType<typeof launchDesktop>>;
+type DesktopFixturePage = Awaited<ReturnType<typeof firstWindow>>;
+
+interface DefaultSpaceFixture {
+  app: DesktopFixtureApp;
+  page: DesktopFixturePage;
+  home: string;
+  userData: string;
+  artifacts: string;
+  requests: unknown[];
+  errors: string[];
+  /** 取消流断言用计数：夹具服务器在连接 close 时递增。 */
+  cancelled: { count: number };
+  send: (text: string) => Promise<void>;
+  approve: () => Promise<void>;
+  close: () => Promise<void>;
 }
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-test('隔离默认空间的真实窗口、发送与清理', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-'));
-  const userData = path.join(home, 'desktop-state');
+
+/**
+ * 默认空间真实窗口夹具：隔离 home、本地 OpenAI 兼容 SSE 桩、落盘设置与页面错误采集。
+ *
+ * 前置约束：仅用于默认空间系列用例；取消流通过响应 close 计数验证，不依赖固定延时。
+ * 失败边界：启动或首个窗口失败时直接抛出，此时尚未返回 close()，由 Playwright 结束进程清理；
+ * 用例内始终在 finally 中调用 close() 释放 Electron、本地 HTTP 服务器与临时目录。
+ */
+async function launchDefaultSpaceFixture(
+  prefix: string,
+  testInfo: TestInfo,
+  defaultModel: 'fixture' | 'unconfigured-fixture',
+): Promise<DefaultSpaceFixture> {
+  const artifacts = testArtifacts(testInfo);
+  const { home, userData, dispose } = createIsolatedHome(prefix);
   const requests: unknown[] = [];
-  let cancelled = 0;
+  const cancelled = { count: 0 };
   execFileSync('git', ['init', '--quiet', home]);
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let data = '';
     for await (const chunk of request) data += chunk;
     const body = JSON.parse(data);
     requests.push(body);
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const input =
       [...body.messages].reverse().find((message: { role: string }) => message.role === 'user')
         ?.content ?? '';
-    if (JSON.stringify(input).includes('cancel-stream')) {
-      response.write(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: '等待取消。' }, finish_reason: null }] })}\n\n`,
-      );
+    const serialized = JSON.stringify(input);
+    if (serialized.includes('cancel-stream')) {
+      sseChunk(response, { content: '等待取消。' }, { id: 'fixture' });
       response.on('close', () => {
-        cancelled++;
+        cancelled.count++;
       });
       return;
     }
-    if (JSON.stringify(input).includes('html-proof') && body.messages.at(-1)?.role !== 'tool') {
-      response.end(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call-${requests.length}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'preview.html', content: '<!doctype html><html><body><script>document.body.textContent="preview-ran";</script></body></html>' }) } }] }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+    if (serialized.includes('html-proof') && body.messages.at(-1)?.role !== 'tool') {
+      replyToolCalls(
+        response,
+        {
+          id: `call-${requests.length}`,
+          name: 'write_file',
+          arguments: {
+            path: 'preview.html',
+            content:
+              '<!doctype html><html><body><script>document.body.textContent="preview-ran";</script></body></html>',
+          },
+        },
+        { id: 'fixture' },
       );
       return;
     }
-    if (JSON.stringify(input).includes('write-proof') && body.messages.at(-1)?.role !== 'tool') {
-      response.end(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call-${requests.length}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: JSON.stringify(input).includes('pending') ? 'pending-proof.txt' : 'proof.txt', content: 'electron-tool-proof' }) } }] }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+    if (serialized.includes('write-proof') && body.messages.at(-1)?.role !== 'tool') {
+      replyToolCalls(
+        response,
+        {
+          id: `call-${requests.length}`,
+          name: 'write_file',
+          arguments: {
+            path: serialized.includes('pending') ? 'pending-proof.txt' : 'proof.txt',
+            content: 'electron-tool-proof',
+          },
+        },
+        { id: 'fixture' },
       );
       return;
     }
-    if (JSON.stringify(input).includes('image-proof') && body.messages.at(-1)?.role !== 'tool') {
-      response.end(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call-${requests.length}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'preview-demo.png', content: 'not-a-real-png' }) } }] }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+    if (serialized.includes('image-proof') && body.messages.at(-1)?.role !== 'tool') {
+      replyToolCalls(
+        response,
+        {
+          id: `call-${requests.length}`,
+          name: 'write_file',
+          arguments: { path: 'preview-demo.png', content: 'not-a-real-png' },
+        },
+        { id: 'fixture' },
       );
       return;
     }
-    if (/md-file-proof|svg-file-proof/.test(JSON.stringify(input))) {
-      const svg = JSON.stringify(input).includes('svg-file-proof');
-      const path = svg ? 'diagram.svg' : 'guide.md';
+    if (/md-file-proof|svg-file-proof/.test(serialized)) {
+      const svg = serialized.includes('svg-file-proof');
+      const file = svg ? 'diagram.svg' : 'guide.md';
       const content = svg
         ? '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16"/></svg>'
         : '# 统一预览 Markdown';
-      const choice =
-        body.messages.at(-1)?.role === 'tool'
-          ? { delta: { content: `已写入 \`${path}\`。` }, finish_reason: 'stop' }
-          : {
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: `call-${path}-preview`,
-                    type: 'function',
-                    function: {
-                      name: 'write_file',
-                      arguments: JSON.stringify({ path, content }),
-                    },
-                  },
-                ],
-              },
-              finish_reason: 'tool_calls',
-            };
-      response.end(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, ...choice }] })}\n\ndata: [DONE]\n\n`,
+      if (body.messages.at(-1)?.role === 'tool') {
+        replyText(response, `已写入 \`${file}\`。`, { id: 'fixture' });
+      } else {
+        replyToolCalls(
+          response,
+          {
+            id: `call-${file}-preview`,
+            name: 'write_file',
+            arguments: { path: file, content },
+          },
+          { id: 'fixture' },
+        );
+      }
+      return;
+    }
+    if (serialized.includes('markdown-proof')) {
+      replyText(
+        response,
+        '这是**重点**内容，图片如下：\n\n![示意图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGOwbvpGFcQwatCoQaMGjRo0atCoQQNvEABPRNLupSafpAAAAABJRU5ErkJggg==)',
+        { id: 'fixture' },
       );
       return;
     }
-    if (JSON.stringify(input).includes('markdown-proof')) {
-      const content =
-        '这是**重点**内容，图片如下：\n\n![示意图](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR4nGOwbvpGFcQwatCoQaMGjRo0atCoQQNvEABPRNLupSafpAAAAABJRU5ErkJggg==)';
-      response.end(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-      );
-      return;
-    }
-    response.write(
-      `data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: '本地链路验证完成。' }, finish_reason: null }] })}\n\n`,
-    );
-    response.end(
-      `data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, '本地链路验证完成。', { id: 'fixture' });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'));
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'unconfigured-fixture',
-          name: '未配置的验收模型',
-          provider: 'openai-compatible',
-          modelName: 'unconfigured',
-          baseURL: 'http://localhost:1/v1',
-          apiKeyEnv: 'KPBL_MISSING_FIXTURE_KEY',
-          contextWindow: 32000,
-        },
-        {
-          id: 'fixture',
-          name: '本地验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: `http://127.0.0.1:${address.port}/v1`,
-          apiKeyEnv: 'KPBL_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'unconfigured-fixture',
-    }),
-  );
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'unconfigured-fixture',
+        name: '未配置的验收模型',
+        provider: 'openai-compatible',
+        modelName: 'unconfigured',
+        baseURL: 'http://localhost:1/v1',
+        apiKeyEnv: 'KPBL_MISSING_FIXTURE_KEY',
+        contextWindow: 32000,
+      },
+      {
+        id: 'fixture',
+        name: '本地验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel,
+  });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  const send = async (text: string) => {
+    await page.getByRole('textbox', { name: '发送消息' }).fill(text);
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+  };
+  const approve = async () => {
+    // UI 2.0 内联非阻断审批叠卡（region[name="待处理审批"]），批准后自动卸载。
+    const queue = page.getByRole('region', { name: '待处理审批', exact: true });
+    await expect(queue).toBeVisible();
+    await expect(page.getByText(/等待人工审批确认/)).toBeVisible();
+    await queue.getByRole('button', { name: '批准一次', exact: true }).click();
+    await expect(queue).toBeHidden();
+  };
+  return {
+    app,
+    page,
+    home,
+    userData,
+    artifacts,
+    requests,
+    errors,
+    cancelled,
+    send,
+    approve,
+    close: async () => {
+      await app.close().catch(() => {});
+      await server.close();
+      dispose();
+    },
+  };
+}
+
+/**
+ * 在隔离 home 中创建并信任「API 项目」，切到该项目并打开一个新会话。
+ *
+ * 前置约束：调用方已完成夹具启动且停留在新建对话启动台；目录由本函数创建并 git init。
+ * 返回项目绝对路径，供产物落盘与审批断言复用。
+ */
+async function openApiProjectSession(fixture: DefaultSpaceFixture): Promise<string> {
+  const project = path.join(fixture.home, 'project');
+  fs.mkdirSync(project);
+  execFileSync('git', ['init', '--quiet', project]);
+  await fixture.app.evaluate(({ dialog }, selection) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection] });
+  }, project);
+  await fixture.page.getByRole('button', { name: /会话空间：|选择空间/ }).click();
+  await fixture.page.getByRole('menuitem', { name: '新建项目' }).click();
+  const creation = fixture.page.getByRole('dialog', { name: '创建项目', exact: true });
+  await creation.getByRole('textbox', { name: '项目名称', exact: true }).fill('API 项目');
+  await creation.getByRole('button', { name: '选择文件夹', exact: true }).click();
+  await creation.getByRole('button', { name: '创建项目', exact: true }).click();
+  await fixture.page
+    .getByRole('dialog', { name: '信任此文件夹吗？', exact: true })
+    .getByRole('button', { name: '信任文件夹并创建', exact: true })
+    .click();
+  await expect(creation).toBeHidden();
+  await expect(fixture.page.getByRole('button', { name: 'API 项目', exact: true })).toBeVisible();
+  await expect(
+    fixture.page.getByRole('button', { name: '在 API 项目 中新建对话', exact: true }),
+  ).toBeVisible();
+  await fixture.page.getByRole('button', { name: '新建对话', exact: true }).last().click();
+  return project;
+}
+
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('隔离默认空间的真实窗口、发送与清理', async ({}, testInfo) => {
+  const fixture = await launchDefaultSpaceFixture(
+    'kpbl-electron-',
+    testInfo,
+    'unconfigured-fixture',
+  );
+  const { app, page, home, userData, artifacts, requests, errors, cancelled, send, approve } =
+    fixture;
   try {
-    fs.mkdirSync(artifacts, { recursive: true });
     expect(
       await page
         .evaluate(() => window.kapibala.app.getInfo())
@@ -205,18 +303,6 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     expect(geometry.width).toBeLessThan(geometry.parentWidth / 2);
     expect(geometry.rightGap).toBeLessThan(30);
     await page.evaluate(() => window.kapibala.settings.setDefault('fixture'));
-    const send = async (text: string) => {
-      await page.getByRole('textbox', { name: '发送消息' }).fill(text);
-      await page.getByRole('button', { name: '发送', exact: true }).click();
-    };
-    const approve = async () => {
-      // UI 2.0 内联非阻断审批叠卡（region[name="待处理审批"]），批准后自动卸载。
-      const queue = page.getByRole('region', { name: '待处理审批', exact: true });
-      await expect(queue).toBeVisible();
-      await expect(page.getByText(/等待人工审批确认/)).toBeVisible();
-      await queue.getByRole('button', { name: '批准一次', exact: true }).click();
-      await expect(queue).toBeHidden();
-    };
     await send('write-proof-default');
     await approve();
     const defaultRoot = path.join(home, '.kapibala/workspaces/default');
@@ -286,7 +372,7 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     });
     expect(stopIconUsesDangerColor).toBe(true);
     await stopButton.click();
-    await expect.poll(() => cancelled).toBe(1);
+    await expect.poll(() => cancelled.count).toBe(1);
     await expect(page.getByRole('button', { name: '正在取消', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '会话操作', exact: true }).click();
     await page.getByRole('menuitem', { name: '关闭会话', exact: true }).click();
@@ -373,6 +459,19 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await page.getByRole('menuitemradio', { name: 'API 项目' }).click();
     await expect(page.getByRole('button', { name: '会话空间：API 项目' })).toBeVisible();
     await page.getByRole('button', { name: '新建对话', exact: true }).last().click();
+    await stopDesktop(app);
+    expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('项目空间会话、跨空间待审批与重连后时间线恢复', async ({}, testInfo) => {
+  const fixture = await launchDefaultSpaceFixture('kpbl-electron-project-', testInfo, 'fixture');
+  const { app, page, userData, send, approve, errors } = fixture;
+  try {
+    const project = await openApiProjectSession(fixture);
     await send('write-proof-project');
     await approve();
     await expect.poll(() => fs.existsSync(path.join(project, 'proof.txt'))).toBe(true);
@@ -397,6 +496,66 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       .getByRole('button', { name: 'write-proof-project', exact: true })
       .click();
     await expect(page.getByText('本地链路验证完成。', { exact: true })).toBeVisible();
+    // 重新进入同一会话须能处理原审批，且回环读取必须包含真实回合。
+    await expect(queue).toBeVisible();
+    const observed = await page.evaluate(async () => {
+      const { items } = await window.kapibala.session.runtimeSubscribe(crypto.randomUUID());
+      const active = items.find((item) => item.approvals > 0);
+      if (!active) throw new Error('PENDING_APPROVAL_NOT_FOUND');
+      const { url } = await (
+        window as unknown as { kapibalaDaemon: { prepareLocalConnect(): Promise<{ url: string }> } }
+      ).kapibalaDaemon.prepareLocalConnect();
+      const ws = new WebSocket(url);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          ws.onopen = () => resolve();
+          ws.onerror = () => reject(new Error('WS_FAILED'));
+        });
+        const rpc = <T>(method: string, params: unknown) =>
+          new Promise<T>((resolve, reject) => {
+            const id = crypto.randomUUID();
+            ws.onmessage = (event) => {
+              const msg = JSON.parse(event.data);
+              if (msg.id === id) {
+                if (msg.ok) resolve(msg.result);
+                else reject(new Error(msg.code));
+              }
+            };
+            ws.send(JSON.stringify({ id, method, params }));
+          });
+        const { sessionId, workspaceId } = active;
+        const { subscriptionId } = await rpc<{ subscriptionId: string }>('timeline.subscribe', {
+          sessionId,
+          workspaceId,
+        });
+        const page = await rpc<{ items: { text?: string }[] }>('timeline.fetch', {
+          subscriptionId,
+          sessionId,
+        });
+        return page.items.some((item) => item.text?.includes('write-proof-pending'));
+      } finally {
+        ws.close();
+      }
+    });
+    expect(observed).toBe(true);
+    await approve();
+    await expect.poll(() => fs.existsSync(path.join(project, 'pending-proof.txt'))).toBe(true);
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
+    expect(errors).toEqual([]);
+    await stopDesktop(app);
+    expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('产物预览、Markdown 渲染与设置主题恢复', async ({}, testInfo) => {
+  const fixture = await launchDefaultSpaceFixture('kpbl-electron-artifacts-', testInfo, 'fixture');
+  const { app, page, home, userData, artifacts, requests, errors, send, approve } = fixture;
+  try {
+    await openApiProjectSession(fixture);
+    const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
     // 首个产物自动打开文件工作区文档；后续图片/Markdown/SVG 通过工具行 chip 或正文链接切换文档。
     await send('html-proof');
     await approve();
@@ -460,7 +619,6 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await expect(page.getByText('重点', { exact: true })).toBeVisible();
     await expect(page.getByRole('img', { name: '示意图' })).toBeVisible();
     expect(errors).toEqual([]);
-    fs.mkdirSync(artifacts, { recursive: true });
     await page.screenshot({ path: path.join(artifacts, 'chat-1280.png') });
     await page.getByRole('button', { name: '打开设置' }).click();
     const settingsStage = page.getByRole('region', { name: '设置中心', exact: true });
@@ -511,7 +669,7 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     expect(requests.length).toBe(beforeCalls);
     // 权限审批：全局默认只允许常规三档（Plan / Approval / Auto），FullAccess 仅限当前会话单独开启。
     await settingsStage.getByRole('tab', { name: '权限审批', exact: true }).click();
-    await settingsStage.getByRole('button', { name: '自主模式', exact: true }).click();
+    await settingsStage.getByRole('radio', { name: '自主模式', exact: true }).click();
     await page.screenshot({ path: path.join(artifacts, 'settings-permission.png') });
     await expect
       .poll(() =>
@@ -521,9 +679,16 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
     await settingsStage.getByRole('button', { name: '返回工作台', exact: true }).click();
     await expect(settingsStage).toBeHidden();
     await page.screenshot({ path: path.join(artifacts, 'chat-dark.png') });
+    // 在新页面握手后立即推送系统主题变化，覆盖 preload 已接管端口、React 尚未订阅的窗口。
+    await app.evaluate(({ ipcMain, nativeTheme }) => {
+      ipcMain.once('kpbl:ready', () => {
+        setImmediate(() => nativeTheme.emit('updated'));
+      });
+    });
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect.poll(() => page.getByRole('alert').allTextContents()).toEqual([]);
+    await expect(page.getByRole('button', { name: 'API 项目', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '打开设置' }).click();
     await settingsStage.getByRole('tab', { name: '常规', exact: true }).click();
     await settingsStage
@@ -543,39 +708,32 @@ test('隔离默认空间的真实窗口、发送与清理', async () => {
       scroll: document.documentElement.scrollWidth,
     }));
     expect(bounds.scroll).toBeLessThanOrEqual(bounds.width);
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
-    await app.close().catch(() => {});
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await fixture.close();
   }
 });
 
 test('常规设置（三卡配色、中英双语、字体字号、恢复默认）与会话归档只读内容预览恢复', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-general-archive-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-general-archive-');
   const defaultRoot = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(defaultRoot, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
   const seeded = await new SessionManager({
     workspaceRoot: defaultRoot,
     projectRootMode: 'exact',
@@ -610,113 +768,121 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
   });
   await seeded.release();
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     const convBtn = page.getByRole('button', { name: '归档内容验收会话', exact: true });
-    await expect(convBtn).toBeVisible();
-
-    // 1. 通过键盘从会话标题进入行操作菜单，确认归档后从活跃列表收起。
-    await convBtn.press('Tab');
-    const conversationActions = page.getByRole('button', {
-      name: '会话操作：归档内容验收会话',
-      exact: true,
-    });
-    await expect(conversationActions).toBeFocused();
-    await conversationActions.press('Enter');
-    await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
-    await expect(convBtn).toHaveCount(0);
-
-    // 2. 打开设置默认落入首栏「常规」：验证字体/字号实时写入 CSS 变量、中英双语切换联动原生菜单与恢复默认设置
-    await page.getByRole('button', { name: '打开设置' }).click();
     const settingsStage = page.getByRole('region', { name: '设置中心', exact: true });
-    await expect(settingsStage).toBeVisible();
-    await expect(settingsStage.getByRole('tab', { name: '常规', exact: true })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await settingsStage.getByRole('combobox', { name: '对话阅读字号', exact: true }).click();
-    await page.getByRole('option', { name: '17 px', exact: true }).click();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          getComputedStyle(document.documentElement).getPropertyValue('--kpbl-text-prose').trim(),
-        ),
-      )
-      .toBe('17px');
-    await settingsStage.getByRole('combobox', { name: '代码与终端等宽字体', exact: true }).click();
-    await page.getByRole('option', { name: 'JetBrains Mono', exact: true }).click();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          getComputedStyle(document.documentElement).getPropertyValue('--kpbl-font-mono'),
-        ),
-      )
-      .toContain('JetBrains Mono');
-
-    await settingsStage.getByRole('combobox', { name: '界面语言', exact: true }).click();
-    await page.getByRole('option', { name: 'English', exact: true }).click();
-    const settingsStageEn = page.getByRole('region', { name: 'Settings Center', exact: true });
-    await expect(settingsStageEn.getByRole('tab', { name: 'General', exact: true })).toBeVisible();
-    await expect(
-      settingsStageEn.getByRole('button', { name: 'Back to Workspace', exact: true }),
-    ).toBeVisible();
-    const menuLabelsEn = await app.evaluate(({ Menu }) =>
-      (Menu.getApplicationMenu()?.items ?? []).map((item) => item.label),
-    );
-    expect(menuLabelsEn).toEqual(expect.arrayContaining(['Edit', 'View']));
-
-    await settingsStageEn.getByRole('button', { name: 'Reset to Defaults', exact: true }).click();
-    const resetDialog = page.getByRole('dialog', { name: 'Reset General Settings?', exact: true });
-    await expect(resetDialog).toBeVisible();
-    await resetDialog.getByRole('button', { name: 'Reset Settings', exact: true }).click();
-    await expect(resetDialog).toBeHidden();
-    await expect(settingsStage.getByRole('tab', { name: '常规', exact: true })).toBeVisible();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          getComputedStyle(document.documentElement).getPropertyValue('--kpbl-text-prose').trim(),
-        ),
-      )
-      .toBe('15px');
-
-    // 3. 切至「会话归档」：检索并点击「查看内容」打开只读预览弹窗，核验正文与工具摘要后一键「恢复并打开对话」
-    await settingsStage.getByRole('tab', { name: '会话归档', exact: true }).click();
-    const archiveSearch = settingsStage.getByRole('searchbox', {
-      name: '搜索已归档会话',
-      exact: true,
-    });
-    await expect(archiveSearch).toBeVisible();
-    await archiveSearch.fill('归档内容验收');
-    await settingsStage
-      .getByRole('button', { name: '查看内容 归档内容验收会话', exact: true })
-      .click();
-    const archiveModal = page.getByRole('dialog', {
-      name: /归档对话预览 · 归档内容验收会话/,
-    });
-    await expect(archiveModal).toBeVisible();
-    await expect(archiveModal.getByText('关键结论', { exact: true })).toBeVisible();
-    await expect(archiveModal.getByText(/read_file/).first()).toBeVisible();
-    await archiveModal.getByRole('button', { name: '恢复并打开对话', exact: true }).click();
-    await expect(settingsStage).toBeHidden();
     await expect(convBtn).toBeVisible();
-    await expect(page.getByText('关键结论', { exact: true })).toBeVisible();
 
-    await stop(app);
+    await test.step('通过键盘从会话标题进入行操作菜单，确认归档后从活跃列表收起。', async () => {
+      await convBtn.press('Tab');
+      const conversationActions = page.getByRole('button', {
+        name: '会话操作：归档内容验收会话',
+        exact: true,
+      });
+      await expect(conversationActions).toBeFocused();
+      await conversationActions.press('Enter');
+      await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
+      await expect(convBtn).toHaveCount(0);
+    });
+
+    await test.step('打开设置默认落入首栏「常规」：验证字体/字号实时写入 CSS 变量、中英双语切换联动原生菜单与恢复默认设置', async () => {
+      await page.getByRole('button', { name: '打开设置' }).click();
+      await expect(settingsStage).toBeVisible();
+      await expect(settingsStage.getByRole('tab', { name: '常规', exact: true })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await settingsStage.getByRole('combobox', { name: '对话阅读字号', exact: true }).click();
+      await page.getByRole('option', { name: '17 px', exact: true }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            getComputedStyle(document.documentElement).getPropertyValue('--kpbl-text-prose').trim(),
+          ),
+        )
+        .toBe('17px');
+      await settingsStage
+        .getByRole('combobox', { name: '代码与终端等宽字体', exact: true })
+        .click();
+      await page.getByRole('option', { name: 'JetBrains Mono', exact: true }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            getComputedStyle(document.documentElement).getPropertyValue('--kpbl-font-mono'),
+          ),
+        )
+        .toContain('JetBrains Mono');
+
+      await settingsStage.getByRole('combobox', { name: '界面语言', exact: true }).click();
+      await page.getByRole('option', { name: 'English', exact: true }).click();
+      const settingsStageEn = page.getByRole('region', { name: 'Settings Center', exact: true });
+      await expect(
+        settingsStageEn.getByRole('tab', { name: 'General', exact: true }),
+      ).toBeVisible();
+      await expect(
+        settingsStageEn.getByRole('button', { name: 'Back to Workspace', exact: true }),
+      ).toBeVisible();
+      const menuLabelsEn = await app.evaluate(({ Menu }) =>
+        (Menu.getApplicationMenu()?.items ?? []).map((item) => item.label),
+      );
+      expect(menuLabelsEn).toEqual(expect.arrayContaining(['Edit', 'View']));
+
+      await settingsStageEn.getByRole('button', { name: 'Reset to Defaults', exact: true }).click();
+      const resetDialog = page.getByRole('dialog', {
+        name: 'Reset General Settings?',
+        exact: true,
+      });
+      await expect(resetDialog).toBeVisible();
+      await resetDialog.getByRole('button', { name: 'Reset Settings', exact: true }).click();
+      await expect(resetDialog).toBeHidden();
+      await expect(settingsStage.getByRole('tab', { name: '常规', exact: true })).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            getComputedStyle(document.documentElement).getPropertyValue('--kpbl-text-prose').trim(),
+          ),
+        )
+        .toBe('15px');
+    });
+
+    await test.step('切至「会话归档」：检索并点击「查看内容」打开只读预览弹窗，核验正文与工具摘要后一键「恢复并打开对话」', async () => {
+      await settingsStage.getByRole('tab', { name: '会话归档', exact: true }).click();
+      const archiveSearch = settingsStage.getByRole('searchbox', {
+        name: '搜索已归档会话',
+        exact: true,
+      });
+      await expect(archiveSearch).toBeVisible();
+      await archiveSearch.fill('归档内容验收');
+      await settingsStage
+        .getByRole('button', { name: '查看内容 归档内容验收会话', exact: true })
+        .click();
+      const archiveModal = page.getByRole('dialog', {
+        name: /归档对话预览 · 归档内容验收会话/,
+      });
+      await expect(archiveModal).toBeVisible();
+      await expect(archiveModal.getByText('关键结论', { exact: true })).toBeVisible();
+      await expect(archiveModal.getByText(/read_file/).first()).toBeVisible();
+      await archiveModal.getByRole('button', { name: '恢复并打开对话', exact: true }).click();
+      await expect(settingsStage).toBeHidden();
+      await expect(convBtn).toBeVisible();
+      await expect(page.getByText('关键结论', { exact: true })).toBeVisible();
+    });
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('默认目录不可用时保持阻断且可使用项目入口，不回退到 home', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-unavailable-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-unavailable-');
   fs.mkdirSync(path.join(home, '.kapibala'));
   fs.writeFileSync(path.join(home, '.kapibala/workspaces'), 'occupied');
   const project = path.join(home, 'project');
   fs.mkdirSync(project);
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('alert')).toContainText('无法使用默认空间');
@@ -740,24 +906,23 @@ test('默认目录不可用时保持阻断且可使用项目入口，不回退�
       .click();
     expect(fs.readFileSync(path.join(home, '.kapibala/workspaces'), 'utf8')).toBe('occupied');
     expect(fs.existsSync(path.join(home, 'proof.txt'))).toBe(false);
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-crash-'));
-  const userData = path.join(home, 'desktop-state');
-  let app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-crash-');
+  let app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     let page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     const record = fs.readFileSync(path.join(userData, 'host-guard.json'), 'utf8');
     await app.evaluate(({ app }) => {
-      const host = app.getAppMetrics().find((item) => item.name === 'Kapibala Agent Host');
+      const host = app.getAppMetrics().find((item) => item.name === 'Kapibala Local Daemon');
       if (!host) throw new Error('Missing utility Host');
       process.kill(host.pid, 'SIGKILL');
     });
@@ -766,29 +931,28 @@ test('Host 异常退出保留 guard，下一次启动不自动 fork 或重放', 
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     });
-    await stop(app);
-    app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+    await stopDesktop(app);
+    app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
     page = await firstWindow(app);
     await expect(page.getByRole('alert')).toContainText('上次执行未确认完成清理');
     expect(
       await app.evaluate(
         ({ app }) =>
-          app.getAppMetrics().filter((item) => item.name === 'Kapibala Agent Host').length,
+          app.getAppMetrics().filter((item) => item.name === 'Kapibala Local Daemon').length,
       ),
     ).toBe(0);
     expect(fs.readFileSync(path.join(userData, 'host-guard.json'), 'utf8')).toBe(record);
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(true);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('Host 端口失联后可清理旧进程并重新连接', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-port-loss-'));
-  const userData = path.join(home, 'desktop-state');
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-port-loss-');
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -813,7 +977,7 @@ test('Host 端口失联后可清理旧进程并重新连接', async () => {
     await expect(page.getByRole('alert')).toContainText('Host 已断开');
     expect(
       await app.evaluate(({ app }) =>
-        app.getAppMetrics().some((item) => item.name === 'Kapibala Agent Host'),
+        app.getAppMetrics().some((item) => item.name === 'Kapibala Local Daemon'),
       ),
     ).toBe(true);
     await page.getByRole('button', { name: '核查并重新连接' }).click();
@@ -827,36 +991,35 @@ test('Host 端口失联后可清理旧进程并重新连接', async () => {
       reason: 'POST_FAILED',
     });
     expect(diagnostic).not.toContain('private provider data');
-    await stop(app);
+    await stopDesktop(app);
     expect(fs.existsSync(path.join(userData, 'host-guard.json'))).toBe(false);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
-test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发器焦点返回', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-history-'));
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发器焦点返回', async ({}, testInfo) => {
+  const artifacts = testArtifacts(testInfo);
+  const { home, dispose } = createIsolatedHome('kpbl-electron-history-');
   const root = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线观察模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线观察模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
   const handle = await new SessionManager({
     workspaceRoot: root,
     projectRootMode: 'exact',
@@ -921,7 +1084,7 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
   }
   const app = await launchDesktop({
     args: [entry],
-    env: environment(home, path.join(home, 'desktop-state')),
+    env: desktopEnvironment(home, path.join(home, 'desktop-state')),
   });
   try {
     const page = await firstWindow(app);
@@ -1121,22 +1284,22 @@ test('千条历史虚拟化、Markdown 复制、阅读位置与已卸载触发�
     await page.getByRole('button', { name: '返回底部', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Markdown 验收', exact: true })).toBeVisible();
     await page.screenshot({ path: path.join(artifacts, 'history-virtualized.png') });
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
-test('渲染层异常由错误边界兜底，恢复界面可重载回正常会话', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-boundary-'));
-  const userData = path.join(home, 'desktop-state');
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求首参为对象解构，用例输出目录经第二参 testInfo 读取
+test('渲染层异常由错误边界兜底，恢复界面可重载回正常会话', async ({}, testInfo) => {
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-boundary-');
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   try {
-    fs.mkdirSync(artifacts, { recursive: true });
+    const artifacts = testArtifacts(testInfo);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     // 注入必须发生在渲染期：专用事件只把探针置位，下一次渲染抛错并由错误边界兜底。
     await page.evaluate(() => {
@@ -1151,59 +1314,55 @@ test('渲染层异常由错误边界兜底，恢复界面可重载回正常会�
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
     // 边界捕获的渲染错误不是未处理异常，不应产生 pageerror。
     expect(errors).toEqual([]);
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });
 
 test('项目工作区写入图片后自动预览并保留 chip 入口', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-artifact-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-artifact-');
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-artifact-project-'));
   execFileSync('git', ['init', '--quiet', project]);
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let data = '';
     for await (const chunk of request) data += chunk;
     const body = JSON.parse(data);
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const input =
       [...body.messages].reverse().find((message: { role: string }) => message.role === 'user')
         ?.content ?? '';
     // 模型先写出一张 .png（内容不是真实位图），随后正常收尾；预览读取必然失败走占位分支。
     if (input.includes('image-proof') && body.messages.at(-1)?.role !== 'tool') {
-      response.end(
-        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call-image', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'preview-demo.png', content: 'not-a-real-png' }) } }] }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
+      replyToolCalls(
+        response,
+        {
+          id: 'call-image',
+          name: 'write_file',
+          arguments: { path: 'preview-demo.png', content: 'not-a-real-png' },
+        },
+        { id: 'fixture' },
       );
       return;
     }
-    response.end(
-      `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: { content: '本地链路验证完成。' }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, '本地链路验证完成。', { id: 'fixture' });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'));
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '本地验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: `http://127.0.0.1:${address.port}/v1`,
-          apiKeyEnv: 'KPBL_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '本地验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
@@ -1257,11 +1416,11 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
       'aria-selected',
       'true',
     );
-    await stop(app);
+    await stopDesktop(app);
   } finally {
     await app.close().catch(() => {});
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    await server.close();
+    dispose();
     fs.rmSync(project, { recursive: true, force: true });
   }
 });

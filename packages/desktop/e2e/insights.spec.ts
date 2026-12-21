@@ -1,47 +1,33 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { SessionManager } from '@kiturone/kapibala';
-import { expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import { createIsolatedHome, desktopEnvironment, writeSettings } from './support/desktop.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-/** 与桌面验收主用例一致的隔离环境；宿主注入变量不能进入主进程。 */
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
 test('洞察大盘读取真实会话派生索引并支持窗口切换与重建', async () => {
   const testInfo = test.info();
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-insights-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-insights-');
   const defaultRoot = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(defaultRoot, { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'fixture',
-          name: '离线验收模型',
-          provider: 'openai-compatible',
-          modelName: 'fixture',
-          baseURL: 'http://127.0.0.1:1/v1',
-          apiKeyEnv: 'FIXTURE_KEY',
-          apiKey: 'test-only-offline-key',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线验收模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
   // 落一个真实会话文件：洞察扫描只读取用户级会话 JSONL，不依赖 UI 运行产生的内存数据。
   const seeded = await new SessionManager({
     workspaceRoot: defaultRoot,
@@ -58,7 +44,7 @@ test('洞察大盘读取真实会话派生索引并支持窗口切换与重建',
   });
   await seeded.release();
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   const page = await firstWindow(app);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -112,6 +98,6 @@ test('洞察大盘读取真实会话派生索引并支持窗口切换与重建',
     expect(errors).toEqual([]);
   } finally {
     await app.close().catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
+    dispose();
   }
 });

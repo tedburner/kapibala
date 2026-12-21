@@ -31,6 +31,8 @@ export function checkDesktop(artifacts = false): void {
   )) {
     const source = fs.readFileSync(file, 'utf8');
     const relative = path.relative(path.join(desktop, 'src'), file).replaceAll('\\', '/');
+    // daemon.js 同时装配会话内核与回环网关，两者共享一个受监管的 utility 进程。
+    const utility = /^(?:agent-host|daemon)\//.test(relative);
     const browser = /^(renderer|shared)\//.test(relative);
     if (relative.startsWith('renderer/') && /\.[jt]sx?$/.test(file)) {
       const lineCount = source.split(/\r?\n/).length;
@@ -71,7 +73,9 @@ export function checkDesktop(artifacts = false): void {
             .replaceAll('\\', '/');
           const area = relative.split('/')[0];
           insist(
-            target.startsWith(`${area}/`) || target.startsWith('shared/'),
+            target.startsWith(`${area}/`) ||
+              target.startsWith('shared/') ||
+              (utility && /^(?:agent-host|daemon)\//.test(target)),
             `${relative}: relative import crosses process boundary: ${specifier}`,
           );
         }
@@ -87,7 +91,8 @@ export function checkDesktop(artifacts = false): void {
           // 其余 @kiturone/* 属于执行域（会话、工具、运行），只能经 agent-host 端口访问。
           insist(
             (!specifier.includes('@kiturone/') ||
-              specifier.startsWith('@kiturone/kapibala-protocol')) &&
+              specifier.startsWith('@kiturone/kapibala-protocol') ||
+              specifier.startsWith('@kiturone/kapibala-client')) &&
               !specifier.includes('agent-host'),
             `${relative}: Main imports execution domain`,
           );
@@ -107,12 +112,12 @@ export function checkDesktop(artifacts = false): void {
             `${relative}: surfaces must consume icons through renderer/ui/Icon`,
           );
         }
-        if (relative.startsWith('agent-host/') && specifier.startsWith('@kiturone/kapibala-cli'))
+        if (utility && specifier.startsWith('@kiturone/kapibala-cli'))
           insist(
             specifier === '@kiturone/kapibala-cli/commands',
             `${relative}: private CLI import（命令系统子路径是唯一例外；宿主层已迁至 @kiturone/kapibala-host）`,
           );
-        if (relative.startsWith('agent-host/') && specifier.startsWith('@kiturone/kapibala-host'))
+        if (utility && specifier.startsWith('@kiturone/kapibala-host'))
           insist(
             specifier === '@kiturone/kapibala-host/host' ||
               specifier === '@kiturone/kapibala-host/view-model' ||
@@ -183,6 +188,8 @@ export function checkDesktop(artifacts = false): void {
     '@kiturone/kapibala-cli',
     // 远程访问的 wire 与加密原语：主进程是 Noise 终止点，只使用纯协议包，不触达执行域。
     '@kiturone/kapibala-protocol',
+    // 跨端共享客户端运行时：平台中立状态机，供渲染层消费。
+    '@kiturone/kapibala-client',
     '@phosphor-icons/react',
     '@tanstack/react-virtual',
     'node-pty',
@@ -271,6 +278,35 @@ export function checkDesktop(artifacts = false): void {
       `${relative}: Electron 启动环境必须用 launch-env 的白名单构造，禁止继承整个 process.env`,
     );
   }
+  for (const file of [
+    ...files(path.join(desktop, 'e2e')).filter((item) => item.endsWith('.spec.ts')),
+    ...files(path.join(desktop, 'packaged-e2e')).filter((item) => item.endsWith('.spec.ts')),
+  ]) {
+    const source = fs.readFileSync(file, 'utf8');
+    const relative = path.relative(desktop, file).replaceAll('\\', '/');
+    insist(
+      !/\bwaitForTimeout\s*\(/.test(source),
+      `${relative}: 禁止 waitForTimeout，改用可观察状态断言`,
+    );
+    insist(!/\.(?:only|fixme)\s*\(/.test(source), `${relative}: 禁止提交 .only / .fixme`);
+    insist(
+      !/\bhttp\.createServer\s*\(/.test(source) && !/\.listen\s*\(/.test(source),
+      `${relative}: 本地夹具服务必须经 e2e/support/desktop.ts 的 startLocalServer 创建`,
+    );
+    insist(
+      !/^import\s+(?!type\b)[^\n]*from '@playwright\/test';/m.test(source),
+      `${relative}: 必须从 support/test.js 导入 test/expect 以启用失败诊断`,
+    );
+    insist(!/\b_electron\b/.test(source), `${relative}: 仅 desktop-app.ts 可直接使用 _electron`);
+    insist(
+      !/\.firstWindow\s*\(/.test(source),
+      `${relative}: 必须调用 desktop-app.ts 的 firstWindow(app)，统一保留 reducedMotion 与窗口诊断`,
+    );
+    insist(
+      !/text\/event-stream|chat\.completion\.chunk|\[DONE\]/.test(source),
+      `${relative}: SSE 响应必须经 e2e/support/sse.ts 的剧本桩构造，禁止手写协议帧`,
+    );
+  }
   for (const launcher of ['scripts/dev.mjs', 'scripts/try-packaged.mjs'])
     insist(
       fs
@@ -319,7 +355,7 @@ export function checkDesktop(artifacts = false): void {
     for (const file of [
       'out/main/icon.png',
       'out/main/index.js',
-      'out/main/agent-host.js',
+      'out/main/daemon.js',
       'out/renderer/index.html',
       'out/renderer/boot-theme.js',
     ])

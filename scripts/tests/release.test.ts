@@ -374,6 +374,7 @@ it('工作区版本检查包含协议与桌面清单，且覆盖仓库内所有 
   // 防止未来在 packages/ 下新增工作区包却漏进 versionManifestFiles，导致桌面打包报 WORKSPACE_VERSION_MISMATCH。
   const repoRoot = path.resolve(import.meta.dirname, '../..');
   const tracked = new Set(versionManifestFiles(repoRoot));
+  expect(tracked.has('apps/mobile/package.json')).toBe(true);
   const actualPackages = fs
     .readdirSync(path.join(repoRoot, 'packages'), { withFileTypes: true })
     .filter(

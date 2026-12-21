@@ -1,4 +1,14 @@
+export { replyWithReceipt } from '../../../packages/client/src/receipts';
 import type { MessageView, SnapshotView } from './types';
+
+/** 增量会替换快照对象。异步响应只能更新原订阅的最新视图，重新附着或换代后必须丢弃。 */
+export function currentSnapshot(start: SnapshotView, latest: SnapshotView | undefined) {
+  return latest?.subscriptionId === start.subscriptionId &&
+    latest.conversationId === start.conversationId &&
+    latest.sessionEpoch === start.sessionEpoch
+    ? latest
+    : undefined;
+}
 
 /** 同一页只保留一个在途请求；刷新期间的多次通知合并为下一次，切页后禁止继续调度。 */
 export function summaryRefresh(read: () => Promise<void>) {

@@ -273,7 +273,21 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'worktreeCleaned',
   ],
   'host.mcp-oauth': ['mcpServer', 'issuerDigest', 'oauthGrantType', 'oauthState', 'tokenRefreshed'],
-  desktop: ['errorName', 'componentStackDigest', 'surface'],
+  desktop: [
+    'errorName',
+    'componentStackDigest',
+    'surface',
+    'instanceId',
+    'batchSize',
+    'latestSeq',
+    'prevSeq',
+    'seq',
+    'ok',
+    'role',
+    'windowId',
+    'route',
+    'targetRoute',
+  ],
 };
 
 const SAFE_FIELDS = new Set<string>(Object.values(SAFE_FIELDS_BY_DOMAIN).flat());

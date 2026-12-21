@@ -55,7 +55,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # 跨平台检查使用发布矩阵中的 Intel 运行器，避免与桌面 E2E 同时排队等待 ARM64。
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -127,7 +128,8 @@ jobs:
           node -e "if (Number(process.versions.node.split('.')[0]) !== 20) process.exit(1)"
       - name: Build and verify on Node 20
         env:
-          # Node 20 默认不暴露全局 WebSocket；桌面远程链路测试依赖它，显式开启以保持全量测试覆盖。
+          # Node 20 默认不暴露全局 WebSocket；显式开启，避免依赖它的测试仅因运行时而失败。
+          # 桌面测试要求 Node >= 22.12（见 vitest.config.ts），不在本 job 收集，由 Node 24 的各 job 全量执行。
           NODE_OPTIONS: --experimental-websocket
         run: pnpm dev --no-start
       - name: Node 20 automated checks (independent acceptance may remain pending)
@@ -219,7 +221,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-node24
-          path: |
-            packages/desktop/test-results
-            .workbuddy/desktop-stage-b/*.png
+          # 失败截图、trace 与 testArtifacts 产物都按用例落在 test-results/<用例>/ 下，随该目录一并归档。
+          path: packages/desktop/test-results
           if-no-files-found: ignore

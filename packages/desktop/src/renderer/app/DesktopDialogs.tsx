@@ -116,6 +116,7 @@ export function ConnectedSettingsStage({
         useShellStore.getState().returnToWorkspace();
         void rt.act(() => actions.openConversation(convId, space));
       }}
+      onOpenWaitingSession={actions.handleInboxSelect}
       onRequestDelete={actions.setPendingDelete}
       onPruneWorktrees={async () => {
         const wsId = rt.workspace?.trusted ? rt.workspace.id : undefined;

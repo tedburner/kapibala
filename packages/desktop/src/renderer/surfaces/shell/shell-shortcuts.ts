@@ -13,12 +13,15 @@ export function resolveViewportTier(width: number): ShellViewportTier {
 /** 全局键盘事件最小结构，便于在无浏览器 DOM 的 Node 测试中直接验证快捷键分发。 */
 export interface ShortcutKeyEventLike {
   readonly key: string;
+  readonly code?: string;
   readonly metaKey?: boolean;
   readonly ctrlKey?: boolean;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly defaultPrevented?: boolean;
   readonly isEditableTarget?: boolean;
+  readonly isTerminalTarget?: boolean;
+  readonly isInsideApprovalDeck?: boolean;
   readonly hasOpenNativeModalOrPopover?: boolean;
   preventDefault?: () => void;
 }
@@ -45,7 +48,7 @@ export interface ShortcutDispatchContext {
  * 纯函数分发全局键盘快捷键（017 §2.3）：
  * - `⌘/Ctrl + K | , | B | J | N | 1..6`；
  * - 设置独占主舞台时忽略 `⌘/Ctrl + B`，保留工作区侧栏偏好；
- * - 焦点不在可编辑控件且无顶层模态框时，`Y / S / N` 触发当前会话栈顶内联审批单对应动作；
+ * - 焦点位于审批卡内部时单键 `Y / N`，或非终端区域的 `⌘/Ctrl + Shift + Y / N`（按物理键位 `KeyY / KeyN` 匹配）触发栈顶审批单的批准一次/拒绝，避免 Win/Linux Alt 菜单栏与 macOS Option 死键冲突，并禁止快捷键扩大授权范围（`S`）；
  * - `Esc` 按「Popover/Modal -> 命令面板 -> 窄屏覆盖抽屉/工作台 -> 壳内设置回退会话」顺序逐层收起。
  */
 export function dispatchAppShellShortcut(
@@ -99,21 +102,33 @@ export function dispatchAppShellShortcut(
   }
 
   if (
-    !mod &&
     !event.altKey &&
-    !event.isEditableTarget &&
     !event.hasOpenNativeModalOrPopover &&
     ctx.activeSurface === 'workspace' &&
     ctx.topApproval &&
     ctx.onApprovalShortcut
   ) {
-    const hint = event.key.toUpperCase();
-    if (hint === 'Y' || hint === 'S' || hint === 'N') {
-      const matched = ctx.topApproval.actions.find((act) => act.shortcutHint === hint);
-      if (matched) {
-        event.preventDefault?.();
-        ctx.onApprovalShortcut(ctx.topApproval.id, matched.id);
-        return true;
+    const isGlobalApprovalChord = mod && Boolean(event.shiftKey) && !event.isTerminalTarget;
+    const isDeckSingleKey =
+      !mod && !event.shiftKey && !event.isEditableTarget && Boolean(event.isInsideApprovalDeck);
+    if (isGlobalApprovalChord || isDeckSingleKey) {
+      const hint =
+        event.code === 'KeyY'
+          ? 'Y'
+          : event.code === 'KeyN'
+            ? 'N'
+            : event.key.toUpperCase() === 'Y'
+              ? 'Y'
+              : event.key.toUpperCase() === 'N'
+                ? 'N'
+                : undefined;
+      if (hint) {
+        const matched = ctx.topApproval.actions.find((act) => act.shortcutHint === hint);
+        if (matched) {
+          event.preventDefault?.();
+          ctx.onApprovalShortcut(ctx.topApproval.id, matched.id);
+          return true;
+        }
       }
     }
   }
@@ -128,17 +143,34 @@ export function dispatchAppShellShortcut(
   return false;
 }
 
+function matchesTargetOrActiveElement(
+  target: EventTarget | null,
+  predicate: (el: HTMLElement) => boolean,
+): boolean {
+  const check = (candidate: EventTarget | null): boolean =>
+    Boolean(
+      candidate &&
+        typeof (candidate as HTMLElement).tagName === 'string' &&
+        predicate(candidate as HTMLElement),
+    );
+  if (check(target)) return true;
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement &&
+    document.activeElement !== target
+  ) {
+    return check(document.activeElement);
+  }
+  return false;
+}
+
 /**
  * 判断事件目标或当前焦点元素是否处于文本输入控件或内置终端容器（`.kpbl-terminal-pane` / `.xterm`）内部：
  * 即使终端 Shell 已退出或 `@xterm/xterm` 仍在懒加载，焦点位于终端面板内时也强制屏蔽单键 `Y / S / N` 审批快捷键防误触。
  */
 export function isEditableElement(target: EventTarget | null): boolean {
-  const inspectNode = (candidate: EventTarget | null): boolean => {
-    if (!candidate || typeof (candidate as HTMLElement).tagName !== 'string') return false;
-    const el = candidate as HTMLElement;
-    if (typeof el.closest === 'function' && el.closest('.kpbl-terminal-pane, .xterm')) {
-      return true;
-    }
+  return matchesTargetOrActiveElement(target, (el) => {
+    if (typeof el.closest === 'function' && el.closest('.kpbl-terminal-pane, .xterm')) return true;
     const tag = el.tagName.toLowerCase();
     return (
       tag === 'input' ||
@@ -147,14 +179,21 @@ export function isEditableElement(target: EventTarget | null): boolean {
       el.isContentEditable ||
       el.getAttribute?.('contenteditable') === 'true'
     );
-  };
-  if (inspectNode(target)) return true;
-  if (
-    typeof document !== 'undefined' &&
-    document.activeElement &&
-    document.activeElement !== target
-  ) {
-    return inspectNode(document.activeElement);
-  }
-  return false;
+  });
+}
+
+/** 判断事件目标或当前焦点是否位于内置终端容器（`.kpbl-terminal-pane` / `.xterm`）内部。 */
+export function isTerminalElement(target: EventTarget | null): boolean {
+  return matchesTargetOrActiveElement(
+    target,
+    (el) => typeof el.closest === 'function' && Boolean(el.closest('.kpbl-terminal-pane, .xterm')),
+  );
+}
+
+/** 判断事件目标或当前焦点是否位于内联审批卡（`.kpbl-approval-deck`）内部，用于限定无修饰单键 `Y / N` 仅在显式聚焦审批区时生效。 */
+export function isInsideApprovalDeckElement(target: EventTarget | null): boolean {
+  return matchesTargetOrActiveElement(
+    target,
+    (el) => typeof el.closest === 'function' && Boolean(el.closest('.kpbl-approval-deck')),
+  );
 }

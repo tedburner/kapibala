@@ -50,6 +50,13 @@ export function ComposerDock({
         thread.phase === 'cancelling'
       : false);
   const isCancelling = composerProps.isCancelling ?? thread?.phase === 'cancelling';
+  const queueAutoFlushBlocked =
+    composerProps.queueAutoFlushBlocked ??
+    (thread
+      ? thread.phase === 'failed' ||
+        thread.phase === 'ended' ||
+        thread.turns.at(-1)?.state === 'interrupted'
+      : false);
 
   return (
     <div className="kpbl-composer-dock">
@@ -86,6 +93,7 @@ export function ComposerDock({
           isOpenedSession={composerProps.isOpenedSession ?? Boolean(thread)}
           isRunning={isRunning}
           isCancelling={isCancelling}
+          queueAutoFlushBlocked={queueAutoFlushBlocked}
           canSwitchPermissionMode={
             composerProps.canSwitchPermissionMode ??
             (thread ? thread.capabilities.canSwitchPermissionMode : true)

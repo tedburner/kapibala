@@ -3,7 +3,7 @@ import type { ExternalSessionService } from '@kiturone/kapibala-host/internal';
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
 import type { Output } from '../../shared/contracts.js';
 import type { RemoteHostEvent, RemoteTransport } from '../../shared/remote-contracts.js';
-import type { ControlIdentity, Lane } from '../../shared/transport.js';
+import type { ControlIdentity, Lane } from '../../shared/wire-peer.js';
 import type { DesktopSessionKernel } from '../session-kernel/session-kernel.js';
 import type { Slot } from '../session-kernel/types.js';
 import type { SettingsService } from '../settings-service.js';
@@ -16,6 +16,8 @@ import { projectEvent } from './projection.js';
 
 /** 远程业务层用到的宿主服务；不持有 DesktopHost，避免反向依赖。 */
 export interface RemoteServiceHost {
+  readonly ledger?: import('../../daemon/operation-ledger.js').OperationLedger;
+  readonly timeline?: import('../../daemon/timeline/source.js').TimelineSource;
   readonly workspaces: Workspaces;
   readonly settings: SettingsService;
   readonly kernel: DesktopSessionKernel;
@@ -141,6 +143,14 @@ export interface Subscription {
   streamRedactor?: StreamingTextRedactor;
   /** 当前数据源槽位；缺省表示只从落盘历史读取。 */
   slotId?: string;
+  /** 每个原生订阅仅持有一路时间线，随订阅失效同步释放。 */
+  timeline?: {
+    id: string;
+    sessionId: string;
+    projectionId: string;
+    peer: import('../../daemon/timeline/hub.js').TimelineDeliveryPeer;
+    exclusive: boolean;
+  };
   stopWatch: () => void;
   unsubscribeEvents?: () => void;
 }
@@ -162,18 +172,19 @@ export async function ensureRemoteSlot(
   return kernel.slot({ workspaceId: opened.workspaceId, sessionId: opened.sessionId });
 }
 
-/** 订阅和槽位都可能因断线而更换，回执仅在同设备、同宿主与同历史代际内可重查。 */
-export function operationScope(ctx: RemoteCallContext, sub: Subscription, id: string): string {
-  return JSON.stringify([
-    ctx.generation.hostInstanceId,
-    ctx.generation.controlEpoch,
-    sub.deviceKey,
-    sub.workspaceId,
-    sub.conversationId,
-    sub.history.epoch,
-    sub.sessionEpoch,
-    id,
-  ]);
+/** 只用已授权设备、工作区、会话和持久分支代际定位回执。禁止按瞬态连接身份查询。 */
+export function receiptScope(sub: Subscription) {
+  return {
+    subject: JSON.stringify([sub.deviceKey, sub.history.epoch]),
+    workspaceId: sub.workspaceId,
+    sessionId: sub.conversationId,
+    epoch: 0,
+  };
+}
+
+/** 内存和磁盘采用相同的稳定作用域，重连后仍需先通过当前订阅的授权检查。 */
+export function operationScope(_ctx: RemoteCallContext, sub: Subscription, id: string): string {
+  return JSON.stringify([receiptScope(sub), id]);
 }
 
 /**
@@ -189,6 +200,8 @@ export function projectSubscriptionEvents(
 ): Array<{ seq: number; projected: Record<string, unknown> }> {
   const out: Array<{ seq: number; projected: Record<string, unknown> }> = [];
   const pushProjected = (source: PresentationEvent, appendText?: string): void => {
+    // 增量客户端只维护跨帧脱敏缓冲，不生成第二份投影，也不消耗旧事件的序号。
+    if (subscription.timeline?.exclusive) return;
     const seq = subscription.seq + 1;
     const projected = projectEvent(source, redact, {
       sequence: seq,

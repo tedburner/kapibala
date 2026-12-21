@@ -128,3 +128,23 @@ describe('配对链接', () => {
     expect(parsePairingLink(link).name.includes('\n')).toBe(false);
   });
 });
+
+it('v2 多线路签发保留全部有效入口，拒绝在邀请中夹带令牌', () => {
+  const link = buildPairingLink({
+    host: '10.0.0.12',
+    port: 47831,
+    tailnetUrl: 'wss://host.example.ts.net/kapibala',
+    relayUrl: 'wss://relay.example.com',
+    relayRouteId: '1234567890abcdef',
+    hostStaticKey: key,
+    code,
+    name: 'test',
+    fingerprint: 'fp',
+  });
+  expect(parsePairingLink(link).routes).toMatchObject({
+    lan: { url: 'ws://10.0.0.12:47831/kapibala' },
+    tailscale: { url: 'wss://host.example.ts.net/kapibala' },
+    relay: { routeId: '1234567890abcdef' },
+  });
+  expect(() => parsePairingLink(`${link}&token=invalid`)).toThrow('PAIRING_LINK_INVALID');
+});

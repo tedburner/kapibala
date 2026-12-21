@@ -40,10 +40,9 @@ import {
   type ExternalTurnResult,
   isValidNativeSessionId,
 } from '../types.js';
+import { type ManagedTurn, superviseTurns } from './lifecycle.js';
 import {
   ApprovalGate,
-  DEFAULT_CANCEL_SETTLE_GRACE_MS,
-  TurnWatchdog,
   asRecord,
   parseUsage,
   pruneCompletedTools,
@@ -53,7 +52,6 @@ import {
 const DEFAULT_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
-const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
 
 const PI_INSTALL_HINT = 'npm install -g @earendil-works/pi-coding-agent';
 const PI_LOGIN_HINT = '在终端运行 pi 后输入 /login（或 pi auth login <provider>）';
@@ -523,16 +521,10 @@ function buildPiConfigOptions(params: {
   return options;
 }
 
-interface ActivePiTurn {
+interface ActivePiTurn extends ManagedTurn {
   emittedAnyText: boolean;
-  cancelled: boolean;
   latestUsage?: ViewUsage;
   lastErrorText?: string;
-  readonly watchdog: TurnWatchdog;
-  bumpActivity: () => void;
-  resolve: (res: ExternalTurnResult) => void;
-  reject: (err: unknown) => void;
-  cleanup: () => void;
 }
 
 interface PendingPiRpcCommand {
@@ -1342,34 +1334,22 @@ export class PiRpcDriver implements ExternalHarnessDriver {
       },
     });
 
-    void proc.waitForClose().then(async (exit) => {
-      const tail = exit.stderrTail ? `：${exit.stderrTail}` : '';
-      const closeErr = new ExternalHarnessError(
-        'EXTERNAL_PROTOCOL_ERROR',
-        `Pi 进程已退出（code=${exit.code ?? 'null'}${exit.signal ? `, signal=${exit.signal}` : ''}）${tail}`,
-        { processTerminated: true },
-      );
-      await channel.drainAndClose(closeErr);
-      rejectAllPendingCommands(closeErr);
-      settleAllApprovalsCancelled();
-      if (activeTurn) {
-        const turn = activeTurn;
+    const lifecycle = superviseTurns({
+      name: 'Pi',
+      proc,
+      channel,
+      onEvent: (event) => input.onEvent(event),
+      hasApproval: () => approvalGate.hasPending(),
+      clearApprovals: () => settleAllApprovalsCancelled(),
+      rejectPending: rejectAllPendingCommands,
+      current: () => activeTurn,
+      clear: () => {
         activeTurn = undefined;
-        turn.cleanup();
-        if (turn.cancelled || closingByClient) {
-          turn.resolve({ stopReason: 'cancelled', processTerminated: true });
-        } else {
-          turn.reject(closeErr);
-        }
-      }
-      if (!closingByClient) {
-        input.onEvent({
-          type: 'closed',
-          code: exit.code,
-          signal: exit.signal,
-          stderrTail: proc.getStderrTail() || undefined,
-        });
-      }
+      },
+      closing: () => closingByClient,
+      markClosing: () => {
+        closingByClient = true;
+      },
     });
 
     const sendCommand = (
@@ -1549,45 +1529,17 @@ export class PiRpcDriver implements ExternalHarnessDriver {
         }
 
         return await new Promise<ExternalTurnResult>((resolve, reject) => {
-          const watchdog = new TurnWatchdog({
-            timeoutMs: turnWatchdogMs,
-            isPaused: () => approvalGate.hasPending(),
-            onTimeout: () => {
-              const turn = activeTurn;
-              activeTurn = undefined;
-              turn?.cleanup();
-              settleAllApprovalsCancelled();
-              closingByClient = true;
-              const timeoutErr = new ExternalHarnessError(
-                'EXTERNAL_TIMEOUT',
-                `Pi 超过 ${Math.round(turnWatchdogMs / 1000)} 秒无响应进展，已中止当前轮次`,
-                { processTerminated: true },
-              );
-              channel.close(timeoutErr);
-              void proc.close().finally(() => {
-                reject(timeoutErr);
-              });
-            },
-          });
-
-          const onAbort = (): void => {
-            void handle.cancel();
-          };
-          signal?.addEventListener('abort', onAbort, { once: true });
-
-          const cleanup = (): void => {
-            watchdog.dispose();
-            signal?.removeEventListener('abort', onAbort);
-          };
-
-          const currentTurn: ActivePiTurn = {
-            emittedAnyText: false,
-            cancelled: false,
-            watchdog,
-            bumpActivity: () => watchdog.bump(),
+          const managed = lifecycle.start(
+            turnWatchdogMs,
+            signal,
+            () => handle.cancel(),
             resolve,
             reject,
-            cleanup,
+          );
+          const { cleanup } = managed;
+          const currentTurn: ActivePiTurn = {
+            emittedAnyText: false,
+            ...managed,
           };
           activeTurn = currentTurn;
 
@@ -1704,19 +1656,7 @@ export class PiRpcDriver implements ExternalHarnessDriver {
         settleAllApprovalsCancelled();
         void sendCommand({ type: 'abort' }, 3_000).catch(() => {});
 
-        const snapshotTurn = activeTurn;
-        snapshotTurn.watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
-          if (activeTurn === snapshotTurn) {
-            activeTurn = undefined;
-            snapshotTurn.cleanup();
-            settleAllApprovalsCancelled();
-            closingByClient = true;
-            channel.close();
-            void proc.close().finally(() => {
-              snapshotTurn.resolve({ stopReason: 'cancelled', processTerminated: true });
-            });
-          }
-        });
+        lifecycle.cancelAfterGrace(activeTurn);
       },
       async close(): Promise<void> {
         closingByClient = true;

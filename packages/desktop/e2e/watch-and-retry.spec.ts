@@ -1,36 +1,26 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
-import { launchDesktop } from './desktop-app.js';
+import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { replyText, replyToolCalls } from './support/sse.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('回答级重试（重新生成回答）替换旧回复、更新 Token 消耗并在新重试分支继续对话', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-retry-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-retry-');
   execFileSync('git', ['init', '--quiet', home]);
 
   let callCount = 0;
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     for await (const _chunk of request) {
       /* drain */
     }
@@ -44,53 +34,34 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
           : '新分支后续追问回答';
     const promptTokens = current === 1 ? 100 : current === 2 ? 120 : 160;
     const completionTokens = current === 1 ? 50 : current === 2 ? 80 : 40;
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.write(
-      `data: ${JSON.stringify({
-        id: `retry-${current}`,
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: { content }, finish_reason: null }],
-      })}\n\n`,
-    );
-    response.end(
-      `data: ${JSON.stringify({
-        id: `retry-${current}`,
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        usage: {
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          total_tokens: promptTokens + completionTokens,
-        },
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, content, {
+      id: `retry-${current}`,
+      usage: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: promptTokens + completionTokens,
+      },
+    });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'retry-fixture',
-          name: '重试验收模型',
-          provider: 'openai-compatible',
-          modelName: 'retry-fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'KPBL_RETRY_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'retry-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'retry-fixture',
+        name: '重试验收模型',
+        provider: 'openai-compatible',
+        modelName: 'retry-fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_RETRY_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'retry-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
+  const page = await firstWindow(app);
 
   try {
     const input = page.getByRole('textbox', { name: '发送消息' });
@@ -121,15 +92,14 @@ test('回答级重试（重新生成回答）替换旧回复、更新 Token 消�
       animations: 'disabled',
     });
   } finally {
-    await stop(app);
-    server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await server.close();
+    dispose();
   }
 });
 
 test('会话级文件监视（watch_start）命中后自动落盘通知并触发桌面自动续跑', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-electron-watch-'));
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-electron-watch-');
   execFileSync('git', ['init', '--quiet', home]);
   const workspaceRoot = path.join(home, '.kapibala/workspaces/default');
   fs.mkdirSync(workspaceRoot, { recursive: true });
@@ -137,74 +107,33 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
   fs.writeFileSync(watchedFile, 'v1');
 
   let requestIndex = 0;
-  const server = http.createServer(async (request, response) => {
+  const server = await startLocalServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk.toString('utf8');
     requestIndex++;
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
 
     if (requestIndex === 1) {
       // 第 1 次模型请求：调用 watch_start 监视 watched.txt
-      const args = JSON.stringify({
-        kind: 'file_change',
-        target: 'watched.txt',
-        intervalMs: 2000,
-        deadlineAt: Date.now() + 60_000,
-      });
-      response.write(
-        `data: ${JSON.stringify({
-          id: 'watch-1',
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_watch_1',
-                    type: 'function',
-                    function: { name: 'watch_start', arguments: args },
-                  },
-                ],
-              },
-              finish_reason: null,
-            },
-          ],
-        })}\n\n`,
-      );
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'watch-1',
-          object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-        })}\n\ndata: [DONE]\n\n`,
+      replyToolCalls(
+        response,
+        {
+          id: 'call_watch_1',
+          name: 'watch_start',
+          arguments: JSON.stringify({
+            kind: 'file_change',
+            target: 'watched.txt',
+            intervalMs: 2000,
+            deadlineAt: Date.now() + 60_000,
+          }),
+        },
+        { id: 'watch-1' },
       );
       return;
     }
 
     if (requestIndex === 2) {
       // 工具执行成功后的同轮收尾回答
-      response.write(
-        `data: ${JSON.stringify({
-          id: 'watch-2',
-          object: 'chat.completion.chunk',
-          choices: [
-            {
-              index: 0,
-              delta: { content: '已登记文件监视，等待 watched.txt 变更。' },
-              finish_reason: null,
-            },
-          ],
-        })}\n\n`,
-      );
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'watch-2',
-          object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        })}\n\ndata: [DONE]\n\n`,
-      );
+      replyText(response, '已登记文件监视，等待 watched.txt 变更。', { id: 'watch-2' });
       return;
     }
 
@@ -213,47 +142,27 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
     const resumeReply = hasWatchPayload
       ? '检测到 watched.txt 外部更新，已完成自动续跑处理！'
       : '错误：未在上下文中看到 watch-event 通知';
-    response.write(
-      `data: ${JSON.stringify({
-        id: 'watch-3',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: { content: resumeReply }, finish_reason: null }],
-      })}\n\n`,
-    );
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'watch-3',
-        object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, resumeReply, { id: 'watch-3' });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala/settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'watch-fixture',
-          name: '监视验收模型',
-          provider: 'openai-compatible',
-          modelName: 'watch-fixture',
-          baseURL: `http://127.0.0.1:${port}/v1`,
-          apiKeyEnv: 'KPBL_WATCH_FIXTURE_KEY',
-          apiKey: 'test-only-local-credential',
-          contextWindow: 32000,
-        },
-      ],
-      defaultModel: 'watch-fixture',
-    }),
-  );
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'watch-fixture',
+        name: '监视验收模型',
+        provider: 'openai-compatible',
+        modelName: 'watch-fixture',
+        baseURL: `${server.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_WATCH_FIXTURE_KEY',
+        apiKey: 'test-only-local-credential',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'watch-fixture',
+  });
 
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
-  const page = await app.firstWindow();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
+  const page = await firstWindow(app);
 
   try {
     const input = page.getByRole('textbox', { name: '发送消息' });
@@ -293,8 +202,8 @@ test('会话级文件监视（watch_start）命中后自动落盘通知并触发
       animations: 'disabled',
     });
   } finally {
-    await stop(app);
-    server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    await stopDesktop(app);
+    await server.close();
+    dispose();
   }
 });

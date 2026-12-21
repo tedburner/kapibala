@@ -186,6 +186,13 @@ describe('classifyPreviewUrl & isAllowedLoopbackSubframeUrl security policy', ()
     expect(isAllowedLoopbackSubframeUrl('http://[::1]:5173/', devHost)).toBe(false);
     expect(isAllowedLoopbackSubframeUrl('ws://localhost:5173/', devHost)).toBe(false);
 
+    // 严禁子帧访问 Local Daemon 回环端口（ws/http 与 localhost/127.0.0.1/[::1] 均拦截）
+    const withDaemon = { ...devHost, blockedOrigins: ['ws://127.0.0.1:43210'] };
+    expect(isAllowedLoopbackSubframeUrl('ws://127.0.0.1:43210/local', withDaemon)).toBe(false);
+    expect(isAllowedLoopbackSubframeUrl('http://localhost:43210/', withDaemon)).toBe(false);
+    expect(isAllowedLoopbackSubframeUrl('http://[::1]:43210/', withDaemon)).toBe(false);
+    expect(isAllowedLoopbackSubframeUrl('http://localhost:3000/app', withDaemon)).toBe(true);
+
     // 严禁混淆 IP、HTTPS 回环、尾随点号与高危端口
     expect(isAllowedLoopbackSubframeUrl('http://127.1:3000/', devHost)).toBe(false);
     expect(isAllowedLoopbackSubframeUrl('http://127.0.0.01:3000/', devHost)).toBe(false);

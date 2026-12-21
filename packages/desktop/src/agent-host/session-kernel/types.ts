@@ -14,7 +14,7 @@ import type {
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
 import type { Notification, RunReceipt } from '../../shared/contracts.js';
 import type { Inspection } from '../../shared/observations.js';
-import type { Lane } from '../../shared/transport.js';
+import type { Lane } from '../../shared/wire-peer.js';
 import type { LatestSnapshot } from '../latest-snapshot.js';
 import type { SettingsService } from '../settings-service.js';
 import type { TerminalService } from '../terminal-service.js';
@@ -25,6 +25,7 @@ import type { Workspaces } from '../workspaces.js';
  * 设计取舍：内核只拿服务引用与通知函数，不反向引用 DesktopHost，远程处理器因此可以与本地处理器共用同一内核。
  */
 export interface SessionKernelHost {
+  readonly timeline?: import('../../daemon/timeline/source.js').TimelineSource;
   readonly workspaces: Workspaces;
   readonly settings: SettingsService;
   readonly terminals: TerminalService;
@@ -73,6 +74,7 @@ export interface Slot {
   inspectionRevision: number;
   inspectionScheduled?: boolean;
   inspectionStream?: LatestSnapshot<Inspection>;
+  stopTimeline?: () => void;
   stopInspection?: () => void;
   /** 监视状态订阅；用于把徽标数量并入运行快照。 */
   stopWatches?: () => void;
@@ -129,6 +131,7 @@ export interface PendingQuestionEntry {
 /** 斜杠命令发起的一次对话框交互（question/select/secret）；超时或会话关闭时以 `undefined` 结束。 */
 export interface PendingInteraction {
   sessionId: string;
+  workspaceId?: string;
   timer: ReturnType<typeof setTimeout>;
   resolve: (value: string | undefined) => void;
 }

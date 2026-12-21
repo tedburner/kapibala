@@ -31,7 +31,6 @@ export function projectNativeApproval(
             id: 'allow_session',
             label: '本会话允许相同调用',
             intent: 'secondary',
-            shortcutHint: 'S',
           } as const,
         ]
       : []),
@@ -80,7 +79,6 @@ export function projectExternalApproval(
   workspaceRoot?: string,
 ): UnifiedApprovalItem {
   let hasPrimary = false;
-  let hasSession = false;
   let hasReject = false;
   const actions: UnifiedApprovalItem['actions'][number][] = item.options.map((opt) => {
     if (/reject|deny|cancel/i.test(opt.kind)) {
@@ -89,9 +87,7 @@ export function projectExternalApproval(
       return { id: opt.optionId, label: opt.label, intent: 'danger', shortcutHint: hint };
     }
     if (/session|always/i.test(opt.kind) || /会话|始终|always|session/i.test(opt.label)) {
-      const hint = hasSession ? undefined : ('S' as const);
-      hasSession = true;
-      return { id: opt.optionId, label: opt.label, intent: 'secondary', shortcutHint: hint };
+      return { id: opt.optionId, label: opt.label, intent: 'secondary' };
     }
     const intent = hasPrimary ? 'secondary' : 'primary';
     const hint = hasPrimary ? undefined : ('Y' as const);

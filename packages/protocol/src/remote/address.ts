@@ -59,6 +59,7 @@ export function isRelayUrl(value: string): boolean {
     host.length === 0 ||
     host.length > 253 ||
     host === 'localhost' ||
+    host.endsWith('.localhost') ||
     host.includes(':') ||
     /^\d+(?:\.\d+)*$/.test(host) ||
     !host.includes('.')
@@ -78,7 +79,7 @@ export function isRelayUrl(value: string): boolean {
 export function normalizeRelayUrl(raw: string): string | null {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return null;
-  const candidate = trimmed.startsWith('https://')
+  const candidate = /^https:\/\//i.test(trimmed)
     ? `wss://${trimmed.slice('https://'.length)}`
     : trimmed;
   return isRelayUrl(candidate) ? new URL(candidate).origin : null;
@@ -110,4 +111,129 @@ export function pairingAddress(params: URLSearchParams): string {
   if (params.getAll('port').length !== 1 || !isRemoteUrl(url))
     throw new Error('PAIRING_LINK_INVALID');
   return url;
+}
+
+/** 邀请链接解析出的三线路候选地址集合；至少包含一条有效线路。 */
+export interface PairingRoutes {
+  readonly lan?: string;
+  readonly tailscale?: string;
+  readonly relay?: {
+    readonly url: string;
+    readonly routeId: string;
+  };
+}
+
+function singleOptionalParam(params: URLSearchParams, name: string): string | null {
+  const values = params.getAll(name);
+  if (values.length > 1) throw new Error('PAIRING_LINK_INVALID');
+  return values[0] ?? null;
+}
+
+/**
+ * 解析邀请链接中的三线路地址集合，同时兼容 `v=2` 多线路与无版本旧邀请。
+ *
+ * 前置约束：
+ * - `v=2`：`host + port`、`wss`、`relay + route` 三组独立可选，至少一组完整有效；
+ * - 无版本旧邀请：沿用原互斥直连规则，同时支持纯 Relay 邀请；
+ * - 严禁携带 Relay 注册令牌（`token`）或未知版本号；重复字段与不完整组一律拒绝。
+ */
+export function parsePairingRoutes(params: URLSearchParams): PairingRoutes {
+  if (params.has('token') || params.has('relayToken')) {
+    throw new Error('PAIRING_LINK_INVALID');
+  }
+  const version = singleOptionalParam(params, 'v');
+  if (version !== null && version !== '2') {
+    throw new Error('PAIRING_LINK_UNSUPPORTED_VERSION');
+  }
+
+  const host = singleOptionalParam(params, 'host');
+  const port = singleOptionalParam(params, 'port');
+  const wss = singleOptionalParam(params, 'wss');
+  const relay = singleOptionalParam(params, 'relay');
+  const route = singleOptionalParam(params, 'route');
+
+  const hasLanPart = host !== null || port !== null;
+  const hasRelayPart = relay !== null || route !== null;
+
+  // 旧邀请（无 v 参数）保持 LAN 与 Tailscale 互斥，防歧义。
+  if (version === null && hasLanPart && wss !== null) {
+    throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
+  }
+
+  let lan: string | undefined;
+  if (hasLanPart) {
+    if (host === null || port === null) throw new Error('PAIRING_LINK_INVALID');
+    if (!isPrivateIpv4(host)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
+    const url = `ws://${host}:${port}/kapibala`;
+    if (!isRemoteUrl(url)) throw new Error('PAIRING_LINK_INVALID');
+    lan = url;
+  }
+
+  let tailscale: string | undefined;
+  if (wss !== null) {
+    if (!isTailnetUrl(wss)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
+    tailscale = wss;
+  }
+
+  let relayRoute: { readonly url: string; readonly routeId: string } | undefined;
+  if (hasRelayPart) {
+    if (relay === null || route === null) throw new Error('PAIRING_LINK_INVALID');
+    const normalized = normalizeRelayUrl(relay);
+    if (!normalized || !isRelayRouteId(route)) throw new Error('PAIRING_LINK_INVALID');
+    relayRoute = { url: normalized, routeId: route };
+  }
+
+  if (!lan && !tailscale && !relayRoute) {
+    throw new Error('PAIRING_LINK_INVALID');
+  }
+  return {
+    ...(lan ? { lan } : {}),
+    ...(tailscale ? { tailscale } : {}),
+    ...(relayRoute ? { relay: relayRoute } : {}),
+  };
+}
+
+/**
+ * 生成 `v=2` 三线路 `kapibala://pair` 邀请链接。
+ * 前置约束：至少提供一条已通过校验的线路；严禁传入 Relay 注册密钥。
+ */
+export function formatPairingLinkV2(input: {
+  readonly routes: PairingRoutes;
+  readonly keyBase64Url: string;
+  readonly codeBase64Url: string;
+  readonly name?: string;
+  readonly fingerprint?: string;
+}): string {
+  const url = new URL('kapibala://pair');
+  url.searchParams.set('v', '2');
+  let routeCount = 0;
+  if (input.routes.lan) {
+    const match = /^ws:\/\/([0-9.]+):([1-9]\d{0,4})\/kapibala$/.exec(input.routes.lan);
+    if (!match || !isPrivateIpv4(match[1]!) || Number(match[2]) > 65535) {
+      throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
+    }
+    url.searchParams.set('host', match[1]!);
+    url.searchParams.set('port', match[2]!);
+    routeCount += 1;
+  }
+  if (input.routes.tailscale) {
+    if (!isTailnetUrl(input.routes.tailscale)) throw new Error('PAIRING_LINK_UNSUPPORTED_HOST');
+    url.searchParams.set('wss', input.routes.tailscale);
+    routeCount += 1;
+  }
+  if (input.routes.relay) {
+    const normalized = normalizeRelayUrl(input.routes.relay.url);
+    if (!normalized || !isRelayRouteId(input.routes.relay.routeId)) {
+      throw new Error('PAIRING_LINK_INVALID');
+    }
+    url.searchParams.set('relay', normalized);
+    url.searchParams.set('route', input.routes.relay.routeId);
+    routeCount += 1;
+  }
+  if (routeCount === 0) throw new Error('PAIRING_LINK_INVALID');
+  url.searchParams.set('key', input.keyBase64Url);
+  url.searchParams.set('code', input.codeBase64Url);
+  if (input.name) url.searchParams.set('name', input.name);
+  if (input.fingerprint) url.searchParams.set('fp', input.fingerprint);
+  return url.toString();
 }

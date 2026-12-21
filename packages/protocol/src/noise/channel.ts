@@ -6,6 +6,7 @@ import {
   type AuthorizationResult,
   type DeviceIntroduction,
   type LinkPreamble,
+  REMOTE_PROTOCOL_VERSION,
   decodeAuthorizationResult,
   decodeDeviceIntroduction,
   decodeLinkPreamble,
@@ -123,10 +124,10 @@ export async function initiateChannel(
   options: InitiatorOptions,
 ): Promise<InitiatorResult> {
   const local: LinkPreamble = {
-    version: 1,
-    maxRecordPlaintext: Math.min(
-      options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT,
-      MAX_RECORD_PLAINTEXT,
+    version: REMOTE_PROTOCOL_VERSION,
+    maxRecordPlaintext: Math.max(
+      1024,
+      Math.min(options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT, MAX_RECORD_PLAINTEXT),
     ),
   };
   const handshake = new NkHandshake({
@@ -166,10 +167,10 @@ export async function respondChannel(
   options: ResponderOptions,
 ): Promise<ResponderResult> {
   const local: LinkPreamble = {
-    version: 1,
-    maxRecordPlaintext: Math.min(
-      options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT,
-      MAX_RECORD_PLAINTEXT,
+    version: REMOTE_PROTOCOL_VERSION,
+    maxRecordPlaintext: Math.max(
+      1024,
+      Math.min(options.maxRecordPlaintext ?? MAX_RECORD_PLAINTEXT, MAX_RECORD_PLAINTEXT),
     ),
   };
   const handshake = new NkHandshake({
@@ -179,7 +180,17 @@ export async function respondChannel(
     // 同上：主机侧同样必须取到 CSPRNG，缺少随机源时由调用方关闭远程入口。
     random: options.random ?? platformRandom(),
   });
-  const remote = decodeLinkPreamble(handshake.readFirstMessage(await stream.receive()));
+  // 仅对已通过 NK 验证的首帧响应。版本不同也先返回本端加密前导，使发起方能明确提示升级。
+  const first = handshake.readFirstMessage(await stream.receive());
+  let remote: LinkPreamble;
+  try {
+    remote = decodeLinkPreamble(first);
+  } catch (error) {
+    if (error instanceof ProtocolError && error.message === 'PROTOCOL_VERSION_MISMATCH') {
+      stream.send(handshake.writeSecondMessage(encodeLinkPreamble(local)).message);
+    }
+    throw error;
+  }
   const { message, complete } = handshake.writeSecondMessage(encodeLinkPreamble(local));
   stream.send(message);
   const channel = toChannel(complete, negotiate(local, remote));

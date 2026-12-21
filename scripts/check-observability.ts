@@ -277,6 +277,8 @@ export function checkObservability(options: CheckObservabilityOptions = {}): voi
             path.join(repositoryRoot, 'packages/desktop/src/main/remote'),
             path.join(repositoryRoot, 'packages/desktop/src/agent-host/remote'),
           ],
+          daemon: [path.join(repositoryRoot, 'packages/desktop/src/daemon')],
+          timeline: [path.join(repositoryRoot, 'packages/desktop/src/daemon/timeline')],
         }
       : {});
   const manifest = options.manifest ?? HOST_SUBSYSTEM_LOG_MANIFEST;

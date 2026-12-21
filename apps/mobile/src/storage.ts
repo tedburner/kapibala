@@ -1,12 +1,14 @@
+import { HostRoutesSnapshot } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { base64UrlDecode, base64UrlEncode } from './pairing';
 
-/** 一台已配对主机；只保存连接参数与显示名，不保存任何主机侧私钥。 */
+/** 一台已配对主机；只保存连接参数、多线路路由与显示名，不保存任何主机侧私钥。 */
 export interface StoredHost {
   readonly hostId: string;
   readonly name: string;
   readonly url: string;
+  readonly routes?: HostRoutesSnapshot;
   readonly hostStaticKey: string;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
@@ -92,8 +94,16 @@ async function readHosts(): Promise<StoredHost[]> {
   return hosts;
 }
 
+const HOST_STORE_OPTS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+};
+
 function writeIndex(hosts: StoredHost[]) {
-  return SecureStore.setItemAsync(HOST_INDEX, JSON.stringify(hosts.map((host) => host.hostId)));
+  return SecureStore.setItemAsync(
+    HOST_INDEX,
+    JSON.stringify(hosts.map((host) => host.hostId)),
+    HOST_STORE_OPTS,
+  );
 }
 
 /** 与更新共用串行队列，避免首次格式迁移与配对同时覆盖索引。 */
@@ -101,26 +111,77 @@ export function loadHosts(): Promise<StoredHost[]> {
   return serialize(readHosts);
 }
 
-/** 配对完成才登记新主机，先提交记录再发布索引；重连只更新单条记录。 */
+/** 配对完成才登记新主机，先提交记录再发布索引；重连更新时保留更高 revision 的路由，杜绝并发降级。 */
 export function saveHost(next: StoredHost): Promise<StoredHost[]> {
   return serialize(async () => {
     const hosts = await readHosts();
-    await SecureStore.setItemAsync(hostKey(next.hostId), JSON.stringify(next));
-    if (hosts.some((host) => host.hostId === next.hostId))
-      return hosts.map((host) => (host.hostId === next.hostId ? next : host));
-    const merged = [next, ...hosts];
+    const existing = hosts.find((host) => host.hostId === next.hostId);
+    const mergedRecord: StoredHost =
+      existing?.routes && (!next.routes || existing.routes.revision > next.routes.revision)
+        ? { ...next, url: existing.url, routes: existing.routes }
+        : next;
+    await SecureStore.setItemAsync(
+      hostKey(mergedRecord.hostId),
+      JSON.stringify(mergedRecord),
+      HOST_STORE_OPTS,
+    );
+    if (existing)
+      return hosts.map((host) => (host.hostId === mergedRecord.hostId ? mergedRecord : host));
+    const merged = [mergedRecord, ...hosts];
     await writeIndex(merged);
     return merged;
   });
 }
 
-/** 先从索引移除，清理单条记录失败也不会重新显示已经移除的主机。 */
+/** 仅接受来自当前已验证主机且 `revision` 严格递增的多线路路由更新，绝不替换主机公钥。 */
+export function updateHostRoutes(
+  hostId: string,
+  nextRoutes: HostRoutesSnapshot,
+): Promise<StoredHost[]> {
+  return serialize(async () => {
+    const parsed = HostRoutesSnapshot.safeParse(nextRoutes);
+    const hosts = await readHosts();
+    if (!parsed.success) return hosts;
+    const existing = hosts.find((h) => h.hostId === hostId);
+    if (!existing) return hosts;
+    const currentRev = existing.routes?.revision ?? -1;
+    if (parsed.data.revision <= currentRev) return hosts;
+
+    const primaryUrl =
+      parsed.data.lan?.url ?? parsed.data.tailscale?.url ?? parsed.data.relay?.url ?? '';
+    const updated: StoredHost = {
+      ...existing,
+      url: primaryUrl,
+      routes: parsed.data,
+    };
+    const encoded = JSON.stringify(updated);
+    await SecureStore.setItemAsync(hostKey(hostId), encoded, HOST_STORE_OPTS);
+    // 写入后回读核对，防写入中断导致路由丢失
+    if ((await SecureStore.getItemAsync(hostKey(hostId))) !== encoded) {
+      throw new Error('HOST_STORAGE_INVALID');
+    }
+    return hosts.map((h) => (h.hostId === hostId ? updated : h));
+  });
+}
+
+/** 先从索引移除，即使某条记录损坏也允许强制摘除损坏条目，避免存储彻底锁死。 */
 export function removeHost(hostId: string): Promise<StoredHost[]> {
   return serialize(async () => {
-    const hosts = (await readHosts()).filter((host) => host.hostId !== hostId);
-    await writeIndex(hosts);
-    await SecureStore.deleteItemAsync(hostKey(hostId)).catch(() => {});
-    return hosts;
+    try {
+      const hosts = (await readHosts()).filter((host) => host.hostId !== hostId);
+      await writeIndex(hosts);
+      await SecureStore.deleteItemAsync(hostKey(hostId)).catch(() => {});
+      return hosts;
+    } catch {
+      const index = await SecureStore.getItemAsync(HOST_INDEX);
+      const ids: unknown = index ? JSON.parse(index) : [];
+      if (Array.isArray(ids)) {
+        const nextIds = ids.filter((id): id is string => typeof id === 'string' && id !== hostId);
+        await SecureStore.setItemAsync(HOST_INDEX, JSON.stringify(nextIds));
+      }
+      await SecureStore.deleteItemAsync(hostKey(hostId)).catch(() => {});
+      return readHosts().catch(() => []);
+    }
   });
 }
 
@@ -130,6 +191,7 @@ function isStoredHost(value: unknown): value is StoredHost {
     typeof host?.hostId === 'string' &&
     /^[0-9a-f]{64}$/.test(host.hostId) &&
     typeof host.url === 'string' &&
+    (host.routes === undefined || HostRoutesSnapshot.safeParse(host.routes).success) &&
     typeof host.hostStaticKey === 'string'
   );
 }

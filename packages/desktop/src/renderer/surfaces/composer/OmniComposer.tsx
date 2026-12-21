@@ -10,6 +10,7 @@ import {
 } from '../../mode-labels.js';
 import { isPromptHistoryBrowsing } from '../../prompt-history.js';
 import {
+  type QueuedFollowUp,
   type ReferenceChip,
   type StagedImageAttachment,
   type WorkspaceSpace,
@@ -32,9 +33,17 @@ import {
   type OmniComposerBranchProps,
 } from './OmniComposerBar.js';
 import {
+  QueuedSendBar,
+  canEditQueued,
+  dispatchComposerPayload,
+  enqueueFollowUpPayload,
+  restoreQueuedPayloadToDraft,
+} from './QueuedSendBar.js';
+import {
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
   ReferencePopover,
+  resolvePopoverKeyAction,
   useCompletionPopoverState,
 } from './ReferencePopover.js';
 import { isRasterImagePath } from './image-compress.js';
@@ -49,6 +58,8 @@ export interface CommandFeedbackItem {
 
 /** 输入框发送载荷。 */
 export interface ComposerSendPayload {
+  /** 队列已在入队时移走原草稿，派发时不能再次清空正在编辑的新内容。 */
+  readonly queued?: boolean;
   readonly text: string;
   readonly references: readonly ReferenceChip[];
   readonly attachments?: readonly ViewImageAttachment[];
@@ -69,6 +80,8 @@ export interface OmniComposerProps
   readonly isOpenedSession?: boolean;
   readonly isRunning?: boolean;
   readonly isCancelling?: boolean;
+  /** 前序任务失败、中断或断线时阻断队列自动派发，保留队列顺序待用户确认。 */
+  readonly queueAutoFlushBlocked?: boolean;
   readonly busy?: boolean;
   readonly draft?: string;
   readonly placeholder?: string;
@@ -81,6 +94,8 @@ export interface OmniComposerProps
   readonly worktreeEnabled?: boolean;
   readonly worktreeBranchDraft?: string;
   readonly missingApiKey?: boolean;
+  /** 启动台已有独立首屏配置引导时隐藏输入卡底部重复的缺密钥提示。 */
+  readonly hideMissingKeyGuidance?: boolean;
   readonly quotaExhausted?: boolean;
   /** 使用输入框已选代理的额度来源，缺省时不展示查询入口。 */
   readonly queryQuota?: OmniComposerBarProps['queryQuota'];
@@ -151,7 +166,7 @@ export function OmniComposer(props: OmniComposerProps) {
     props.missingApiKey ?? (!isExternalHarness && models.length === 0 && !isOpenedSession);
   const img = useComposerImageStaging({
     staged: stagedImages,
-    disabled: busy || isRunning || untrustedBlocked || isExternalHarness,
+    disabled: busy || untrustedBlocked || isExternalHarness,
     sessionKey: scopeKey,
     workspaceId: activeSpace?.id ?? workspaceId,
     worktreeId: props.worktreeId,
@@ -162,28 +177,22 @@ export function OmniComposer(props: OmniComposerProps) {
   const acceptEntry = (entry: ComposerCompletionEntry | undefined) => {
     const trig = pop.activeTrigger;
     if (!entry || !trig) return;
-    if (entry.kind === 'command' || entry.kind === 'skill') {
-      updateDraft(entry.insertText);
-    } else if (entry.kind === 'file' && trig.mode === 'at') {
-      const targetPath = entry.insertText.startsWith('@')
-        ? entry.insertText.slice(1)
-        : entry.insertText;
-      if (isRasterImagePath(targetPath) && !isExternalHarness) {
-        void img.stageWorkspaceImage(targetPath);
+    if (entry.kind === 'command' || entry.kind === 'skill') updateDraft(entry.insertText);
+    else if (entry.kind === 'file' && trig.mode === 'at') {
+      const p = entry.insertText.startsWith('@') ? entry.insertText.slice(1) : entry.insertText;
+      if (isRasterImagePath(p) && !isExternalHarness) {
+        void img.stageWorkspaceImage(p);
         updateDraft(draft.slice(0, trig.atIndex));
-      } else {
-        updateDraft(`${draft.slice(0, trig.atIndex)}${entry.insertText} `);
-      }
+      } else updateDraft(`${draft.slice(0, trig.atIndex)}${entry.insertText} `);
     } else if (entry.kind === 'agent' && trig.mode === 'at') {
-      const prefix = draft.slice(0, trig.atIndex);
+      const pre = draft.slice(0, trig.atIndex);
       updateDraft(
-        prefix.trim().length === 0 && !isExternalHarness
+        pre.trim().length === 0 && !isExternalHarness
           ? `/delegate --agent ${entry.agentName} `
-          : `${prefix}@${entry.agentName} `,
+          : `${pre}@${entry.agentName} `,
       );
     } else if (entry.kind === 'session_ref' && trig.mode === 'at') {
-      if (props.onAddReferenceChip) props.onAddReferenceChip(entry.chip);
-      else useSessionStore.getState().addReferenceChip(scopeKey, entry.chip);
+      (props.onAddReferenceChip ?? ((c) => store().addReferenceChip(scopeKey, c)))(entry.chip);
       updateDraft(draft.slice(0, trig.atIndex));
     }
     pop.setHighlightIdx(0);
@@ -192,46 +201,33 @@ export function OmniComposer(props: OmniComposerProps) {
   const trimmedDraft = draft.trim();
   const isSlashCommand = trimmedDraft.startsWith('/');
   const explicitKeyBlocked = props.missingApiKey === true && !isSlashCommand;
-  const canSubmit =
-    (Boolean(trimmedDraft) || (!isExternalHarness && stagedImages.length > 0)) &&
-    !busy &&
-    !isRunning &&
-    !untrustedBlocked &&
-    !explicitKeyBlocked;
+  const hasPayload = Boolean(trimmedDraft) || (!isExternalHarness && stagedImages.length > 0);
+  const canSubmit = hasPayload && !busy && !untrustedBlocked && !explicitKeyBlocked;
 
+  const dispatchPayload = (payload: QueuedFollowUp, clearDraftAfter: boolean) =>
+    dispatchComposerPayload({
+      scopeKey,
+      payload,
+      isExternalHarness,
+      controlledDraft: Boolean(props.onDraftChange),
+      clearDraftAfter,
+      onSend: (item) => props.onSend(clearDraftAfter ? item : { ...item, queued: true }),
+    });
+  const restoreQueuedToDraft = (q: QueuedFollowUp) => {
+    restoreQueuedPayloadToDraft(scopeKey, q, updateDraft);
+    textareaRef.current?.focus();
+  };
   const submitNow = () => {
     if (!canSubmit) return;
-    const snapshotChips = [...chips];
-    const snapshotAttachments =
-      !isExternalHarness && !isSlashCommand ? stagedImages.map((s) => s.attachment) : [];
-    const finish = (accepted: unknown) => {
-      if (accepted === false || props.onDraftChange) return;
-      const cur = useSessionStore.getState();
-      if (trimmedDraft && (cur.draftsByKey[scopeKey] ?? '').trim() === trimmedDraft) {
-        cur.recordSubmittedPrompt(scopeKey, trimmedDraft);
-      } else if (!trimmedDraft) {
-        cur.setDraft(scopeKey, '');
-      }
-      if (selectReferenceChips(cur, scopeKey).length > 0) cur.clearReferenceChips(scopeKey);
-      // 斜杠命令（如 /model、/help）与外部代理会话不消费暂存图片，保留待用户正式发送原生消息时附带。
-      if (
-        !isSlashCommand &&
-        !isExternalHarness &&
-        selectImageAttachments(cur, scopeKey).length > 0
-      ) {
-        cur.clearImageAttachments(scopeKey);
-      }
-    };
-    const outcome = props.onSend({
+    const atts = !isExternalHarness && !isSlashCommand ? stagedImages.map((s) => s.attachment) : [];
+    const payload: QueuedFollowUp = {
       text: trimmedDraft,
-      references: snapshotChips,
-      ...(snapshotAttachments.length > 0 ? { attachments: snapshotAttachments } : {}),
-    });
-    if (outcome && typeof (outcome as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(outcome).then(finish, () => {});
-    } else finish(outcome);
+      references: [...chips],
+      ...(atts.length > 0 ? { attachments: atts } : {}),
+    };
+    if (isRunning) enqueueFollowUpPayload(scopeKey, payload, isExternalHarness, updateDraft);
+    else dispatchPayload(payload, true);
   };
-
   useLayoutEffect(() => {
     void draft;
     void scopeKey;
@@ -240,8 +236,6 @@ export function OmniComposer(props: OmniComposerProps) {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft, scopeKey]);
-
-  // 编辑历史消息回填草稿后主动聚焦并把光标移到末尾，省去用户二次点击输入框。
   useEffect(() => {
     const onFocusRequest = () => {
       const el = textareaRef.current;
@@ -254,16 +248,13 @@ export function OmniComposer(props: OmniComposerProps) {
   }, []);
 
   const handleTextareaChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    e.currentTarget.style.height = 'auto';
-    e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 200)}px`;
     pop.setHighlightIdx(0);
     updateDraft(e.currentTarget.value);
   };
-
   const stepHistory = (dir: -1 | 1) => {
     let nextVal: string | undefined;
     flushSync(() => {
-      const res = useSessionStore.getState().recallPromptHistory(scopeKey, dir);
+      const res = store().recallPromptHistory(scopeKey, dir);
       if (!res.consumed || res.value === undefined) return;
       nextVal = res.value;
       props.onDraftChange?.(res.value);
@@ -276,25 +267,24 @@ export function OmniComposer(props: OmniComposerProps) {
     if (e.nativeEvent.isComposing) return;
     const len = pop.entries.length;
     if (pop.activeTrigger) {
-      if (len > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      const action = resolvePopoverKeyAction({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        entryCount: len,
+        highlighted: pop.entries[pop.highlightIdx],
+        draft,
+        sendShortcut,
+      });
+      if (action !== 'none') {
         e.preventDefault();
-        pop.setHighlightIdx((pop.highlightIdx + (e.key === 'ArrowDown' ? 1 : len - 1)) % len);
-        return;
-      }
-      if (len > 0 && (e.key === 'Tab' || e.key === 'Enter')) {
-        e.preventDefault();
-        const cur = pop.entries[pop.highlightIdx];
-        const runCmd =
-          e.key === 'Enter' &&
-          (cur?.kind === 'command' || cur?.kind === 'skill') &&
-          cur.insertText.trim() === draft.trim();
-        if (runCmd) submitNow();
-        else acceptEntry(cur);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        pop.dismissTrigger();
+        if (action === 'next' || action === 'prev') {
+          pop.setHighlightIdx((pop.highlightIdx + (action === 'next' ? 1 : len - 1)) % len);
+        } else if (action === 'submit') submitNow();
+        else if (action === 'accept') acceptEntry(pop.entries[pop.highlightIdx]);
+        else pop.dismissTrigger();
         return;
       }
     }
@@ -308,18 +298,7 @@ export function OmniComposer(props: OmniComposerProps) {
     } else if (e.key === 'ArrowDown' && browsing && s === end && s === value.length) {
       e.preventDefault();
       stepHistory(1);
-    } else if (
-      shouldSubmitComposerKey(
-        {
-          key: e.key,
-          shiftKey: e.shiftKey,
-          metaKey: e.metaKey,
-          ctrlKey: e.ctrlKey,
-          isComposing: false,
-        },
-        sendShortcut,
-      )
-    ) {
+    } else if (shouldSubmitComposerKey(e, sendShortcut)) {
       e.preventDefault();
       submitNow();
     }
@@ -327,14 +306,15 @@ export function OmniComposer(props: OmniComposerProps) {
 
   const placeholderText = resolveComposerPlaceholder({
     isOpenedSession,
+    isRunning,
     placeholder: props.placeholder,
     sendShortcut,
     locale,
   });
-  const guidance = pickOmniGuidance(untrustedBlocked, missingKeyBlocked, props, locale);
+  const showMissingKey = !props.hideMissingKeyGuidance && missingKeyBlocked;
+  const guidance = pickOmniGuidance(untrustedBlocked, showMissingKey, props, locale);
   const removeChip =
-    props.onRemoveReferenceChip ??
-    ((id: string) => useSessionStore.getState().removeReferenceChip(scopeKey, id));
+    props.onRemoveReferenceChip ?? ((id: string) => store().removeReferenceChip(scopeKey, id));
 
   return (
     <div className="kpbl-omni-shell">
@@ -396,19 +376,27 @@ export function OmniComposer(props: OmniComposerProps) {
           </div>
         ) : null}
 
+        <QueuedSendBar
+          canEdit={canEditQueued(draft, chips.length, stagedImages.length)}
+          scopeKey={scopeKey}
+          isRunning={isRunning}
+          busy={busy}
+          blocked={props.queueAutoFlushBlocked}
+          onDispatch={(q) => dispatchPayload(q, false)}
+          onRestoreToDraft={restoreQueuedToDraft}
+        />
         <textarea
           ref={textareaRef}
           rows={1}
           aria-label={t('composer.sendAria')}
           placeholder={placeholderText}
           value={draft}
-          disabled={busy || isRunning}
+          disabled={busy}
           className="kpbl-omni-textarea"
           onChange={handleTextareaChange}
           onKeyDown={handleKeyDown}
           onPaste={img.handlePaste}
         />
-
         <OmniComposerBar
           {...props}
           spaces={spaces}
@@ -426,6 +414,10 @@ export function OmniComposer(props: OmniComposerProps) {
           }
           onWorktreeBranchChange={props.onWorktreeBranchChange ?? store().setWorktreeBranchDraft}
           onFilesSelected={(files) => void img.stageFiles(files)}
+          onCancel={() => {
+            store().markScopeCancelled(scopeKey);
+            props.onCancel?.();
+          }}
           onSubmit={submitNow}
         />
 

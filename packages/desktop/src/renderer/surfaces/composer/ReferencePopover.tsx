@@ -1,4 +1,8 @@
 import { useEffect, useRef } from 'react';
+import {
+  type SendShortcutPreference,
+  shouldSubmitComposerKey,
+} from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
 import { Badge, Icon } from '../../ui/index.js';
 import type { AtReferenceTab, ComposerCompletionEntry } from './composer-completion.js';
@@ -218,4 +222,67 @@ export function ReferencePopover(props: ReferencePopoverProps) {
       </div>
     </section>
   );
+}
+
+/** 补全弹层打开时对键盘事件的纯函数动作裁决。 */
+export type PopoverKeyAction = 'none' | 'prev' | 'next' | 'accept' | 'submit' | 'dismiss';
+
+/**
+ * 判定补全弹层激活期按键意图：
+ * - `Shift+Enter` 恒返回 `none`，保证任何候选状态下都可正常换行；
+ * - `Tab`（无修饰键）接受当前高亮候选，`Escape` 关闭弹层；
+ * - 完全匹配的斜杠命令/技能仅在符合 `sendShortcut` 时返回 `submit`，避免绕过用户发送快捷键设置。
+ */
+export function resolvePopoverKeyAction(params: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey?: boolean;
+  readonly isComposing?: boolean;
+  readonly entryCount: number;
+  readonly highlighted?: {
+    readonly kind: ComposerCompletionEntry['kind'];
+    readonly insertText?: string;
+  };
+  readonly draft: string;
+  readonly sendShortcut: SendShortcutPreference;
+}): PopoverKeyAction {
+  if (params.isComposing) return 'none';
+  if (params.key === 'Escape') return 'dismiss';
+  if (params.entryCount <= 0) return 'none';
+  if (params.key === 'ArrowDown') return 'next';
+  if (params.key === 'ArrowUp') return 'prev';
+  if (
+    params.key === 'Tab' &&
+    !params.shiftKey &&
+    !params.metaKey &&
+    !params.ctrlKey &&
+    !params.altKey
+  ) {
+    return 'accept';
+  }
+  if (params.key === 'Enter' && !params.shiftKey) {
+    const cur = params.highlighted;
+    const exactCmd =
+      (cur?.kind === 'command' || cur?.kind === 'skill') &&
+      typeof cur.insertText === 'string' &&
+      cur.insertText.trim() === params.draft.trim();
+    if (exactCmd) {
+      return shouldSubmitComposerKey(
+        {
+          key: params.key,
+          shiftKey: params.shiftKey,
+          metaKey: params.metaKey,
+          ctrlKey: params.ctrlKey,
+          isComposing: false,
+        },
+        params.sendShortcut,
+      )
+        ? 'submit'
+        : 'none';
+    }
+    if (!params.metaKey && !params.ctrlKey && !params.altKey) return 'accept';
+  }
+  return 'none';
 }

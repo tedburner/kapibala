@@ -1,11 +1,16 @@
 /// <reference path="../src/renderer/global.d.ts" />
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { replyText } from './support/sse.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
@@ -15,29 +20,13 @@ const VALID_1X1_PNG = Buffer.from(
   'base64',
 );
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('多模态图片输入闭环：选图/粘贴挂载缩略图胶囊、非视觉模型琥珀色提示一键切模型并随消息发送展示', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-multimodal-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-e2e-multimodal-');
   const sampleImagePath = path.join(home, 'sample-ui.png');
   fs.writeFileSync(sampleImagePath, VALID_1X1_PNG);
 
   let receivedImageUrl = '';
-  const modelServer = http.createServer(async (request, response) => {
+  const modelServer = await startLocalServer(async (request, response) => {
     let rawBody = '';
     for await (const chunk of request) rawBody += String(chunk);
     try {
@@ -56,64 +45,46 @@ test('多模态图片输入闭环：选图/粘贴挂载缩略图胶囊、非视�
     } catch {
       /* ignore */
     }
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.end(
-      `data: ${JSON.stringify({
+    replyText(
+      response,
+      receivedImageUrl ? '已收到并解析你发送的 PNG 图片。' : '未检测到图片负载。',
+      {
         id: 'mm-e2e-1',
-        choices: [
-          {
-            index: 0,
-            delta: {
-              content: receivedImageUrl ? '已收到并解析你发送的 PNG 图片。' : '未检测到图片负载。',
-            },
-            finish_reason: null,
-          },
-        ],
-      })}\n\ndata: ${JSON.stringify({
-        id: 'mm-e2e-1',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
         usage: { prompt_tokens: 90, completion_tokens: 20, total_tokens: 110 },
-      })}\n\ndata: [DONE]\n\n`,
+      },
     );
   });
 
-  await new Promise<void>((resolve) => modelServer.listen(0, '127.0.0.1', resolve));
-  const modelPort = (modelServer.address() as { port: number }).port;
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'deepseek-flash',
+        name: 'DeepSeek Flash',
+        provider: 'openai-compatible',
+        modelName: 'deepseek-chat',
+        baseURL: `${modelServer.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_MM_E2E_KEY',
+        apiKey: 'test-only-mm-key',
+        contextWindow: 64000,
+        supportsVision: false,
+      },
+      {
+        id: 'vision-e2e-fixture',
+        name: '视觉测试模型',
+        provider: 'openai-compatible',
+        modelName: 'vision-e2e',
+        baseURL: `${modelServer.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_MM_E2E_KEY',
+        apiKey: 'test-only-mm-key',
+        contextWindow: 64000,
+        supportsVision: true,
+      },
+    ],
+    defaultModel: 'deepseek-flash',
+    permissionMode: 'Auto',
+  });
 
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala', 'settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'deepseek-flash',
-          name: 'DeepSeek Flash',
-          provider: 'openai-compatible',
-          modelName: 'deepseek-chat',
-          baseURL: `http://127.0.0.1:${modelPort}/v1`,
-          apiKeyEnv: 'KPBL_MM_E2E_KEY',
-          apiKey: 'test-only-mm-key',
-          contextWindow: 64000,
-          supportsVision: false,
-        },
-        {
-          id: 'vision-e2e-fixture',
-          name: '视觉测试模型',
-          provider: 'openai-compatible',
-          modelName: 'vision-e2e',
-          baseURL: `http://127.0.0.1:${modelPort}/v1`,
-          apiKeyEnv: 'KPBL_MM_E2E_KEY',
-          apiKey: 'test-only-mm-key',
-          contextWindow: 64000,
-          supportsVision: true,
-        },
-      ],
-      defaultModel: 'deepseek-flash',
-      permissionMode: 'Auto',
-    }),
-  );
-
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });
@@ -148,8 +119,8 @@ test('多模态图片输入闭环：选图/粘贴挂载缩略图胶囊、非视�
       userArticle.getByRole('button', { name: /放大预览图片 sample-ui\.png/ }),
     ).toBeVisible();
   } finally {
-    await stop(app);
-    await new Promise<void>((resolve) => modelServer.close(() => resolve()));
-    fs.rmSync(rawHome, { recursive: true, force: true });
+    await stopDesktop(app);
+    await modelServer.close();
+    dispose();
   }
 });

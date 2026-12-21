@@ -38,10 +38,9 @@ import {
   isValidNativeSessionId,
 } from '../types.js';
 import { normalizeAcpPlanUpdate } from './acp/tolerance.js';
+import { type ManagedTurn, superviseTurns } from './lifecycle.js';
 import {
   ApprovalGate,
-  DEFAULT_CANCEL_SETTLE_GRACE_MS,
-  TurnWatchdog,
   asRecord,
   clampCallId as clampSharedCallId,
   extractToolResultText as extractSharedToolResultText,
@@ -53,7 +52,6 @@ import {
 const DEFAULT_INSPECT_TIMEOUT_MS = 15_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_WATCHDOG_MS = 10 * 60_000;
-const CANCEL_SETTLE_GRACE_MS = DEFAULT_CANCEL_SETTLE_GRACE_MS;
 
 const CLAUDE_INSTALL_HINT = 'npm install -g @anthropic-ai/claude-code';
 const CLAUDE_LOGIN_HINT = 'claude auth login';
@@ -755,16 +753,10 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
       approvalGate.settleAllCancelled(suppressReply);
     };
 
-    interface ActiveClaudeTurn {
+    interface ActiveClaudeTurn extends ManagedTurn {
       sawStreamText: boolean;
       sawStreamThinking: boolean;
       emittedAnyText: boolean;
-      cancelled: boolean;
-      readonly watchdog: TurnWatchdog;
-      bumpActivity: () => void;
-      resolve: (res: ExternalTurnResult) => void;
-      reject: (err: unknown) => void;
-      cleanup: () => void;
     }
 
     let activeTurn: ActiveClaudeTurn | undefined;
@@ -1306,35 +1298,25 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
       },
     });
 
-    void proc.waitForClose().then(async (exit) => {
-      const tail = exit.stderrTail ? `：${exit.stderrTail}` : '';
-      const closeErr = new ExternalHarnessError(
-        'EXTERNAL_PROTOCOL_ERROR',
-        `Claude Code 进程已退出（code=${exit.code ?? 'null'}${exit.signal ? `, signal=${exit.signal}` : ''}）${tail}`,
-        { processTerminated: true },
-      );
-      await channel.drainAndClose(closeErr);
-      settleHandshakeErr(closeErr);
-      rejectAllControlRequests(closeErr);
-      settleAllApprovalsCancelled(true);
-      if (activeTurn) {
-        const turn = activeTurn;
+    const lifecycle = superviseTurns({
+      name: 'Claude Code',
+      proc,
+      channel,
+      onEvent: (event) => input.onEvent(event),
+      hasApproval: () => approvalGate.hasPending(),
+      clearApprovals: () => settleAllApprovalsCancelled(true),
+      rejectPending: (error) => {
+        settleHandshakeErr(error);
+        rejectAllControlRequests(error);
+      },
+      current: () => activeTurn,
+      clear: () => {
         activeTurn = undefined;
-        turn.cleanup();
-        if (turn.cancelled || closingByClient) {
-          turn.resolve({ stopReason: 'cancelled', processTerminated: true });
-        } else {
-          turn.reject(closeErr);
-        }
-      }
-      if (!closingByClient) {
-        input.onEvent({
-          type: 'closed',
-          code: exit.code,
-          signal: exit.signal,
-          stderrTail: proc.getStderrTail() || undefined,
-        });
-      }
+      },
+      closing: () => closingByClient,
+      markClosing: () => {
+        closingByClient = true;
+      },
     });
 
     const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
@@ -1451,47 +1433,19 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
         }
 
         return await new Promise<ExternalTurnResult>((resolve, reject) => {
-          const watchdog = new TurnWatchdog({
-            timeoutMs: turnWatchdogMs,
-            isPaused: () => approvalGate.hasPending(),
-            onTimeout: () => {
-              const turn = activeTurn;
-              activeTurn = undefined;
-              turn?.cleanup();
-              settleAllApprovalsCancelled(true);
-              const timeoutErr = new ExternalHarnessError(
-                'EXTERNAL_TIMEOUT',
-                `Claude Code 超过 ${Math.round(turnWatchdogMs / 1000)} 秒无响应进展，已中止当前轮次`,
-                { processTerminated: true },
-              );
-              closingByClient = true;
-              channel.close(timeoutErr);
-              void proc.close().finally(() => {
-                reject(timeoutErr);
-              });
-            },
-          });
-
-          const onAbort = (): void => {
-            void handle.cancel();
-          };
-          signal?.addEventListener('abort', onAbort, { once: true });
-
-          const cleanup = (): void => {
-            watchdog.dispose();
-            signal?.removeEventListener('abort', onAbort);
-          };
-
+          const managed = lifecycle.start(
+            turnWatchdogMs,
+            signal,
+            () => handle.cancel(),
+            resolve,
+            reject,
+          );
+          const { cleanup } = managed;
           activeTurn = {
             sawStreamText: false,
             sawStreamThinking: false,
             emittedAnyText: false,
-            cancelled: false,
-            watchdog,
-            bumpActivity: () => watchdog.bump(),
-            resolve,
-            reject,
-            cleanup,
+            ...managed,
           };
 
           try {
@@ -1601,19 +1555,7 @@ export class ClaudeCliDriver implements ExternalHarnessDriver {
           /* ignore */
         }
 
-        const snapshotTurn = activeTurn;
-        snapshotTurn.watchdog.armCancelGrace(CANCEL_SETTLE_GRACE_MS, () => {
-          if (activeTurn === snapshotTurn) {
-            activeTurn = undefined;
-            snapshotTurn.cleanup();
-            settleAllApprovalsCancelled(true);
-            closingByClient = true;
-            channel.close();
-            void proc.close().finally(() => {
-              snapshotTurn.resolve({ stopReason: 'cancelled', processTerminated: true });
-            });
-          }
-        });
+        lifecycle.cancelAfterGrace(activeTurn);
       },
       async close(): Promise<void> {
         closingByClient = true;

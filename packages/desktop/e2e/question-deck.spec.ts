@@ -1,82 +1,53 @@
 /// <reference path="../src/renderer/global.d.ts" />
-import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { type ElectronApplication, expect, test } from '@playwright/test';
-import { desktopLaunchEnv } from '../scripts/launch-env.mjs';
 import { firstWindow, launchDesktop } from './desktop-app.js';
+import {
+  createIsolatedHome,
+  desktopEnvironment,
+  startLocalServer,
+  stopDesktop,
+  writeSettings,
+} from './support/desktop.js';
+import { replyText, replyToolCalls } from './support/sse.js';
+import { expect, test } from './support/test.js';
 
 const entry = path.resolve('.');
 
-function environment(home: string, userData: string): Record<string, string> {
-  return desktopLaunchEnv(process.env, {
-    KPBL_DESKTOP_E2E: '1',
-    KPBL_DESKTOP_HOME: home,
-    KPBL_DESKTOP_USER_DATA: userData,
-  });
-}
-
-async function stop(app: ElectronApplication) {
-  const closed = app.waitForEvent('close', { timeout: 30_000 });
-  await app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await closed;
-}
-
 test('底部输入坞内联澄清提问叠卡 QuestionDeck：在 Plan 模式下点选预设项、填写补充说明并提交完成回合', async () => {
-  const rawHome = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-e2e-question-deck-'));
-  const home = fs.realpathSync.native(rawHome);
-  const userData = path.join(home, 'desktop-state');
+  const { home, userData, dispose } = createIsolatedHome('kpbl-e2e-question-deck-');
 
   let requestStep = 0;
-  const modelServer = http.createServer(async (request, response) => {
+  const modelServer = await startLocalServer(async (request, response) => {
     let rawBody = '';
     for await (const chunk of request) {
       rawBody += String(chunk);
     }
     requestStep += 1;
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
 
     if (requestStep === 1) {
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'q-e2e-1',
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_e2e_ask_1',
-                    type: 'function',
-                    function: {
-                      name: 'ask_question',
-                      arguments: JSON.stringify({
-                        questions: [
-                          {
-                            id: 'storage_engine',
-                            header: '持久化引擎',
-                            question: '请选择会话存储实现方式：',
-                            options: [
-                              { label: 'JSONL 追加流', description: '零外部原生依赖且崩溃安全' },
-                              { label: 'SQLite WAL', description: '单文件事务索引' },
-                            ],
-                          },
-                        ],
-                      }),
-                    },
-                  },
+      replyToolCalls(
+        response,
+        {
+          id: 'call_e2e_ask_1',
+          name: 'ask_question',
+          arguments: {
+            questions: [
+              {
+                id: 'storage_engine',
+                header: '持久化引擎',
+                question: '请选择会话存储实现方式：',
+                options: [
+                  { label: 'JSONL 追加流', description: '零外部原生依赖且崩溃安全' },
+                  { label: 'SQLite WAL', description: '单文件事务索引' },
                 ],
               },
-              finish_reason: null,
-            },
-          ],
-        })}\n\ndata: ${JSON.stringify({
+            ],
+          },
+        },
+        {
           id: 'q-e2e-1',
-          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
           usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
-        })}\n\ndata: [DONE]\n\n`,
+        },
       );
       return;
     }
@@ -89,51 +60,30 @@ test('底部输入坞内联澄清提问叠卡 QuestionDeck：在 Plan 模式下�
     const selected = toolPayload?.answers?.storage_engine?.selectedLabels?.join(',') ?? '';
     const custom = toolPayload?.answers?.storage_engine?.customText ?? '';
 
-    response.end(
-      `data: ${JSON.stringify({
-        id: 'q-e2e-2',
-        choices: [
-          {
-            index: 0,
-            delta: {
-              content: `规划已锁定方案：${selected}（备注：${custom}）。`,
-            },
-            finish_reason: null,
-          },
-        ],
-      })}\n\ndata: ${JSON.stringify({
-        id: 'q-e2e-2',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 180, completion_tokens: 30, total_tokens: 210 },
-      })}\n\ndata: [DONE]\n\n`,
-    );
+    replyText(response, `规划已锁定方案：${selected}（备注：${custom}）。`, {
+      id: 'q-e2e-2',
+      usage: { prompt_tokens: 180, completion_tokens: 30, total_tokens: 210 },
+    });
   });
 
-  await new Promise<void>((resolve) => modelServer.listen(0, '127.0.0.1', resolve));
-  const modelPort = (modelServer.address() as { port: number }).port;
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'question-e2e-fixture',
+        name: '澄清卡片测试模型',
+        provider: 'openai-compatible',
+        modelName: 'question-e2e-fixture',
+        baseURL: `${modelServer.baseURL}/v1`,
+        apiKeyEnv: 'KPBL_QUESTION_E2E_KEY',
+        apiKey: 'test-only-question-e2e-key',
+        contextWindow: 64000,
+      },
+    ],
+    defaultModel: 'question-e2e-fixture',
+    permissionMode: 'Plan',
+  });
 
-  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
-  fs.writeFileSync(
-    path.join(home, '.kapibala', 'settings.json'),
-    JSON.stringify({
-      profiles: [
-        {
-          id: 'question-e2e-fixture',
-          name: '澄清卡片测试模型',
-          provider: 'openai-compatible',
-          modelName: 'question-e2e-fixture',
-          baseURL: `http://127.0.0.1:${modelPort}/v1`,
-          apiKeyEnv: 'KPBL_QUESTION_E2E_KEY',
-          apiKey: 'test-only-question-e2e-key',
-          contextWindow: 64000,
-        },
-      ],
-      defaultModel: 'question-e2e-fixture',
-      permissionMode: 'Plan',
-    }),
-  );
-
-  const app = await launchDesktop({ args: [entry], env: environment(home, userData) });
+  const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
   try {
     const page = await firstWindow(app);
     const composer = page.getByRole('textbox', { name: '发送消息' });
@@ -161,8 +111,8 @@ test('底部输入坞内联澄清提问叠卡 QuestionDeck：在 Plan 模式下�
       page.getByText('规划已锁定方案：JSONL 追加流（备注：需开启分支投影）。'),
     ).toBeVisible({ timeout: 15_000 });
   } finally {
-    await stop(app);
-    await new Promise<void>((resolve) => modelServer.close(() => resolve()));
-    fs.rmSync(rawHome, { recursive: true, force: true });
+    await stopDesktop(app);
+    await modelServer.close();
+    dispose();
   }
 });

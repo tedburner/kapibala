@@ -9,6 +9,10 @@ import type { RemoteApproval, RemoteSnapshot } from '@kiturone/kapibala-protocol
 import { afterEach, expect, it, vi } from 'vitest';
 import { DesktopHost } from '../src/agent-host/desktop-host.js';
 import { RemoteHostEndpoint, RemoteMethodTable } from '../src/agent-host/remote/host-endpoint.js';
+import { TimelineAuditLogger } from '../src/daemon/timeline/audit.js';
+import { TimelineSubscriptionHub } from '../src/daemon/timeline/hub.js';
+import { TimelineSource } from '../src/daemon/timeline/source.js';
+import { TimelineStore } from '../src/daemon/timeline/store.js';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import {
   type RemotePortLike,
@@ -111,6 +115,8 @@ it('链路未就绪时拒绝调用；附着后 bind、能力查询与白名单�
   expect(await link.call(call(connectionId, 'remote.capabilities'))).toEqual({
     hostInstanceId: 'host',
     controlEpoch: 1,
+    version: 2,
+    features: [],
     methods: [],
   });
   await expect(link.call(call(connectionId, 'session.list'))).rejects.toThrow('FORBIDDEN');
@@ -387,6 +393,112 @@ it('本机持锁时两端可附着，运行、审批与回执按设备隔离，�
     link.invalidate('TEST_DONE');
     await host.disconnect();
     await session.release();
+    await manager.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('路由修订在主机重启、系统时间回拨后仍单调递增', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-route-revision-'));
+  try {
+    const first = new RemoteGrantStore(home);
+    first.advanceRoutes();
+    const next = new RemoteGrantStore(home);
+    expect(next.routeRevision).toBe(first.routeRevision);
+    vi.spyOn(Date, 'now').mockReturnValue(1);
+    next.advanceRoutes();
+    expect(next.routeRevision).toBe(first.routeRevision + 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('同一原生会话的真实历史在本地与授权端水位一致，远程补页不返回本机路径', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-timeline-business-'));
+  fs.mkdirSync(path.join(home, '.kapibala'), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, '.kapibala', 'settings.json'),
+    JSON.stringify({
+      defaultModel: 'offline',
+      profiles: [
+        {
+          id: 'offline',
+          name: 'offline',
+          provider: 'openai-compatible',
+          modelName: 'offline',
+          baseURL: 'http://127.0.0.1:1/v1',
+          apiKeyEnv: 'NONE',
+          apiKey: 'dummy-key',
+        },
+      ],
+    }),
+  );
+  const store = new TimelineStore({ persistDir: path.join(home, 'timeline') });
+  const hub = new TimelineSubscriptionHub(store);
+  const source = new TimelineSource(store, hub, new TimelineAuditLogger());
+  const host = new DesktopHost(home, async () => {}, undefined, undefined, source);
+  const link = new RemoteServiceLink(() => {});
+  const { port1, port2 } = pair();
+  const identity = { hostInstanceId: randomUUID(), controlEpoch: 1 };
+  const endpoint = host.createRemoteEndpoint(identity, {
+    onGrants: () => {},
+    onUnbound: () => {},
+    onClosed: () => {},
+  });
+  endpoint.attach(hostTransport(port2));
+  link.attach(identity, mainPort(port1));
+  const workspace = host.workspaces.openDefault();
+  const workspaceId = workspace.id;
+  host.workspaces.confirm(workspaceId, workspace.trustToken, true);
+  const manager = host.workspaces.manager(workspaceId);
+  const session = await manager.create();
+  const conversationId = session.conversationId;
+  try {
+    await session.store.append({
+      role: 'user',
+      timestamp: Date.now(),
+      content: [{ type: 'text', text: 'timeline-proof /tmp/private.txt' }],
+    });
+    await session.release();
+    const opened = (await host.dispatch('session.open', { workspaceId, conversationId })) as {
+      sessionId: string;
+    };
+    const grants = new RemoteGrantStore(home);
+    grants.updateSharing({ enabled: true, workspaces: [workspaceId] });
+    const id = randomUUID();
+    grants.pairDevice({
+      deviceKey: bind(id).deviceKey,
+      deviceName: 'test',
+      workspaces: [workspaceId],
+    });
+    await link.call(grants.snapshot());
+    await link.call(bind(id));
+    const request = (method: string, params: unknown) => link.call({ ...call(id, method), params });
+    await request('session.attach', { workspaceId, conversationId });
+    const { subscriptionId } = (await request('timeline.subscribe', {
+      workspaceId,
+      sessionId: conversationId,
+    })) as { subscriptionId: string };
+    const local = store.fetch({
+      subject: 'local',
+      sessionId: opened.sessionId,
+      projectionId: 'local',
+    });
+    expect(local.headSeq).toBeGreaterThan(0);
+    expect(JSON.stringify(local.items)).toContain('timeline-proof');
+    const page = await request('timeline.fetch', { subscriptionId, sessionId: conversationId });
+    expect(page).toMatchObject({
+      headSeq: local.headSeq,
+      items: local.items.map(({ seq }) => ({ seq })),
+    });
+    expect(JSON.stringify(page)).toContain('timeline-proof');
+    expect(JSON.stringify(page)).not.toContain('private.txt');
+  } finally {
+    link.invalidate('TEST_DONE');
+    await host.disconnect();
+    await source.close();
+    hub.close();
+    store.close();
     await manager.close();
     fs.rmSync(home, { recursive: true, force: true });
   }

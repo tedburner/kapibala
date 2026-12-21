@@ -1,27 +1,20 @@
-import { randomUUID } from 'node:crypto';
 import {
   type AuthorizationResult,
-  RecordParser,
   type SecureChannel,
   respondChannel,
   sealAuthorizationResult,
   sha256Hex,
 } from '@kiturone/kapibala-protocol/noise';
-import {
-  REMOTE_EVENTS,
-  REMOTE_LIMITS,
-  RemotePeer,
-  type RemoteWire,
-} from '@kiturone/kapibala-protocol/remote';
+import { REMOTE_EVENTS, REMOTE_LIMITS } from '@kiturone/kapibala-protocol/remote';
 import type {
-  RemoteConnectionBind,
   RemoteRelayState,
   RemoteSharingPatch,
   RemoteStatus,
   RemoteTransport,
 } from '../../shared/remote-contracts.js';
 import { privateIpv4Addresses } from './addresses.js';
-import type { PairedDevice, RemoteGrantStore } from './grants.js';
+import { type HostedConnection, currentRoutes, serveAuthorized } from './authorized-peer.js';
+import type { RemoteGrantStore } from './grants.js';
 import { withTimeout } from './handshake-timeout.js';
 import { type RemoteIdentity, loadRemoteIdentity } from './identity.js';
 import { createStream } from './inbound-stream.js';
@@ -50,16 +43,6 @@ export interface RemoteAccessDeps {
   readonly audit: (event: string, fields: Record<string, string | number>) => void;
 }
 
-/** 一条已授权连接的主进程侧状态。 */
-interface HostedConnection {
-  readonly connectionId: string;
-  readonly deviceKey: string;
-  readonly deviceName: string;
-  readonly peer: RemotePeer;
-  readonly socket: WebSocketLike;
-  readonly grantGeneration: number;
-}
-
 /**
  * 桌面远程访问服务：设备身份、邀请与配对、局域网监听、连接登记与事件转发。
  * 前置约束：只有共享开启且宿主链路就绪时才监听端口；每条入站连接都必须先完成 Noise 握手与设备授权。
@@ -71,6 +54,7 @@ export class RemoteAccessService {
   private identity?: RemoteIdentity;
   private pairing = new PairingCoordinator();
   private server?: WebSocketServerHandle;
+  private lanServer?: WebSocketServerHandle;
   private relayTunnel?: RelayHostTunnel;
   private relayState: RemoteRelayState = 'disabled';
   private relayError?: string;
@@ -90,7 +74,10 @@ export class RemoteAccessService {
 
   /** 订阅宿主链路状态；在服务装配阶段调用一次。保留持久化的共享开关状态，待宿主链路附着后自动恢复监听。 */
   start(): void {
+    if (this.unsubscribe) return;
     this.unsubscribe = this.deps.link.subscribe((notice) => this.onLinkNotice(notice));
+    const generation = this.deps.link.generation;
+    if (generation && this.deps.grants.enabled) this.onLinkNotice({ type: 'attached', generation });
   }
 
   /** 停止服务并关闭全部连接；退出流程调用，幂等。 */
@@ -108,13 +95,14 @@ export class RemoteAccessService {
     this.identity ??= this.loadIdentityOrUndefined();
     return projectRemoteStatus({
       server: this.server,
+      lanServer: this.lanServer,
       listenPort: this.deps.listenPort,
       hostName: this.deps.hostName,
       identity: this.identity,
       sharing: this.deps.grants.sharing,
       devices: this.deps.grants.devices,
       hasRelayToken: Boolean(this.deps.grants.relayToken()),
-      hasActiveRelay: Boolean(this.deps.grants.relayRoute()),
+      hasActiveRelay: this.relayState === 'connected',
       invitation: this.pairing.current(),
       waiting: this.pairing.waiting(),
       connections: this.connections.size,
@@ -167,6 +155,34 @@ export class RemoteAccessService {
       this.server = server;
     }
     try {
+      const sharing = this.deps.grants.sharing;
+      if (sharing.tailnetUrl && sharing.allowLanAlongsideTailnet && !this.lanServer) {
+        const lan = privateIpv4Addresses()[0];
+        if (lan) {
+          const extra = await startWebSocketServer({
+            host: lan,
+            port: this.server.port,
+            path: '/kapibala',
+            onConnection: (socket) => void this.acceptInbound(socket, 'lan'),
+            onError: () => {
+              if (epoch === this.listenerEpoch) {
+                const current = this.lanServer;
+                this.lanServer = undefined;
+                void current?.close();
+                this.publishRoutes();
+                this.notifyStatus();
+              }
+            },
+          }).catch(() => undefined);
+          // 额外网卡未能绑定时不发布该端点，主监听和中继仍可继续启动。
+          if (epoch !== this.listenerEpoch) {
+            await extra?.close();
+            throw new Error('REMOTE_DISABLED');
+          }
+          this.lanServer = extra;
+        }
+      }
+      this.persist(() => this.deps.grants.advanceRoutes());
       if (!this.deps.grants.enabled)
         this.persist(() => this.deps.grants.updateSharing({ enabled: true }));
       if (!(await this.pushGrants())) throw new Error('HOST_UNAVAILABLE');
@@ -199,7 +215,7 @@ export class RemoteAccessService {
   issueInvitation(): RemoteStatus {
     const identity = this.ensureIdentity();
     if (!this.server || !this.deps.grants.enabled) throw new Error('REMOTE_DISABLED');
-    const hasRelay = Boolean(this.deps.grants.relayRoute());
+    const hasRelay = this.relayState === 'connected';
     if (
       !this.deps.grants.sharing.tailnetUrl &&
       !hasRelay &&
@@ -262,6 +278,7 @@ export class RemoteAccessService {
   /** 更新共享设置（工作区集合、能力开关与端点/中继配置）；收窄时同步让旧连接失效。 */
   async updateSharing(patch: RemoteSharingPatch): Promise<RemoteStatus> {
     const endpointTouched =
+      patch.allowLanAlongsideTailnet !== undefined ||
       patch.tailnetUrl !== undefined ||
       patch.relayUrl !== undefined ||
       patch.relayToken !== undefined ||
@@ -338,7 +355,10 @@ export class RemoteAccessService {
     const meta = params as { subscriptionId?: string; seq?: number } | null;
     for (const c of this.connections.values()) {
       if (connectionId !== null && c.connectionId !== connectionId) continue;
-      c.peer.emit(method, meta?.subscriptionId ?? null, meta?.seq ?? null, params);
+      if (method.startsWith('timeline.') && meta?.subscriptionId) {
+        const { subscriptionId, ...data } = params as Record<string, unknown>;
+        c.timeline.send(method, meta.subscriptionId, data);
+      } else c.peer.emit(method, meta?.subscriptionId ?? null, meta?.seq ?? null, params);
     }
   }
 
@@ -349,7 +369,28 @@ export class RemoteAccessService {
     this.disconnect();
     const server = this.server;
     this.server = undefined;
-    if (server) await server.close();
+    const lan = this.lanServer;
+    this.lanServer = undefined;
+    await Promise.all([server?.close(), lan?.close()]);
+  }
+
+  /** 只广播已生效的端点。修订持久化失败时关闭旧连接，防止过期路由被重用。 */
+  private publishRoutes(): void {
+    try {
+      this.persist(() => this.deps.grants.advanceRoutes());
+      const routes = currentRoutes({
+        deps: this.deps,
+        server: this.server,
+        lanServer: this.lanServer,
+        relayActive: this.relayState === 'connected',
+      });
+      if (!routes.lan && !routes.tailscale && !routes.relay)
+        this.pairing.cancel('INVITATION_INVALID');
+      for (const c of this.connections.values())
+        c.peer.emit(REMOTE_EVENTS.routesUpdated, null, null, routes);
+    } catch {
+      this.disconnect();
+    }
   }
 
   private startRelayTunnel(epoch: number): void {
@@ -365,7 +406,9 @@ export class RemoteAccessService {
       onConnection: (socket) => void this.acceptInbound(socket, 'relay'),
       onState: (state, error) => {
         if (this.listenerEpoch !== epoch) return;
+        const changed = (this.relayState === 'connected') !== (state === 'connected');
         this.relayState = state;
+        if (changed) this.publishRoutes();
         this.relayError = error;
         if (state === 'connected' || state === 'error')
           this.audit('remote.relay_state', {
@@ -479,7 +522,16 @@ export class RemoteAccessService {
       }
       if (!(await this.pushGrants()) || stream.closed) return;
       if ('setPhase' in socket) socket.setPhase('authorized');
-      await this.serveAuthorized(
+      await serveAuthorized(
+        {
+          deps: this.deps,
+          connections: this.connections,
+          relayActive: () => this.relayState === 'connected',
+          notifyStatus: () => this.notifyStatus(),
+          server: this.server,
+          lanServer: this.lanServer,
+          audit: this.audit,
+        },
         socket,
         channel,
         device,
@@ -490,103 +542,6 @@ export class RemoteAccessService {
     } catch {
       socket.close('HANDSHAKE_FAILED');
     }
-  }
-
-  /** 授权完成后建立协议驱动：bind 交给 agent-host，请求与事件双向转发。 */
-  private async serveAuthorized(
-    socket: WebSocketLike,
-    channel: SecureChannel,
-    device: PairedDevice,
-    deviceName: string,
-    stream: ReturnType<typeof createStream>,
-    transport: RemoteTransport,
-  ): Promise<void> {
-    const connectionId = randomUUID();
-    const bind: RemoteConnectionBind = {
-      kind: 'bind',
-      connectionId,
-      deviceKey: device.deviceKey,
-      deviceName: deviceName || device.deviceName,
-      transport,
-    };
-    const bound = await this.deps.link.call(bind).catch(() => undefined);
-    if (!bound || (bound as { status?: string }).status !== 'authorized') {
-      socket.close('REMOTE_UNAUTHORIZED');
-      return;
-    }
-    if (
-      stream.closed ||
-      !this.deps.grants.enabled ||
-      this.deps.grants.device(device.deviceKey)?.generation !== device.generation
-    ) {
-      void this.deps.link
-        .call({ kind: 'unbind', connectionId, reason: 'FORBIDDEN' })
-        .catch(() => {});
-      socket.close('FORBIDDEN');
-      return;
-    }
-    const parser = new RecordParser(channel.maxRecordPlaintext);
-    let deliver: ((ciphertext: Uint8Array) => void) | undefined;
-    const wire: RemoteWire = {
-      send: (frame) => socket.send(frame),
-      onRecord: (listener) => {
-        deliver = listener;
-        return () => {
-          deliver = undefined;
-        };
-      },
-      close: (reason) => socket.close(reason),
-    };
-    const peer = new RemotePeer(
-      channel,
-      wire,
-      {
-        onRequest: async (method, params) =>
-          await this.deps.link.call({
-            kind: 'call',
-            requestId: randomUUID(),
-            connectionId,
-            method,
-            params,
-          }),
-        onClose: (reason) => {
-          this.connections.delete(connectionId);
-          void this.deps.link.call({ kind: 'unbind', connectionId, reason }).catch(() => {});
-          this.notifyStatus();
-        },
-      },
-      { requestTimeoutMs: 30_000, heartbeat: true },
-    );
-    this.connections.set(connectionId, {
-      connectionId,
-      deviceKey: device.deviceKey,
-      deviceName,
-      peer,
-      socket,
-      grantGeneration: device.generation,
-    });
-    this.notifyStatus();
-    // 只在已绑定的直连加密通道中更新备用地址，不经过业务端口或中继控制帧。
-    if (transport !== 'relay')
-      peer.emit(REMOTE_EVENTS.relayRoute, null, null, this.deps.grants.relayRoute());
-    stream.handoff(
-      (bytes) => {
-        let records: Uint8Array[];
-        try {
-          records = parser.push(bytes);
-        } catch {
-          peer.close('RECORD_FRAME_INVALID');
-          return;
-        }
-        for (const record of records) deliver?.(record);
-      },
-      (reason) => peer.close(reason),
-    );
-    this.audit('remote.connection_established', {
-      status: 'connected',
-      deviceDigest: device.deviceKey,
-      transport: bind.transport,
-    });
   }
 
   private notifyStatus(): void {

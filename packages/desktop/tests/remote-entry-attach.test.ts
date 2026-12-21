@@ -69,7 +69,7 @@ async function withEntry(
   try {
     vi.resetModules();
     const { DesktopHost } = await import('../src/agent-host/desktop-host.js');
-    await import('../src/agent-host/index.js');
+    (await import('../src/agent-host/index.js')).installHost(undefined, async () => {});
     await run({ parent, DesktopHost, home });
   } finally {
     parent.removeAllListeners();

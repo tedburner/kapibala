@@ -31,6 +31,10 @@ import { RemoteService, type RemoteServiceHost } from '../src/agent-host/remote/
 import { RunLedger, type RunLedgerHost } from '../src/agent-host/session-kernel/run-ledger.js';
 import type { Slot } from '../src/agent-host/session-kernel/types.js';
 import type { Workspaces } from '../src/agent-host/workspaces.js';
+import { TimelineAuditLogger } from '../src/daemon/timeline/audit.js';
+import { TimelineSubscriptionHub } from '../src/daemon/timeline/hub.js';
+import { TimelineSource } from '../src/daemon/timeline/source.js';
+import { TimelineStore } from '../src/daemon/timeline/store.js';
 import { RemoteGrantStore } from '../src/main/remote/grants.js';
 import { RemoteHostStore } from '../src/main/remote/hosts.js';
 import { startWebSocketServer } from '../src/main/remote/websocket.js';
@@ -43,7 +47,7 @@ import { RemoteRefreshCoalescer } from '../src/renderer/remote/useRemoteLists.js
 import { LIMITS } from '../src/shared/contracts.js';
 import { RemoteGrantsSync, type RemoteHostEvent } from '../src/shared/remote-contracts.js';
 import { formatShortFingerprint } from '../src/shared/remote-window.js';
-import type { Lane } from '../src/shared/transport.js';
+import type { Lane } from '../src/shared/wire-peer.js';
 
 const directories: string[] = [];
 
@@ -86,6 +90,7 @@ describe('P1-1: 流式消息跨片段本机路径与凭据脱敏', () => {
 
 describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一致性', () => {
   function setupRemoteService(options: {
+    timeline?: TimelineSource;
     shareable: () => boolean;
     emitResult?: (event: RemoteHostEvent, lane?: Lane) => Promise<boolean>;
   }) {
@@ -109,6 +114,7 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
     });
     let listener: ((event: PresentationEvent) => void) | undefined;
     const slot = {
+      redact: (s: string) => s,
       scope: { workspaceId: 'ws-1', sessionId: 'slot-1' },
       handle: {
         conversationId: 'conv-1',
@@ -127,6 +133,7 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
       },
     } as unknown as Slot;
     const service = new RemoteService({
+      timeline: options.timeline,
       workspaces: {
         isShareable: () => options.shareable(),
         get: () => ({ id: 'ws-1', name: 'Demo', root: '/tmp/ws', trusted: options.shareable() }),
@@ -166,6 +173,7 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
       params: { workspaceId: 'ws-1', conversationId: 'conv-1' },
     };
     return {
+      slot,
       service,
       table,
       context,
@@ -173,6 +181,179 @@ describe('P1-2 & P1-3: 工作区信任失效清退与 IPC 拥塞/远程序列一
       pushEvent: (event: PresentationEvent) => listener?.(event),
     };
   }
+
+  it('附着快照与只读水位原子交付，恢复后正文只走增量，取消后仍可使用旧事件', async () => {
+    const store = new TimelineStore();
+    const hub = new TimelineSubscriptionHub(store);
+    const timeline = new TimelineSource(store, hub, new TimelineAuditLogger());
+    const { slot, service, context, table, emitted, pushEvent } = setupRemoteService({
+      shareable: () => true,
+      timeline,
+    });
+    const off = timeline.attach(slot);
+    try {
+      const push = (text: string) =>
+        timeline.push({
+          sessionId: 'slot-1',
+          turnId: 'turn',
+          kind: 'assistant_delta',
+          messageId: 'm',
+          blockId: 'b',
+          text,
+        });
+      push('原文');
+      push('缓冲');
+      const attach = () =>
+        table.get('session.attach')!({
+          ...context,
+          params: { ...context.params, withTimeline: true },
+        });
+      // 脱敏器暂存了未结束的词元，下一帧还会重发这段文本，不能与首屏直接拼接。
+      expect(await attach()).not.toHaveProperty('timeline');
+      push(' ');
+      const snapshot = (await attach()) as {
+        timeline: { headSeq: number; sessionId: string; subscriptionId: string; epoch: number };
+      };
+      expect(snapshot.timeline).toMatchObject({ sessionId: 'conv-1', headSeq: 3 });
+      const { epoch, subscriptionId, headSeq } = snapshot.timeline;
+      const resume = async () =>
+        table.get('timeline.resume')!({
+          ...context,
+          params: { subscriptionId, epoch, throughSeq: headSeq },
+        });
+      await expect(resume()).resolves.toEqual({ status: 'live', headSeq });
+      const append = (sequence: number) =>
+        pushEvent({
+          conversationId: 'conv-1',
+          branchId: 'main',
+          viewEpoch: 1,
+          sequence,
+          change: {
+            type: 'append',
+            messageId: 'm',
+            blockId: 'b',
+            kind: 'text',
+            text: 'hello '.repeat(50),
+          },
+        });
+      append(1);
+      timeline.push({
+        sessionId: 'slot-1',
+        turnId: 'turn',
+        kind: 'assistant_delta',
+        messageId: 'm',
+        blockId: 'b',
+        text: '末尾',
+        terminal: true,
+      });
+      await new Promise((r) => setImmediate(r));
+      expect(emitted.some((e) => e.event.method === REMOTE_EVENTS.timelineDelta)).toBe(true);
+      expect(emitted.some((e) => e.event.method === REMOTE_EVENTS.sessionEvent)).toBe(false);
+      await table.get('timeline.unsubscribe')!({ ...context, params: { subscriptionId } });
+      append(2);
+      expect(
+        emitted.find((e) => e.event.method === REMOTE_EVENTS.sessionEvent)?.event.params,
+      ).toMatchObject({ seq: 1 });
+      await expect(resume()).rejects.toThrow('SUBSCRIPTION_UNKNOWN');
+    } finally {
+      service.releaseConnection(context.connection.connectionId);
+      off();
+      await timeline.close();
+      hub.close();
+      store.close();
+    }
+  });
+
+  it('真实方法表按已附着会话提供时间线并在断开时撤销', async () => {
+    const store = new TimelineStore();
+    const hub = new TimelineSubscriptionHub(store);
+    const timeline = new TimelineSource(store, hub, new TimelineAuditLogger());
+    const { service, slot, table, context } = setupRemoteService({
+      shareable: () => true,
+      timeline,
+    });
+    const detach = timeline.attach(slot);
+    try {
+      await table.get('session.attach')!(context);
+      const subscribe = (sessionId: string) =>
+        table.get('timeline.subscribe')!({
+          ...context,
+          params: { sessionId, workspaceId: 'ws-1' },
+        });
+      await expect(subscribe('other')).rejects.toThrow('FORBIDDEN');
+      const { subscriptionId } = (await subscribe('conv-1')) as { subscriptionId: string };
+      timeline.push({
+        sessionId: 'slot-1',
+        turnId: 'turn',
+        kind: 'user_message',
+        text: 'hello /Users/demo/private.txt',
+        terminal: true,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const fetchPage = async () =>
+        table.get('timeline.fetch')!({
+          ...context,
+          params: { subscriptionId, sessionId: 'conv-1' },
+        });
+      const page = await fetchPage();
+      expect(page).toMatchObject({
+        headSeq: 1,
+        items: [{ sessionId: 'conv-1', text: expect.stringContaining('hello') }],
+      });
+      expect(JSON.stringify(page)).not.toContain('/Users/demo');
+      const { epoch, projectionId } = page as { epoch: number; projectionId: string };
+      const history = async (projection = projectionId) =>
+        table.get('timeline.history')!({
+          ...context,
+          params: { sessionId: 'conv-1', epoch, projectionId: projection },
+        });
+      await expect(history('wrong')).rejects.toThrow();
+      const older = await history();
+      expect(older).toMatchObject({
+        items: [{ sessionId: 'conv-1', text: expect.stringContaining('hello') }],
+      });
+      expect(JSON.stringify(older)).not.toContain('/Users/demo');
+      service.releaseConnection(context.connection.connectionId);
+      await expect(history()).rejects.toThrow();
+      await expect(fetchPage()).rejects.toThrow();
+    } finally {
+      detach();
+      await timeline.close();
+      hub.close();
+    }
+  });
+
+  it('最后一条时间线增量被拒收时立即通知重建，不能依赖后续增量发现缺口', async () => {
+    const store = new TimelineStore();
+    const hub = new TimelineSubscriptionHub(store);
+    const timeline = new TimelineSource(store, hub, new TimelineAuditLogger());
+    const { slot, table, context, emitted } = setupRemoteService({
+      shareable: () => true,
+      timeline,
+      emitResult: async (event) => event.method !== REMOTE_EVENTS.timelineDelta,
+    });
+    const detach = timeline.attach(slot);
+    try {
+      await table.get('session.attach')!(context);
+      await table.get('timeline.subscribe')!({ ...context, params: { sessionId: 'conv-1' } });
+      timeline.push({
+        sessionId: 'slot-1',
+        turnId: 'turn',
+        kind: 'turn_settled',
+        terminal: true,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(
+        emitted.find(({ event }) => event.method === REMOTE_EVENTS.sessionInvalidated),
+      ).toMatchObject({ lane: 'control', event: { params: { reason: 'OUTPUT_CONGESTED' } } });
+      expect(hub.activeSessionCount()).toBe(0);
+    } finally {
+      detach();
+      await timeline.close();
+      hub.close();
+      store.close();
+    }
+  });
 
   it('工作区失去信任后，已有订阅立即终止且不再投递 session.event 与 run.changed', async () => {
     let trusted = true;

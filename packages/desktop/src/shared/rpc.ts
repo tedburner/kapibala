@@ -12,7 +12,7 @@ import {
   RequestSchema,
   encodedBytes,
 } from './contracts.js';
-import { BoundedPeer, type ControlIdentity, type Lane } from './transport.js';
+import { type ControlIdentity, DirectPeer, type Lane } from './wire-peer.js';
 
 /** 控制请求和小型状态回复有独立额度，不能被正文或快照排队堵塞。 */
 export const CONTROL_METHODS = new Set<Method>([
@@ -40,12 +40,12 @@ interface Pending {
 }
 /** 每跳的命名业务 RPC；超时不重试写操作，迟到回复只丢弃，不启动第二次执行。 */
 export class RpcEndpoint {
-  readonly peer: BoundedPeer;
+  readonly peer: DirectPeer;
   private readonly pending = new Map<string, Pending>();
   private inFlight = 0;
   private dataInFlight = 0;
   constructor(
-    identity: ControlIdentity,
+    readonly identity: ControlIdentity,
     post: (frame: string) => void,
     private readonly notify: (event: Notification) => void | Promise<void>,
     private readonly handle?: (
@@ -56,7 +56,7 @@ export class RpcEndpoint {
     onClose: (reason: string) => void = () => {},
     private readonly allowSelection = false,
   ) {
-    this.peer = new BoundedPeer(
+    this.peer = new DirectPeer(
       identity,
       post,
       (body, lane) => this.receive(body, lane),

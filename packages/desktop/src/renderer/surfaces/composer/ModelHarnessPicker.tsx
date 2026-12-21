@@ -310,7 +310,7 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
           aria-expanded={open}
           onClick={() => handleOpenChange(!open)}
         >
-          <span className="max-w-56 truncate">{triggerText}</span>
+          <span className="max-w-36 truncate">{triggerText}</span>
         </Button>
       }
     >

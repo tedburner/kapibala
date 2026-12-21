@@ -126,6 +126,9 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
       });
     },
     cancelActiveRun: () => {
+      if (rt.activeThread?.sessionKey) {
+        useSessionStore.getState().markScopeCancelled(rt.activeThread.sessionKey);
+      }
       if (rt.activeExternal) {
         void api.external
           .cancel({

@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { toNativePhysicalPath } from '@kiturone/kapibala';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as worktreeGit from '../src/host/worktree/git-exec.js';
+import { parseDiffStats } from '../src/host/worktree/git-parse.js';
 import {
   ExecutionRootCoordinator,
   MAX_WORKTREE_INCLUDE_FILE_BYTES,
@@ -768,6 +770,30 @@ describe('WorktreeService & ExecutionRootCoordinator', () => {
     expect(forced).toMatchObject({ removed: true, id: wt.binding.id });
   });
 
+  it('preserves tabs, binary markers and both sides of rename records in combined Git output', () => {
+    const raw = [
+      ':100644 100644 aaa bbb R100',
+      'old',
+      'new\tname',
+      ':100644 100644 abc def M',
+      'binary',
+      '0\t0\t',
+      'old',
+      'new\tname',
+      '-\t-\tbinary',
+      '',
+    ].join('\0');
+    const files = parseDiffStats(Buffer.from(raw));
+    expect(files.get('new\tname')).toEqual({
+      code: 'R',
+      oldPath: 'old',
+      additions: 0,
+      deletions: 0,
+      binary: false,
+    });
+    expect(files.get('binary')).toEqual({ code: 'M', additions: 0, deletions: 0, binary: true });
+  });
+
   it('computes single-spawn multi-file diff (modified, renamed, deleted, untracked) and consistent merge snapshot', async () => {
     const repo = initMainGitRepo();
     const fakeHome = makeTempDir('kpbl-wt-home-diff-');
@@ -794,8 +820,16 @@ describe('WorktreeService & ExecutionRootCoordinator', () => {
     );
     gitIn(wt.binding.worktreePath, ['add', 'old-name.txt', 'new-name.txt', 'drop.txt']);
 
+    const spy = vi.spyOn(worktreeGit, 'runWorktreeGit');
     const diffRes = await service.diff(wt.binding.id);
+    const metadata = spy.mock.calls.filter(
+      ([call]) => call.args.includes('--numstat') || call.args.includes('--name-status'),
+    );
+    spy.mockRestore();
+    expect(metadata).toHaveLength(1);
     const byPath = new Map(diffRes.files.map((f) => [f.path, f]));
+    expect(byPath.get('keep.txt')).toMatchObject({ additions: 1, deletions: 1 });
+    expect(byPath.get('new-name.txt')?.oldPath).toBe('old-name.txt');
     expect(byPath.get('keep.txt')?.patch).toContain('+line2-mod');
     expect(byPath.get('new-name.txt')?.status).toBe('renamed');
     expect(byPath.get('new-name.txt')?.patch).toContain('rename to new-name.txt');
