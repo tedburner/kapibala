@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { type PendingReceiptStore, createStorageReceiptStore } from '@kiturone/kapibala-client';
 import { sha256Hex } from '@kiturone/kapibala-protocol/noise';
 import {
   HostRoutesSnapshot,
@@ -62,7 +63,37 @@ export class RemoteHostStore {
 
   private readonly file: PrivateRemoteFile;
 
-  constructor(homeDirectory: string) {
+  private readonly stores = new Map<string, PendingReceiptStore>();
+
+  /** 每台已配对主机共用一份受保护的操作号表，独立窗口不依赖临时浏览器分区。 */
+  receipts(hostId: string): PendingReceiptStore {
+    if (!this.state.hosts.some((h) => h.hostId === hostId) || !/^[a-f0-9]{64}$/.test(hostId))
+      throw new Error('FORBIDDEN');
+    const existing = this.stores.get(hostId);
+    if (existing) return existing;
+    const file = new PrivateRemoteFile(
+      join(this.homeDirectory, '.kapibala', 'remote', `receipts-${hostId}.json`),
+    );
+    let raw = file.read() ?? null;
+    const save = (value: string) => {
+      file.replace(JSON.parse(value));
+      raw = value;
+    };
+    const store = createStorageReceiptStore(
+      {
+        getItem: () => raw,
+        setItem: (_, value) => save(value),
+        removeItem: () => save('{}'),
+      },
+      undefined,
+      undefined,
+      true,
+    );
+    this.stores.set(hostId, store);
+    return store;
+  }
+
+  constructor(private readonly homeDirectory: string) {
     this.file = new PrivateRemoteFile(join(homeDirectory, '.kapibala', 'remote', HOSTS_FILE));
     this.state = this.read();
   }
@@ -192,6 +223,8 @@ export class RemoteHostStore {
   remove(hostId: string): boolean {
     const next = this.state.hosts.filter((host) => host.hostId !== hostId);
     if (next.length === this.state.hosts.length) return false;
+    this.receipts(hostId).clear?.();
+    this.stores.delete(hostId);
     this.write({ version: 2, hosts: next });
     return true;
   }

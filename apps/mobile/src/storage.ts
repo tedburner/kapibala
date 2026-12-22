@@ -1,6 +1,10 @@
 import { HostRoutesSnapshot } from '@kiturone/kapibala-protocol/remote';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
+import {
+  type PendingReceiptStore,
+  createStorageReceiptStore,
+} from '../../../packages/client/src/receipts';
 import { base64UrlDecode, base64UrlEncode } from './pairing';
 
 /** 一台已配对主机；只保存连接参数、多线路路由与显示名，不保存任何主机侧私钥。 */
@@ -12,6 +16,27 @@ export interface StoredHost {
   readonly hostStaticKey: string;
   readonly pairedAt: number;
   readonly lastSeenAt: number | null;
+}
+
+const receipts = new Map<string, PendingReceiptStore>();
+
+/** 每台主机只在系统安全存储保存未确认操作号，空表写入与发送保持同步，避免异步清理覆盖下一次操作。 */
+export function mobileReceipts(hostId: string) {
+  let store = receipts.get(hostId);
+  if (!store) {
+    store = createStorageReceiptStore(
+      {
+        getItem: (key) => SecureStore.getItem(key),
+        setItem: (key, value) => SecureStore.setItem(key, value),
+        removeItem: (key) => SecureStore.setItem(key, '{}'),
+      },
+      `kapibala.receipts.${hostId}`,
+      undefined,
+      true,
+    );
+    receipts.set(hostId, store);
+  }
+  return store;
 }
 
 const HOSTS_KEY = 'kapibala.hosts.v1';
@@ -167,6 +192,8 @@ export function updateHostRoutes(
 /** 先从索引移除，即使某条记录损坏也允许强制摘除损坏条目，避免存储彻底锁死。 */
 export function removeHost(hostId: string): Promise<StoredHost[]> {
   return serialize(async () => {
+    receipts.delete(hostId);
+    await SecureStore.deleteItemAsync(`kapibala.receipts.${hostId}`);
     try {
       const hosts = (await readHosts()).filter((host) => host.hostId !== hostId);
       await writeIndex(hosts);

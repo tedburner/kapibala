@@ -1,7 +1,6 @@
 /** 宿主层内部门面：供仓库内 CLI 与桌面 agent-host 消费的显式命名导出清单（严禁 `export *`）。 */
 export { EXPLICIT_SKILL_KICKOFF, buildTodoState, projectHistory } from './history-projection.js';
-export { buildSessionEvidence } from './evidence.js';
-export type { SessionEvidenceInput } from './evidence.js';
+export { buildSessionEvidence, type SessionEvidenceInput } from './evidence.js';
 export {
   createManagedSession,
   createManagedSessionResources,
@@ -183,6 +182,7 @@ export {
   sanitizeToolName,
 } from './ui/tool-presentation.js';
 export type { ToolDisplay } from './ui/tool-presentation.js';
+export { gitWorkbench } from './worktree/git-workbench.js';
 export { HOST_SUBSYSTEM_LOG_MANIFEST, HostObservabilityHub } from './observability.js';
 export type {
   DiagnosticBundle,

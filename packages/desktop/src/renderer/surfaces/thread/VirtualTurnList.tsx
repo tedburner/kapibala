@@ -106,7 +106,7 @@ export function VirtualTurnList({
   onContinue,
   onReport,
 }: VirtualTurnListProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(!defaultShowScrollToBottom);
   const userScrolledRef = useRef(false);
@@ -203,7 +203,22 @@ export function VirtualTurnList({
     if (el) el.scrollTop = el.scrollHeight;
   };
 
+  const rulerRef = useRef<HTMLElement>(null);
   const virtualItems = virtualizer.getVirtualItems();
+  const scrollTop = scrollRef.current?.scrollTop ?? 0;
+  const activeIndex =
+    virtualItems.find((item) => item.end > scrollTop)?.index ?? virtualItems[0]?.index;
+
+  // 仅滚动刻度轨道，避免 scrollIntoView 牵动外层对话或打断手动浏览刻度。
+  useLayoutEffect(() => {
+    const rail = rulerRef.current;
+    const tick = activeIndex === undefined ? undefined : rail?.children[activeIndex];
+    if (!rail || !(tick instanceof HTMLElement)) return;
+    const bottom = tick.offsetTop + tick.offsetHeight;
+    if (tick.offsetTop < rail.scrollTop) rail.scrollTop = tick.offsetTop;
+    else if (bottom > rail.scrollTop + rail.clientHeight)
+      rail.scrollTop = bottom - rail.clientHeight;
+  }, [activeIndex]);
 
   return (
     <div className="kpbl-turn-viewport-wrap">
@@ -276,6 +291,7 @@ export function VirtualTurnList({
                 >
                   <TurnItem
                     turn={turn}
+                    isLatestTurn={row.index === turns.length - 1}
                     harnessKind={harnessKind}
                     harnessLabel={harnessLabel}
                     workspaceRoot={workspaceRoot}
@@ -327,6 +343,40 @@ export function VirtualTurnList({
           ) : null}
         </div>
       </div>
+
+      {turns.length >= 3 ? (
+        <nav
+          aria-label={locale === 'en' ? 'Conversation turn ruler' : '对话轮次刻度定位轴'}
+          ref={rulerRef}
+          className="kpbl-turn-ruler"
+        >
+          {turns.map((turn, idx) => {
+            const snippet = (turn.userMessage?.text ?? '')
+              .slice(0, 160)
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 40);
+            const isActive = activeIndex === idx;
+            return (
+              <button
+                key={turn.id}
+                type="button"
+                data-active={isActive ? 'true' : undefined}
+                data-interrupted={turn.state === 'interrupted' ? 'true' : undefined}
+                className="kpbl-turn-ruler-tick"
+                title={`#${idx + 1}${snippet ? ` · ${snippet}` : ''}`}
+                aria-label={locale === 'en' ? `Jump to turn ${idx + 1}` : `跳转到第 ${idx + 1} 轮`}
+                onClick={() => {
+                  followingRef.current = false;
+                  userScrolledRef.current = true;
+                  setAtBottom(false);
+                  virtualizer.scrollToIndex(idx, { align: 'start' });
+                }}
+              />
+            );
+          })}
+        </nav>
+      ) : null}
 
       {!atBottom ? (
         <button

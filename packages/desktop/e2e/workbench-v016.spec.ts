@@ -197,6 +197,29 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
         .click();
       await expect(workbench.locator('.kpbl-diff-split-row').first()).toBeVisible();
       await workbench
+        .getByRole('button', { name: /批注第/ })
+        .last()
+        .click();
+      await workbench.getByRole('textbox', { name: '行级批注内容' }).fill('验证审阅批注');
+      await workbench.getByRole('button', { name: '添加批注', exact: true }).click();
+      await workbench.getByRole('button', { name: '发送到输入框', exact: true }).click();
+      await expect(composer).toHaveValue(/验证审阅批注/);
+      await composer.fill('');
+      execFileSync('git', ['-C', projectDir, 'update-ref', '--stdin'], {
+        input: Array.from({ length: 500 }, (_, i) => `create refs/heads/test-${i} HEAD\n`).join(''),
+      });
+      await workbench.getByRole('radio', { name: 'Git', exact: true }).click();
+      await workbench.getByRole('button', { name: '下一页分支' }).click();
+      await expect(workbench.getByRole('button', { name: '分支首页' })).toBeVisible();
+      await expect(workbench.getByRole('combobox', { name: '切换分支' })).toBeVisible();
+      await expect(workbench.getByRole('button', { name: '下一页分支' })).toHaveCount(0);
+      await workbench.getByRole('button', { name: '暂存 src/app.ts', exact: true }).click();
+      await expect(workbench.getByRole('button', { name: '提交已暂存文件（1）' })).toBeDisabled();
+      await workbench.getByRole('button', { name: '取消暂存 src/app.ts', exact: true }).click();
+      await expect(
+        workbench.getByRole('button', { name: '暂存 src/app.ts', exact: true }),
+      ).toBeVisible();
+      await workbench
         .getByRole('radiogroup', { name: '变更对比范围', exact: true })
         .getByRole('radio', { name: '按轮次检查点', exact: true })
         .click();
@@ -313,6 +336,11 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
       await expect(
         page.frameLocator('iframe[title="本地服务预览"]').getByText('KPBL_LOOPBACK_PREVIEW_OK'),
       ).toBeVisible({ timeout: 10_000 });
+      await workbench.getByRole('button', { name: '拾取元素', exact: true }).click();
+      const frame = page.frameLocator('iframe[title="本地服务预览"]');
+      await expect(frame.locator('div[style*="2147483647"]')).toHaveCount(1);
+      await frame.getByText('KPBL_LOOPBACK_PREVIEW_OK').click();
+      await expect(composer).toHaveValue(/KPBL_LOOPBACK_PREVIEW_OK/);
       await workbench.getByRole('button', { name: '打开本地服务', exact: true }).click();
       await urlInput.fill('http://192.168.1.1:8080');
       await workbench.getByRole('button', { name: '前往', exact: true }).click();
@@ -526,6 +554,10 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
       await page.getByRole('button', { name: /查看变更/ }).click();
       const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
       await expect(workbench).toBeVisible();
+      await workbench.getByRole('radio', { name: 'Git', exact: true }).click();
+      await expect(workbench.getByRole('button', { name: '刷新 Git 状态' })).toBeVisible();
+      await expect(workbench.getByRole('combobox', { name: '切换分支' })).toHaveCount(0);
+      await expect(workbench.getByRole('button', { name: '新建分支' })).toHaveCount(0);
       await workbench.getByRole('button', { name: '预览合并到主分支', exact: true }).click();
       await expect(
         workbench.getByText('当前工作树含未提交文件改动，确认合并时将在工作树分支内自动创建提交。'),

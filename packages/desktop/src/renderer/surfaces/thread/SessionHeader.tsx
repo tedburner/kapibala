@@ -1,5 +1,10 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { UnifiedThreadViewModel } from '../../adapters/index.js';
+import {
+  buildExportFileName,
+  exportThreadToHtml,
+  exportThreadToMarkdown,
+} from '../../adapters/session-export.js';
 import { useI18n } from '../../i18n.js';
 import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
 import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../../ui/index.js';
@@ -11,6 +16,7 @@ import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../.
  * - 当 `diffSummary` 非零时展示 `+A −D` 统计胶囊，点击直接展开右侧工作台 `变更`（`diff`）标签。
  */
 export interface SessionHeaderProps {
+  readonly onReport?: (message: string) => void;
   readonly thread: UnifiedThreadViewModel;
   readonly showRailToggle?: boolean;
   readonly pinned?: boolean;
@@ -38,6 +44,7 @@ export interface SessionHeaderProps {
  * - 会话处于运行或等待审批态时自动禁用「归档会话」，防止在途任务写锁冲突。
  */
 export function SessionHeader({
+  onReport,
   thread,
   showRailToggle = true,
   pinned = false,
@@ -56,7 +63,13 @@ export function SessionHeader({
   onCloseExternalProcess,
   onCloseSession,
 }: SessionHeaderProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const onExportFailed = () =>
+    onReport?.(
+      locale === 'en'
+        ? 'Could not export the conversation. Check the file size and destination.'
+        : '会话导出失败，请检查文件大小和保存位置。',
+    );
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -199,6 +212,37 @@ export function SessionHeader({
       icon: 'git-diff',
       disabled: !thread.worktree,
       onSelect: handleOpenWorktree,
+    },
+    { type: 'separator', id: 'sep-export' },
+    {
+      id: 'export-markdown',
+      label: t('rail.exportMarkdown'),
+      icon: 'file-text',
+      disabled: thread.turns.length === 0,
+      onSelect: () => {
+        void window.kapibala?.app
+          .saveExportFile?.({
+            defaultName: buildExportFileName(thread.title, 'md'),
+            content: exportThreadToMarkdown(thread),
+            format: 'markdown',
+          })
+          .catch(onExportFailed);
+      },
+    },
+    {
+      id: 'export-html',
+      label: t('rail.exportHtml'),
+      icon: 'file-code',
+      disabled: thread.turns.length === 0,
+      onSelect: () => {
+        void window.kapibala?.app
+          .saveExportFile?.({
+            defaultName: buildExportFileName(thread.title, 'html'),
+            content: exportThreadToHtml(thread),
+            format: 'html',
+          })
+          .catch(onExportFailed);
+      },
     },
     { type: 'separator', id: 'sep-archive' },
     ...(thread.harness.kind === 'external' && onCloseExternalProcess

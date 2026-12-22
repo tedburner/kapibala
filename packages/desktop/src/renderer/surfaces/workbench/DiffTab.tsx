@@ -6,7 +6,7 @@ import type {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThreadWorktreeBinding } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
-import { cancelConfirmsForSession, requestConfirm } from '../../stores/index.js';
+import { cancelConfirmsForSession, requestConfirm, useWorkspaceStore } from '../../stores/index.js';
 import {
   Badge,
   Button,
@@ -17,6 +17,8 @@ import {
   Select,
   type SelectOption,
 } from '../../ui/index.js';
+import { DiffAnnotationSummary } from './DiffAnnotationSummary.js';
+import { DiffGitPanel } from './DiffGitPanel.js';
 import { DiffPatchViewport } from './DiffPatchViewport.js';
 import {
   type ApplyWorktreeMergeResult,
@@ -28,8 +30,8 @@ import {
 import { buildConflictConfirmInput, buildSessionRevertConfirmInput } from './diff-confirm.js';
 import { resolveDiffStatusBadge } from './diff-parser.js';
 
-/** `DiffTab` 三档对比范围：会话累计、指定轮次检查点、或相对受管工作树基线分支（018 §4.3 & §6.1）。 */
-export type DiffScopeMode = 'session' | 'checkpoint' | 'worktree_base';
+/** `DiffTab` 四档对比范围：会话累计、指定轮次检查点、受管工作树基线分支，或工作区 Git 提交面板。 */
+export type DiffScopeMode = 'session' | 'checkpoint' | 'worktree_base' | 'git';
 
 /** `DiffTab` 行对比布局模式：统一单列（Unified）与左右并排（Split）。 */
 export type DiffViewMode = 'unified' | 'split';
@@ -41,6 +43,8 @@ export type DiffViewMode = 'unified' | 'split';
 export interface DiffTabProps {
   /** 归属会话键：供 ConfirmDeck 按会话隔离破坏性确认，并在卸载/切换会话时自动清理。 */
   readonly sessionKey?: string;
+  /** 归属工作区 ID：供轻量化 Git 面板执行状态/暂存/分支/提交；缺省时回退当前激活工作区。 */
+  readonly workspaceId?: string;
   readonly files?: readonly ViewFileDiff[];
   readonly checkpoints?: readonly ViewCheckpointItem[];
   readonly worktree?: ThreadWorktreeBinding;
@@ -79,6 +83,7 @@ export interface DiffTabProps {
  */
 export function DiffTab({
   sessionKey,
+  workspaceId: propWorkspaceId,
   files = [],
   checkpoints = [],
   worktree,
@@ -101,7 +106,11 @@ export function DiffTab({
   onApplyMerge,
   onResolveConflictWithAgent,
 }: DiffTabProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isEn = locale === 'en';
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const resolvedWorkspaceId = propWorkspaceId ?? activeWorkspaceId ?? undefined;
+  const hasLocalGitApi = typeof window !== 'undefined' && Boolean(window.kapibala?.git);
   const [internalScope, setInternalScope] = useState<DiffScopeMode>(defaultScope);
   const [viewMode, setViewMode] = useState<DiffViewMode>(defaultViewMode);
   const [internalOrdinal, setInternalOrdinal] = useState<number | undefined>(
@@ -137,8 +146,9 @@ export function DiffTab({
       ...(worktree
         ? [{ value: 'worktree_base' as const, label: t('diff.scopeWorktreeBase') }]
         : []),
+      ...(resolvedWorkspaceId && hasLocalGitApi ? [{ value: 'git' as const, label: 'Git' }] : []),
     ],
-    [checkpoints.length, t, worktree],
+    [checkpoints.length, hasLocalGitApi, resolvedWorkspaceId, t, worktree],
   );
   const viewModeOptions = useMemo<readonly SegmentedOption<DiffViewMode>[]>(
     () => [
@@ -336,7 +346,14 @@ export function DiffTab({
         </div>
       ) : null}
 
-      {loading ? (
+      {activeScope === 'git' && resolvedWorkspaceId && hasLocalGitApi ? (
+        <DiffGitPanel
+          key={`git:${worktree?.id ?? resolvedWorkspaceId}`}
+          worktreeId={worktree?.id}
+          workspaceId={resolvedWorkspaceId}
+          sessionKey={sessionKey}
+        />
+      ) : loading ? (
         <div className="p-4">
           <EmptyState icon="spinner" title={t('diff.loading')} />
         </div>
@@ -377,7 +394,11 @@ export function DiffTab({
             })}
           </section>
 
-          {activeFile ? <DiffPatchViewport file={activeFile} viewMode={viewMode} /> : null}
+          {activeFile ? (
+            <DiffPatchViewport file={activeFile} viewMode={viewMode} sessionKey={sessionKey} />
+          ) : null}
+
+          {sessionKey ? <DiffAnnotationSummary sessionKey={sessionKey} isEn={isEn} /> : null}
         </>
       )}
     </div>

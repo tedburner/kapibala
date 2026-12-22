@@ -14,6 +14,7 @@ import { redactViewMessage } from '../public-projection.js';
 import { redactText } from '../redaction.js';
 import { normalizeProjectRoot } from '../resource/mcp-approval.js';
 import { getExternalStateDirPath } from './config.js';
+import { sleepSync, sliceUtf16Safe, writeFileAtomic0600 } from './registry-io.js';
 import {
   ExternalHarnessError,
   type ExternalTransportKind,
@@ -62,6 +63,10 @@ export interface ExternalSessionRecord {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly lastError?: string;
+  /** 逻辑归档标记：为 `true` 时从侧栏活跃列表隐藏，可在已归档视图中只读查看或恢复。 */
+  readonly archived?: boolean;
+  /** 逻辑归档时间戳（毫秒）；取消归档后清空。 */
+  readonly archivedAt?: number;
   /** 活跃子进程的宿主身份；同进程内不同服务实例也必须分别认领。 */
   readonly owner?: { readonly pid: number; readonly id: string };
 }
@@ -79,64 +84,6 @@ export interface ExternalSessionArchive {
 
 const LOCK_RETRY_ATTEMPTS = 12;
 const LOCK_RETRY_DELAY_MS = 15;
-const RENAME_RETRY_ATTEMPTS = 3;
-const SharedWaitCell = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepSync(ms: number): void {
-  Atomics.wait(SharedWaitCell, 0, 0, ms);
-}
-
-/** 截断字符串且避免切裂 UTF-16 高低代理对，防止 `JSON.stringify` 产出孤立代理字符。 */
-function sliceUtf16Safe(text: string, maxUnits: number): string {
-  if (text.length <= maxUnits) return text;
-  if (maxUnits <= 0) return '';
-  let end = maxUnits;
-  const code = text.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end);
-}
-
-function renameWithWindowsRetry(tempPath: string, targetPath: string): void {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      fs.renameSync(tempPath, targetPath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (
-        process.platform === 'win32' &&
-        (code === 'EPERM' || code === 'EACCES') &&
-        attempt < RENAME_RETRY_ATTEMPTS
-      ) {
-        sleepSync(LOCK_RETRY_DELAY_MS);
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
-function writeFileAtomic0600(filePath: string, content: string): void {
-  const tempPath = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    renameWithWindowsRetry(tempPath, filePath);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    /* ignore on Windows */
-  }
-}
 
 function isLiveStatus(status: ViewExternalSessionStatus): boolean {
   return (
@@ -168,17 +115,31 @@ export class ExternalSessionRegistry {
     this.snapshotsDirPath = path.join(baseDir, EXTERNAL_SNAPSHOTS_DIR_NAME);
   }
 
-  /** 按更新时间倒序列出全部（或指定主项目根下的）外部会话记录；受管工作树会话按 `projectRoot` 归属。 */
-  listRecords(projectRoot?: string): ExternalSessionRecord[] {
+  /**
+   * 按更新时间倒序列出全部（或指定主项目根下的）外部会话记录；受管工作树会话按 `projectRoot` 归属。
+   *
+   * 过滤约束：默认排除已逻辑归档的记录；传 `onlyArchived: true` 时仅返回已归档记录，
+   * 传 `includeArchived: true` 时返回全量记录。
+   */
+  listRecords(
+    projectRoot?: string,
+    options: { readonly includeArchived?: boolean; readonly onlyArchived?: boolean } = {},
+  ): ExternalSessionRecord[] {
     const targetNorm = projectRoot ? normalizeProjectRoot(projectRoot) : undefined;
+    const { includeArchived = false, onlyArchived = false } = options;
     return Object.values(this.readRecordsMap())
-      .filter((rec) =>
-        targetNorm
+      .filter((rec) => {
+        if (onlyArchived) {
+          if (!rec.archived) return false;
+        } else if (!includeArchived && rec.archived) {
+          return false;
+        }
+        return targetNorm
           ? normalizeProjectRoot(
               rec.projectRoot ?? rec.worktree?.projectRoot ?? rec.workspaceRoot,
             ) === targetNorm
-          : true,
-      )
+          : true;
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
   }
 
@@ -203,6 +164,9 @@ export class ExternalSessionRegistry {
     const saved = this.mutateRecords((records) => {
       const existing = records[record.id];
       this.assertWritable(existing);
+      // 在认领锁内复核，拒绝旧快照恢复进程或覆盖并发写入的归档标记。
+      if (existing?.archived)
+        throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '请先取消归档再修改外部会话');
       if (resume && !existing) {
         throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', '外部会话已被删除');
       }
@@ -238,6 +202,27 @@ export class ExternalSessionRegistry {
       }
     }
     return saved;
+  }
+
+  /**
+   * 切换指定外部会话的逻辑归档状态，不删除只读展示快照与登记条目。
+   *
+   * 前置约束：调用方需确保目标会话不存在活跃运行中的子进程；若其他存活宿主仍持有写权，锁内拒绝写入。
+   */
+  setArchived(id: string, archived: boolean): ExternalSessionRecord | undefined {
+    if (!id || isReservedObjectPropertyName(id)) return undefined;
+    return this.mutateRecords((records) => {
+      if (!Object.hasOwn(records, id)) return undefined;
+      const existing = records[id]!;
+      this.assertWritable(existing);
+      if (archived && existing.owner)
+        throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话已重新启动，请稍后再试');
+      const next: ExternalSessionRecord = archived
+        ? { ...existing, archived: true, archivedAt: Date.now() }
+        : { ...existing, archived: undefined, archivedAt: undefined };
+      records[id] = next;
+      return next;
+    });
   }
 
   /** 删除指定外部会话记录并同步清理对应的只读展示快照文件。 */
@@ -512,6 +497,12 @@ export class ExternalSessionRegistry {
         owner: activeOwner,
         nativeSessionId: validNativeId,
         resumable: Boolean(item.resumable && validNativeId),
+        ...(item.archived === true
+          ? {
+              archived: true,
+              ...(typeof item.archivedAt === 'number' ? { archivedAt: item.archivedAt } : {}),
+            }
+          : { archived: undefined, archivedAt: undefined }),
       };
     }
     return map;

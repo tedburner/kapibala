@@ -9,6 +9,7 @@ export interface WorkspaceSpace {
   readonly trusted: boolean;
   readonly trustToken: string;
   readonly recentId?: string;
+  readonly createdAt?: number;
   readonly gitCapable?: boolean;
 }
 

@@ -389,3 +389,48 @@ async function loopback(home: string) {
   });
   return { guest, service, sent, subscriptions, detached, queried, completeSend };
 }
+
+test('真实桌面重启后重新附着只核对原回执，清理成功后不再查询或重发', async () => {
+  const { home, userData, dispose } = createIsolatedHome('kpbl-receipt-restart-');
+  const { guest, service, sent, queried, completeSend } = await loopback(home);
+  try {
+    for (const phase of ['send', 'recover', 'clean']) {
+      const app = await launchDesktop({ args: [entry], env: desktopEnvironment(home, userData) });
+      try {
+        const page = await firstWindow(app);
+        await page.getByRole('button', { name: '主机', exact: true }).click();
+        const host = page
+          .getByRole('region', { name: '主机', exact: true })
+          .getByRole('button', { name: new RegExp(guest.name) });
+        await expect(host).toContainText('已连接');
+        await host.click();
+        await page.getByRole('button', { name: '下一页' }).click();
+        await page.getByText('会话 31', { exact: true }).click();
+        const composer = page.getByRole('textbox', { name: '发送消息' });
+        await expect(composer).toBeEnabled();
+        if (phase === 'send') {
+          await composer.fill('pending');
+          await page.getByRole('button', { name: '发送', exact: true }).click();
+          await expect.poll(() => sent.length).toBe(1);
+        } else {
+          await expect
+            .poll(() => queried)
+            .toEqual([(sent[0] as { operationId: string }).operationId]);
+          await expect(composer).toBeEnabled();
+          expect(sent).toHaveLength(1);
+        }
+      } finally {
+        await stopDesktop(app);
+      }
+      if (phase === 'send') completeSend();
+      expect(
+        new RemoteHostStore(home).receipts(guest.hostId).get(JSON.stringify(['ws', '31'])),
+      ).toBe(phase === 'send' ? (sent[0] as { operationId: string }).operationId : undefined);
+    }
+    expect(queried).toHaveLength(1);
+  } finally {
+    completeSend();
+    await service.stop();
+    dispose();
+  }
+});

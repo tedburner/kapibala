@@ -3,6 +3,7 @@ import type { DesktopAPI } from '../../shared/contracts.js';
 import { buildExternalSessionKey, buildNativeSessionKey } from '../adapters/index.js';
 import {
   type WorkspaceHierarchyNode,
+  useDiffAnnotationStore,
   useSessionStore,
   useSettingsStore,
   useShellStore,
@@ -18,14 +19,26 @@ const scopeOf = (opened: OpenedSession) => ({
   sessionId: opened.sessionId,
 });
 
+/** 归档成功后的可撤销通知条目，支持 5 秒内一键恢复原生或外部代理会话。 */
+export interface ArchivedUndoToast {
+  readonly id: string;
+  readonly kind: 'native' | 'external';
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly title: string;
+}
+
 /**
- * 会话生命周期与确认弹窗状态子 Hook（改名、置顶、归档确认、永久删除确认、分叉摘要、取消运行、外部进程停止）。
+ * 会话生命周期与确认弹窗状态子 Hook（改名、置顶、直接归档与撤销、永久删除确认、分叉摘要、取消运行、外部进程停止）。
  */
 export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
   const [pendingRename, setPendingRename] = useState<SessionTarget>();
-  const [pendingArchive, setPendingArchive] = useState<SessionTarget>();
+  const [pendingArchive, setPendingArchive] = useState<
+    SessionTarget & { readonly kind?: 'native' | 'external' }
+  >();
   const [pendingDelete, setPendingDelete] = useState<SessionTarget>();
   const [pendingExternalDelete, setPendingExternalDelete] = useState<ExternalSessionDeleteTarget>();
+  const [archiveToasts, setArchiveToasts] = useState<readonly ArchivedUndoToast[]>([]);
 
   const refreshAllSpaces = async () => {
     for (const sp of rt.spaces) if (sp.trusted) await rt.refreshHistory(sp);
@@ -34,11 +47,65 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
 
   const pruneSessionRendererState = (sessionKey: string) => {
     useShellStore.getState().clearSessionWorkbench(sessionKey);
+    useDiffAnnotationStore.getState().clearSessionAnnotations(sessionKey);
     rt.clearSessionTerminals(sessionKey);
   };
 
-  const executeArchive = (workspaceId: string, conversationId: string) =>
+  const pushArchiveToast = (
+    kind: 'native' | 'external',
+    workspaceId: string,
+    sessionId: string,
+    title: string,
+  ) => {
+    const id = `${kind}:${workspaceId}:${sessionId}`;
+    setArchiveToasts((prev) => [
+      ...prev.filter((item) => item.id !== id),
+      { id, kind, workspaceId, sessionId, title },
+    ]);
+  };
+
+  const dismissArchiveToast = (id: string) => {
+    setArchiveToasts((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const undoArchiveToast = (toast: ArchivedUndoToast) =>
     void rt.act(async () => {
+      dismissArchiveToast(toast.id);
+      if (toast.kind === 'external') {
+        await api.external.unarchive({
+          workspaceId: toast.workspaceId,
+          sessionId: toast.sessionId,
+        });
+        await rt.refreshExternalList(toast.workspaceId);
+        rt.bumpArchiveRevision();
+        return;
+      }
+      await api.session.restore({
+        workspaceId: toast.workspaceId,
+        conversationId: toast.sessionId,
+      });
+      await refreshAllSpaces();
+    });
+
+  const executeArchive = (
+    workspaceId: string,
+    conversationId: string,
+    title = '未命名对话',
+    kind: 'native' | 'external' = 'native',
+  ) =>
+    void rt.act(async () => {
+      if (kind === 'external') {
+        await api.external.archive({ workspaceId, sessionId: conversationId });
+        pruneSessionRendererState(buildExternalSessionKey(conversationId));
+        if (rt.activeExternalRef.current?.sessionId === conversationId) {
+          await rt.detachActiveExternal();
+          useSessionStore.getState().openLaunchpad();
+        }
+        await rt.refreshExternalList(workspaceId);
+        rt.bumpArchiveRevision();
+        pushArchiveToast('external', workspaceId, conversationId, title);
+        return;
+      }
       await api.session.archive({ workspaceId, conversationId });
       pruneSessionRendererState(buildNativeSessionKey(workspaceId, conversationId));
       if (rt.opened?.workspaceId === workspaceId && rt.opened.conversationId === conversationId) {
@@ -47,6 +114,7 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
         useSessionStore.getState().openLaunchpad();
       }
       await refreshAllSpaces();
+      pushArchiveToast('native', workspaceId, conversationId, title);
     });
 
   const executeNativeDelete = (workspaceId: string, conversationId: string) =>
@@ -81,6 +149,9 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
     setPendingDelete,
     pendingExternalDelete,
     setPendingExternalDelete,
+    archiveToasts,
+    dismissArchiveToast,
+    undoArchiveToast,
     refreshAllSpaces,
     closeCurrentSession: () =>
       rt.act(async () => {
@@ -156,7 +227,7 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
       if (!pendingArchive) return;
       const target = pendingArchive;
       setPendingArchive(undefined);
-      executeArchive(target.workspaceId, target.conversationId);
+      executeArchive(target.workspaceId, target.conversationId, target.title, target.kind);
     },
     confirmDelete: () => {
       if (!pendingDelete) return;
@@ -170,12 +241,17 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
       setPendingExternalDelete(undefined);
       executeExternalDelete(target.workspaceId, target.sessionId);
     },
-    archiveNode: (workspaceId: string, conversationId: string, title = '未命名对话') => {
+    archiveNode: (
+      workspaceId: string,
+      conversationId: string,
+      title = '未命名对话',
+      kind: 'native' | 'external' = 'native',
+    ) => {
       if (useSettingsStore.getState().confirmations.archiveSession) {
-        setPendingArchive({ workspaceId, conversationId, title });
+        setPendingArchive({ workspaceId, conversationId, title, kind });
         return;
       }
-      executeArchive(workspaceId, conversationId);
+      executeArchive(workspaceId, conversationId, title, kind);
     },
     requestDeleteNode: (node: WorkspaceHierarchyNode) => {
       const needConfirm = useSettingsStore.getState().confirmations.deleteSession;

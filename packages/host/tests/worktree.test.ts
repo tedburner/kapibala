@@ -66,6 +66,31 @@ afterEach(() => {
 });
 
 describe('WorktreeService & ExecutionRootCoordinator', () => {
+  it('同提交切换分支或分离 HEAD 后拒绝预览与合并，原分支同名标签不干扰校验', async () => {
+    const repo = initMainGitRepo();
+    const service = new WorktreeService({ homeDir: makeTempDir('kpbl-branch-') });
+    const { binding } = await service.create({ projectRoot: repo, name: 'Bound' });
+    const { id, worktreePath, branch } = binding;
+    gitIn(repo, ['tag', branch]);
+    const file = path.join(worktreePath, 'README.md');
+    fs.writeFileSync(file, 'pending');
+    const { previewToken } = await service.previewMerge(id);
+    const head = gitIn(worktreePath, ['rev-parse', 'HEAD']);
+    for (const args of [
+      ['switch', '-c', 'other'],
+      ['switch', '--detach'],
+    ]) {
+      gitIn(worktreePath, args);
+      await expect(service.previewMerge(id)).rejects.toMatchObject({
+        code: 'WORKTREE_BRANCH_MISMATCH',
+      });
+      await expect(service.applyMerge({ id, previewToken })).rejects.toMatchObject({
+        code: 'WORKTREE_BRANCH_MISMATCH',
+      });
+      expect(gitIn(worktreePath, ['rev-parse', 'HEAD'])).toEqual(head);
+      expect(fs.readFileSync(file, 'utf8')).toBe('pending');
+    }
+  });
   it('creates kpbl/<slug>-<bucket> worktree, falls back on refs/heads/kpbl D/F collision, copies .worktreeinclude, and verifies 4-step link', async () => {
     const fakeHome = makeTempDir('kpbl-wt-home-');
     const repo = initMainGitRepo();

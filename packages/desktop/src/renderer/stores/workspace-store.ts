@@ -224,7 +224,7 @@ export function selectWorkspaceHierarchy(
           : undefined,
       harnessLabel: ext.harnessName,
       transportLabel: TRANSPORT_BADGE[ext.transport],
-      canArchive: false,
+      canArchive: !isRunning && !isWaiting,
       canPin: false,
       canRename: false,
       children: EMPTY_NODES,

@@ -42,6 +42,7 @@ import {
   type WorktreeService,
   verifyManagedWorktreeLink,
 } from '../worktree/index.js';
+import { executeExternalSessionArchive, executeExternalSessionDelete } from './archive-ops.js';
 import {
   deleteHarnessConfigCache,
   mergeHarnessConfigCache,
@@ -530,8 +531,11 @@ export class ExternalSessionService {
     }
   }
 
-  /** 列出指定已信任工作区（或全部已信任工作区）下的外部会话摘要；受管工作树会话归入所属 `projectRoot`。 */
-  listSessions(workspaceRoot?: string): ViewExternalSession[] {
+  /** 列出指定已信任工作区（或全部）外部会话摘要；默认排除已归档。 */
+  listSessions(
+    workspaceRoot?: string,
+    options?: { readonly includeArchived?: boolean; readonly onlyArchived?: boolean },
+  ): ViewExternalSession[] {
     const harnessMap = this.buildResolvedHarnessMap();
     const trustedCache = new Map<string, string | null>();
     const checkTrusted = (root: string): string | null => {
@@ -566,10 +570,10 @@ export class ExternalSessionService {
       const nativeRoot = this.requireTrustedWorkspace(workspaceRoot);
       trustedCache.set(workspaceRoot, nativeRoot);
       trustedCache.set(nativeRoot, nativeRoot);
-      const records = this.registry.listRecords(nativeRoot);
+      const records = this.registry.listRecords(nativeRoot, options);
       return records.filter(isRecordAllowed).map((rec) => this.toViewSession(rec, harnessMap));
     }
-    const records = this.registry.listRecords();
+    const records = this.registry.listRecords(undefined, options);
     return records.filter(isRecordAllowed).map((rec) => this.toViewSession(rec, harnessMap));
   }
 
@@ -1473,20 +1477,27 @@ export class ExternalSessionService {
     await slot.closing;
   }
 
-  /** 删除外部会话记录及其只读快照文件（若仍在运行先自动关闭子进程再删除）。 */
-  async deleteSession(sessionId: string, expectedWorkspaceRoot?: string): Promise<boolean> {
-    const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
-    const rec = this.registry.getRecord(resolvedId);
-    if (rec) {
-      this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), expectedWorkspaceRoot);
-    }
-    if (this.liveSlots.has(resolvedId) || this.openingSessions.has(resolvedId)) {
-      await this.closeSession(resolvedId, expectedWorkspaceRoot);
-    }
-    this.sessionSubscribers.delete(resolvedId);
-    const deleted = this.registry.deleteRecord(resolvedId);
-    this.notifyListChanged(rec ? this.recordProjectRootOf(rec) : undefined);
-    return deleted;
+  /** 逻辑归档、取消归档与物理删除外部代理会话。 */
+  archiveSession = (id: string, root?: string) =>
+    executeExternalSessionArchive(this.archiveCtx(), id, true, root);
+  unarchiveSession = (id: string, root?: string) =>
+    executeExternalSessionArchive(this.archiveCtx(), id, false, root);
+  deleteSession = (id: string, root?: string) =>
+    executeExternalSessionDelete(this.archiveCtx(), id, root);
+  private archiveCtx() {
+    return {
+      registry: this.registry,
+      liveSlots: this.liveSlots,
+      openingSessions: this.openingSessions,
+      closeSession: this.closeSession.bind(this),
+      resolveSessionId: this.resolveSessionId.bind(this),
+      verifyWorkspace: (rec: ExternalSessionRecord, r?: string) =>
+        this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), r),
+      logger: this.options.eventLogger,
+      notifyChanged: (rec?: ExternalSessionRecord) =>
+        this.notifyListChanged(rec ? this.recordProjectRootOf(rec) : undefined),
+      clearSubscribers: (sid: string) => void this.sessionSubscribers.delete(sid),
+    };
   }
 
   /**
@@ -1628,6 +1639,8 @@ export class ExternalSessionService {
     }
     const { projectRoot, executionRoot } = this.requireTrustedRecord(record);
     this.verifyExpectedWorkspace(projectRoot, input.expectedWorkspaceRoot);
+    if (record.archived)
+      throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '请先取消归档再回滚文件');
     this.coordinator?.assertNotFenced(executionRoot);
     if (this.coordinator?.hasActiveRuns(executionRoot)) {
       throw new ExternalHarnessError(
@@ -2485,6 +2498,7 @@ export class ExternalSessionService {
     record: ExternalSessionRecord,
     harnessMap?: ReadonlyMap<string, ExternalHarnessDefinition>,
   ): boolean {
+    if (record.archived) return false;
     const def = harnessMap
       ? harnessMap.get(record.harnessId)
       : this.buildResolvedHarnessMap().get(record.harnessId);

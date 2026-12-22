@@ -1,3 +1,4 @@
+import { type PendingReceiptStore, createMemoryReceiptStore } from '@kiturone/kapibala-client';
 import {
   type PresentationEvent,
   type PresentationState,
@@ -121,21 +122,44 @@ export interface RemoteClientState {
   error?: string;
 }
 
-// 主窗口切换主机或设置会卸载视图。只在当前进程按主机隔离未确认的操作号，不保存正文。
-const pendingByHost = new Map<string, Map<string, string>>();
+declare global {
+  interface Window {
+    kpblReceipt?: (host: string, key: string, operation?: string | null) => string | null;
+  }
+}
 
-/** 只在重新附着相同主机和会话后核对原操作，独立窗口的状态不与别的渲染进程共享。 */
-export function pendingOperations(hostId: string): Map<string, string> {
+/** 桌面窗口通过主进程共享未确认操作；主进程拒绝访问时阻止发送，不能把读取失败视为没有回执。 */
+function desktopReceipts(host: string): PendingReceiptStore {
+  const call = typeof window !== 'undefined' ? window.kpblReceipt : undefined;
+  if (!call) return createMemoryReceiptStore();
+  const access = (key: string, value?: string | null) => {
+    const result = call(host, key, value);
+    if (result === null) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    return result || undefined;
+  };
+  return {
+    get: (key) => access(key),
+    has: (key) => Boolean(access(key)),
+    set: (key, value) => access(key, value),
+    delete: (key) => access(key, null),
+  };
+}
+
+const pendingByHost = new Map<string, PendingReceiptStore>();
+
+/** 只在重新附着相同主机和会话后核对原操作，按 `hostId` 命名空间隔离。 */
+export function pendingOperations(hostId: string): PendingReceiptStore {
   let operations = pendingByHost.get(hostId);
   if (!operations) {
-    operations = new Map();
+    operations = desktopReceipts(hostId);
     pendingByHost.set(hostId, operations);
   }
   return operations;
 }
 
-/** 成功移除配对才清理记录；旧异步回执只可能持有已移出的 Map。 */
+/** 成功移除配对时彻底清理对应主机的内存与持久化回执记录。 */
 export function forgetPendingOperations(hostId: string): void {
+  pendingByHost.get(hostId)?.clear?.();
   pendingByHost.delete(hostId);
 }
 

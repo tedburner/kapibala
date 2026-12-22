@@ -177,6 +177,21 @@ describe('SettingsStage 壳内设置中心顶层结构与四大分组十五项�
         catalog: sampleCatalog,
       }),
     );
+    expect(generalStageHtml).toContain('当前默认模型：DeepSeek V3');
+    const emptyDefault = renderToStaticMarkup(
+      createElement(settingsMod.SettingsStage, {
+        tab: 'general',
+        catalog: {
+          ...sampleCatalog,
+          profiles: sampleCatalog.profiles.map((p) =>
+            p.id === sampleCatalog.defaultModel ? { ...p, credential: { configured: false } } : p,
+          ),
+        },
+        initialHarnesses: [{ enabled: true }, { enabled: false }],
+      }),
+    );
+    expect(emptyDefault).toContain('默认模型未启用或尚未配置凭证');
+    expect(emptyDefault).toContain('已启用 1 个外部代理');
     expect(generalStageHtml).toContain('恢复默认设置');
     expect(generalStageHtml).toContain('aria-label="配色模式"');
     expect(generalStageHtml).toContain('aria-label="搜索设置"');

@@ -56,6 +56,7 @@ import {
 import { isRemoteAudit } from '../shared/remote-audit.js';
 import type { Lane } from '../shared/wire-peer.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
+import { handleGitWorkbenchRpc } from './git-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';
 import { SettingsService } from './settings-service.js';
@@ -1017,6 +1018,7 @@ export class DesktopHost {
         const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         if (ws.kind !== 'project') throw new Error('WORKSPACE_KIND_INVALID');
+        if (this.worktrees.findByPath(ws.root)) throw new Error('WORKTREE_BRANCH_MISMATCH');
         return await checkoutLocalGitBranch(ws.root, p.branch, p.create === true);
       }
       case 'worktree.create': {
@@ -1480,6 +1482,24 @@ export class DesktopHost {
         await this.external.closeSession(current.session.id, ws.root);
         return {};
       }
+      case 'external.archived': {
+        const p = this.validatedParams(method, params);
+        const ws = this.workspaces.get(p.workspaceId, true);
+        return { items: this.external.listSessions(ws.root, { onlyArchived: true }) };
+      }
+      case 'external.archive': {
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
+        const archived = await this.external.archiveSession(current.session.id, ws.root);
+        if (archived) await this.terminals.closeBySession(`external:${current.session.id}`);
+        return { archived };
+      }
+      case 'external.unarchive': {
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
+        const restored = await this.external.unarchiveSession(current.session.id, ws.root);
+        return { restored };
+      }
       case 'external.delete': {
         const p = this.validatedParams(method, params);
         const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
@@ -1566,6 +1586,13 @@ export class DesktopHost {
           getSession: (id) => this.kernel.session(id),
         });
         if (configRes.handled) return configRes.result;
+        const gitRes = await handleGitWorkbenchRpc(method, params, {
+          resolveRoot: this.resolveVerifiedExecutionRoot.bind(this),
+          isManaged: (root) => !!this.worktrees.findByPath(root),
+          logger: this.observability.logger,
+          homeDirectory: this.workspaces.home,
+        });
+        if (gitRes !== undefined) return gitRes;
         const res = await handleV019DesktopRpc(method, params, {
           homeDir: this.workspaces.home,
           observability: this.observability,
@@ -2038,7 +2065,7 @@ export class DesktopHost {
       await manager.close();
     }
     try {
-      for (const ext of this.external.listSessions(workspaceRoot)) {
+      for (const ext of this.external.listSessions(workspaceRoot, options)) {
         if (ext.worktree?.id) bound.add(ext.worktree.id);
       }
     } catch {
@@ -2812,7 +2839,7 @@ async function readLocalGitBranches(
   try {
     const { stdout } = await execFileAsync(
       'git',
-      ['branch', '--format=%(HEAD)\t%(refname:short)', '--sort=-committerdate'],
+      ['branch', '--format=%(HEAD)\t%(refname:strip=2)', '--sort=-committerdate'],
       { cwd, timeout: 3_000, maxBuffer: 512 * 1024, windowsHide: true },
     );
     let currentBranch: string | undefined;
@@ -2856,7 +2883,9 @@ async function checkoutLocalGitBranch(
   ) {
     throw new Error('INVALID_BRANCH_NAME');
   }
-  const args = create ? ['checkout', '-b', branch] : ['checkout', branch];
+  const args = create
+    ? ['checkout', '-b', branch]
+    : ['switch', '--no-overwrite-ignore', '--', branch];
   try {
     await execFileAsync('git', args, {
       cwd,

@@ -18,11 +18,13 @@ import {
 } from '../../ui/index.js';
 import { SessionDeleteDialog, type SessionTarget } from '../dialogs/index.js';
 import { ArchivePreviewModal, type ArchivedPreviewTarget } from './ArchivePreviewModal.js';
+import { ArchivedExternalRows, filterArchivedWorkspaceGroups } from './ArchivedExternalRows.js';
 
-/** 单个空间下的已归档会话分组。 */
+/** 单个空间下的已归档会话分组（含原生会话与已归档外部代理会话）。 */
 export interface ArchivedWorkspaceGroup {
   readonly space: Workspace;
   readonly list: Output<'session.archived'>;
+  readonly externalItems?: Output<'external.archived'>['items'];
 }
 
 /** 受管 Git Worktree 概览条目。 */
@@ -95,7 +97,6 @@ export function ArchivesPage({
   useEffect(() => {
     if (initialArchivedGroups) setGroups(initialArchivedGroups);
   }, [initialArchivedGroups]);
-
   useEffect(() => {
     if (!active || initialArchivedGroups || typeof window === 'undefined' || !window.kapibala) {
       return undefined;
@@ -112,6 +113,9 @@ export function ArchivesPage({
           trustedSpaces.map(async (space) => ({
             space,
             list: await window.kapibala.session.archived(space.id),
+            externalItems: window.kapibala.external.archived
+              ? (await window.kapibala.external.archived(space.id)).items
+              : [],
           })),
         );
         if (!cancelled) {
@@ -130,23 +134,25 @@ export function ArchivesPage({
     };
   }, [active, archiveRevision, initialArchivedGroups, reloadTick, resolvedSpaces]);
 
-  const derivedWorktrees = useMemo<readonly ManagedWorktreeSummary[]>(() => {
-    if (propWorktrees) return propWorktrees;
-    const list: ManagedWorktreeSummary[] = [];
-    for (const space of resolvedSpaces) {
-      for (const item of storeHistories[space.id]?.items ?? []) {
-        if (item.worktree) {
-          list.push({
-            ...item.worktree,
-            workspaceName: space.name,
-            sessionTitle: item.title || '未命名对话',
-            prunable: false,
-          });
-        }
-      }
-    }
-    return list;
-  }, [propWorktrees, resolvedSpaces, storeHistories]);
+  const derivedWorktrees = useMemo<readonly ManagedWorktreeSummary[]>(
+    () =>
+      propWorktrees ??
+      resolvedSpaces.flatMap((space) =>
+        (storeHistories[space.id]?.items ?? []).flatMap((item) =>
+          item.worktree
+            ? [
+                {
+                  ...item.worktree,
+                  workspaceName: space.name,
+                  sessionTitle: item.title || '未命名对话',
+                  prunable: false,
+                },
+              ]
+            : [],
+        ),
+      ),
+    [propWorktrees, resolvedSpaces, storeHistories],
+  );
 
   function openPreview(space: Workspace, conversationId: string, title: string): void {
     setPreviewTarget({ space, conversationId, title });
@@ -239,21 +245,11 @@ export function ArchivesPage({
     }
   }
 
-  const totalArchivedCount = groups.reduce((acc, g) => acc + g.list.total, 0);
-  const keyword = query.trim().toLowerCase();
-  const filteredGroups = groups
-    .map(({ space, list }) => ({
-      space,
-      list,
-      visibleItems: keyword
-        ? list.items.filter(
-            (item) =>
-              (item.title || '未命名对话').toLowerCase().includes(keyword) ||
-              space.name.toLowerCase().includes(keyword),
-          )
-        : list.items,
-    }))
-    .filter((g) => g.visibleItems.length > 0);
+  const totalArchivedCount = groups.reduce(
+    (acc, g) => acc + g.list.total + (g.externalItems?.length ?? 0),
+    0,
+  );
+  const filteredGroups = filterArchivedWorkspaceGroups(groups, query);
   const prunableCount = derivedWorktrees.filter((w) => w.prunable).length;
 
   return (
@@ -294,16 +290,28 @@ export function ArchivesPage({
           title={locale === 'en' ? 'No Matching Archives' : '没有匹配的归档对话'}
         />
       ) : (
-        filteredGroups.map(({ space, list, visibleItems }) => (
+        filteredGroups.map(({ space, list, visibleItems, visibleExternalItems }) => (
           <SettingSection
             key={space.id}
             title={space.name}
             description={
               list.total > list.items.length
-                ? `共 ${list.total} 条归档，当前展示最近 ${list.items.length} 条。`
-                : `共 ${list.total} 条已归档对话`
+                ? `共 ${list.total + visibleExternalItems.length} 条归档，当前展示最近 ${list.items.length + visibleExternalItems.length} 条。`
+                : `共 ${list.total + visibleExternalItems.length} 条已归档对话`
             }
           >
+            <ArchivedExternalRows
+              space={space}
+              items={visibleExternalItems}
+              timeFormat={timeFormat}
+              restoringId={restoringId}
+              onSetRestoringId={setRestoringId}
+              onMutated={() => {
+                setReloadTick((n) => n + 1);
+                onArchivedChanged?.();
+              }}
+              report={report}
+            />
             {visibleItems.map((item) => {
               const titleText = item.title || '未命名对话';
               return (

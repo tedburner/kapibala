@@ -11,6 +11,7 @@ import { useSettingsStore } from '../../stores/index.js';
 import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
 import { ImageAttachmentGallery } from './ImageAttachmentGallery.js';
 import { ProcessGroup } from './ProcessGroup.js';
+import { TurnModifiedBar } from './TurnModifiedBar.js';
 
 /** 用户消息气泡解析出的结构化溯源元数据（防原始 XML 包络直接泄漏到屏幕）。 */
 export interface ParsedUserProvenance {
@@ -31,15 +32,8 @@ const ATTR_PAIR_RE = /([a-zA-Z_][a-zA-Z0-9_-]*)="([^"]*)"/g;
 
 function parseXmlAttributes(attrSource: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  ATTR_PAIR_RE.lastIndex = 0;
-  let match = ATTR_PAIR_RE.exec(attrSource);
-  while (match !== null) {
-    const key = match[1];
-    const val = match[2];
-    if (key && val !== undefined) {
-      attrs[key] = val;
-    }
-    match = ATTR_PAIR_RE.exec(attrSource);
+  for (const m of attrSource.matchAll(ATTR_PAIR_RE)) {
+    if (m[1] && m[2] !== undefined) attrs[m[1]] = m[2];
   }
   return attrs;
 }
@@ -53,21 +47,19 @@ export function parseUserMessageProvenance(rawText: string): ParsedUserProvenanc
   if (trimmed.startsWith('<watch-event ')) {
     const firstTagEnd = trimmed.indexOf('>');
     const attrs = firstTagEnd > 0 ? parseXmlAttributes(trimmed.slice(13, firstTagEnd)) : {};
-    const target = attrs.target || attrs.kind || '文件或端口变化';
     return {
       cleanText: '',
       references: [],
-      systemSummary: `监视事件已触发 · ${target}`,
+      systemSummary: `监视事件已触发 · ${attrs.target || attrs.kind || '文件或端口变化'}`,
     };
   }
   if (trimmed.startsWith('<subagent-notification ')) {
     const firstTagEnd = trimmed.indexOf('>');
     const attrs = firstTagEnd > 0 ? parseXmlAttributes(trimmed.slice(23, firstTagEnd)) : {};
-    const taskLabel = attrs.description || attrs.role || attrs.agentId || '子代理任务';
     return {
       cleanText: '',
       references: [],
-      systemSummary: `↳ 子代理通知 · ${taskLabel}`,
+      systemSummary: `↳ 子代理通知 · ${attrs.description || attrs.role || attrs.agentId || '子代理任务'}`,
     };
   }
 
@@ -135,6 +127,8 @@ const NOOP_REPORT = () => {};
  */
 export interface TurnItemProps {
   readonly turn: UnifiedTurn;
+  /** 是否为当前会话最新一轮回复（为 `true` 时常驻展示复制与重试入口）。 */
+  readonly isLatestTurn?: boolean;
   readonly harnessKind?: 'native' | 'external';
   readonly harnessLabel?: string;
   readonly workspaceRoot?: string;
@@ -154,6 +148,7 @@ export interface TurnItemProps {
  */
 export const TurnItem = memo(function TurnItem({
   turn,
+  isLatestTurn = false,
   harnessKind = 'native',
   harnessLabel,
   workspaceRoot,
@@ -368,13 +363,18 @@ export const TurnItem = memo(function TurnItem({
             </output>
           ) : null}
 
+          <TurnModifiedBar turn={turn} onOpenWorkbenchTarget={onOpenWorkbenchTarget} />
+
           {turn.state !== 'streaming' &&
           (assistantCopyText ||
             turn.canRegenerate ||
             turn.canRestoreCheckpoint ||
             metaText ||
             turn.usage) ? (
-            <footer className="kpbl-turn-footer">
+            <footer
+              className="kpbl-turn-footer"
+              data-latest={isLatestTurn || turn.state === 'interrupted' ? 'true' : undefined}
+            >
               {metaText || turn.usage ? (
                 <div className="kpbl-turn-meta">
                   {metaText ? <span>{metaText}</span> : null}

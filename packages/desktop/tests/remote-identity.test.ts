@@ -157,3 +157,21 @@ it('重配失败后仍可使用已保存的主机，不会用候选地址覆盖�
   expect(manager.summaries()[0]?.url).toBe(saved.url);
   expect(new RemoteHostStore(home).get(saved.hostId)).toEqual(saved);
 }, 20000);
+
+it('独立窗口与主窗口按已配对主机恢复未决回执，解除配对后清除', () => {
+  const { home, identity } = setup();
+  const hosts = new RemoteHostStore(home);
+  const input = {
+    name: '主机',
+    url: 'ws://10.0.0.1:47831/kapibala',
+    hostStaticKey: identity.staticPublicKey,
+  };
+  const { hostId } = hosts.upsert(input);
+  hosts.receipts(hostId).set('["ws","conversation"]', 'op');
+  const reopened = new RemoteHostStore(home);
+  expect(reopened.receipts(hostId).get('["ws","conversation"]')).toBe('op');
+  reopened.remove(hostId);
+  expect(() => reopened.receipts(hostId)).toThrow('FORBIDDEN');
+  reopened.upsert(input);
+  expect(reopened.receipts(hostId).has('["ws","conversation"]')).toBe(false);
+});

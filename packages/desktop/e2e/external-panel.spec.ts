@@ -118,6 +118,13 @@ test.describe
         timeout: 15_000,
       });
       await expect(page.getByText(/模型缓存：已缓存 \d+ 个模型/)).toBeVisible();
+      const enabled = await page.evaluate(
+        async () =>
+          (await window.kapibala.external.harnesses()).harnesses.filter((h) => h.enabled).length,
+      );
+      expect(enabled).toBeGreaterThan(0);
+      await page.getByRole('tab', { name: '常规', exact: true }).click();
+      await expect(page.getByText(`已启用 ${enabled} 个外部代理。`, { exact: true })).toBeVisible();
     });
 
     test('Antigravity 额度在输入框右端按需查询，支持刷新和 Esc 关闭', async () => {
@@ -397,5 +404,19 @@ test.describe
       ).toBeVisible({ timeout: 15_000 });
       await expect(chatLog.getByText('Codex · GPT-6-Astra · Extra High')).toBeVisible();
       await expect(chatLog.getByText('Codex · GPT-6-Luna · High')).toBeVisible();
+      await page.getByRole('button', { name: '会话操作', exact: true }).click();
+      await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
+      await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '打开设置' }).click();
+      await page.getByRole('tab', { name: '会话归档', exact: true }).click();
+      const settings = page.getByRole('region', { name: '设置中心', exact: true });
+      await settings.getByRole('button', { name: '删除会话', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: '删除外部会话记录？' });
+      await confirm.getByRole('button', { name: '取消', exact: true }).click();
+      await settings.getByRole('button', { name: '查看内容', exact: true }).click();
+      const preview = page.getByRole('dialog').filter({ hasText: 'Codex config:' });
+      await expect(preview).toBeVisible();
+      await preview.getByRole('button', { name: '恢复', exact: true }).click();
+      await expect(preview).toBeHidden();
     });
   });

@@ -45,6 +45,7 @@ import {
   reconnectErrorCopy,
   shouldAutoReconnectControl,
 } from './daemon-manager.js';
+import { handleMainV0114AppAction, handlePreviewPickElement } from './external-editor.js';
 import { HostGuard } from './guard.js';
 import {
   type MainFallbackLogInput,
@@ -520,6 +521,20 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       await shell.openExternal(parsed.href);
       return {};
     }
+    case 'app.openInEditor':
+    case 'app.revealInFolder':
+    case 'app.saveExportFile': {
+      const parsed = PARAMS[method].parse(params) as Record<string, unknown>;
+      const allowedRoots = [
+        ...[...registry.values()].filter((item) => item.trusted).map((item) => item.root),
+        path.join(homeDirectory, '.kapibala', 'worktrees'),
+      ];
+      return await handleMainV0114AppAction(method, parsed, {
+        allowedRoots,
+        isolated: Boolean(isolated),
+        parentWindow: window,
+      });
+    }
     case 'preferences.read':
       return projectPreferences();
     case 'preferences.update': {
@@ -680,9 +695,9 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       }
       if (method !== 'workspace.pick' && workspace.trusted)
         preferences.recent(workspace.root, workspace.name);
-      workspace.recentId = preferences
-        .read()
-        .recent.find((item) => item.root === workspace.root)?.id;
+      const recent = preferences.read().recent.find((item) => item.root === workspace.root);
+      workspace.recentId = recent?.id;
+      workspace.createdAt = recent?.createdAt;
     }
     guard.register({ id: workspace.id, root: workspace.root });
     registry.set(workspace.id, workspace);
@@ -1045,6 +1060,15 @@ else {
       if (!isAllowedLocalPreviewPath(target, { workspaceRoots, homeDirectory }))
         throw new Error('FORBIDDEN');
       return readImageDataUrl(target);
+    });
+    // 预览面板元素拾取（Design Mode）：仅允许主窗口主帧针对已校验的沙箱/回环子帧执行只读一次性拾取。
+    ipcMain.handle('kpbl:preview-pick-element', async (event, rawTargetUrl: unknown) => {
+      const win = window;
+      if (!isTrustedMainFrameEvent(event) || !win) throw new Error('FORBIDDEN');
+      const hostOrigin = developmentURL ? new URL(developmentURL).origin : undefined;
+      return await handlePreviewPickElement(win, rawTargetUrl, hostOrigin, (status) =>
+        recordMainEvent({ level: 'info', event: 'main.preview_picker', fields: { status } }),
+      );
     });
     nativeTheme.on('updated', () => {
       syncWindowTheme(window);

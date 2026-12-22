@@ -114,16 +114,20 @@ export function useWorkbenchController(
   // 当工作台打开在「变更」标签（或会话累计 diffSummary 变化）时拉取真实检查点与 Diff 补丁。
   const diffTabPayloadOrdinal =
     typeof activeTab?.payload?.turnOrdinal === 'number' ? activeTab.payload.turnOrdinal : undefined;
+  const diffFile = activeTab?.payload?.filePath;
   const diffTabWorktreeMerge = activeTab?.payload?.mode === 'worktree-merge';
 
   useEffect(() => {
     if (diffTabPayloadOrdinal !== undefined) {
       setDiffScope('checkpoint');
       setSelectedCpOrdinal(diffTabPayloadOrdinal);
-    } else if (diffTabWorktreeMerge && activeWorktree) {
+    } else if (diffFile) {
+      setDiffScope('session');
+      setSelectedCpOrdinal(undefined);
+    } else if (diffTabWorktreeMerge && activeWorktreeId) {
       setDiffScope('worktree_base');
     }
-  }, [activeWorktree, diffTabPayloadOrdinal, diffTabWorktreeMerge]);
+  }, [activeWorktreeId, diffFile, diffTabPayloadOrdinal, diffTabWorktreeMerge]);
 
   const diffSummaryKey = [
     rt.run?.phase ?? 'idle',
@@ -152,6 +156,7 @@ export function useWorkbenchController(
         : undefined;
 
     const load = async () => {
+      if (diffScope === 'git') return;
       if (cpTarget) {
         const cpRes = await api.checkpoint.list(cpTarget).catch(() => ({ items: [] }));
         if (!cancelled) setCheckpoints(cpRes.items);
@@ -259,6 +264,7 @@ export function useWorkbenchController(
 
   if (!workspaceId || (!sessionKey && !rt.workspace?.trusted)) return undefined;
   const previewProps = {
+    draftScope: buildDraftScopeKey(sessionKey, workspaceId),
     files: sessionKey ? previewFiles : [],
     workspaceRoot: executionRoot,
     onCreatePreviewUrl,
@@ -298,6 +304,7 @@ export function useWorkbenchController(
   return {
     sessionKey,
     diffProps: {
+      workspaceId,
       files: diffFiles,
       checkpoints,
       worktree: activeWorktree,

@@ -1,12 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { formatActivityTimestamp } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
-import {
-  type WorkspaceHierarchyNode,
-  type WorkspaceHierarchyView,
-  type WorkspaceHistoryPage,
-  type WorkspaceSpace,
-  useSettingsStore,
+import { useSettingsStore } from '../../stores/index.js';
+import type {
+  WorkspaceHierarchyNode,
+  WorkspaceHierarchyView,
+  WorkspaceHistoryPage,
+  WorkspaceSpace,
 } from '../../stores/index.js';
 import {
   ActionMenu,
@@ -15,8 +15,13 @@ import {
   Button,
   Icon,
   IconButton,
-  StatusDot,
 } from '../../ui/index.js';
+import { WorkspaceSessionRow } from './WorkspaceSessionRow.js';
+import {
+  type WorkspaceSortMode,
+  reorderManualWorkspaceIds,
+  sortWorkspaceSpaces,
+} from './workspace-sort.js';
 
 /**
  * 格式化历史会话相对活动时间；非法或零时间戳返回空串，绝不伪造「刚刚」（017 §6.1）。
@@ -48,186 +53,12 @@ export interface WorkspaceTreeProps {
   readonly onArchiveSession?: (node: WorkspaceHierarchyNode) => void;
   readonly onDeleteSession?: (node: WorkspaceHierarchyNode) => void;
   readonly onPageChange?: (space: WorkspaceSpace, page: number) => void;
-}
-
-interface SessionRowItemProps {
-  readonly node: WorkspaceHierarchyNode;
-  readonly activeSessionKey?: string | null;
-  readonly isChild?: boolean;
-  readonly onSelectSession: (node: WorkspaceHierarchyNode) => void;
-  readonly onRenameSession?: (node: WorkspaceHierarchyNode) => void;
-  readonly onTogglePinSession?: (node: WorkspaceHierarchyNode) => void;
-  readonly onArchiveSession?: (node: WorkspaceHierarchyNode) => void;
-  readonly onDeleteSession?: (node: WorkspaceHierarchyNode) => void;
-}
-
-function SessionNodeRow({
-  node,
-  activeSessionKey,
-  isChild = false,
-  onSelectSession,
-  onRenameSession,
-  onTogglePinSession,
-  onArchiveSession,
-  onDeleteSession,
-}: SessionRowItemProps) {
-  const { locale, t } = useI18n();
-  const timeFormat = useSettingsStore((s) => s.general.timeFormat);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const active = node.sessionKey === activeSessionKey;
-  const displayTitle =
-    isChild && node.delegationTaskName ? `↳ ${node.delegationTaskName}` : node.title;
-  const localizedStatus = (() => {
-    if (!node.statusText || locale !== 'en') return node.statusText;
-    const m = /^待审批\s+(\d+)$/.exec(node.statusText);
-    if (m) return t('rail.statusApprovalCount', { count: Number(m[1]) });
-    if (node.statusText === '待审批') return t('rail.waitingApproval');
-    if (node.statusText === '运行中') return t('rail.statusRunning');
-    if (node.statusText === '✓ 完成') return t('rail.statusDone');
-    if (node.statusText === '失败') return t('rail.statusFailed');
-    return node.statusText;
-  })();
-  const tailText =
-    localizedStatus ?? formatActivityTimestamp(node.lastActivityAt, timeFormat, locale);
-
-  const menuEntries: ActionMenuEntry[] = [];
-  if (node.canRename && onRenameSession) {
-    menuEntries.push({
-      id: 'rename',
-      label: t('rail.rename'),
-      icon: 'pencil',
-      onSelect: () => onRenameSession(node),
-    });
-  }
-  if (node.canPin && onTogglePinSession) {
-    menuEntries.push({
-      id: 'pin',
-      label: node.pinned ? t('rail.unpin') : t('rail.pin'),
-      icon: node.pinned ? 'push-pin-slash' : 'push-pin',
-      onSelect: () => onTogglePinSession(node),
-    });
-  }
-  if (node.kind === 'native' && onArchiveSession) {
-    menuEntries.push({
-      id: 'archive',
-      label: t('rail.archive'),
-      icon: 'archive',
-      disabled: !node.canArchive,
-      onSelect: () => onArchiveSession(node),
-    });
-  }
-  if (onDeleteSession) {
-    if (menuEntries.length > 0) {
-      menuEntries.push({ type: 'separator', id: 'sep-danger' });
-    }
-    menuEntries.push({
-      id: 'delete',
-      label: t('rail.delete'),
-      icon: 'trash',
-      danger: true,
-      onSelect: () => onDeleteSession(node),
-    });
-  }
-
-  const leadingGlyph = node.liveStatus ? (
-    <StatusDot
-      status={
-        node.liveStatus === 'waiting_approval'
-          ? 'waiting_approval'
-          : node.liveStatus === 'running'
-            ? 'running'
-            : 'warning'
-      }
-    />
-  ) : isChild ? (
-    <Icon name="arrow-bend-down-left" size={13} />
-  ) : node.pinned ? (
-    <Icon name="push-pin" size={14} />
-  ) : node.kind === 'external' ? (
-    <Icon name="plugs-connected" size={14} />
-  ) : (
-    <Icon name="file-text" size={14} />
-  );
-
-  return (
-    <div className="kpbl-tree-node">
-      <div
-        data-active={active ? 'true' : undefined}
-        data-child={isChild ? 'true' : undefined}
-        data-menu-open={menuOpen ? 'true' : undefined}
-        className="kpbl-tree-row"
-      >
-        <span className="inline-flex items-center justify-center">{leadingGlyph}</span>
-        <button
-          type="button"
-          title={node.harnessLabel ? `${node.title} (${node.harnessLabel})` : node.title}
-          aria-current={active ? 'page' : undefined}
-          className="kpbl-tree-select-btn"
-          onClick={() => onSelectSession(node)}
-        >
-          {displayTitle}
-        </button>
-        <span className="kpbl-tree-tail">
-          <span className="kpbl-tree-tail-meta">
-            {node.liveStatus === 'waiting_approval' ? (
-              <Badge tone="pulse">{tailText || t('rail.waitingApproval')}</Badge>
-            ) : (
-              tailText
-            )}
-          </span>
-          {menuEntries.length > 0 ? (
-            <span className="kpbl-tree-tail-menu">
-              <ActionMenu
-                label={t('rail.sessionActionsAria', { title: node.title })}
-                open={menuOpen}
-                onOpenChange={setMenuOpen}
-                items={menuEntries}
-                renderTrigger={(triggerProps) => (
-                  <IconButton
-                    size="xs"
-                    icon="dots-three"
-                    aria-label={t('rail.sessionActionsAria', { title: node.title })}
-                    aria-haspopup={triggerProps['aria-haspopup']}
-                    aria-expanded={triggerProps['aria-expanded']}
-                    onClick={triggerProps.toggle}
-                  />
-                )}
-              />
-            </span>
-          ) : null}
-        </span>
-      </div>
-
-      {node.worktree ? (
-        <div className="kpbl-tree-subrow">
-          <span>{`⎇ ${node.worktree.branch}`}</span>
-          {node.diffSummary ? (
-            <span>{`+${node.diffSummary.additions} −${node.diffSummary.deletions}`}</span>
-          ) : null}
-        </div>
-      ) : null}
-
-      {node.children.length > 0
-        ? node.children.map((child) => (
-            <SessionNodeRow
-              key={child.sessionKey}
-              node={child}
-              activeSessionKey={activeSessionKey}
-              isChild={true}
-              onSelectSession={onSelectSession}
-              onRenameSession={onRenameSession}
-              onTogglePinSession={onTogglePinSession}
-              onArchiveSession={onArchiveSession}
-              onDeleteSession={onDeleteSession}
-            />
-          ))
-        : null}
-    </div>
-  );
+  readonly onOpenInEditor?: (space: WorkspaceSpace) => void;
+  readonly onRevealInFolder?: (space: WorkspaceSpace) => void;
 }
 
 /**
- * 工作区与层级会话树（`WorkspaceTree`）：承载多项目空间折叠、委派子代理层级缩进与 Worktree 分支副行。
+ * 工作区与层级会话树（`WorkspaceTree`）：承载多项目空间折叠、排序与拖拽、委派子代理层级缩进与 Worktree 分支副行。
  */
 export function WorkspaceTree({
   spaces,
@@ -246,9 +77,90 @@ export function WorkspaceTree({
   onArchiveSession,
   onDeleteSession,
   onPageChange,
+  onOpenInEditor,
+  onRevealInFolder,
 }: WorkspaceTreeProps) {
   const { t } = useI18n();
-  const allTemporary = spaces.flatMap((space) => {
+  const saved = useSettingsStore((s) => s.general.workspaceSort);
+  const [local, setLocal] = useState<{ mode: WorkspaceSortMode; manualOrder: string[] }>();
+  const sortPref = local ?? saved ?? { mode: 'manual' as const, manualOrder: [] };
+  const setSortPref = (next: typeof sortPref) => {
+    if (spaces.some((sp) => sp.kind === 'project' && !sp.recentId)) {
+      setLocal(next);
+      return;
+    }
+    void useSettingsStore
+      .getState()
+      .updatePreferences({ general: { workspaceSort: next } })
+      .catch(() => setLocal(next));
+  };
+  const [draggedSpaceId, setDraggedSpaceId] = useState<string | null>(null);
+
+  const sortedSpaces = useMemo(
+    () => sortWorkspaceSpaces(spaces, sortPref, historiesByWorkspace, hierarchies),
+    [spaces, sortPref, historiesByWorkspace, hierarchies],
+  );
+
+  const updateSortMode = (mode: WorkspaceSortMode) => {
+    const next = { ...sortPref, mode };
+    setSortPref(next);
+  };
+
+  const handleDropSpace = (targetId: string) => {
+    if (!draggedSpaceId || draggedSpaceId === targetId) return;
+    const currentProjectIds = sortedSpaces
+      .filter((s) => s.kind !== 'default')
+      .map((s) => s.recentId ?? s.id);
+    const nextOrder = reorderManualWorkspaceIds(currentProjectIds, draggedSpaceId, targetId);
+    const next = { mode: 'manual' as const, manualOrder: nextOrder };
+    setSortPref(next);
+    setDraggedSpaceId(null);
+  };
+
+  const handleOpenEditor = (space: WorkspaceSpace) => {
+    if (onOpenInEditor) {
+      onOpenInEditor(space);
+      return;
+    }
+    void window.kapibala?.app.openInEditor?.({ rootPath: space.root }).catch(() => {});
+  };
+
+  const handleRevealFolder = (space: WorkspaceSpace) => {
+    if (onRevealInFolder) {
+      onRevealInFolder(space);
+      return;
+    }
+    void window.kapibala?.app.revealInFolder?.({ rootPath: space.root }).catch(() => {});
+  };
+
+  const sortMenuItems: ActionMenuEntry[] = [
+    {
+      id: 'sort-manual',
+      label: t('rail.sortManual'),
+      icon: sortPref.mode === 'manual' ? 'check' : undefined,
+      onSelect: () => updateSortMode('manual'),
+    },
+    {
+      id: 'sort-recent',
+      label: t('rail.sortRecent'),
+      icon: sortPref.mode === 'recent' ? 'check' : undefined,
+      onSelect: () => updateSortMode('recent'),
+    },
+    {
+      id: 'sort-created',
+      label: t('rail.sortCreated'),
+      icon: sortPref.mode === 'created' ? 'check' : undefined,
+      onSelect: () => updateSortMode('created'),
+    },
+    {
+      id: 'sort-title',
+      label: t('rail.sortTitle'),
+      icon: sortPref.mode === 'title' ? 'check' : undefined,
+      onSelect: () => updateSortMode('title'),
+    },
+  ];
+
+  const allTemporary = sortedSpaces.flatMap((space) => {
     const view = hierarchies[space.id];
     return view?.showTemporaryGroup ? view.temporaryNodes : [];
   });
@@ -262,7 +174,7 @@ export function WorkspaceTree({
             <span className="tabular-nums">{allTemporary.length}</span>
           </div>
           {allTemporary.map((node) => (
-            <SessionNodeRow
+            <WorkspaceSessionRow
               key={node.sessionKey}
               node={node}
               activeSessionKey={activeSessionKey}
@@ -275,23 +187,79 @@ export function WorkspaceTree({
       <div className="kpbl-workspace-group">
         <div className="kpbl-section-heading">
           <span>{t('rail.workspacesGroup')}</span>
-          {onCreateProject ? (
-            <IconButton
-              size="xs"
-              icon="folder-plus"
-              aria-label={t('rail.addProjectAria')}
-              onClick={onCreateProject}
-            />
-          ) : null}
+          <span className="inline-flex items-center gap-0.5">
+            {sortedSpaces.length > 1 ? (
+              <ActionMenu
+                label={t('rail.sortProjectsAria')}
+                items={sortMenuItems}
+                renderTrigger={(triggerProps) => (
+                  <IconButton
+                    size="xs"
+                    icon="sliders"
+                    aria-label={t('rail.sortProjectsAria')}
+                    aria-haspopup={triggerProps['aria-haspopup']}
+                    aria-expanded={triggerProps['aria-expanded']}
+                    onClick={triggerProps.toggle}
+                  />
+                )}
+              />
+            ) : null}
+            {onCreateProject ? (
+              <IconButton
+                size="xs"
+                icon="folder-plus"
+                aria-label={t('rail.addProjectAria')}
+                onClick={onCreateProject}
+              />
+            ) : null}
+          </span>
         </div>
 
-        {spaces.map((space) => {
+        {sortedSpaces.map((space) => {
           const isOpen = expandedWorkspaces?.[space.id] ?? space.id === activeWorkspaceId;
           const view = hierarchies[space.id];
           const rootNodes = view?.rootNodes ?? [];
+          const canDragSpace = sortPref.mode === 'manual' && space.kind !== 'default';
+          const spaceMenuItems: ActionMenuEntry[] = [
+            {
+              id: 'open-editor',
+              label: t('rail.openInEditor'),
+              icon: 'code',
+              onSelect: () => handleOpenEditor(space),
+            },
+            {
+              id: 'reveal-folder',
+              label: t('rail.revealInFolder'),
+              icon: 'folder-open',
+              onSelect: () => handleRevealFolder(space),
+            },
+          ];
 
           return (
-            <div key={space.id} className="kpbl-workspace-group">
+            <div
+              key={space.id}
+              className="kpbl-workspace-group"
+              draggable={canDragSpace}
+              onDragStart={
+                canDragSpace ? () => setDraggedSpaceId(space.recentId ?? space.id) : undefined
+              }
+              onDragOver={
+                canDragSpace
+                  ? (e) => {
+                      e.preventDefault();
+                    }
+                  : undefined
+              }
+              onDrop={
+                canDragSpace
+                  ? (e) => {
+                      e.preventDefault();
+                      handleDropSpace(space.recentId ?? space.id);
+                    }
+                  : undefined
+              }
+              onDragEnd={() => setDraggedSpaceId(null)}
+            >
               <div className="kpbl-space-header">
                 <button
                   type="button"
@@ -306,6 +274,26 @@ export function WorkspaceTree({
                 </button>
                 <span className="inline-flex items-center gap-1">
                   {!space.trusted ? <Badge tone="warning">{t('rail.untrusted')}</Badge> : null}
+                  {space.trusted &&
+                  (onOpenInEditor ||
+                    onRevealInFolder ||
+                    (typeof window !== 'undefined' &&
+                      Boolean(window.kapibala?.app.openInEditor))) ? (
+                    <ActionMenu
+                      label={space.name}
+                      items={spaceMenuItems}
+                      renderTrigger={(triggerProps) => (
+                        <IconButton
+                          size="xs"
+                          icon="dots-three"
+                          aria-label={`${space.name} ${t('rail.openInEditor')}`}
+                          aria-haspopup={triggerProps['aria-haspopup']}
+                          aria-expanded={triggerProps['aria-expanded']}
+                          onClick={triggerProps.toggle}
+                        />
+                      )}
+                    />
+                  ) : null}
                   {space.trusted && onNewInWorkspace ? (
                     <IconButton
                       size="xs"
@@ -322,7 +310,7 @@ export function WorkspaceTree({
               {isOpen && rootNodes.length > 0 ? (
                 <div className="flex flex-col gap-0.5">
                   {rootNodes.map((node) => (
-                    <SessionNodeRow
+                    <WorkspaceSessionRow
                       key={node.sessionKey}
                       node={node}
                       activeSessionKey={activeSessionKey}

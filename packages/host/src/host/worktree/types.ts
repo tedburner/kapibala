@@ -61,6 +61,7 @@ export type WorktreeErrorCode =
   | 'WORKTREE_BUSY'
   | 'WORKTREE_MERGE_STALE_PREVIEW'
   | 'WORKTREE_DETACHED_MAIN'
+  | 'WORKTREE_BRANCH_MISMATCH'
   | 'WORKTREE_MAIN_BRANCH_MISMATCH'
   | 'WORKTREE_MAIN_DIRTY'
   | 'WORKTREE_GIT_UNAVAILABLE'
@@ -83,6 +84,7 @@ const WORKTREE_SAFE_MESSAGES: Readonly<Record<WorktreeErrorCode, string>> = {
   WORKTREE_BUSY: '工作树目录或句柄正被系统进程占用，请关闭相关终端或编辑器后重试',
   WORKTREE_MERGE_STALE_PREVIEW: '工作树或主仓库状态已发生变化，请刷新合并预览后再确认合并',
   WORKTREE_DETACHED_MAIN: '主工作区处于游离 HEAD 状态，无法执行目标分支快进合并',
+  WORKTREE_BRANCH_MISMATCH: '受管工作树必须使用绑定分支，请切回原分支后重试',
   WORKTREE_MAIN_BRANCH_MISMATCH: '主工作区当前检出分支与工作树基线分支不一致，请先切回基线分支',
   WORKTREE_MAIN_DIRTY: '主工作区在受影响文件上存在未提交修改，无法安全快进合并',
   WORKTREE_GIT_UNAVAILABLE: '未检测到可用的 Git 命令',

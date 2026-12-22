@@ -2,6 +2,13 @@
  * Kapibala UI 2.0 四域 Zustand Store 统一公共入口（显式命名重导出，禁用 `export *`）。
  */
 export {
+  type AddDiffAnnotationInput,
+  type DiffAnnotationStoreState,
+  type DiffLineAnnotation,
+  formatAnnotationsForComposer,
+  useDiffAnnotationStore,
+} from './diff-annotation-store.js';
+export {
   type ConfirmRequestInput,
   type PendingConfirmItem,
   type ConfirmStoreState,

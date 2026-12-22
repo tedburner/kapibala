@@ -247,12 +247,19 @@ const api: DesktopAPI = {
     reconnect: () => ipcRenderer.invoke('kpbl:reconnect') as Promise<void>,
     reload: () => done('app.reload', {}),
     openExternal: (url) => done('app.openExternal', { url }),
+    openInEditor: (params) => call('app.openInEditor', params),
+    revealInFolder: (params) => done('app.revealInFolder', params),
+    saveExportFile: (params) => call('app.saveExportFile', params),
   },
   preview: {
     // 预览内容不进 RPC 协议：只走主进程的短期登记表，返回独立来源地址给沙箱 iframe。
     url: (html) => ipcRenderer.invoke('kpbl:preview', html) as Promise<string>,
     // 本地图片同理：主进程按白名单扩展整读后回 data URL，渲染层不接触文件系统。
     file: (params) => ipcRenderer.invoke('kpbl:preview-file', params) as Promise<string>,
+    pickElement: (targetUrl) =>
+      ipcRenderer.invoke('kpbl:preview-pick-element', targetUrl) as Promise<
+        import('../shared/preview-picker.js').PickedPreviewElement | null
+      >,
   },
   preferences: {
     read: () => call('preferences.read', {}),
@@ -385,6 +392,18 @@ const api: DesktopAPI = {
     applyMerge: (params) => call('worktree.applyMerge', params),
     remove: (params) => call('worktree.remove', params),
   },
+  git: {
+    status: (workspaceId, worktreeId) => call('git.status', { workspaceId, worktreeId }),
+    stage: (params) => done('git.stage', params),
+    unstage: (params) => done('git.unstage', params),
+    discard: (params) => done('git.discard', params),
+    branches: (workspaceId, worktreeId, offset) =>
+      call('git.branches', { workspaceId, worktreeId, offset }),
+    checkout: (params) => done('git.checkout', params),
+    createBranch: (params) => done('git.createBranch', params),
+    commit: (params) => call('git.commit', params),
+    draftCommitMessage: (params) => call('git.draftCommitMessage', params),
+  },
   terminal: {
     listShells: (workspaceId) => call('terminal.listShells', { workspaceId }),
     ensure: (params) => call('terminal.ensure', params),
@@ -419,6 +438,9 @@ const api: DesktopAPI = {
     approve: (params) => done('external.approve', params),
     cancel: (params) => done('external.cancel', params),
     close: (params) => done('external.close', params),
+    archive: (params) => call('external.archive', params),
+    unarchive: (params) => call('external.unarchive', params),
+    archived: (workspaceId) => call('external.archived', { workspaceId }),
     delete: (params) => call('external.delete', params),
   },
   diagnostics: {
@@ -562,3 +584,9 @@ contextBridge.exposeInMainWorld('kapibalaDaemon', {
   prepareLocalConnect: () =>
     ipcRenderer.invoke('kpbl:daemon.prepare-local-connect') as Promise<{ readonly url: string }>,
 });
+
+contextBridge.exposeInMainWorld(
+  'kpblReceipt',
+  (host: string, key: string, operation?: string | null) =>
+    ipcRenderer.sendSync('kpbl:remote.receipt', host, key, operation),
+);

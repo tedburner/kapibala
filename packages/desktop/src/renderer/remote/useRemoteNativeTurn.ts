@@ -1,4 +1,4 @@
-import { replyWithReceipt } from '@kiturone/kapibala-client';
+import { type PendingReceiptStore, replyWithReceipt } from '@kiturone/kapibala-client';
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteApproval, RemoteRunReceipt } from '../../shared/remote-window.js';
@@ -29,7 +29,7 @@ export function useRemoteNativeTurn({
   readonly bridge: RemoteWindowBridge | undefined;
   readonly stateRef: RefObject<RemoteClientState>;
   readonly subscription: RefObject<string | undefined>;
-  readonly pending: Map<string, string>;
+  readonly pending: PendingReceiptStore;
   readonly patch: (next: Partial<RemoteClientState>) => void;
   readonly fail: (error: unknown) => void;
   readonly detach: () => Promise<void>;
@@ -51,13 +51,18 @@ export function useRemoteNativeTurn({
       if (!bridge || !workspaceId || !conversationId || !id) return false;
       const key = JSON.stringify([workspaceId, conversationId]);
       if (sending.current || stateRef.current.busy) return false;
-      if (pending.has(key)) {
-        await openSession(conversationId, workspaceId);
+      const op = operationId();
+      try {
+        if (pending.has(key)) {
+          await openSession(conversationId, workspaceId);
+          return false;
+        }
+        pending.set(key, op);
+      } catch (err) {
+        fail(err);
         return false;
       }
-      const op = operationId();
       sending.current = true;
-      pending.set(key, op);
       patch({ busy: true, error: undefined });
       try {
         const receipt = (await bridge.call('message.send', {
@@ -74,8 +79,14 @@ export function useRemoteNativeTurn({
       } catch (error) {
         const code = describeError(error);
         if (
-          pending.get(key) === op &&
-          !['SERVICE_INVALIDATED', 'HOST_UNAVAILABLE', 'TRANSPORT_CLOSED'].includes(code)
+          [
+            'FORBIDDEN',
+            'INVALID_REQUEST',
+            'CATALOG_STALE',
+            'MODEL_UNAVAILABLE',
+            'OPERATION_FAILED',
+          ].includes(code) &&
+          pending.get(key) === op
         )
           pending.delete(key);
         if (code === 'CATALOG_STALE' || code === 'MODEL_UNAVAILABLE') {

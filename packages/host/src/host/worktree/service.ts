@@ -575,6 +575,7 @@ export class WorktreeService {
       }
 
       const identityArgs = await this.resolveCommitIdentityArgs(record.worktreePath);
+      await this.requireBoundBranch(record);
 
       // 若工作树仍有未提交变更，先在工作树分支中固化为一次提交。
       if (snapshot.worktreeDirty) {
@@ -591,6 +592,7 @@ export class WorktreeService {
         });
       }
 
+      if (snapshot.worktreeDirty) await this.requireBoundBranch(record);
       // 第一阶段：在工作树内预合并主分支，禁用覆盖被忽略文件，把潜在冲突完全隔离在工作树内部。
       const mergeRes = await runWorktreeGit({
         cwd: record.worktreePath,
@@ -623,6 +625,7 @@ export class WorktreeService {
       }
 
       const newWorktreeHead = await this.readHeadCommit(record.worktreePath);
+      await this.requireBoundBranch(record);
       if (newWorktreeHead !== snapshot.mainHead) {
         // 第二阶段：对主工作区执行零冲突原子快进合并，并严禁静默覆盖主仓被忽略的本地文件。
         await runWorktreeGit({
@@ -1187,13 +1190,22 @@ export class WorktreeService {
   private async readCurrentBranch(repoPath: string): Promise<string | undefined> {
     const res = await runWorktreeGit({
       cwd: repoPath,
-      args: ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+      args: ['symbolic-ref', '--quiet', 'HEAD'],
       baseEnv: this.hostEnv,
       allowedExitCodes: [0, 1, 128],
     });
     if (res.exitCode !== 0) return undefined;
-    const branch = res.stdout.toString('utf8').trim();
-    return branch || undefined;
+    // 完整引用即使与标签同名也不产生 heads/ 前缀。
+    const ref = res.stdout.toString('utf8').trim();
+    return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : undefined;
+  }
+
+  /** 即使 HEAD 提交相同也不能替其他分支打包或预合并，分离头同样拒绝。 */
+  private async requireBoundBranch(record: WorktreeRecord): Promise<string> {
+    const branch = await this.readCurrentBranch(record.worktreePath);
+    if (!branch || branch !== record.branch)
+      throw new WorktreeError('WORKTREE_BRANCH_MISMATCH', 'Managed branch changed');
+    return branch;
   }
 
   private async readHeadCommit(repoPath: string): Promise<string> {
@@ -1378,6 +1390,7 @@ export class WorktreeService {
     readonly blockingReason?: string;
     readonly previewToken: string;
   }> {
+    const worktreeBranch = await this.requireBoundBranch(record);
     const currentMainBranch = await this.readCurrentBranch(record.projectRoot);
     let targetBranch: string | undefined;
     if (
@@ -1464,7 +1477,7 @@ export class WorktreeService {
 
     const previewToken = createHash('sha256')
       .update(
-        `${worktreeHead}\0${mainHead}\0${targetBranch}\0${worktreeUnmerged ? 1 : 0}\0${mainUnmerged ? 1 : 0}\0${worktreePorcelain}\0${wtDirtyDigest}\0${mainPorcelain}\0${mainDirtyDigest}`,
+        `${worktreeBranch}\0${worktreeHead}\0${mainHead}\0${targetBranch}\0${worktreeUnmerged ? 1 : 0}\0${mainUnmerged ? 1 : 0}\0${worktreePorcelain}\0${wtDirtyDigest}\0${mainPorcelain}\0${mainDirtyDigest}`,
       )
       .digest('hex');
 

@@ -1,5 +1,14 @@
 export { verifyHandoff } from './route-handoff.js';
-export { replyWithReceipt, writeWithReceipt } from './receipts.js';
+export {
+  DEFAULT_RECEIPT_TTL_MS,
+  createMemoryReceiptStore,
+  createStorageReceiptStore,
+  replyWithReceipt,
+  writeWithReceipt,
+  type PendingReceiptEntry,
+  type PendingReceiptStore,
+  type ReceiptStorageLike,
+} from './receipts.js';
 export {
   ROUTE_DIAL_TIMEOUT_MS,
   classifyTransportFailure,

@@ -49,6 +49,8 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'external.approval_decided',
       'external.dispatch_started',
       'external.dispatch_finished',
+      'external.session_archived',
+      'external.session_unarchived',
     ],
     description: '外部代理连接探测与进程生命周期、额度查询结果分类、人工审批与跨引擎派发安全审计',
   },
@@ -85,7 +87,8 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   worktree: {
     kind: 'subsystem',
     domain: 'host.worktree',
-    description: '受管 Git Worktree 创建、冲突隔离预合并、NTFS Junction 安全摘除与执行根门闩',
+    auditEvents: ['git.staged', 'git.discarded', 'git.branch_switched', 'git.committed'],
+    description: '受管 Git Worktree 创建、冲突隔离预合并、工作台轻量化 Git 操作与执行根门闩',
   },
   mcp: {
     kind: 'subsystem',
@@ -124,6 +127,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'remote.call_rejected',
       'remote.connections_dropped',
       'remote.run_accepted',
+      'remote.receipt_changed',
       'remote.approval_settled',
     ],
     description: '桌面远程访问准入：共享范围、连接授权与拒绝、解绑及白名单外调用的安全审计',
