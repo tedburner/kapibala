@@ -30,7 +30,9 @@ function mapBadgeTone(status: InboxItem['status']): 'pulse' | 'neutral' | 'warni
  */
 export function InboxSection({ items, activeSessionKey, onSelectSession }: InboxSectionProps) {
   const { locale, t } = useI18n();
+  // UX-4 降噪：仅存在单个正常运行中的任务（无待审批或监视触发）时，仅在工作区行内标记状态，不重复占满顶部收件箱。
   if (items.length === 0) return null;
+  if (items.length === 1 && items[0]?.status === 'running') return null;
 
   const formatBadge = (raw: string): string => {
     if (locale !== 'en') return raw;

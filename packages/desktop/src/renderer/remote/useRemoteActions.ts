@@ -1,4 +1,4 @@
-import { writeWithReceipt } from '@kiturone/kapibala-client';
+import { type PendingReceiptStore, writeWithReceipt } from '@kiturone/kapibala-client';
 import type { ViewImageAttachment, ViewMessage } from '@kiturone/kapibala-host/view-model';
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteExternalSnapshot } from '../../shared/remote-window.js';
@@ -35,7 +35,7 @@ export function useRemoteActions({
   refreshAllSessions,
   sendNative,
 }: {
-  readonly pending: Map<string, string>;
+  readonly pending: PendingReceiptStore;
   readonly bridge: RemoteWindowBridge | undefined;
   readonly stateRef: RefObject<RemoteClientState>;
   readonly generation: RefObject<number>;

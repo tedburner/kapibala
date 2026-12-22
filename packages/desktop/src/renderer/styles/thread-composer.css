@@ -283,9 +283,90 @@
 
   .kpbl-assistant-turn:hover .kpbl-turn-actions,
   .kpbl-assistant-turn:focus-within .kpbl-turn-actions,
+  .kpbl-turn-footer[data-latest="true"] .kpbl-turn-actions,
   .kpbl-user-turn:hover .kpbl-turn-actions,
   .kpbl-user-turn:focus-within .kpbl-turn-actions {
     opacity: 1;
+  }
+
+  .kpbl-turn-modified-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 4px 8px;
+    border: 1px solid var(--kpbl-border-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-subtle);
+    color: var(--kpbl-ink-subtle);
+    font-size: var(--kpbl-text-xs);
+  }
+
+  .kpbl-turn-modified-pill {
+    padding: 1px 6px;
+    border: 1px solid var(--kpbl-border-default);
+    border-radius: var(--kpbl-r-sm);
+    background-color: var(--kpbl-bg-surface);
+    color: var(--kpbl-ink-default);
+    font-family: var(--kpbl-font-mono);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .kpbl-turn-modified-pill:hover {
+    color: var(--kpbl-ink-strong);
+    border-color: var(--kpbl-border-strong);
+  }
+
+  .kpbl-turn-modified-more {
+    color: var(--kpbl-ink-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kpbl-turn-ruler {
+    position: absolute;
+    top: 16px;
+    right: 6px;
+    bottom: 24px;
+    width: 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+    z-index: 4;
+    pointer-events: auto;
+  }
+
+  .kpbl-turn-ruler-tick {
+    width: 6px;
+    height: 3px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background-color: var(--kpbl-border-strong);
+    opacity: 0.55;
+    cursor: pointer;
+    transition: width var(--kpbl-duration-fast) var(--kpbl-ease-standard), opacity
+      var(--kpbl-duration-fast);
+  }
+
+  .kpbl-turn-ruler-tick:hover,
+  .kpbl-turn-ruler-tick[data-active="true"] {
+    width: 12px;
+    opacity: 1;
+    background-color: var(--kpbl-ink-strong);
+  }
+
+  .kpbl-turn-ruler-tick[data-interrupted="true"] {
+    background-color: var(--kpbl-tone-warning-fg);
+  }
+
+  @media (max-width: 680px) {
+    .kpbl-turn-ruler {
+      display: none;
+    }
   }
 
   @media (hover: none) {

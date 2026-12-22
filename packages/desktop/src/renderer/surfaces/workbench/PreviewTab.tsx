@@ -8,16 +8,10 @@ import { htmlPreviewSource, textPreviewLabel } from '../../html-preview-model.js
 import { useI18n } from '../../i18n.js';
 import { MessageMarkdown } from '../../message-markdown.js';
 import { type PreviewFile, classifyPreviewFile } from '../../preview-files.js';
-import {
-  Badge,
-  Button,
-  EmptyState,
-  IconButton,
-  MiddleTruncate,
-  TextField,
-} from '../../ui/index.js';
+import { Badge, Button, EmptyState, IconButton, TextField } from '../../ui/index.js';
 import { PreviewImageControls, PreviewToolbar } from './PreviewToolbar.js';
 import type { WorkspaceFileReadResult } from './file-types.js';
+import { PreviewExternalUrlCard, usePreviewElementPicker } from './usePreviewElementPicker.js';
 
 /** 格式化文件字节体积为紧凑可读标签。 */
 export function formatPreviewBytes(bytes: number): string {
@@ -115,6 +109,11 @@ export function PreviewTab(props: PreviewTabProps) {
   const [fitContainer, setFitContainer] = useState(true);
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [committedUrl, setCommittedUrl] = useState(initialUrl);
+  const {
+    pickingElement,
+    pickLabel,
+    pickElement: handlePickElement,
+  } = usePreviewElementPicker(props.onReport);
 
   useEffect(() => {
     if (!readsText || !filePath || !onReadFile || showUrl) return;
@@ -151,17 +150,14 @@ export function PreviewTab(props: PreviewTabProps) {
     if (!onCreatePreviewUrl) return undefined;
     let live = true;
     setSandboxError('');
-    if (reloadNonce > 0 || !initialSandboxUrl) {
-      setSandboxUrl(undefined);
-    }
+    if (reloadNonce > 0 || !initialSandboxUrl) setSandboxUrl(undefined);
     void onCreatePreviewUrl(htmlPreviewSource(html))
       .then((nextUrl) => {
         if (live) setSandboxUrl(nextUrl);
       })
       .catch((reason: unknown) => {
-        if (live) {
+        if (live)
           setSandboxError(reason instanceof Error ? reason.message : '预览沙箱初始化失败。');
-        }
       });
     return () => {
       live = false;
@@ -170,8 +166,7 @@ export function PreviewTab(props: PreviewTabProps) {
 
   const artifactTooLarge = isArtifactTooLarge(artifact?.size);
   useEffect(() => {
-    if (mode !== 'image' || !artifact || artifactTooLarge) return undefined;
-    if (!onLoadPreviewFile) return undefined;
+    if (mode !== 'image' || !artifact || artifactTooLarge || !onLoadPreviewFile) return undefined;
     let live = true;
     setImageError('');
     setDimensions(null);
@@ -181,9 +176,7 @@ export function PreviewTab(props: PreviewTabProps) {
         if (live) setImageUrl(dataUrl);
       })
       .catch(() => {
-        if (live) {
-          setImageError('无法读取该图片产物：文件可能已移动或超出受控预览格式范围。');
-        }
+        if (live) setImageError('无法读取该图片产物：文件可能已移动或超出受控预览格式范围。');
       });
     return () => {
       live = false;
@@ -233,12 +226,23 @@ export function PreviewTab(props: PreviewTabProps) {
               {showSource ? t('preview.viewPreview') : t('preview.viewSource')}
             </Button>
             {mode === 'sandbox' ? (
-              <IconButton
-                size="xs"
-                icon="arrow-clockwise"
-                aria-label={t('preview.reloadSandboxAria')}
-                onClick={() => setReloadNonce((n) => n + 1)}
-              />
+              <>
+                <Button
+                  size="xs"
+                  variant={pickingElement ? 'solid' : 'ghost'}
+                  leadingIcon="eye"
+                  disabled={!sandboxUrl && !pickingElement}
+                  onClick={() => void handlePickElement(sandboxUrl)}
+                >
+                  {pickLabel}
+                </Button>
+                <IconButton
+                  size="xs"
+                  icon="arrow-clockwise"
+                  aria-label={t('preview.reloadSandboxAria')}
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                />
+              </>
             ) : null}
           </div>
         ) : null}
@@ -298,6 +302,14 @@ export function PreviewTab(props: PreviewTabProps) {
           </Button>
           {mode === 'url' && urlDecision?.kind === 'embed_loopback' ? (
             <>
+              <Button
+                size="sm"
+                variant={pickingElement ? 'solid' : 'ghost'}
+                leadingIcon="eye"
+                onClick={() => void handlePickElement(urlDecision.normalizedUrl)}
+              >
+                {pickLabel}
+              </Button>
               <IconButton
                 size="sm"
                 icon="arrow-clockwise"
@@ -421,22 +433,11 @@ export function PreviewTab(props: PreviewTabProps) {
             className="kpbl-preview-iframe"
           />
         ) : urlDecision.kind === 'open_external' ? (
-          <div className="kpbl-preview-card">
-            <Badge tone="info" icon="globe">
-              {t('preview.externalIsolationBadge')}
-            </Badge>
-            <div className="kpbl-setting-row-title">{t('preview.externalCardTitle')}</div>
-            <p className="kpbl-field-hint">{urlDecision.reason}</p>
-            <MiddleTruncate text={urlDecision.normalizedUrl} mono maxChars={52} />
-            <Button
-              variant="solid"
-              size="sm"
-              leadingIcon="arrow-square-out"
-              onClick={() => handleOpenExternal(urlDecision.normalizedUrl)}
-            >
-              {t('preview.openExternalBtn')}
-            </Button>
-          </div>
+          <PreviewExternalUrlCard
+            reason={urlDecision.reason}
+            normalizedUrl={urlDecision.normalizedUrl}
+            onOpenExternal={handleOpenExternal}
+          />
         ) : (
           <div role="alert" data-tone="danger" className="kpbl-wb-banner">
             <span>{urlDecision.reason}</span>

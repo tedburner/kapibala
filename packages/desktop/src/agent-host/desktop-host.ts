@@ -56,6 +56,7 @@ import {
 import { isRemoteAudit } from '../shared/remote-audit.js';
 import type { Lane } from '../shared/wire-peer.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
+import { handleGitWorkbenchRpc } from './git-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';
 import { SettingsService } from './settings-service.js';
@@ -1480,6 +1481,24 @@ export class DesktopHost {
         await this.external.closeSession(current.session.id, ws.root);
         return {};
       }
+      case 'external.archived': {
+        const p = this.validatedParams(method, params);
+        const ws = this.workspaces.get(p.workspaceId, true);
+        return { items: this.external.listSessions(ws.root, { onlyArchived: true }) };
+      }
+      case 'external.archive': {
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
+        await this.terminals.closeBySession(`external:${current.session.id}`);
+        const archived = await this.external.archiveSession(current.session.id, ws.root);
+        return { archived };
+      }
+      case 'external.unarchive': {
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
+        const restored = await this.external.unarchiveSession(current.session.id, ws.root);
+        return { restored };
+      }
       case 'external.delete': {
         const p = this.validatedParams(method, params);
         const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
@@ -1566,6 +1585,12 @@ export class DesktopHost {
           getSession: (id) => this.kernel.session(id),
         });
         if (configRes.handled) return configRes.result;
+        const gitRes = await handleGitWorkbenchRpc(method, params, {
+          workspaces: this.workspaces,
+          logger: this.observability.logger,
+          homeDirectory: this.workspaces.home,
+        });
+        if (gitRes !== undefined) return gitRes;
         const res = await handleV019DesktopRpc(method, params, {
           homeDir: this.workspaces.home,
           observability: this.observability,

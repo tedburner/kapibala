@@ -106,7 +106,7 @@ export function VirtualTurnList({
   onContinue,
   onReport,
 }: VirtualTurnListProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(!defaultShowScrollToBottom);
   const userScrolledRef = useRef(false);
@@ -276,6 +276,7 @@ export function VirtualTurnList({
                 >
                   <TurnItem
                     turn={turn}
+                    isLatestTurn={row.index === turns.length - 1}
                     harnessKind={harnessKind}
                     harnessLabel={harnessLabel}
                     workspaceRoot={workspaceRoot}
@@ -327,6 +328,38 @@ export function VirtualTurnList({
           ) : null}
         </div>
       </div>
+
+      {turns.length >= 3 ? (
+        <nav
+          aria-label={locale === 'en' ? 'Conversation turn ruler' : '对话轮次刻度定位轴'}
+          className="kpbl-turn-ruler"
+        >
+          {turns.map((turn, idx) => {
+            const snippet = (turn.userMessage?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            const scrollTop = scrollRef.current?.scrollTop ?? 0;
+            const activeIndex =
+              virtualItems.find((item) => item.end > scrollTop)?.index ?? virtualItems[0]?.index;
+            const isActive = activeIndex === idx;
+            return (
+              <button
+                key={turn.id}
+                type="button"
+                data-active={isActive ? 'true' : undefined}
+                data-interrupted={turn.state === 'interrupted' ? 'true' : undefined}
+                className="kpbl-turn-ruler-tick"
+                title={`#${idx + 1}${snippet ? ` · ${snippet}` : ''}`}
+                aria-label={locale === 'en' ? `Jump to turn ${idx + 1}` : `跳转到第 ${idx + 1} 轮`}
+                onClick={() => {
+                  followingRef.current = false;
+                  userScrolledRef.current = true;
+                  setAtBottom(false);
+                  virtualizer.scrollToIndex(idx, { align: 'start' });
+                }}
+              />
+            );
+          })}
+        </nav>
+      ) : null}
 
       {!atBottom ? (
         <button

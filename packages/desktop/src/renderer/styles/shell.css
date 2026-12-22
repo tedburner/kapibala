@@ -458,6 +458,8 @@
 
   .kpbl-tree-tail-menu {
     display: none;
+    align-items: center;
+    gap: 2px;
   }
 
   .kpbl-tree-row:hover .kpbl-tree-tail-meta,

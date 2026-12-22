@@ -1,4 +1,4 @@
-import { replyWithReceipt } from '@kiturone/kapibala-client';
+import { type PendingReceiptStore, replyWithReceipt } from '@kiturone/kapibala-client';
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteApproval, RemoteRunReceipt } from '../../shared/remote-window.js';
@@ -29,7 +29,7 @@ export function useRemoteNativeTurn({
   readonly bridge: RemoteWindowBridge | undefined;
   readonly stateRef: RefObject<RemoteClientState>;
   readonly subscription: RefObject<string | undefined>;
-  readonly pending: Map<string, string>;
+  readonly pending: PendingReceiptStore;
   readonly patch: (next: Partial<RemoteClientState>) => void;
   readonly fail: (error: unknown) => void;
   readonly detach: () => Promise<void>;

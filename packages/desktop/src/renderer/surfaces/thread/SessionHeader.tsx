@@ -1,5 +1,10 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { UnifiedThreadViewModel } from '../../adapters/index.js';
+import {
+  buildExportFileName,
+  exportThreadToHtml,
+  exportThreadToMarkdown,
+} from '../../adapters/session-export.js';
 import { useI18n } from '../../i18n.js';
 import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
 import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../../ui/index.js';
@@ -199,6 +204,37 @@ export function SessionHeader({
       icon: 'git-diff',
       disabled: !thread.worktree,
       onSelect: handleOpenWorktree,
+    },
+    { type: 'separator', id: 'sep-export' },
+    {
+      id: 'export-markdown',
+      label: t('rail.exportMarkdown'),
+      icon: 'file-text',
+      disabled: thread.turns.length === 0,
+      onSelect: () => {
+        void window.kapibala?.app
+          .saveExportFile?.({
+            defaultName: buildExportFileName(thread.title, 'md'),
+            content: exportThreadToMarkdown(thread),
+            format: 'markdown',
+          })
+          .catch(() => {});
+      },
+    },
+    {
+      id: 'export-html',
+      label: t('rail.exportHtml'),
+      icon: 'file-code',
+      disabled: thread.turns.length === 0,
+      onSelect: () => {
+        void window.kapibala?.app
+          .saveExportFile?.({
+            defaultName: buildExportFileName(thread.title, 'html'),
+            content: exportThreadToHtml(thread),
+            format: 'html',
+          })
+          .catch(() => {});
+      },
     },
     { type: 'separator', id: 'sep-archive' },
     ...(thread.harness.kind === 'external' && onCloseExternalProcess

@@ -14,6 +14,8 @@ export interface LaunchpadViewProps {
   readonly draft?: string;
   readonly missingApiKey?: boolean;
   readonly onOpenModelSettings?: () => void;
+  readonly onOpenExistingProject?: () => void;
+  readonly onOpenExternalHarnesses?: () => void;
   readonly worktreeEnabled?: boolean;
   readonly worktreeBranchDraft?: string;
   readonly composerSlot?: ReactNode;
@@ -34,6 +36,8 @@ export function LaunchpadView({
   draft = '',
   missingApiKey = false,
   onOpenModelSettings,
+  onOpenExistingProject,
+  onOpenExternalHarnesses,
   worktreeEnabled = false,
   worktreeBranchDraft = '',
   composerSlot,
@@ -43,7 +47,7 @@ export function LaunchpadView({
   onWorktreeEnabledChange,
   onWorktreeBranchChange,
 }: LaunchpadViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const activeSpace = spaces.find((s) => s.id === activeWorkspaceId) ?? spaces[0];
   const showWorktreeToggle = Boolean(activeSpace && activeSpace.kind === 'project');
   const greetingParts = activeSpace
@@ -75,6 +79,41 @@ export function LaunchpadView({
               {t('launchpad.setupModelBtn')}
             </Button>
           </output>
+        ) : null}
+        {(missingApiKey || spaces.every((s) => s.kind === 'default')) &&
+        (onOpenExistingProject || onOpenExternalHarnesses || onOpenModelSettings) ? (
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+            {onOpenExistingProject ? (
+              <Button
+                size="xs"
+                variant="outline"
+                leadingIcon="folder-plus"
+                onClick={onOpenExistingProject}
+              >
+                {t('rail.addProjectAria')}
+              </Button>
+            ) : null}
+            {onOpenExternalHarnesses ? (
+              <Button
+                size="xs"
+                variant="outline"
+                leadingIcon="plugs-connected"
+                onClick={onOpenExternalHarnesses}
+              >
+                {locale === 'en' ? 'Connect Agent' : '连接外部代理'}
+              </Button>
+            ) : null}
+            {onOpenModelSettings && !missingApiKey ? (
+              <Button
+                size="xs"
+                variant="outline"
+                leadingIcon="sliders"
+                onClick={onOpenModelSettings}
+              >
+                {t('launchpad.setupModelBtn')}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </header>
 

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { DesktopAPI } from '../shared/contracts.js';
 import * as Dialogs from './app/DesktopDialogs.js';
+import { useAppToastBindings } from './app/app-toasts.js';
 import {
   HostRecoveryBanner,
   classifyErrorBannerKind,
@@ -26,7 +27,6 @@ import { LaunchpadView } from './surfaces/launchpad/index.js';
 import { AppShell } from './surfaces/shell/index.js';
 import { SessionStage } from './surfaces/thread/index.js';
 import { WorkbenchStage } from './surfaces/workbench/index.js';
-import type { ToastItem } from './ui/index.js';
 const api: DesktopAPI = window.kapibala;
 
 function detectPlatform(): 'darwin' | 'win32' | 'linux' {
@@ -125,25 +125,34 @@ export function App() {
     ? rt.activeExternal.snapshot.notices
     : (rt.facts.state?.notices ?? []);
 
-  const toasts = useMemo<readonly ToastItem[]>(() => {
-    const diagToasts: ToastItem[] = activeNotices
-      .filter((n) => !rt.dismissedNotices[n.id])
-      .map((n) => ({ id: `notice:${n.id}`, level: n.level, title: n.text, durationMs: 3000 }));
-    const extToasts: ToastItem[] = rt.externalToasts
-      .filter((item) => item.sessionId !== rt.activeExternal?.sessionId)
-      .map((item) => ({
-        id: `ext:${item.id}`,
-        level: item.level,
-        title: item.text,
-        actionLabel: t('toast.view'),
-        onAction: () => {
-          rt.setExternalToasts((prev) => prev.filter((x) => x.id !== item.id));
-          const sp = rt.spacesRef.current.find((s) => s.id === item.workspaceId);
-          if (sp) void rt.act(() => actions.openExternalSession(sp, item.sessionId));
-        },
-      }));
-    return [...extToasts, ...diagToasts];
-  }, [activeNotices, actions, rt, t]);
+  const { toasts, onDismissToast } = useAppToastBindings(
+    rt as never,
+    actions as never,
+    activeNotices,
+    {
+      archiveTitleOf: (title) => t('rail.archivedToastTitle', { title }),
+      undo: t('rail.undoArchive'),
+      view: t('toast.view'),
+    },
+  );
+
+  const archiveCurrentSession = rt.opened
+    ? () =>
+        actions.archiveNode(
+          rt.opened!.workspaceId,
+          rt.opened!.conversationId,
+          rt.activeThread?.title,
+          'native',
+        )
+    : rt.activeExternal
+      ? () =>
+          actions.archiveNode(
+            rt.activeExternal!.workspaceId,
+            rt.activeExternal!.sessionId,
+            rt.activeThread?.title,
+            'external',
+          )
+      : undefined;
 
   const isReadonlyExternalArchive = Boolean(
     rt.activeExternal && rt.activeThread && !rt.activeThread.capabilities.canContinue,
@@ -315,13 +324,7 @@ export function App() {
           ) : null
         }
         toasts={toasts}
-        onDismissToast={(id) => {
-          if (id.startsWith('notice:')) rt.dismissNotice(id.slice('notice:'.length));
-          else if (id.startsWith('ext:')) {
-            const raw = id.slice('ext:'.length);
-            rt.setExternalToasts((prev) => prev.filter((x) => x.id !== raw));
-          }
-        }}
+        onDismissToast={onDismissToast}
         launchpadStage={
           <LaunchpadView
             spaces={wsSpaces}
@@ -329,6 +332,8 @@ export function App() {
             draft={launchpadDraft}
             missingApiKey={!actions.composerHarness && actions.usableModels.length === 0}
             onOpenModelSettings={() => useShellStore.getState().openSettings('providers')}
+            onOpenExistingProject={() => setProjectDialogOpen(true)}
+            onOpenExternalHarnesses={() => useShellStore.getState().openSettings('external')}
             composerSlot={composerDock}
           />
         }
@@ -370,16 +375,7 @@ export function App() {
               }
               onForkSession={rt.opened ? actions.forkSession : undefined}
               onBranchWithSummary={rt.opened ? actions.branchWithSummary : undefined}
-              onArchiveSession={
-                rt.opened
-                  ? () =>
-                      actions.archiveNode(
-                        rt.opened!.workspaceId,
-                        rt.opened!.conversationId,
-                        rt.activeThread?.title,
-                      )
-                  : undefined
-              }
+              onArchiveSession={archiveCurrentSession}
               onCloseExternalProcess={
                 rt.activeExternal ? actions.closeActiveExternalProcess : undefined
               }
@@ -429,7 +425,9 @@ export function App() {
           })
         }
         onTogglePinSession={(node) => actions.togglePinNode(node.workspaceId, node.id, node.pinned)}
-        onArchiveSession={(node) => actions.archiveNode(node.workspaceId, node.id, node.title)}
+        onArchiveSession={(node) =>
+          actions.archiveNode(node.workspaceId, node.id, node.title, node.kind)
+        }
         onDeleteSession={actions.requestDeleteNode}
         onPageChange={(sp, page) => {
           const target = rt.spaces.find((s) => s.id === sp.id);
