@@ -9,6 +9,7 @@ import type {
 import { useI18n } from '../../i18n.js';
 import { type ThemeMode, useSettingsStore } from '../../stores/index.js';
 import { Select, SettingRow, SettingSection, Switch, TextField } from '../../ui/index.js';
+import { GeneralQuickSetupSection } from './GeneralQuickSetupSection.js';
 import { GeneralThemeCards } from './GeneralThemeCards.js';
 import { GeneralUpdatesSection } from './GeneralUpdatesSection.js';
 
@@ -97,6 +98,8 @@ export function GeneralPage({
 
   return (
     <div className="kpbl-settings-stack">
+      <GeneralQuickSetupSection />
+
       <SettingSection title={t('general.colorSection')} description={t('general.colorSectionDesc')}>
         <GeneralThemeCards
           value={effectiveTheme}

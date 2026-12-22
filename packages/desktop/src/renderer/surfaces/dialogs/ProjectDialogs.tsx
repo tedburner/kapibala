@@ -300,7 +300,7 @@ export function ProjectDialog({
         }
       }}
       title="创建项目"
-      description="选择项目名称和源文件夹。"
+      description="打开本地已有文件夹并登记为独立项目工作区（区别于默认空间，不会在磁盘新建空目录）。"
       closedBy={busy ? 'none' : 'closerequest'}
       closeLabel="关闭创建项目"
       footer={
@@ -331,7 +331,7 @@ export function ProjectDialog({
           }}
         />
         <div className="kpbl-field">
-          <span className="kpbl-field-label">源文件夹</span>
+          <span className="kpbl-field-label">已有项目文件夹</span>
           <div className="kpbl-project-folder-picker">
             <span className="kpbl-dialog-meta">
               <Icon name="desktop" size={16} />
@@ -345,7 +345,7 @@ export function ProjectDialog({
               disabled={busy}
               onClick={() => void chooseFolder()}
             >
-              {selected ? '更换' : '添加'}
+              {selected ? '更换' : '打开已有文件夹'}
             </Button>
             {selected ? <span className="kpbl-project-folder-path">{selected.root}</span> : null}
           </div>
