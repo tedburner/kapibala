@@ -57,28 +57,53 @@ export const V0114_PARAMS = {
       format: z.enum(['markdown', 'html']),
     })
     .strict(),
-  'git.status': z.object({ workspaceId: id }).strict(),
+  'git.status': z.object({ workspaceId: id, worktreeId: id.optional() }).strict(),
   'git.stage': z
-    .object({ workspaceId: id, paths: z.array(z.string().min(1).max(1024)).min(1).max(500) })
+    .object({
+      workspaceId: id,
+      worktreeId: id.optional(),
+      paths: z.array(z.string().min(1).max(1024)).min(1).max(500),
+    })
     .strict(),
   'git.unstage': z
-    .object({ workspaceId: id, paths: z.array(z.string().min(1).max(1024)).min(1).max(500) })
+    .object({
+      workspaceId: id,
+      worktreeId: id.optional(),
+      paths: z.array(z.string().min(1).max(1024)).min(1).max(500),
+    })
     .strict(),
   'git.discard': z
     .object({
       workspaceId: id,
+      worktreeId: id.optional(),
       items: z
         .array(z.object({ path: z.string().min(1).max(1024), untracked: z.boolean() }).strict())
         .min(1)
         .max(200),
     })
     .strict(),
-  'git.branches': z.object({ workspaceId: id }).strict(),
-  'git.checkout': z.object({ workspaceId: id, branch: z.string().min(1).max(200) }).strict(),
-  'git.createBranch': z.object({ workspaceId: id, branch: z.string().min(1).max(200) }).strict(),
-  'git.commit': z.object({ workspaceId: id, message: z.string().min(1).max(16_384) }).strict(),
+  'git.branches': z.object({ workspaceId: id, worktreeId: id.optional() }).strict(),
+  'git.checkout': z
+    .object({ workspaceId: id, worktreeId: id.optional(), branch: z.string().min(1).max(200) })
+    .strict(),
+  'git.createBranch': z
+    .object({ workspaceId: id, worktreeId: id.optional(), branch: z.string().min(1).max(200) })
+    .strict(),
+  'git.commit': z
+    .object({
+      workspaceId: id,
+      worktreeId: id.optional(),
+      indexVersion: z.string().length(64),
+      branch: z.string().max(256),
+      message: z.string().min(1).max(16_384),
+    })
+    .strict(),
   'git.draftCommitMessage': z
-    .object({ workspaceId: id, scope: z.enum(['staged', 'all']).optional() })
+    .object({
+      workspaceId: id,
+      worktreeId: id.optional(),
+      scope: z.enum(['staged', 'all']).optional(),
+    })
     .strict(),
   'external.archive': session,
   'external.unarchive': session,
@@ -96,6 +121,7 @@ export const V0114_RESULTS = {
     .strict(),
   'git.status': z
     .object({
+      indexVersion: z.string().length(64).optional(),
       isGitRepo: z.boolean(),
       branch: z.string().max(256),
       detached: z.boolean(),
@@ -105,6 +131,7 @@ export const V0114_RESULTS = {
         .array(
           z
             .object({
+              originalPath: z.string().optional(),
               path: z.string().max(1024),
               status: z.enum([
                 'modified',
@@ -154,11 +181,17 @@ export const V0114_RESULTS = {
 /** v0.1.14 新增 `DesktopAPI.git` 命名空间契约（独立拆分以保持 `contracts.ts` 体积防线）。 */
 export interface V0114DesktopApiExtension {
   git: {
-    status(workspaceId: string): Promise<z.infer<(typeof V0114_RESULTS)['git.status']>>;
+    status(
+      workspaceId: string,
+      worktreeId?: string,
+    ): Promise<z.infer<(typeof V0114_RESULTS)['git.status']>>;
     stage(params: z.infer<(typeof V0114_PARAMS)['git.stage']>): Promise<void>;
     unstage(params: z.infer<(typeof V0114_PARAMS)['git.unstage']>): Promise<void>;
     discard(params: z.infer<(typeof V0114_PARAMS)['git.discard']>): Promise<void>;
-    branches(workspaceId: string): Promise<z.infer<(typeof V0114_RESULTS)['git.branches']>>;
+    branches(
+      workspaceId: string,
+      worktreeId?: string,
+    ): Promise<z.infer<(typeof V0114_RESULTS)['git.branches']>>;
     checkout(params: z.infer<(typeof V0114_PARAMS)['git.checkout']>): Promise<void>;
     createBranch(params: z.infer<(typeof V0114_PARAMS)['git.createBranch']>): Promise<void>;
     commit(

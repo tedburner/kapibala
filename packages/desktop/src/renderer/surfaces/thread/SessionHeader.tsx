@@ -16,6 +16,7 @@ import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../.
  * - 当 `diffSummary` 非零时展示 `+A −D` 统计胶囊，点击直接展开右侧工作台 `变更`（`diff`）标签。
  */
 export interface SessionHeaderProps {
+  readonly onReport?: (message: string) => void;
   readonly thread: UnifiedThreadViewModel;
   readonly showRailToggle?: boolean;
   readonly pinned?: boolean;
@@ -43,6 +44,7 @@ export interface SessionHeaderProps {
  * - 会话处于运行或等待审批态时自动禁用「归档会话」，防止在途任务写锁冲突。
  */
 export function SessionHeader({
+  onReport,
   thread,
   showRailToggle = true,
   pinned = false,
@@ -61,7 +63,13 @@ export function SessionHeader({
   onCloseExternalProcess,
   onCloseSession,
 }: SessionHeaderProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const onExportFailed = () =>
+    onReport?.(
+      locale === 'en'
+        ? 'Could not export the conversation. Check the file size and destination.'
+        : '会话导出失败，请检查文件大小和保存位置。',
+    );
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -218,7 +226,7 @@ export function SessionHeader({
             content: exportThreadToMarkdown(thread),
             format: 'markdown',
           })
-          .catch(() => {});
+          .catch(onExportFailed);
       },
     },
     {
@@ -233,7 +241,7 @@ export function SessionHeader({
             content: exportThreadToHtml(thread),
             format: 'html',
           })
-          .catch(() => {});
+          .catch(onExportFailed);
       },
     },
     { type: 'separator', id: 'sep-archive' },

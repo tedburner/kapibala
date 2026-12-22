@@ -84,7 +84,7 @@ export function restoreHistory(
  * 瞬时失败保留标识，旧订阅的迟到响应不能清掉新发送的回执。
  */
 export async function checkPendingOperation(
-  pending: Map<string, string>,
+  pending: import('../../../packages/client/src/receipts').PendingReceiptStore,
   key: string,
   operationId: string,
   isCurrent: () => boolean,

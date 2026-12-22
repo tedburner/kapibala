@@ -135,6 +135,11 @@ export async function launchExternalEditor(
             shell: false,
             windowsHide: true,
           });
+      // 无执行权限、解释器失效等错误由子进程异步报告，收到 spawn 后才算启动成功。
+      await new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', resolve);
+      });
       child.unref();
       return { launched: true, editor: candidate.id };
     } catch {
@@ -202,8 +207,10 @@ export async function handlePreviewPickElement(
   win: BrowserWindow,
   rawTargetUrl: unknown,
   hostOrigin?: string,
+  report?: (status: string) => void,
 ) {
   if (typeof rawTargetUrl !== 'string' || !rawTargetUrl.trim()) {
+    report?.('cancelled');
     for (const f of win.webContents.mainFrame.framesInSubtree) {
       if (f === win.webContents.mainFrame) continue;
       const isValidPreviewFrame =
@@ -219,7 +226,10 @@ export async function handlePreviewPickElement(
   const isSandbox = targetUrl.startsWith('kpbl-preview://');
   const isLoopback =
     !isSandbox && classifyPreviewUrl(targetUrl, { hostOrigin }).kind === 'embed_loopback';
-  if (!isSandbox && !isLoopback) throw new Error('FORBIDDEN');
+  if (!isSandbox && !isLoopback) {
+    report?.('rejected');
+    throw new Error('FORBIDDEN');
+  }
   const targetOrigin = isLoopback ? new URL(targetUrl).origin : undefined;
   const frame =
     win.webContents.mainFrame.framesInSubtree.find(
@@ -236,10 +246,16 @@ export async function handlePreviewPickElement(
           }
         })
       : undefined);
-  if (!frame) return null;
+  if (!frame) {
+    report?.('frame_missing');
+    return null;
+  }
+  report?.(isSandbox ? 'sandbox' : 'loopback');
   const rawResult: unknown = await frame.executeJavaScript(
     buildLoopbackOneShotPickerScript(),
     true,
   );
-  return sanitizePickedPreviewElement(rawResult);
+  const picked = sanitizePickedPreviewElement(rawResult);
+  report?.(picked ? 'picked' : 'cancelled');
+  return picked;
 }

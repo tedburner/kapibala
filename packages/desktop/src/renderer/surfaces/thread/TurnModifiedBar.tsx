@@ -50,7 +50,14 @@ export function TurnModifiedBar({ turn, onOpenWorkbenchTarget }: TurnModifiedBar
             type="button"
             className="kpbl-turn-modified-pill"
             title={filePath}
-            onClick={() => onOpenWorkbenchTarget?.({ kind: 'diff', callId, filePath })}
+            onClick={() =>
+              onOpenWorkbenchTarget?.({
+                kind: 'diff',
+                callId,
+                filePath,
+                checkpointOrdinal: turn.checkpointOrdinal,
+              })
+            }
           >
             {base}
           </button>

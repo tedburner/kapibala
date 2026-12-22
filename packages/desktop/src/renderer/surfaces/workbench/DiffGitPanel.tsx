@@ -12,10 +12,12 @@ import {
   type SelectOption,
   TextField,
 } from '../../ui/index.js';
+import { GitCommitForm } from './GitCommitForm.js';
 
 /** `DiffGitPanel` 入参契约：在工作台「变更」标签内提供暂存、丢弃确认、切分支、新建分支与 AI 写提交信息草稿。 */
 export interface DiffGitPanelProps {
   readonly workspaceId: string;
+  readonly worktreeId?: string;
   readonly sessionKey?: string;
 }
 
@@ -24,7 +26,7 @@ export interface DiffGitPanelProps {
  * - 丢弃未暂存或未跟踪文件前强制经 `ConfirmDeck` 二次确认；
  * - ✨ AI 生成提交信息仅填充草稿输入框，必须由用户主动点击「提交」才会调用 `git.commit`。
  */
-export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
+export function DiffGitPanel({ workspaceId, worktreeId, sessionKey }: DiffGitPanelProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
   const [status, setStatus] = useState<Output<'git.status'> | null>(null);
@@ -40,6 +42,7 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
     readonly text: string;
   } | null>(null);
 
+  const draftRevision = useRef(0);
   const requestSeqRef = useRef(0);
 
   const runChunkedPaths = async (
@@ -59,8 +62,8 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
     setLoading(true);
     try {
       const [nextStatus, nextBranches] = await Promise.all([
-        gitApi.status(workspaceId),
-        gitApi.branches(workspaceId),
+        gitApi.status(workspaceId, worktreeId),
+        gitApi.branches(workspaceId, worktreeId),
       ]);
       if (seq !== requestSeqRef.current) return;
       setStatus(nextStatus);
@@ -79,13 +82,14 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
     } finally {
       if (seq === requestSeqRef.current) setLoading(false);
     }
-  }, [isEn, workspaceId]);
+  }, [isEn, workspaceId, worktreeId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const runAction = async (fn: () => Promise<void>, successText?: string) => {
+    draftRevision.current++;
     setBusy(true);
     setFeedback(null);
     try {
@@ -114,22 +118,40 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
     });
     if (!confirmed) return;
     await runAction(
-      () => window.kapibala!.git.discard({ workspaceId, items: [{ path: filePath, untracked }] }),
+      () =>
+        window.kapibala!.git.discard({
+          workspaceId,
+          worktreeId,
+          items: [{ path: filePath, untracked }],
+        }),
       isEn ? `Discarded ${filePath}` : `已丢弃 ${filePath}`,
     );
   };
 
   const handleDraftCommit = async () => {
     const gitApi = window.kapibala?.git;
-    if (!gitApi || drafting) return;
+    if (!gitApi || drafting || !status) return;
+    const revision = ++draftRevision.current;
     setDrafting(true);
     setFeedback(null);
     try {
       const hasStaged = Boolean(status?.files.some((f) => f.staged));
       const res = await gitApi.draftCommitMessage({
         workspaceId,
+        worktreeId,
         scope: hasStaged ? 'staged' : 'all',
       });
+      if (revision !== draftRevision.current) return;
+      const latest = await gitApi.status(workspaceId, worktreeId);
+      if (revision !== draftRevision.current) return;
+      if (latest.indexVersion !== status?.indexVersion || latest.branch !== status.branch) {
+        await refresh();
+        setFeedback({
+          tone: 'danger',
+          text: isEn ? 'Git state changed. Draft again.' : 'Git 状态已变化，请重新生成。',
+        });
+        return;
+      }
       if (res.message) {
         setCommitMessage(res.message);
       } else {
@@ -157,9 +179,16 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
 
   const handleCommit = async () => {
     const trimmed = commitMessage.trim();
-    if (!trimmed) return;
+    if (!trimmed || !status?.indexVersion || status.truncated) return;
+    const { indexVersion, branch } = status;
     await runAction(async () => {
-      const res = await window.kapibala!.git.commit({ workspaceId, message: trimmed });
+      const res = await window.kapibala!.git.commit({
+        workspaceId,
+        worktreeId,
+        branch,
+        indexVersion,
+        message: trimmed,
+      });
       setCommitMessage('');
       setFeedback({
         tone: 'success',
@@ -197,7 +226,14 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
   const unstagedFiles = (status?.files ?? []).filter((f) => f.unstaged);
 
   return (
-    <div className="flex flex-col gap-3 p-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+      {status?.truncated ? (
+        <div role="alert" className="kpbl-wb-banner">
+          {isEn
+            ? 'Incomplete file list. Bulk operations and commit are disabled.'
+            : '文件列表不完整，已禁用批量操作与提交。'}
+        </div>
+      ) : null}
       {feedback ? (
         <output data-tone={feedback.tone} className="kpbl-wb-banner">
           <span>{feedback.text}</span>
@@ -216,7 +252,12 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
               onValueChange={(nextBranch) => {
                 if (nextBranch && nextBranch !== branches?.current) {
                   void runAction(
-                    () => window.kapibala!.git.checkout({ workspaceId, branch: nextBranch }),
+                    () =>
+                      window.kapibala!.git.checkout({
+                        workspaceId,
+                        worktreeId,
+                        branch: nextBranch,
+                      }),
                     isEn ? `Switched to ${nextBranch}` : `已切换至分支 ${nextBranch}`,
                   );
                 }
@@ -265,7 +306,11 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
               const name = newBranchName.trim();
               void runAction(
                 async () => {
-                  await window.kapibala!.git.createBranch({ workspaceId, branch: name });
+                  await window.kapibala!.git.createBranch({
+                    workspaceId,
+                    worktreeId,
+                    branch: name,
+                  });
                   setNewBranchName('');
                   setShowNewBranch(false);
                 },
@@ -281,7 +326,7 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between text-xs text-[var(--kpbl-ink-subtle)]">
           <span>{isEn ? `Staged (${stagedFiles.length})` : `已暂存（${stagedFiles.length}）`}</span>
-          {stagedFiles.length > 0 ? (
+          {stagedFiles.length > 0 && !status?.truncated ? (
             <Button
               size="xs"
               variant="ghost"
@@ -290,7 +335,8 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
                 void runAction(() =>
                   runChunkedPaths(
                     stagedFiles.map((f) => f.path),
-                    (chunk) => window.kapibala!.git.unstage({ workspaceId, paths: [...chunk] }),
+                    (chunk) =>
+                      window.kapibala!.git.unstage({ workspaceId, worktreeId, paths: [...chunk] }),
                   ),
                 )
               }
@@ -312,7 +358,7 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
               disabled={busy}
               onClick={() =>
                 void runAction(() =>
-                  window.kapibala!.git.unstage({ workspaceId, paths: [file.path] }),
+                  window.kapibala!.git.unstage({ workspaceId, worktreeId, paths: [file.path] }),
                 )
               }
             />
@@ -323,7 +369,7 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
           <span>
             {isEn ? `Changes (${unstagedFiles.length})` : `未暂存改动（${unstagedFiles.length}）`}
           </span>
-          {unstagedFiles.length > 0 ? (
+          {unstagedFiles.length > 0 && !status?.truncated ? (
             <Button
               size="xs"
               variant="ghost"
@@ -332,7 +378,8 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
                 void runAction(() =>
                   runChunkedPaths(
                     unstagedFiles.map((f) => f.path),
-                    (chunk) => window.kapibala!.git.stage({ workspaceId, paths: [...chunk] }),
+                    (chunk) =>
+                      window.kapibala!.git.stage({ workspaceId, worktreeId, paths: [...chunk] }),
                   ),
                 )
               }
@@ -355,7 +402,7 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
                 disabled={busy}
                 onClick={() =>
                   void runAction(() =>
-                    window.kapibala!.git.stage({ workspaceId, paths: [file.path] }),
+                    window.kapibala!.git.stage({ workspaceId, worktreeId, paths: [file.path] }),
                   )
                 }
               />
@@ -371,43 +418,21 @@ export function DiffGitPanel({ workspaceId, sessionKey }: DiffGitPanelProps) {
         ))}
       </div>
 
-      <div className="mt-2 flex flex-col gap-2 border-t border-[var(--kpbl-border-subtle)] pt-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium">{isEn ? 'Commit Message' : '提交信息'}</span>
-          <Button
-            size="xs"
-            variant="ghost"
-            leadingIcon="sparkle"
-            loading={drafting}
-            disabled={busy || (stagedFiles.length === 0 && unstagedFiles.length === 0)}
-            onClick={() => void handleDraftCommit()}
-          >
-            {isEn ? 'AI Draft' : 'AI 生成'}
-          </Button>
-        </div>
-        <textarea
-          rows={3}
-          aria-label={isEn ? 'Commit message' : '提交信息'}
-          placeholder={
-            isEn
-              ? 'Write commit message (or click AI Draft to fill)...'
-              : '输入提交信息（或点击「AI 生成」填充草稿，需手动确认提交）…'
-          }
-          className="w-full rounded border border-[var(--kpbl-border-default)] bg-[var(--kpbl-bg-elevated)] p-2 text-xs text-[var(--kpbl-ink-strong)] outline-none"
-          value={commitMessage}
-          onChange={(e) => setCommitMessage(e.target.value)}
-        />
-        <Button
-          size="sm"
-          variant="solid"
-          disabled={busy || !commitMessage.trim() || stagedFiles.length === 0}
-          onClick={() => void handleCommit()}
-        >
-          {isEn
-            ? `Commit Staged (${stagedFiles.length})`
-            : `提交已暂存文件（${stagedFiles.length}）`}
-        </Button>
-      </div>
+      <GitCommitForm
+        isEn={isEn}
+        busy={busy}
+        canDraft={!!status?.files.some((f) => f.status !== 'untracked')}
+        drafting={drafting}
+        count={stagedFiles.length}
+        incomplete={!status?.indexVersion || status.truncated}
+        commitMessage={commitMessage}
+        setCommitMessage={(value) => {
+          draftRevision.current++;
+          setCommitMessage(value);
+        }}
+        handleDraftCommit={handleDraftCommit}
+        handleCommit={handleCommit}
+      />
     </div>
   );
 }

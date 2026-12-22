@@ -44,17 +44,28 @@ export function createMemoryReceiptStore(): PendingReceiptStore {
 /**
  * 创建基于 `ReceiptStorageLike` 的持久化待核对回执存储：
  * - 进程重启后重新读取同一存储键即可恢复未决 `operationId`，先查 `operation.get` 防止重复执行；
- * - 读取与写入时自动按 `ttlMs`（默认 24 小时）淘汰过期条目，存储损坏或受限时静默回退空表。
+ * - 读取与写入时自动按 `ttlMs`（默认 24 小时）淘汰过期条目，默认在受限环境保留内存副本。要求持久化的客户端读写失败时抛错，阻止未登记的发送。
  */
 export function createStorageReceiptStore(
   storage: ReceiptStorageLike,
   storageKey = 'kpbl.pendingReceipts.v1',
   ttlMs = DEFAULT_RECEIPT_TTL_MS,
+  requirePersistence = false,
 ): PendingReceiptStore {
+  let fallback: string | null = null;
+  let memoryOnly = false;
   const readMap = (now = Date.now()): Record<string, PendingReceiptEntry> => {
     const empty = Object.create(null) as Record<string, PendingReceiptEntry>;
     try {
-      const raw = storage.getItem(storageKey);
+      if (!memoryOnly) {
+        try {
+          fallback = storage.getItem(storageKey);
+        } catch {
+          if (requirePersistence) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+          memoryOnly = true;
+        }
+      }
+      const raw = fallback;
       if (!raw) return empty;
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
@@ -77,19 +88,23 @@ export function createStorageReceiptStore(
       }
       return next;
     } catch {
+      if (requirePersistence) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       return empty;
     }
   };
 
   const writeMap = (map: Record<string, PendingReceiptEntry>): void => {
+    fallback = Object.keys(map).length === 0 ? null : JSON.stringify(map);
+    if (memoryOnly) return;
     try {
-      if (Object.keys(map).length === 0) {
+      if (fallback === null) {
         storage.removeItem(storageKey);
       } else {
-        storage.setItem(storageKey, JSON.stringify(map));
+        storage.setItem(storageKey, fallback);
       }
     } catch {
-      /* 忽略受限存储配额异常 */
+      if (requirePersistence) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+      memoryOnly = true;
     }
   };
 
@@ -119,10 +134,11 @@ export function createStorageReceiptStore(
       writeMap(map);
     },
     clear(): void {
+      fallback = null;
       try {
         storage.removeItem(storageKey);
       } catch {
-        /* ignore */
+        if (requirePersistence) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
       }
     },
     pruneExpired(now = Date.now()): void {
@@ -142,7 +158,7 @@ export async function writeWithReceipt(
 ) {
   const previous = pending.get(key);
   const operationId = previous ?? createId();
-  pending.set(key, operationId);
+  if (!previous) pending.set(key, operationId);
   const clear = () => {
     if (pending.get(key) === operationId) pending.delete(key);
   };

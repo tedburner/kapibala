@@ -1,30 +1,16 @@
-import type { WorkspaceHistoryPage, WorkspaceSpace } from '../../stores/index.js';
+import type {
+  WorkspaceHierarchyView,
+  WorkspaceHistoryPage,
+  WorkspaceSpace,
+} from '../../stores/index.js';
 
 /** 侧栏项目分组支持的四种排序模式。 */
 export type WorkspaceSortMode = 'manual' | 'recent' | 'created' | 'title';
 
-/** 侧栏项目排序偏好（渲染进程内存态保持，严格遵守 017 零浏览器存储门禁）。 */
+/** 侧栏项目排序偏好（使用最近项目标识跨重启恢复）。 */
 export interface WorkspaceSortPreference {
   readonly mode: WorkspaceSortMode;
   readonly manualOrder: readonly string[];
-}
-
-let inMemorySortPref: WorkspaceSortPreference = Object.freeze({
-  mode: 'manual',
-  manualOrder: [],
-});
-
-/** 读取当前窗口内的项目排序偏好。 */
-export function loadWorkspaceSortPreference(): WorkspaceSortPreference {
-  return inMemorySortPref;
-}
-
-/** 更新当前窗口内的项目排序偏好。 */
-export function saveWorkspaceSortPreference(pref: WorkspaceSortPreference): void {
-  inMemorySortPref = {
-    mode: pref.mode,
-    manualOrder: pref.manualOrder.slice(0, 200),
-  };
 }
 
 function latestActivityOf(
@@ -44,12 +30,13 @@ function latestActivityOf(
  * 按当前排序模式排列侧栏项目列表：
  * - 默认空间（`kind === 'default'`）始终固定排在最前；
  * - `manual` 模式按 `manualOrder` 顺序排列，未记录的新项目维持原有相对顺序追加在末尾；
- * - `recent` 按空间内最新会话活动时间倒序；`created` 按原始登记倒序；`title` 按本地化名称升序。
+ * - `recent` 按空间内最新会话活动时间倒序；`created` 按首次登记时间倒序，未知时间保留相对顺序；`title` 按本地化名称升序。
  */
 export function sortWorkspaceSpaces(
   spaces: readonly WorkspaceSpace[],
   pref: WorkspaceSortPreference,
   histories?: Readonly<Record<string, WorkspaceHistoryPage>>,
+  trees?: Readonly<Record<string, WorkspaceHierarchyView>>,
 ): WorkspaceSpace[] {
   if (spaces.length <= 1) return [...spaces];
   const defaults: WorkspaceSpace[] = [];
@@ -63,20 +50,25 @@ export function sortWorkspaceSpaces(
   if (pref.mode === 'manual') {
     const orderIndex = new Map(pref.manualOrder.map((id, idx) => [id, idx]));
     projects.sort((a, b) => {
-      const ia = orderIndex.get(a.id);
-      const ib = orderIndex.get(b.id);
+      const ia = orderIndex.get(a.recentId ?? a.id);
+      const ib = orderIndex.get(b.recentId ?? b.id);
       if (ia !== undefined && ib !== undefined) return ia - ib;
       if (ia !== undefined) return -1;
       if (ib !== undefined) return 1;
       return (originalIndex.get(a.id) ?? 0) - (originalIndex.get(b.id) ?? 0);
     });
   } else if (pref.mode === 'recent') {
+    const latest = (space: WorkspaceSpace) =>
+      trees?.[space.id]?.rootNodes.reduce(
+        (time, item) => Math.max(time, item.lastActivityAt),
+        latestActivityOf(space.id, histories),
+      ) ?? latestActivityOf(space.id, histories);
     projects.sort((a, b) => {
-      const diff = latestActivityOf(b.id, histories) - latestActivityOf(a.id, histories);
+      const diff = latest(b) - latest(a);
       return diff !== 0 ? diff : (originalIndex.get(a.id) ?? 0) - (originalIndex.get(b.id) ?? 0);
     });
   } else if (pref.mode === 'created') {
-    projects.sort((a, b) => (originalIndex.get(b.id) ?? 0) - (originalIndex.get(a.id) ?? 0));
+    projects.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   } else if (pref.mode === 'title') {
     projects.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }

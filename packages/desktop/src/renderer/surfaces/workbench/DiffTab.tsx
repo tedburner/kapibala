@@ -6,14 +6,7 @@ import type {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThreadWorktreeBinding } from '../../adapters/index.js';
 import { useI18n } from '../../i18n.js';
-import {
-  cancelConfirmsForSession,
-  formatAnnotationsForComposer,
-  requestConfirm,
-  useDiffAnnotationStore,
-  useSessionStore,
-  useWorkspaceStore,
-} from '../../stores/index.js';
+import { cancelConfirmsForSession, requestConfirm, useWorkspaceStore } from '../../stores/index.js';
 import {
   Badge,
   Button,
@@ -24,6 +17,7 @@ import {
   Select,
   type SelectOption,
 } from '../../ui/index.js';
+import { DiffAnnotationSummary } from './DiffAnnotationSummary.js';
 import { DiffGitPanel } from './DiffGitPanel.js';
 import { DiffPatchViewport } from './DiffPatchViewport.js';
 import {
@@ -117,10 +111,6 @@ export function DiffTab({
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const resolvedWorkspaceId = propWorkspaceId ?? activeWorkspaceId ?? undefined;
   const hasLocalGitApi = typeof window !== 'undefined' && Boolean(window.kapibala?.git);
-  const sessionAnnotations = useDiffAnnotationStore((s) =>
-    sessionKey ? s.bySession[sessionKey] : undefined,
-  );
-  const clearSessionAnnotations = useDiffAnnotationStore((s) => s.clearSessionAnnotations);
   const [internalScope, setInternalScope] = useState<DiffScopeMode>(defaultScope);
   const [viewMode, setViewMode] = useState<DiffViewMode>(defaultViewMode);
   const [internalOrdinal, setInternalOrdinal] = useState<number | undefined>(
@@ -357,7 +347,12 @@ export function DiffTab({
       ) : null}
 
       {activeScope === 'git' && resolvedWorkspaceId && hasLocalGitApi ? (
-        <DiffGitPanel workspaceId={resolvedWorkspaceId} sessionKey={sessionKey} />
+        <DiffGitPanel
+          key={worktree?.id ?? resolvedWorkspaceId}
+          worktreeId={worktree?.id}
+          workspaceId={resolvedWorkspaceId}
+          sessionKey={sessionKey}
+        />
       ) : loading ? (
         <div className="p-4">
           <EmptyState icon="spinner" title={t('diff.loading')} />
@@ -403,45 +398,7 @@ export function DiffTab({
             <DiffPatchViewport file={activeFile} viewMode={viewMode} sessionKey={sessionKey} />
           ) : null}
 
-          {sessionKey && sessionAnnotations && sessionAnnotations.length > 0 ? (
-            <div className="flex items-center justify-between gap-2 border-t border-[var(--kpbl-border-subtle)] bg-[var(--kpbl-bg-subtle)] px-3 py-2 text-xs">
-              <span>
-                {isEn
-                  ? `${sessionAnnotations.length} review note(s) across ${new Set(sessionAnnotations.map((a) => a.filePath)).size} file(s)`
-                  : `已添加 ${sessionAnnotations.length} 条审阅批注（${new Set(sessionAnnotations.map((a) => a.filePath)).size} 个文件）`}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => clearSessionAnnotations(sessionKey)}
-                >
-                  {isEn ? 'Clear' : '清空'}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="solid"
-                  onClick={() => {
-                    const formatted = formatAnnotationsForComposer(sessionAnnotations);
-                    if (!formatted.text) return;
-                    const suffix = formatted.truncated
-                      ? isEn
-                        ? '\n\n(Note: some annotations were truncated due to the 24 KiB limit.)'
-                        : '\n\n（注：部分批注因超出 24 KiB 上限已截断。）'
-                      : '';
-                    const payload = `${formatted.text}${suffix}`;
-                    const sessionStore = useSessionStore.getState();
-                    const prev = sessionStore.draftsByKey[sessionKey] ?? '';
-                    const merged = prev.trim() ? `${prev.trim()}\n\n${payload}` : payload;
-                    sessionStore.setDraft(sessionKey, merged);
-                    clearSessionAnnotations(sessionKey);
-                  }}
-                >
-                  {isEn ? 'Send to Composer' : '发送到输入框'}
-                </Button>
-              </span>
-            </div>
-          ) : null}
+          {sessionKey ? <DiffAnnotationSummary sessionKey={sessionKey} isEn={isEn} /> : null}
         </>
       )}
     </div>

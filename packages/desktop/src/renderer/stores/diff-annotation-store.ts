@@ -50,8 +50,9 @@ function nextAnnotationId(): string {
 export function formatAnnotationsForComposer(
   annotations: readonly DiffLineAnnotation[],
   maxBytes = DEFAULT_MAX_INJECT_BYTES,
-): { readonly text: string; readonly truncated: boolean } {
-  if (annotations.length === 0) return { text: '', truncated: false };
+): { readonly text: string; readonly truncated: boolean; readonly includedIds: readonly string[] } {
+  const includedIds: string[] = [];
+  if (annotations.length === 0) return { text: '', truncated: false, includedIds };
   const sorted = [...annotations].sort(
     (a, b) =>
       a.filePath.localeCompare(b.filePath) ||
@@ -78,11 +79,12 @@ export function formatAnnotationsForComposer(
       truncated = true;
       break;
     }
+    includedIds.push(item.id);
     result += block;
     usedBytes += blockBytes;
   }
 
-  return { text: result.trim(), truncated };
+  return { text: includedIds.length ? result.trim() : '', truncated, includedIds };
 }
 
 /** 渲染层单例 Diff 行级批注 Store。 */

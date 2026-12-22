@@ -3,6 +3,20 @@ import type { UnifiedThreadViewModel } from './index.js';
 const XML_ENVELOPE_RE =
   /<(session-reference|conversation_handoff|watch-event|subagent-notification)\b[^>]*>[\s\S]*?<\/\1>/gi;
 
+/** 导出前在纯文本层屏蔽常见凭据，避免先做 HTML 转义后遗漏引号边界。 */
+function redactExport(value: string): string {
+  return value
+    .replace(
+      /\b(api[_-]?key|access[_-]?key|client[_-]?secret|token|password|passwd|secret|authorization)(["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;"']+)/gi,
+      '$1$2[REDACTED]',
+    )
+    .replace(/\bBearer\s+[a-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(
+      /\b(?:sk|pk|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs])[_-][a-z0-9_-]{8,}\b/gi,
+      '[REDACTED]',
+    )
+    .replace(/(:\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1[REDACTED]@');
+}
 /** 剥离用户消息中的内部 XML 溯源包络，保留干净可读的用户提问正文。 */
 function stripInternalEnvelopes(text: string): string {
   return text.replace(XML_ENVELOPE_RE, '').trim();
@@ -10,7 +24,7 @@ function stripInternalEnvelopes(text: string): string {
 
 /** HTML 实体全量转义，防止导出的离线 HTML 包含未转义标签或脚本注入。 */
 function escapeHtml(raw: string): string {
-  return raw
+  return redactExport(raw)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -20,7 +34,7 @@ function escapeHtml(raw: string): string {
 
 /** 构造安全文件名（剔除非法路径分隔符与控制字符），避免跨平台保存对话框报错。 */
 export function buildExportFileName(title: string, ext: 'md' | 'html'): string {
-  const safe = (title || 'kapibala-session')
+  const safe = redactExport(title || 'kapibala-session')
     .replace(/[\\/:*?"<>|\r\n\t]+/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
@@ -51,6 +65,8 @@ export function exportThreadToMarkdown(thread: UnifiedThreadViewModel): string {
 
     const toolLines: string[] = [];
     for (const step of turn.processSteps) {
+      if (step.kind === 'thinking' && step.text.trim())
+        lines.push('### 思考摘要', '', step.text.trim(), '');
       if (step.kind === 'tool_group') {
         for (const tool of step.tools) {
           toolLines.push(`- \`${tool.displayName || tool.name}\` (${tool.status})`);
@@ -71,7 +87,7 @@ export function exportThreadToMarkdown(thread: UnifiedThreadViewModel): string {
     lines.push('---', '');
   }
 
-  return lines.join('\n');
+  return redactExport(lines.join('\n'));
 }
 
 /**
@@ -87,7 +103,10 @@ export function exportThreadToHtml(thread: UnifiedThreadViewModel): string {
     .map((turn, idx) => {
       const userText = stripInternalEnvelopes(turn.userMessage?.text ?? '');
       const tools: string[] = [];
+      const thoughts: string[] = [];
       for (const step of turn.processSteps) {
+        if (step.kind === 'thinking' && step.text.trim())
+          thoughts.push(escapeHtml(step.text.trim()));
         if (step.kind === 'tool_group') {
           for (const tool of step.tools) {
             const label = escapeHtml(tool.displayName || tool.name);
@@ -104,6 +123,9 @@ export function exportThreadToHtml(thread: UnifiedThreadViewModel): string {
         `<section class="turn">`,
         userText
           ? `<div class="user"><div class="role">第 ${idx + 1} 轮 · 用户</div><pre class="prose">${escapeHtml(userText)}</pre></div>`
+          : '',
+        thoughts.length
+          ? `<details class="tools"><summary>思考摘要</summary><pre class="prose">${thoughts.join('\n\n')}</pre></details>`
           : '',
         tools.length > 0
           ? `<details class="tools"><summary>工具调用（${tools.length}）</summary><ul>${tools.join('')}</ul></details>`

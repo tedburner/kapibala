@@ -10,7 +10,7 @@ import type { RemoteWindowManager } from './windows.js';
 /** 远程 IPC 的装配依赖；全部由入口以闭包提供，模块本身不持有全局窗口或配置。 */
 export interface RemoteIpcDeps {
   /** 主窗口主框架来源校验；远程窗口不参与这套通道。 */
-  readonly trusted: (event: IpcMainInvokeEvent) => boolean;
+  readonly trusted: (event: IpcMainInvokeEvent | Electron.IpcMainEvent) => boolean;
   readonly normalizeUrl: (url: string) => string;
   readonly status: () => RemoteStatus & { addresses: string[] };
   readonly service: () => RemoteAccessService;
@@ -37,6 +37,40 @@ export function registerRemoteIpc(deps: RemoteIpcDeps): void {
   const guard = (event: IpcMainInvokeEvent): void => {
     if (!deps.trusted(event)) throw new Error('FORBIDDEN');
   };
+
+  // 在发出远程写请求前同步保存操作号。限定单个键和操作号，不开放路径、正文或通用存储接口。
+  ipcMain.on('kpbl:remote.receipt', (event, host: unknown, key: unknown, operation: unknown) => {
+    try {
+      const id = requireHostId(host);
+      if (!deps.trusted(event)) {
+        const manager = deps.windows();
+        if (
+          manager.receiptHost(event.sender.id) !== id ||
+          !event.senderFrame ||
+          event.senderFrame !== event.sender.mainFrame ||
+          deps.normalizeUrl(event.senderFrame.url) !== manager.expectedUrl(event.sender.id)
+        )
+          throw new Error('INVALID_REQUEST');
+      }
+      if (typeof key !== 'string' || key.length > 2048 || !key.startsWith('['))
+        throw new Error('INVALID_REQUEST');
+      const store = deps.hosts().receipts(id);
+      if (operation === null) {
+        store.delete(key);
+        deps.windows().receiptAudit('cleared');
+      } else if (operation !== undefined) {
+        if (typeof operation !== 'string' || !/^[\w-]{1,200}$/.test(operation))
+          throw new Error('INVALID_REQUEST');
+        const previous = store.get(key);
+        if (previous && previous !== operation) throw new Error('OPERATION_PENDING');
+        store.set(key, operation);
+        deps.windows().receiptAudit('stored');
+      }
+      event.returnValue = store.get(key) ?? '';
+    } catch {
+      event.returnValue = null;
+    }
+  });
 
   ipcMain.handle('kpbl:remote.status', (event) => {
     guard(event);

@@ -72,6 +72,7 @@ export interface UnifiedApprovalItem {
 export type UnifiedWorkbenchTarget =
   | {
       readonly kind: 'diff';
+      readonly checkpointOrdinal?: number;
       readonly callId: string;
       readonly filePath: string;
       readonly additions?: number | null;

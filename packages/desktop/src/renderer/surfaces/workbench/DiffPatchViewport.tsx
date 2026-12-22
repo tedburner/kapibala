@@ -18,6 +18,7 @@ interface DraftAnchor {
   readonly rowId: string;
   readonly side: 'old' | 'new';
   readonly lineNumber: number;
+  readonly firstLine?: number;
   readonly codeSnippet: string;
 }
 
@@ -55,6 +56,8 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
 
   const [draftAnchor, setDraftAnchor] = useState<DraftAnchor | null>(null);
   const [draftText, setDraftText] = useState('');
+  const [editing, setEditing] = useState<{ id: string; text: string }>();
+  const updateAnnotation = useDiffAnnotationStore((s) => s.updateAnnotation);
   const activeDraftAnchor =
     draftAnchor && draftAnchor.filePath === file.path && draftAnchor.viewMode === viewMode
       ? draftAnchor
@@ -89,6 +92,7 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
           out.push({ kind: 'unified_row', id: row.id, row });
           const side: 'old' | 'new' = row.kind === 'del' ? 'old' : 'new';
           const line = side === 'old' ? row.oldLine : row.newLine;
+          if (row.kind === 'context') appendAnnotationsForLine('old', row.oldLine);
           appendAnnotationsForLine(side, line);
           if (activeDraftAnchor?.rowId === row.id) {
             out.push({
@@ -131,7 +135,23 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
     getItemKey: (index) => flatDiffRows[index]?.id ?? index,
   });
 
-  const openComposer = (anchor: Omit<DraftAnchor, 'filePath' | 'viewMode'>) => {
+  /** Shift 只在同一文件同一侧延伸选择，保留已输入内容并按源码顺序提取可见片段。 */
+  const openComposer = (extend: boolean, anchor: Omit<DraftAnchor, 'filePath' | 'viewMode'>) => {
+    if (extend && activeDraftAnchor?.side === anchor.side) {
+      const firstLine = activeDraftAnchor.firstLine ?? activeDraftAnchor.lineNumber;
+      const start = Math.min(firstLine, anchor.lineNumber);
+      const end = Math.max(firstLine, anchor.lineNumber);
+      const codeSnippet = parsedHunks
+        .flatMap((h) => h.rows)
+        .filter((row) => {
+          const n = anchor.side === 'old' ? row.oldLine : row.newLine;
+          return n !== null && n >= start && n <= end;
+        })
+        .map((row) => row.content)
+        .join('\n');
+      setDraftAnchor({ ...anchor, firstLine, codeSnippet, filePath: file.path, viewMode });
+      return;
+    }
     setDraftAnchor({ ...anchor, filePath: file.path, viewMode });
     setDraftText('');
   };
@@ -142,7 +162,7 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
       sessionKey,
       filePath: activeDraftAnchor.filePath,
       side: activeDraftAnchor.side,
-      startLine: activeDraftAnchor.lineNumber,
+      startLine: activeDraftAnchor.firstLine ?? activeDraftAnchor.lineNumber,
       endLine: activeDraftAnchor.lineNumber,
       codeSnippet: activeDraftAnchor.codeSnippet,
       comment: draftText.trim(),
@@ -201,6 +221,7 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
                 ) : item.kind === 'annotation_composer' ? (
                   <div className="mx-2 my-1 rounded border border-[var(--kpbl-border-default)] bg-[var(--kpbl-bg-elevated)] p-2">
                     <div className="mb-1 text-xs text-[var(--kpbl-ink-subtle)]">
+                      {item.anchor.firstLine !== undefined ? `L${item.anchor.firstLine} – ` : null}
                       {isEn
                         ? `Comment on L${item.anchor.lineNumber}`
                         : `批注第 ${item.anchor.lineNumber} 行`}
@@ -249,10 +270,51 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
                   <div className="mx-2 my-1 flex items-start justify-between gap-2 rounded border border-[var(--kpbl-border-subtle)] bg-[var(--kpbl-bg-subtle)] px-2.5 py-1.5 text-xs">
                     <div className="min-w-0 flex-1">
                       <div className="text-[11px] text-[var(--kpbl-ink-subtle)]">
-                        {`L${item.annotation.startLine}`}
+                        {item.annotation.startLine === item.annotation.endLine
+                          ? `L${item.annotation.startLine}`
+                          : `L${item.annotation.startLine}–L${item.annotation.endLine}`}
                       </div>
                       <div className="whitespace-pre-wrap break-words text-[var(--kpbl-ink-strong)]">
-                        {item.annotation.comment}
+                        {editing?.id === item.annotation.id && sessionKey ? (
+                          <>
+                            <textarea
+                              aria-label={isEn ? 'Edit note' : '编辑批注'}
+                              value={editing.text}
+                              onChange={(e) =>
+                                setEditing({ id: item.annotation.id, text: e.target.value })
+                              }
+                            />
+                            <Button
+                              size="xs"
+                              disabled={!editing.text.trim()}
+                              onClick={() => {
+                                updateAnnotation(sessionKey, item.annotation.id, editing.text);
+                                setEditing(undefined);
+                              }}
+                            >
+                              {isEn ? 'Save' : '保存'}
+                            </Button>
+                            <Button size="xs" onClick={() => setEditing(undefined)}>
+                              {isEn ? 'Cancel' : '取消'}
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            {item.annotation.comment}
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                setEditing({
+                                  id: item.annotation.id,
+                                  text: item.annotation.comment,
+                                })
+                              }
+                            >
+                              {isEn ? 'Edit' : '编辑'}
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                     {sessionKey ? (
@@ -267,7 +329,7 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
                 ) : item.kind === 'unified_row' ? (
                   <div data-kind={item.row.kind} className="kpbl-diff-row group">
                     <span className="kpbl-diff-lineno">
-                      {sessionKey && (item.row.newLine ?? item.row.oldLine) !== undefined ? (
+                      {sessionKey && (item.row.newLine ?? item.row.oldLine) !== null ? (
                         <button
                           type="button"
                           className="mr-0.5 opacity-0 group-hover:opacity-100 focus:opacity-100"
@@ -277,8 +339,8 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
                               ? `Annotate line ${item.row.newLine ?? item.row.oldLine}`
                               : `批注第 ${item.row.newLine ?? item.row.oldLine} 行`
                           }
-                          onClick={() =>
-                            openComposer({
+                          onClick={(event) =>
+                            openComposer(event.shiftKey, {
                               rowId: item.row.id,
                               side: item.row.kind === 'del' ? 'old' : 'new',
                               lineNumber:
@@ -318,8 +380,8 @@ export function DiffPatchViewport({ file, viewMode, sessionKey }: DiffPatchViewp
                                 aria-label={
                                   isEn ? `Annotate line ${lineNo}` : `批注第 ${lineNo} 行`
                                 }
-                                onClick={() =>
-                                  openComposer({
+                                onClick={(event) =>
+                                  openComposer(event.shiftKey, {
                                     rowId: item.pair.id,
                                     side: side === 0 ? 'old' : 'new',
                                     lineNumber: lineNo,

@@ -1586,7 +1586,7 @@ export class DesktopHost {
         });
         if (configRes.handled) return configRes.result;
         const gitRes = await handleGitWorkbenchRpc(method, params, {
-          workspaces: this.workspaces,
+          resolveRoot: this.resolveVerifiedExecutionRoot.bind(this),
           logger: this.observability.logger,
           homeDirectory: this.workspaces.home,
         });
@@ -2063,7 +2063,7 @@ export class DesktopHost {
       await manager.close();
     }
     try {
-      for (const ext of this.external.listSessions(workspaceRoot)) {
+      for (const ext of this.external.listSessions(workspaceRoot, options)) {
         if (ext.worktree?.id) bound.add(ext.worktree.id);
       }
     } catch {

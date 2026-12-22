@@ -11,6 +11,7 @@ import {
   DesktopPreferencesSchema,
   InspectionSchema,
   RuntimeSnapshotSchema,
+  workspaceSortSchema,
 } from './observations.js';
 import type { PickedPreviewElement } from './preview-picker.js';
 export { DesktopPreferencesSchema, type DesktopPreferences };
@@ -142,6 +143,7 @@ const workspace = z
     trusted: z.boolean(),
     trustToken: id,
     recentId: id.optional(),
+    createdAt: z.number().optional(),
   })
   .strict();
 const error = z.object({ code: z.string().max(100), message: z.string().max(2000) }).strict();
@@ -1575,6 +1577,7 @@ const generalPreferences = z
     codeWordWrap: z.boolean(),
     desktopNotifications: z.boolean(),
     preferredShell,
+    workspaceSort: workspaceSortSchema.optional(),
   })
   .strict();
 const confirmationPreferences = z

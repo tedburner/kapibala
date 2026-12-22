@@ -48,6 +48,8 @@ describe('M1 · Diff 行级批注 Store 与序列化', () => {
 
     const capped = formatAnnotationsForComposer(list, 180);
     expect(capped.truncated).toBe(true);
+    expect(capped.includedIds).toEqual([a1.id]);
+    expect(new TextEncoder().encode(capped.text).byteLength).toBeLessThanOrEqual(180);
 
     store.removeAnnotation('s1', a1.id);
     expect(useDiffAnnotationStore.getState().bySession.s1).toHaveLength(1);

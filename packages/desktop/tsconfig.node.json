@@ -8,6 +8,7 @@
     "types": ["node", "electron"],
     "lib": ["ES2022", "DOM"],
     "paths": {
+      "@kiturone/kapibala-client": ["../client/src/index.ts"],
       "@kiturone/kapibala": ["../core/src/index.ts"],
       "@kiturone/kapibala-cli/commands": ["../cli/src/commands/index.ts"],
       "@kiturone/kapibala-host/host": ["../host/src/host/index.ts"],

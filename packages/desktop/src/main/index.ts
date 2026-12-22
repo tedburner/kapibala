@@ -695,9 +695,9 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       }
       if (method !== 'workspace.pick' && workspace.trusted)
         preferences.recent(workspace.root, workspace.name);
-      workspace.recentId = preferences
-        .read()
-        .recent.find((item) => item.root === workspace.root)?.id;
+      const recent = preferences.read().recent.find((item) => item.root === workspace.root);
+      workspace.recentId = recent?.id;
+      workspace.createdAt = recent?.createdAt;
     }
     guard.register({ id: workspace.id, root: workspace.root });
     registry.set(workspace.id, workspace);
@@ -1066,7 +1066,9 @@ else {
       const win = window;
       if (!isTrustedMainFrameEvent(event) || !win) throw new Error('FORBIDDEN');
       const hostOrigin = developmentURL ? new URL(developmentURL).origin : undefined;
-      return await handlePreviewPickElement(win, rawTargetUrl, hostOrigin);
+      return await handlePreviewPickElement(win, rawTargetUrl, hostOrigin, (status) =>
+        recordMainEvent({ level: 'info', event: 'main.preview_picker', fields: { status } }),
+      );
     });
     nativeTheme.on('updated', () => {
       syncWindowTheme(window);

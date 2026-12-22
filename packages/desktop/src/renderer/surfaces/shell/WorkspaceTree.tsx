@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { formatActivityTimestamp } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
+import { useSettingsStore } from '../../stores/index.js';
 import type {
   WorkspaceHierarchyNode,
   WorkspaceHierarchyView,
@@ -18,9 +19,7 @@ import {
 import { WorkspaceSessionRow } from './WorkspaceSessionRow.js';
 import {
   type WorkspaceSortMode,
-  loadWorkspaceSortPreference,
   reorderManualWorkspaceIds,
-  saveWorkspaceSortPreference,
   sortWorkspaceSpaces,
 } from './workspace-sort.js';
 
@@ -82,27 +81,39 @@ export function WorkspaceTree({
   onRevealInFolder,
 }: WorkspaceTreeProps) {
   const { t } = useI18n();
-  const [sortPref, setSortPref] = useState(loadWorkspaceSortPreference);
+  const saved = useSettingsStore((s) => s.general.workspaceSort);
+  const [local, setLocal] = useState<{ mode: WorkspaceSortMode; manualOrder: string[] }>();
+  const sortPref = local ?? saved ?? { mode: 'manual' as const, manualOrder: [] };
+  const setSortPref = (next: typeof sortPref) => {
+    if (spaces.some((sp) => sp.kind === 'project' && !sp.recentId)) {
+      setLocal(next);
+      return;
+    }
+    void useSettingsStore
+      .getState()
+      .updatePreferences({ general: { workspaceSort: next } })
+      .catch(() => setLocal(next));
+  };
   const [draggedSpaceId, setDraggedSpaceId] = useState<string | null>(null);
 
   const sortedSpaces = useMemo(
-    () => sortWorkspaceSpaces(spaces, sortPref, historiesByWorkspace),
-    [spaces, sortPref, historiesByWorkspace],
+    () => sortWorkspaceSpaces(spaces, sortPref, historiesByWorkspace, hierarchies),
+    [spaces, sortPref, historiesByWorkspace, hierarchies],
   );
 
   const updateSortMode = (mode: WorkspaceSortMode) => {
     const next = { ...sortPref, mode };
     setSortPref(next);
-    saveWorkspaceSortPreference(next);
   };
 
   const handleDropSpace = (targetId: string) => {
     if (!draggedSpaceId || draggedSpaceId === targetId) return;
-    const currentProjectIds = sortedSpaces.filter((s) => s.kind !== 'default').map((s) => s.id);
+    const currentProjectIds = sortedSpaces
+      .filter((s) => s.kind !== 'default')
+      .map((s) => s.recentId ?? s.id);
     const nextOrder = reorderManualWorkspaceIds(currentProjectIds, draggedSpaceId, targetId);
     const next = { mode: 'manual' as const, manualOrder: nextOrder };
     setSortPref(next);
-    saveWorkspaceSortPreference(next);
     setDraggedSpaceId(null);
   };
 
@@ -229,7 +240,9 @@ export function WorkspaceTree({
               key={space.id}
               className="kpbl-workspace-group"
               draggable={canDragSpace}
-              onDragStart={canDragSpace ? () => setDraggedSpaceId(space.id) : undefined}
+              onDragStart={
+                canDragSpace ? () => setDraggedSpaceId(space.recentId ?? space.id) : undefined
+              }
               onDragOver={
                 canDragSpace
                   ? (e) => {
@@ -241,7 +254,7 @@ export function WorkspaceTree({
                 canDragSpace
                   ? (e) => {
                       e.preventDefault();
-                      handleDropSpace(space.id);
+                      handleDropSpace(space.recentId ?? space.id);
                     }
                   : undefined
               }

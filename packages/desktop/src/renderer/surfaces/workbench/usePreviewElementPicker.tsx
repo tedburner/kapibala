@@ -39,27 +39,33 @@ export function PreviewExternalUrlCard({
  * 预览面板元素拾取（Design Mode）Hook：
  * 经受控 Main 进程 IPC 对已校验的沙箱或本机回环预览子帧执行一次性只读拾取，并将结果贴入当前会话输入框草稿。
  */
-export function usePreviewElementPicker(onReport?: (message: string) => void) {
+export function usePreviewElementPicker(draftScope?: string, onReport?: (message: string) => void) {
   const { locale } = useI18n();
   const [pickingElement, setPickingElement] = useState(false);
   const pickingRef = useRef(false);
+  const request = useRef(0);
 
   const cancelPick = () => {
     const picker = typeof window !== 'undefined' ? window.kapibala?.preview.pickElement : undefined;
+    request.current++;
     pickingRef.current = false;
     setPickingElement(false);
     if (picker) void picker('').catch(() => {});
   };
 
   useEffect(() => {
+    if (!draftScope && !useSessionStore.getState().activeThread) return;
+    setPickingElement(false);
     return () => {
+      request.current++;
       if (pickingRef.current) {
+        pickingRef.current = false;
         const picker =
           typeof window !== 'undefined' ? window.kapibala?.preview.pickElement : undefined;
         if (picker) void picker('').catch(() => {});
       }
     };
-  }, []);
+  }, [draftScope]);
 
   const pickElement = async (targetUrl: string | undefined) => {
     const picker = typeof window !== 'undefined' ? window.kapibala?.preview.pickElement : undefined;
@@ -68,19 +74,21 @@ export function usePreviewElementPicker(onReport?: (message: string) => void) {
       cancelPick();
       return;
     }
-    if (!targetUrl) return;
+    const scope = draftScope ?? useSessionStore.getState().activeThread?.sessionKey;
+    if (!targetUrl || !scope) return;
+    const id = ++request.current;
     pickingRef.current = true;
     setPickingElement(true);
     try {
       const picked = await picker(targetUrl);
-      if (!picked || !pickingRef.current) return;
+      if (!picked || request.current !== id) return;
       const snippet = formatPickedElementForComposer(picked);
       const sessionStore = useSessionStore.getState();
-      const scope = sessionStore.activeThread?.sessionKey ?? 'launchpad';
+
       const prev = sessionStore.draftsByKey[scope] ?? '';
       sessionStore.setDraft(scope, prev.trim() ? `${prev.trim()}\n\n${snippet}` : snippet);
     } catch (err) {
-      if (pickingRef.current) {
+      if (request.current === id) {
         onReport?.(
           err instanceof Error
             ? err.message
@@ -90,8 +98,10 @@ export function usePreviewElementPicker(onReport?: (message: string) => void) {
         );
       }
     } finally {
-      pickingRef.current = false;
-      setPickingElement(false);
+      if (request.current === id) {
+        pickingRef.current = false;
+        setPickingElement(false);
+      }
     }
   };
 

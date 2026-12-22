@@ -10,6 +10,7 @@ import {
   clampChatFontSize,
   clampTerminalFontSize,
 } from '../shared/i18n/index.js';
+import { workspaceSortSchema } from '../shared/observations.js';
 
 const typographySchema = z
   .object({
@@ -37,6 +38,7 @@ const typographySchema = z
 
 const generalSchema = z
   .object({
+    workspaceSort: workspaceSortSchema.optional(),
     timeFormat: z
       .enum(['system', 'relative', '24h', '12h'])
       .default(DEFAULT_GENERAL_PREFERENCES.timeFormat),
@@ -65,7 +67,16 @@ const stateSchema = z
     general: generalSchema.default(DEFAULT_GENERAL_PREFERENCES),
     confirmations: confirmationsSchema.default(DEFAULT_CONFIRMATION_PREFERENCES),
     recent: z
-      .array(z.object({ id: z.string(), name: z.string(), root: z.string() }).strict())
+      .array(
+        z
+          .object({
+            id: z.string(),
+            name: z.string(),
+            root: z.string(),
+            createdAt: z.number().optional(),
+          })
+          .strict(),
+      )
       .max(20)
       .default([]),
     width: z.number().int().min(800).max(10_000).default(1280),
@@ -162,7 +173,12 @@ export class Preferences {
     this.save({
       ...this.state,
       recent: [
-        { id: known?.id ?? randomUUID(), root, name },
+        {
+          id: known?.id ?? randomUUID(),
+          root,
+          name,
+          createdAt: known ? known.createdAt : Date.now(),
+        },
         ...this.state.recent.filter((item) => item.root !== root),
       ].slice(0, 20),
     });

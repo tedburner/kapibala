@@ -99,4 +99,71 @@ describe('M1 · 宿主轻量化 Git 工作台服务', () => {
     await checkoutWorkspaceBranch(repo, prevBranch);
     expect((await listWorkspaceBranches(repo)).current).toBe(prevBranch);
   });
+
+  it('只允许逐文件丢弃，不递归删除忽略项，子工作区无法读取父仓库', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-leaf-'));
+    dirs.push(repo);
+    git(repo, ['init']);
+    fs.mkdirSync(path.join(repo, 'temp'));
+    fs.writeFileSync(path.join(repo, '.gitignore'), '*.local\n');
+    for (const name of ['item', ' item', 'keep.local'])
+      fs.writeFileSync(path.join(repo, 'temp', name), 'ok');
+    const status = await readWorkspaceGitStatus(repo);
+    expect(status.files.map((f) => f.path)).toContain('temp/item');
+    for (const name of ['temp', 'temp/', 'temp/keep.local']) {
+      await expect(
+        discardWorkspacePaths(repo, [{ path: name, untracked: true }]),
+      ).rejects.toThrow();
+    }
+    await discardWorkspacePaths(repo, [{ path: 'temp/ item', untracked: true }]);
+    expect(fs.readdirSync(path.join(repo, 'temp')).sort()).toEqual(['item', 'keep.local']);
+    await expect(buildCommitDraftContext(path.join(repo, 'temp'), 'all')).rejects.toThrow('根目录');
+    await expect(readWorkspaceGitStatus(path.join(repo, 'temp'))).rejects.toThrow('根目录');
+    if (process.platform !== 'win32') {
+      const nested = path.join(repo, '\nproject');
+      fs.mkdirSync(nested);
+      await expect(readWorkspaceGitStatus(nested)).rejects.toThrow('根目录');
+    }
+    expect(sanitizeGitRelativePath(repo, ' prefixed.txt')).toBe(' prefixed.txt');
+    if (process.platform !== 'win32') expect(sanitizeGitRelativePath(repo, 'a\\b')).toBe('a\\b');
+  });
+
+  it('暂存内容变化后拒绝旧请求，取消重命名同时还原索引两端', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-index-'));
+    dirs.push(repo);
+    git(repo, ['init']);
+    git(repo, ['config', 'user.email', 'fixture@example.test']);
+    git(repo, ['config', 'user.name', 'Fixture']);
+    fs.writeFileSync(path.join(repo, 'old'), 'abc');
+    await stageWorkspacePaths(repo, ['old']);
+    const status = await readWorkspaceGitStatus(repo);
+    fs.writeFileSync(path.join(repo, 'old'), 'def');
+    await stageWorkspacePaths(repo, ['old']);
+    await expect(
+      commitWorkspaceChanges(repo, 'stale', undefined, {
+        indexVersion: status.indexVersion!,
+        branch: status.branch,
+      }),
+    ).rejects.toThrow('暂存区');
+    await commitWorkspaceChanges(repo, 'baseline');
+    git(repo, ['mv', 'old', 'new']);
+    expect((await readWorkspaceGitStatus(repo)).files[0]?.originalPath).toBe('old');
+    await unstageWorkspacePaths(repo, ['new']);
+    expect((await readWorkspaceGitStatus(repo)).files.some((f) => f.staged)).toBe(false);
+  });
+
+  it('列表超限时拒绝提交，保留全部索引', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-truncated-'));
+    dirs.push(repo);
+    git(repo, ['init']);
+    for (let i = 0; i < 2001; i++) fs.writeFileSync(path.join(repo, `file-${i}`), 'sample');
+    git(repo, ['add', '.']);
+    const state = await readWorkspaceGitStatus(repo);
+    expect(state.truncated).toBe(true);
+    expect(state.files).toHaveLength(2000);
+    await expect(commitWorkspaceChanges(repo, 'partial')).rejects.toThrow('列表不完整');
+    expect(
+      execFileSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8' }).trim().split('\n'),
+    ).toHaveLength(2001);
+  }, 30000);
 });

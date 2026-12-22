@@ -123,7 +123,9 @@ export function ArchivePreviewModal({
                       {isUser ? t('archives.userRole') : t('archives.assistantRole')}
                     </span>
                     <span className="kpbl-tabular">
-                      {formatActivityTimestamp(turn.timestamp, timeFormat, locale)}
+                      {turn.timestamp > 0
+                        ? formatActivityTimestamp(turn.timestamp, timeFormat, locale)
+                        : null}
                     </span>
                   </div>
 

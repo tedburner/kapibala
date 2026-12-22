@@ -130,6 +130,17 @@ export class RemoteWindowManager {
     this.deps.audit('remote.window_opened', { status: 'opened', hostDigest: hostId });
   }
 
+  /** 回执查询只能命中窗口创建时绑定的主机，窗口关闭后立即失效。 */
+  receiptHost(id: number) {
+    return this.windows.get(id)?.hostId;
+  }
+
+  /** 回执状态只记录动作，禁止写入主机、会话、操作号或正文。 */
+  receiptAudit(status: 'stored' | 'cleared' | 'rejected') {
+    const { audit } = this.deps;
+    audit('remote.receipt_changed', { status });
+  }
+
   /** 是否为已登记的远程窗口；IPC 来源校验依赖它。 */
   isRemoteWindow(webContentsId: number): boolean {
     return this.windows.has(webContentsId);

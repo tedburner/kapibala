@@ -33,6 +33,10 @@ export interface DesktopTypographyPreferences {
 
 /** 桌面客户端常规交互与显示偏好。 */
 export interface DesktopGeneralPreferences {
+  readonly workspaceSort?: {
+    mode: 'manual' | 'recent' | 'created' | 'title';
+    manualOrder: string[];
+  };
   readonly timeFormat: TimeFormatPreference;
   readonly sendShortcut: SendShortcutPreference;
   readonly codeWordWrap: boolean;

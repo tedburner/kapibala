@@ -1,7 +1,17 @@
+import {
+  GitWorkbenchError,
+  checkRoot,
+  indexVersion,
+  isWithinCanonicalRoot,
+  makeGitError,
+  requireRoot,
+  sanitizeGitRelativePath,
+} from './git-workbench-guards.js';
+export { sanitizeGitRelativePath } from './git-workbench-guards.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EventLogger } from '@kiturone/kapibala';
-import { executeGit } from '../git-exec.js';
+import { executeGit, truncateUtf8Safe } from '../git-exec.js';
 import { redactCommonSecrets } from '../redaction.js';
 
 const MAX_STATUS_ENTRIES = 2000;
@@ -11,6 +21,7 @@ const MAX_DIFF_SUMMARY_BYTES = 32 * 1024;
 /** 工作区 Git 状态中的单条文件项。 */
 export interface GitWorkbenchFileItem {
   readonly path: string;
+  readonly originalPath?: string;
   readonly status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
   readonly staged: boolean;
   readonly unstaged: boolean;
@@ -18,6 +29,7 @@ export interface GitWorkbenchFileItem {
 
 /** 轻量化工作台 Git 状态快照。 */
 export interface GitWorkbenchStatus {
+  readonly indexVersion?: string;
   readonly isGitRepo: boolean;
   readonly branch: string;
   readonly detached: boolean;
@@ -42,76 +54,6 @@ export interface GitCommitDraftContext {
   readonly truncated: boolean;
 }
 
-class GitWorkbenchError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'GitWorkbenchError';
-    this.code = code;
-  }
-}
-
-function makeGitError(message: string, reason?: 'unavailable' | 'timeout'): Error {
-  return new GitWorkbenchError(
-    reason === 'timeout'
-      ? 'GIT_TIMEOUT'
-      : reason === 'unavailable'
-        ? 'GIT_UNAVAILABLE'
-        : 'GIT_FAILED',
-    message,
-  );
-}
-
-function isWithinCanonicalRoot(canonicalRoot: string, candidate: string): boolean {
-  const rel = path.relative(canonicalRoot, candidate);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-/**
- * 校验相对路径安全：
- * - 禁止空串、绝对路径、Windows 盘符、前导 `:`（Git pathspec magic）；
- * - 禁止 `.`、`..` 及任意位置大小写无关的 `.git` 目录段；
- * - 基于 `canonicalRoot` 规范化并校验最近已存在祖先目录的真实路径，防符号链接目录逃逸。
- */
-export function sanitizeGitRelativePath(workspaceRoot: string, rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, '/').trim();
-  if (
-    !normalized ||
-    normalized.startsWith('/') ||
-    normalized.startsWith(':') ||
-    /^[a-zA-Z]:/.test(normalized)
-  ) {
-    throw new GitWorkbenchError('GIT_PATH_INVALID', '仅允许工作区内的相对路径');
-  }
-  const parts = normalized.split('/').filter(Boolean);
-  if (
-    parts.length === 0 ||
-    parts.some((seg) => seg === '.' || seg === '..' || seg.toLowerCase() === '.git')
-  ) {
-    throw new GitWorkbenchError('GIT_PATH_INVALID', '路径越界或触及受保护的 .git 目录');
-  }
-  const canonicalRoot = fs.realpathSync.native(workspaceRoot);
-  const joined = path.resolve(canonicalRoot, ...parts);
-  if (!isWithinCanonicalRoot(canonicalRoot, joined)) {
-    throw new GitWorkbenchError('GIT_PATH_INVALID', '目标路径超出工作区根目录');
-  }
-  // 校验路径上已存在的中间父目录（不含叶节点本身，允许对已存在的符号链接叶节点执行暂存/删除）
-  let cursor = canonicalRoot;
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    cursor = path.join(cursor, parts[i]!);
-    try {
-      const realParent = fs.realpathSync.native(cursor);
-      if (!isWithinCanonicalRoot(canonicalRoot, realParent)) {
-        throw new GitWorkbenchError('GIT_PATH_INVALID', '路径中间目录经符号链接越出工作区');
-      }
-    } catch (err) {
-      if (err instanceof GitWorkbenchError) throw err;
-      break;
-    }
-  }
-  return parts.join('/');
-}
-
 function classifyPorcelainCode(code: string): GitWorkbenchFileItem['status'] {
   if (code === '?') return 'untracked';
   if (code === 'A') return 'added';
@@ -126,17 +68,7 @@ export async function readWorkspaceGitStatus(
   workspaceRoot: string,
   signal?: AbortSignal,
 ): Promise<GitWorkbenchStatus> {
-  const top = await executeGit(
-    {
-      args: ['rev-parse', '--is-inside-work-tree'],
-      cwd: workspaceRoot,
-      allowedExitCodes: [0, 128],
-      signal,
-    },
-    'git rev-parse',
-    makeGitError,
-  );
-  if (top.exitCode !== 0 || top.stdout.toString('utf8').trim() !== 'true') {
+  if (!(await checkRoot(workspaceRoot, signal))) {
     return {
       isGitRepo: false,
       branch: '',
@@ -148,9 +80,10 @@ export async function readWorkspaceGitStatus(
     };
   }
 
+  const before = await indexVersion(workspaceRoot, signal);
   const res = await executeGit(
     {
-      args: ['status', '--porcelain=v1', '-b', '-z'],
+      args: ['status', '--porcelain=v1', '--untracked-files=all', '-b', '-z'],
       cwd: workspaceRoot,
       maxStdoutBytes: 2 * 1024 * 1024,
       signal,
@@ -159,12 +92,14 @@ export async function readWorkspaceGitStatus(
     makeGitError,
   );
   const tokens = res.stdout.toString('utf8').split('\0');
+  tokens.pop(); // 尾项为空或被字节上限截断，均不能当作路径。
+  const version = await indexVersion(workspaceRoot, signal);
   let branch = '';
   let detached = false;
   let ahead = 0;
   let behind = 0;
   const files: GitWorkbenchFileItem[] = [];
-  let truncated = res.stdoutTruncated;
+  let truncated = res.stdoutTruncated || !version || before !== version;
 
   for (let i = 0; i < tokens.length; i += 1) {
     const entry = tokens[i];
@@ -194,8 +129,23 @@ export async function readWorkspaceGitStatus(
     const x = entry[0]!;
     const y = entry[1]!;
     const filePath = entry.slice(3);
+    let originalPath: string | undefined;
     if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
-      i += 1; // 跳过重命名的原路径 token
+      const source = tokens[++i];
+      if (!source) {
+        truncated = true;
+        break;
+      }
+      if (x === 'R') originalPath = source;
+    }
+    if (
+      filePath.includes('\uFFFD') ||
+      originalPath?.includes('\uFFFD') ||
+      filePath.length > 1024 ||
+      filePath.endsWith('/')
+    ) {
+      truncated = true;
+      continue;
     }
     if (files.length >= MAX_STATUS_ENTRIES) {
       truncated = true;
@@ -211,10 +161,19 @@ export async function readWorkspaceGitStatus(
       : isUntracked
         ? 'untracked'
         : classifyPorcelainCode(x !== ' ' ? x : y);
-    files.push({ path: filePath, status, staged, unstaged });
+    files.push({ originalPath, path: filePath, status, staged, unstaged });
   }
 
-  return { isGitRepo: true, branch, detached, ahead, behind, files, truncated };
+  return {
+    indexVersion: version,
+    isGitRepo: true,
+    branch,
+    detached,
+    ahead,
+    behind,
+    files,
+    truncated,
+  };
 }
 
 /** 暂存指定相对路径清单并写入脱敏审计日志。 */
@@ -224,6 +183,7 @@ export async function stageWorkspacePaths(
   logger?: EventLogger,
 ): Promise<void> {
   if (rawPaths.length === 0) return;
+  await requireRoot(workspaceRoot);
   const safePaths = rawPaths.map((p) => sanitizeGitRelativePath(workspaceRoot, p));
   await executeGit(
     {
@@ -251,9 +211,16 @@ export async function unstageWorkspacePaths(
 ): Promise<void> {
   if (rawPaths.length === 0) return;
   const safePaths = rawPaths.map((p) => sanitizeGitRelativePath(workspaceRoot, p));
+  const status = await readWorkspaceGitStatus(workspaceRoot);
+  if (!status.isGitRepo) throw makeGitError('当前目录不是 Git 仓库');
+  const selected = new Set(safePaths);
+  for (const file of status.files) {
+    if (selected.has(file.path) && file.originalPath)
+      selected.add(sanitizeGitRelativePath(workspaceRoot, file.originalPath));
+  }
   await executeGit(
     {
-      args: ['reset', 'HEAD', '--', ...safePaths],
+      args: ['reset', '--', ...selected],
       cwd: workspaceRoot,
       allowedExitCodes: [0, 1],
       envOverrides: { GIT_LITERAL_PATHSPECS: '1' },
@@ -280,10 +247,13 @@ export async function discardWorkspacePaths(
   logger?: EventLogger,
 ): Promise<void> {
   if (items.length === 0) return;
+  await requireRoot(workspaceRoot);
   const tracked: string[] = [];
   const untracked: string[] = [];
   for (const item of items) {
     const safe = sanitizeGitRelativePath(workspaceRoot, item.path);
+    const stat = fs.lstatSync(path.join(workspaceRoot, safe), { throwIfNoEntry: false });
+    if (stat?.isDirectory()) throw makeGitError('不能丢弃目录，请逐个选择文件');
     if (item.untracked) untracked.push(safe);
     else tracked.push(safe);
   }
@@ -309,33 +279,13 @@ export async function discardWorkspacePaths(
       'git ls-files --others',
       makeGitError,
     );
-    const verifiedUntracked = new Set(
-      verifyRes.stdout
-        .toString('utf8')
-        .split('\0')
-        .map((p) => p.replace(/\\/g, '/').trim())
-        .filter(Boolean),
-    );
-    const canonicalRoot = fs.realpathSync.native(workspaceRoot);
+    if (verifyRes.stdoutTruncated) throw makeGitError('无法完整核验未跟踪文件');
+    const verified = new Set(verifyRes.stdout.toString('utf8').split('\0'));
     for (const rel of untracked) {
-      const normalizedRel = rel.replace(/\/+$/, '');
-      const isVerified =
-        verifiedUntracked.has(normalizedRel) ||
-        [...verifiedUntracked].some((p) => p.startsWith(`${normalizedRel}/`));
-      if (!isVerified) {
+      if (!verified.has(rel))
         throw new GitWorkbenchError('GIT_PATH_INVALID', '目标并非未跟踪文件，拒绝删除');
-      }
-      const full = path.resolve(canonicalRoot, normalizedRel);
-      if (!isWithinCanonicalRoot(canonicalRoot, full)) {
-        throw new GitWorkbenchError('GIT_PATH_INVALID', '目标路径超出工作区根目录');
-      }
-      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
-      if (!stat) continue;
-      if (stat.isSymbolicLink()) {
-        fs.unlinkSync(full);
-      } else {
-        fs.rmSync(full, { recursive: true, force: true });
-      }
+      // 仅 unlink 已确认的叶节点，目标变为目录时由系统拒绝，永不递归。
+      fs.unlinkSync(path.resolve(workspaceRoot, sanitizeGitRelativePath(workspaceRoot, rel)));
     }
   }
   logger?.recordAudit({
@@ -351,6 +301,7 @@ export async function discardWorkspacePaths(
 export async function listWorkspaceBranches(
   workspaceRoot: string,
 ): Promise<GitWorkbenchBranchList> {
+  if (!(await checkRoot(workspaceRoot))) return { current: '', branches: [] };
   const res = await executeGit(
     {
       args: ['for-each-ref', '--format=%(HEAD)\t%(refname:short)', 'refs/heads'],
@@ -379,11 +330,16 @@ export async function checkoutWorkspaceBranch(
   branch: string,
   logger?: EventLogger,
 ): Promise<void> {
+  await requireRoot(workspaceRoot);
   const name = branch.trim();
   if (!name || name.startsWith('-') || /[\s~^:?*[\]\\]/.test(name)) {
     throw new GitWorkbenchError('GIT_BRANCH_INVALID', '非法的分支名称');
   }
-  await executeGit({ args: ['checkout', name], cwd: workspaceRoot }, 'git checkout', makeGitError);
+  await executeGit(
+    { args: ['switch', '--', name], cwd: workspaceRoot },
+    'git checkout',
+    makeGitError,
+  );
   logger?.recordAudit({
     level: 'info',
     sessionId: 'workbench',
@@ -399,6 +355,7 @@ export async function createWorkspaceBranch(
   branch: string,
   logger?: EventLogger,
 ): Promise<void> {
+  await requireRoot(workspaceRoot);
   const name = branch.trim();
   if (!name || name.startsWith('-') || /[\s~^:?*[\]\\]/.test(name)) {
     throw new GitWorkbenchError('GIT_BRANCH_INVALID', '非法的分支名称');
@@ -425,7 +382,16 @@ export async function commitWorkspaceChanges(
   workspaceRoot: string,
   message: string,
   logger?: EventLogger,
+  expected?: { indexVersion: string; branch: string },
 ): Promise<{ readonly hash: string; readonly summary: string }> {
+  const current = await readWorkspaceGitStatus(workspaceRoot);
+  if (
+    !current.isGitRepo ||
+    current.truncated ||
+    (expected &&
+      (current.indexVersion !== expected.indexVersion || current.branch !== expected.branch))
+  )
+    throw makeGitError('暂存区或分支已变化，或列表不完整，请刷新后重新确认');
   const trimmed = message.trim();
   if (!trimmed) {
     throw new GitWorkbenchError('GIT_COMMIT_EMPTY', '提交信息不能为空');
@@ -441,7 +407,7 @@ export async function commitWorkspaceChanges(
     makeGitError,
   );
   const hash = head.stdout.toString('utf8').trim();
-  const summary = trimmed.split(/\r?\n/)[0] ?? '';
+  const summary = trimmed.split(/\r?\n/)[0]?.slice(0, 512) ?? '';
   logger?.recordAudit({
     level: 'info',
     sessionId: 'workbench',
@@ -464,6 +430,7 @@ export async function buildCommitDraftContext(
   signal?: AbortSignal,
 ): Promise<GitCommitDraftContext> {
   const status = await readWorkspaceGitStatus(workspaceRoot, signal);
+  if (!status.isGitRepo) throw makeGitError('当前目录不是 Git 仓库');
   const canonicalRoot = fs.realpathSync.native(workspaceRoot);
   let guidelines: string | undefined;
   for (const name of ['AGENTS.md', 'CLAUDE.md']) {
@@ -473,9 +440,16 @@ export async function buildCommitDraftContext(
       if (!st.isFile()) continue;
       const realFile = fs.realpathSync.native(file);
       if (!isWithinCanonicalRoot(canonicalRoot, realFile)) continue;
-      guidelines = redactCommonSecrets(
-        fs.readFileSync(realFile, 'utf8').slice(0, MAX_AGENTS_COMMIT_SPEC_BYTES),
-      );
+      const fd = fs.openSync(realFile, 'r');
+      try {
+        const buf = Buffer.alloc(MAX_AGENTS_COMMIT_SPEC_BYTES + 1);
+        const bytes = fs.readSync(fd, buf);
+        guidelines = redactCommonSecrets(
+          truncateUtf8Safe(buf.subarray(0, bytes), MAX_AGENTS_COMMIT_SPEC_BYTES).text,
+        );
+      } finally {
+        fs.closeSync(fd);
+      }
       break;
     } catch {
       /* 忽略不存在或不可读的规范文件 */
@@ -507,7 +481,14 @@ export async function buildCommitDraftContext(
       : ['diff', 'HEAD', '--stat', '-p', '--no-color'];
   const diffRes = await executeGit(
     {
-      args: diffArgs,
+      args: [
+        ...diffArgs,
+        '--',
+        '.',
+        ':(exclude,glob)**/*.lock',
+        ':(exclude,glob)**/*-lock.json',
+        ':(exclude,glob)**/pnpm-lock.yaml',
+      ],
       cwd: workspaceRoot,
       maxStdoutBytes: MAX_DIFF_SUMMARY_BYTES,
       allowedExitCodes: [0, 128],
@@ -517,12 +498,22 @@ export async function buildCommitDraftContext(
     makeGitError,
   );
 
+  let truncated = diffRes.stdoutTruncated;
+  const summary = diffRes.stdout
+    .toString('utf8')
+    .split(/(?=^diff --git )/m)
+    .map((part) => {
+      const chunk = truncateUtf8Safe(Buffer.from(part), 8192);
+      truncated ||= chunk.truncated;
+      return chunk.text;
+    })
+    .join('');
   return {
     branch: status.branch,
     ...(guidelines ? { guidelines } : {}),
     recentCommits: recentCommits.map((line) => redactCommonSecrets(line)),
-    diffSummary: redactCommonSecrets(diffRes.stdout.toString('utf8').trim()),
-    truncated: diffRes.stdoutTruncated,
+    diffSummary: redactCommonSecrets(summary.trim()),
+    truncated,
   };
 }
 

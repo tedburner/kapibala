@@ -1,7 +1,11 @@
+import { useRef, useState } from 'react';
 import type { Output, Workspace } from '../../../shared/contracts.js';
 import { type TimeFormatPreference, formatActivityTimestamp } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
+import { useSettingsStore } from '../../stores/index.js';
 import { Badge, Button, SettingRow } from '../../ui/index.js';
+import { ExternalSessionDeleteDialog, type ExternalSessionDeleteTarget } from '../dialogs/index.js';
+import { ArchivePreviewModal, type ArchivedPreviewTarget } from './ArchivePreviewModal.js';
 import type { ArchivedWorkspaceGroup } from './ArchivesPage.js';
 
 /** 按搜索关键词过滤各工作区下的已归档原生会话与外部代理会话。 */
@@ -56,8 +60,115 @@ export function ArchivedExternalRows({
 }: ArchivedExternalRowsProps) {
   const { locale, t } = useI18n();
   const isEn = locale === 'en';
+  const [preview, setPreview] = useState<ArchivedPreviewTarget>();
+  const [data, setData] = useState<Output<'session.readArchived'>>();
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const closePreview = () => {
+    generation.current++;
+    setPreview(undefined);
+  };
+  const restore = async (sessionId: string) => {
+    onSetRestoringId(sessionId);
+    try {
+      await window.kapibala.external.unarchive({ workspaceId: space.id, sessionId });
+      closePreview();
+      onMutated();
+    } catch (err) {
+      report?.(err instanceof Error ? err.message : isEn ? 'Restore failed' : '恢复失败');
+    } finally {
+      onSetRestoringId(undefined);
+    }
+  };
+  /** 仅请求已保存的投影，不启动外部进程。关闭或切换目标后忽略迟到响应。 */
+  const inspect = async (conversationId: string, title: string) => {
+    const seq = ++generation.current;
+    setPreview({ space, conversationId, title });
+    setError('');
+    setData(undefined);
+    try {
+      const snap = await window.kapibala.external.snapshot({
+        workspaceId: space.id,
+        sessionId: conversationId,
+      });
+      if (seq !== generation.current) return;
+      const messages: Output<'session.readArchived'>['items'] = [];
+      for (const message of snap.messages) {
+        if (message.role !== 'assistant' && message.role !== 'user') continue;
+        messages.push({
+          id: message.id,
+          role: message.role,
+          timestamp: 0,
+          text: message.blocks
+            .filter((block) => block.kind === 'text')
+            .map((block) => block.text)
+            .join('\n'),
+          toolSummaries: message.blocks.flatMap(({ tool }) =>
+            tool
+              ? [
+                  {
+                    name: tool.displayName || tool.name,
+                    summary: tool.invocation,
+                    isError: tool.status === 'failed',
+                  },
+                ]
+              : [],
+          ),
+        });
+      }
+      setData({
+        conversationId,
+        title,
+        archived: true,
+        lastActivityAt: snap.session.updatedAt,
+        messageCount: messages.length,
+        truncated: !!snap.truncatedArchive,
+        items: messages,
+      });
+    } catch (err) {
+      if (seq === generation.current)
+        setError(err instanceof Error ? err.message : isEn ? 'Preview failed' : '预览失败');
+    }
+  };
+  const [target, setTarget] = useState<ExternalSessionDeleteTarget>();
+  const [deleting, setDeleting] = useState(false);
+  const confirmDelete = useSettingsStore((s) => s.confirmations.deleteSession);
+  const remove = async (item: ExternalSessionDeleteTarget) => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await window.kapibala.external.delete({
+        workspaceId: item.workspaceId,
+        sessionId: item.sessionId,
+      });
+      setTarget(undefined);
+      onMutated();
+    } catch (err) {
+      report?.(err instanceof Error ? err.message : isEn ? 'Delete failed' : '删除失败');
+    } finally {
+      setDeleting(false);
+    }
+  };
   return (
     <>
+      <ArchivePreviewModal
+        target={preview}
+        preview={data}
+        loading={!!preview && !data && !error}
+        error={error}
+        restoring={!!preview && restoringId === preview.conversationId}
+        onClose={closePreview}
+        onRestoreOnly={(item) => void restore(item.conversationId)}
+        report={report}
+      />
+      <ExternalSessionDeleteDialog
+        target={target}
+        busy={deleting}
+        onCancel={() => setTarget(undefined)}
+        onConfirm={() => {
+          if (target) void remove(target);
+        }}
+      />
       {items.map((ext) => {
         const titleText =
           ext.title || (isEn ? `${ext.harnessName} Session` : `${ext.harnessName} 会话`);
@@ -77,48 +188,30 @@ export function ArchivedExternalRows({
             }
             control={
               <>
+                <Button variant="outline" size="xs" onClick={() => void inspect(ext.id, titleText)}>
+                  {t('archives.viewBtn')}
+                </Button>
                 <Button
                   variant="outline"
                   size="xs"
                   loading={restoringId === ext.id}
-                  onClick={() => {
-                    if (!window.kapibala?.external.unarchive) return;
-                    onSetRestoringId(ext.id);
-                    void window.kapibala.external
-                      .unarchive({ workspaceId: space.id, sessionId: ext.id })
-                      .then(() => onMutated())
-                      .catch((err) =>
-                        report?.(
-                          err instanceof Error
-                            ? err.message
-                            : isEn
-                              ? 'Failed to restore external session'
-                              : '恢复外部会话失败',
-                        ),
-                      )
-                      .finally(() => onSetRestoringId(undefined));
-                  }}
+                  onClick={() => void restore(ext.id)}
                 >
                   {t('archives.restoreBtn')}
                 </Button>
                 <Button
                   variant="danger"
                   size="xs"
-                  disabled={restoringId === ext.id}
+                  disabled={deleting || restoringId === ext.id}
                   onClick={() => {
-                    if (!window.kapibala?.external.delete) return;
-                    void window.kapibala.external
-                      .delete({ workspaceId: space.id, sessionId: ext.id })
-                      .then(() => onMutated())
-                      .catch((err) =>
-                        report?.(
-                          err instanceof Error
-                            ? err.message
-                            : isEn
-                              ? 'Failed to delete external session'
-                              : '删除外部会话失败',
-                        ),
-                      );
+                    const target = {
+                      workspaceId: space.id,
+                      sessionId: ext.id,
+                      harnessName: ext.harnessName,
+                      title: titleText,
+                    };
+                    if (confirmDelete) setTarget(target);
+                    else void remove(target);
                   }}
                 >
                   {t('rail.delete')}

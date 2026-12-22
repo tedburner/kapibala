@@ -393,11 +393,11 @@ const api: DesktopAPI = {
     remove: (params) => call('worktree.remove', params),
   },
   git: {
-    status: (workspaceId) => call('git.status', { workspaceId }),
+    status: (workspaceId, worktreeId) => call('git.status', { workspaceId, worktreeId }),
     stage: (params) => done('git.stage', params),
     unstage: (params) => done('git.unstage', params),
     discard: (params) => done('git.discard', params),
-    branches: (workspaceId) => call('git.branches', { workspaceId }),
+    branches: (workspaceId, worktreeId) => call('git.branches', { workspaceId, worktreeId }),
     checkout: (params) => done('git.checkout', params),
     createBranch: (params) => done('git.createBranch', params),
     commit: (params) => call('git.commit', params),
@@ -583,3 +583,9 @@ contextBridge.exposeInMainWorld('kapibalaDaemon', {
   prepareLocalConnect: () =>
     ipcRenderer.invoke('kpbl:daemon.prepare-local-connect') as Promise<{ readonly url: string }>,
 });
+
+contextBridge.exposeInMainWorld(
+  'kpblReceipt',
+  (host: string, key: string, operation?: string | null) =>
+    ipcRenderer.sendSync('kpbl:remote.receipt', host, key, operation),
+);

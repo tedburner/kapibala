@@ -19,6 +19,14 @@ const preferredShell = z.enum([
   'sh',
 ]);
 
+/** 手动顺序仅使用最近项目的稳定标识，不保存宿主工作区标识或路径。 */
+export const workspaceSortSchema = z
+  .object({
+    mode: z.enum(['manual', 'recent', 'created', 'title']),
+    manualOrder: z.array(z.string().uuid()).max(200),
+  })
+  .strict();
+
 /** 桌面常规、外观、排版与交互确认偏好的只读快照契约（不含项目完整物理根路径，仅保留父目录摘要）。 */
 export const DesktopPreferencesSchema = z
   .object({
@@ -42,6 +50,7 @@ export const DesktopPreferencesSchema = z
         codeWordWrap: z.boolean(),
         desktopNotifications: z.boolean(),
         preferredShell,
+        workspaceSort: workspaceSortSchema.optional(),
       })
       .strict(),
     confirmations: z

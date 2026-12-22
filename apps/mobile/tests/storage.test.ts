@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import {
   loadDeviceSecret,
   loadHosts,
+  mobileReceipts,
   removeHost,
   saveHost,
   updateHostRoutes,
@@ -23,6 +24,8 @@ vi.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: async (key: string) => items.get(key) ?? null,
   setItemAsync: put,
+  getItem: (key: string) => items.get(key) ?? null,
+  setItem: (key: string, value: string) => items.set(key, value),
   deleteItemAsync: async (key: string) => items.delete(key),
 }));
 // 移动端依赖独立安装，根工作区的测试环境里直接复用协议包纯函数实现。
@@ -94,4 +97,13 @@ it('已认证主机撤下所有线路后重启仍不恢复旧地址，迟到修�
   await updateHostRoutes(host.hostId, { revision: 3 });
   await updateHostRoutes(host.hostId, { revision: 2, lan: { url: host.url, updatedAt: 2 } });
   expect(await loadHosts()).toEqual([{ ...host, url: '', routes: { revision: 3 } }]);
+});
+
+it('回执只保存操作号，按主机隔离并在移除配对后清除', async () => {
+  const a = mobileReceipts('abc');
+  a.set('conversation', 'id-1');
+  expect(mobileReceipts('other').has('conversation')).toBe(false);
+  expect(items.get('kapibala.receipts.abc')).toContain('id-1');
+  await removeHost('abc');
+  expect(mobileReceipts('abc').has('conversation')).toBe(false);
 });

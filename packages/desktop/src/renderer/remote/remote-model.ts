@@ -122,14 +122,36 @@ export interface RemoteClientState {
   error?: string;
 }
 
-// 按主机隔离未确认的写操作回执标识（遵守桌面渲染层零浏览器持久化存储安全门禁，持久化由宿主/移动端适配器注入）。
+declare global {
+  interface Window {
+    kpblReceipt?: (host: string, key: string, operation?: string | null) => string | null;
+  }
+}
+
+/** 桌面窗口通过主进程共享未确认操作；主进程拒绝访问时阻止发送，不能把读取失败视为没有回执。 */
+function desktopReceipts(host: string): PendingReceiptStore {
+  const call = typeof window !== 'undefined' ? window.kpblReceipt : undefined;
+  if (!call) return createMemoryReceiptStore();
+  const access = (key: string, value?: string | null) => {
+    const result = call(host, key, value);
+    if (result === null) throw new Error('REMOTE_STORAGE_UNAVAILABLE');
+    return result || undefined;
+  };
+  return {
+    get: (key) => access(key),
+    has: (key) => Boolean(access(key)),
+    set: (key, value) => access(key, value),
+    delete: (key) => access(key, null),
+  };
+}
+
 const pendingByHost = new Map<string, PendingReceiptStore>();
 
 /** 只在重新附着相同主机和会话后核对原操作，按 `hostId` 命名空间隔离。 */
 export function pendingOperations(hostId: string): PendingReceiptStore {
   let operations = pendingByHost.get(hostId);
   if (!operations) {
-    operations = createMemoryReceiptStore();
+    operations = desktopReceipts(hostId);
     pendingByHost.set(hostId, operations);
   }
   return operations;

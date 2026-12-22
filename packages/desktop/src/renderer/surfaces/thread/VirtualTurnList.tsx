@@ -204,6 +204,9 @@ export function VirtualTurnList({
   };
 
   const virtualItems = virtualizer.getVirtualItems();
+  const scrollTop = scrollRef.current?.scrollTop ?? 0;
+  const activeIndex =
+    virtualItems.find((item) => item.end > scrollTop)?.index ?? virtualItems[0]?.index;
 
   return (
     <div className="kpbl-turn-viewport-wrap">
@@ -335,10 +338,11 @@ export function VirtualTurnList({
           className="kpbl-turn-ruler"
         >
           {turns.map((turn, idx) => {
-            const snippet = (turn.userMessage?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
-            const scrollTop = scrollRef.current?.scrollTop ?? 0;
-            const activeIndex =
-              virtualItems.find((item) => item.end > scrollTop)?.index ?? virtualItems[0]?.index;
+            const snippet = (turn.userMessage?.text ?? '')
+              .slice(0, 160)
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 40);
             const isActive = activeIndex === idx;
             return (
               <button

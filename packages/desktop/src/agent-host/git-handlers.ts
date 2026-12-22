@@ -2,11 +2,10 @@ import type { EventLogger } from '@kiturone/kapibala';
 import { loadSettings } from '@kiturone/kapibala-host/host';
 import { createModelBinding, gitWorkbench, redactText } from '@kiturone/kapibala-host/internal';
 import { type Method, PARAMS, type Params } from '../shared/contracts.js';
-import type { Workspaces } from './workspaces.js';
 
 /** `handleGitWorkbenchRpc` 上下文：仅暴露工作区解析、日志记录器与配置目录。 */
 export interface GitWorkbenchRpcContext {
-  readonly workspaces: Workspaces;
+  readonly resolveRoot: (workspaceId: string, worktreeId?: string) => string;
   readonly logger: EventLogger;
   readonly homeDirectory?: string;
 }
@@ -111,53 +110,53 @@ export async function handleGitWorkbenchRpc(
   switch (method) {
     case 'git.status': {
       const p = PARAMS[method].parse(params) as Params<'git.status'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      return await gitWorkbench.readStatus(ws.root);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      return await gitWorkbench.readStatus(root);
     }
     case 'git.stage': {
       const p = PARAMS[method].parse(params) as Params<'git.stage'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      await gitWorkbench.stage(ws.root, p.paths, ctx.logger);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      await gitWorkbench.stage(root, p.paths, ctx.logger);
       return {};
     }
     case 'git.unstage': {
       const p = PARAMS[method].parse(params) as Params<'git.unstage'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      await gitWorkbench.unstage(ws.root, p.paths, ctx.logger);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      await gitWorkbench.unstage(root, p.paths, ctx.logger);
       return {};
     }
     case 'git.discard': {
       const p = PARAMS[method].parse(params) as Params<'git.discard'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      await gitWorkbench.discard(ws.root, p.items, ctx.logger);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      await gitWorkbench.discard(root, p.items, ctx.logger);
       return {};
     }
     case 'git.branches': {
       const p = PARAMS[method].parse(params) as Params<'git.branches'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      return await gitWorkbench.listBranches(ws.root);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      return await gitWorkbench.listBranches(root);
     }
     case 'git.checkout': {
       const p = PARAMS[method].parse(params) as Params<'git.checkout'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      await gitWorkbench.checkout(ws.root, p.branch, ctx.logger);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      await gitWorkbench.checkout(root, p.branch, ctx.logger);
       return {};
     }
     case 'git.createBranch': {
       const p = PARAMS[method].parse(params) as Params<'git.createBranch'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      await gitWorkbench.createBranch(ws.root, p.branch, ctx.logger);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      await gitWorkbench.createBranch(root, p.branch, ctx.logger);
       return {};
     }
     case 'git.commit': {
       const p = PARAMS[method].parse(params) as Params<'git.commit'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      return await gitWorkbench.commit(ws.root, p.message, ctx.logger);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      return await gitWorkbench.commit(root, p.message, ctx.logger, p);
     }
     case 'git.draftCommitMessage': {
       const p = PARAMS[method].parse(params) as Params<'git.draftCommitMessage'>;
-      const ws = ctx.workspaces.get(p.workspaceId, true);
-      return await generateCommitMessageWithModel(ws.root, p.scope ?? 'staged', ctx.homeDirectory);
+      const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      return await generateCommitMessageWithModel(root, p.scope ?? 'staged', ctx.homeDirectory);
     }
     default:
       return undefined;

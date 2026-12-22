@@ -98,3 +98,55 @@ describe('M3 · PendingReceiptStore 跨重启持久化与 TTL 淘汰', () => {
     expect(store.get('validOp')).toBeUndefined();
   });
 });
+
+it('存储配额耗尽后继续核对内存中的操作号', async () => {
+  const storage = createFakeStorage();
+  const store = createStorageReceiptStore({
+    ...storage,
+    setItem: () => {
+      throw new Error('quota');
+    },
+  });
+  const methods: string[] = [];
+  const send = () =>
+    writeWithReceipt(
+      store,
+      'key',
+      'external.prompt',
+      { subscriptionId: 'sub' },
+      () => 'op',
+      async (method) => {
+        methods.push(method);
+        if (method === 'external.prompt') throw new Error('NETWORK_LOST');
+        return { status: 'accepted' };
+      },
+    );
+  await expect(send()).rejects.toThrow('NETWORK_LOST');
+  await expect(send()).resolves.toEqual({ recovered: true });
+  expect(methods).toEqual(['external.prompt', 'operation.get']);
+  expect(store.has('key')).toBe(false);
+});
+
+it('配置为强制持久化时写入失败不发起业务请求', async () => {
+  const storage = {
+    ...createFakeStorage(),
+    setItem: () => {
+      throw new Error('quota');
+    },
+  };
+  const store = createStorageReceiptStore(storage, 'test', undefined, true);
+  let sent = false;
+  await expect(
+    writeWithReceipt(
+      store,
+      'key',
+      'external.prompt',
+      { subscriptionId: 'sub' },
+      () => 'op',
+      async () => {
+        sent = true;
+      },
+    ),
+  ).rejects.toThrow('REMOTE_STORAGE_UNAVAILABLE');
+  expect(sent).toBe(false);
+});

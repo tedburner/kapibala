@@ -162,7 +162,11 @@ describe('Preferences 桌面常规偏好持久化、旧配置无损升级与重�
     prefs.patch({
       locale: 'en',
       typography: { chatFontSize: 17, terminalFontSize: 15, codeFontFamily: 'jetbrains-mono' },
-      general: { sendShortcut: 'mod-enter', desktopNotifications: false },
+      general: {
+        sendShortcut: 'mod-enter',
+        desktopNotifications: false,
+        workspaceSort: { mode: 'manual', manualOrder: ['00000000-0000-4000-8000-000000000001'] },
+      },
       confirmations: { archiveSession: true },
     });
 
@@ -171,6 +175,10 @@ describe('Preferences 桌面常规偏好持久化、旧配置无损升级与重�
     expect(reloaded.typography.chatFontSize).toBe(17);
     expect(reloaded.typography.terminalFontSize).toBe(15);
     expect(reloaded.typography.codeFontFamily).toBe('jetbrains-mono');
+    expect(reloaded.general.workspaceSort).toEqual({
+      mode: 'manual',
+      manualOrder: ['00000000-0000-4000-8000-000000000001'],
+    });
     expect(reloaded.general.sendShortcut).toBe('mod-enter');
     expect(reloaded.general.desktopNotifications).toBe(false);
     expect(reloaded.confirmations.archiveSession).toBe(true);

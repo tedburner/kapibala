@@ -25,6 +25,7 @@ import {
   restoreHistory,
   summaryRefresh,
 } from './session-refresh';
+import { mobileReceipts } from './storage';
 import {
   applyTimelineDeltaToMessages,
   catchUpTimeline,
@@ -58,9 +59,6 @@ export interface RemoteEvent {
   readonly params: unknown;
 }
 
-// 只保留未确认的操作标识，跨连接按主机与会话查询，不持久化正文或自动重发。
-const pending = new Map<string, string>();
-
 /**
  * 会话与消息视图。
  * 前置约束：只在连接已认证后挂载；切换会话必须先释放旧订阅。
@@ -68,6 +66,7 @@ const pending = new Map<string, string>();
  * 设计取舍：流式正文与在途操作共用订阅代际，翻页和审批回执以最新正文为准。
  */
 export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: SessionScreenProps) {
+  const pending = mobileReceipts(hostId);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string>();
   const [models, setModels] = useState<ModelView[]>([]);
@@ -334,7 +333,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
         }
       }
     },
-    [applySnapshot, detach, link, hostId, synchronize],
+    [applySnapshot, detach, link, hostId, synchronize, pending],
   );
 
   /** 仅刷新当前工作区的模型目录，清理已失效的模型选择，保留草稿供用户确认后重发。 */
@@ -655,14 +654,19 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     if (!current || !workspace || !canSend || sending.current || replying.current || paging.current)
       return;
     const key = JSON.stringify([hostId, workspace, current.conversationId]);
-    if (pending.has(key)) {
-      await openSession(current.conversationId, true);
+    const id = Crypto.randomUUID();
+    try {
+      if (pending.has(key)) {
+        await openSession(current.conversationId, true);
+        return;
+      }
+      // 旧标识只用于查询，用户新提交的正文或模型必须有独立回执。
+      pendingDraft.current = { id, revision: draftRevision.current };
+      pending.set(key, id);
+    } catch {
+      setError('无法保存发送回执，请检查安全存储后重试。');
       return;
     }
-    // 旧标识只用于查询，用户新提交的正文或模型必须有独立回执。
-    const id = Crypto.randomUUID();
-    pendingDraft.current = { id, revision: draftRevision.current };
-    pending.set(key, id);
     sending.current = true;
     setBusy(true);
     setError(undefined);
@@ -686,6 +690,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
     } catch (err) {
       const code = messageOf(err);
       if (
+        code !== 'REMOTE_STORAGE_UNAVAILABLE' &&
         pending.get(key) === id &&
         ![
           'HOST_UNAVAILABLE',

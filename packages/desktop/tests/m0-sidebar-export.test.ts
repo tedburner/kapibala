@@ -22,6 +22,7 @@ describe('M0 · 侧栏项目排序与会话导出', () => {
     },
     {
       id: 'ws-b',
+      createdAt: 100,
       kind: 'project' as const,
       name: 'Beta',
       root: '/tmp/beta',
@@ -30,6 +31,7 @@ describe('M0 · 侧栏项目排序与会话导出', () => {
     },
     {
       id: 'ws-a',
+      createdAt: 200,
       kind: 'project' as const,
       name: 'Alpha',
       root: '/tmp/alpha',
@@ -38,6 +40,7 @@ describe('M0 · 侧栏项目排序与会话导出', () => {
     },
     {
       id: 'ws-c',
+      createdAt: 300,
       kind: 'project' as const,
       name: 'Gamma',
       root: '/tmp/gamma',
@@ -73,6 +76,12 @@ describe('M0 · 侧栏项目排序与会话导出', () => {
     const byCreated = sortWorkspaceSpaces(spaces, { mode: 'created', manualOrder: [] });
     expect(byCreated.map((s) => s.id)).toEqual(['ws-default', 'ws-c', 'ws-a', 'ws-b']);
 
+    expect(
+      sortWorkspaceSpaces(
+        spaces.map((sp) => ({ ...sp, createdAt: undefined })),
+        { mode: 'created', manualOrder: [] },
+      ).map((s) => s.id),
+    ).toEqual(spaces.map((s) => s.id));
     const reordered = reorderManualWorkspaceIds(['ws-b', 'ws-a', 'ws-c'], 'ws-c', 'ws-b');
     expect(reordered).toEqual(['ws-c', 'ws-b', 'ws-a']);
     const byManual = sortWorkspaceSpaces(spaces, { mode: 'manual', manualOrder: reordered });
@@ -99,7 +108,15 @@ describe('M0 · 侧栏项目排序与会话导出', () => {
             persisted: true,
             isSystemEvent: false,
           },
-          processSteps: [],
+          processSteps: [
+            {
+              kind: 'thinking',
+              id: 'think',
+              state: 'completed',
+              expanded: false,
+              text: '检查 API_KEY=sample-sensitive-value',
+            },
+          ],
           proseBlocks: [
             {
               id: 'p1',
@@ -133,6 +150,11 @@ describe('M0 · 侧栏项目排序与会话导出', () => {
     expect(md).toContain('已修复 `<b>ok</b>`');
 
     const html = exportThreadToHtml(thread);
+    for (const output of [html, md]) {
+      expect(output).toContain('思考摘要');
+      expect(output).toContain('[REDACTED]');
+      expect(output).not.toContain('sample-sensitive-value');
+    }
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
   });

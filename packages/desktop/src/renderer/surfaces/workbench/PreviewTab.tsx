@@ -28,6 +28,7 @@ export function formatPreviewBytes(bytes: number): string {
  * 3. `classifyPreviewUrl` 严格白名单裁决的本机回环开发服务预览（`embed_loopback` / `open_external` / `blocked`）。
  */
 export interface PreviewTabProps {
+  readonly draftScope?: string;
   /** 按会话收集的可预览文件；当前文件也可能由正文直接打开而未在列表中。 */
   readonly files?: readonly PreviewFile[];
   readonly filePath?: string;
@@ -113,8 +114,7 @@ export function PreviewTab(props: PreviewTabProps) {
     pickingElement,
     pickLabel,
     pickElement: handlePickElement,
-  } = usePreviewElementPicker(props.onReport);
-
+  } = usePreviewElementPicker(props.draftScope, props.onReport);
   useEffect(() => {
     if (!readsText || !filePath || !onReadFile || showUrl) return;
     let live = true;
@@ -200,6 +200,19 @@ export function PreviewTab(props: PreviewTabProps) {
     setCommittedUrl(urlInput);
   };
 
+  const renderPickButton = (url?: string) => (
+    <Button
+      size="xs"
+      variant={pickingElement ? 'solid' : 'ghost'}
+      leadingIcon="eye"
+      disabled={!url && !pickingElement}
+      onClick={() => void handlePickElement(url)}
+    >
+      {pickLabel}
+    </Button>
+  );
+  const urlPicker =
+    urlDecision?.kind === 'embed_loopback' ? renderPickButton(urlDecision.normalizedUrl) : null;
   return (
     <div className="kpbl-workbench-panel">
       <PreviewToolbar
@@ -227,15 +240,7 @@ export function PreviewTab(props: PreviewTabProps) {
             </Button>
             {mode === 'sandbox' ? (
               <>
-                <Button
-                  size="xs"
-                  variant={pickingElement ? 'solid' : 'ghost'}
-                  leadingIcon="eye"
-                  disabled={!sandboxUrl && !pickingElement}
-                  onClick={() => void handlePickElement(sandboxUrl)}
-                >
-                  {pickLabel}
-                </Button>
+                {renderPickButton(sandboxUrl)}
                 <IconButton
                   size="xs"
                   icon="arrow-clockwise"
@@ -249,6 +254,7 @@ export function PreviewTab(props: PreviewTabProps) {
 
         {mode === 'url' && embedded && urlDecision?.kind === 'embed_loopback' ? (
           <div className="kpbl-wb-toolbar-group">
+            {urlPicker}
             <IconButton
               size="xs"
               icon="arrow-clockwise"
@@ -302,14 +308,7 @@ export function PreviewTab(props: PreviewTabProps) {
           </Button>
           {mode === 'url' && urlDecision?.kind === 'embed_loopback' ? (
             <>
-              <Button
-                size="sm"
-                variant={pickingElement ? 'solid' : 'ghost'}
-                leadingIcon="eye"
-                onClick={() => void handlePickElement(urlDecision.normalizedUrl)}
-              >
-                {pickLabel}
-              </Button>
+              {urlPicker}
               <IconButton
                 size="sm"
                 icon="arrow-clockwise"

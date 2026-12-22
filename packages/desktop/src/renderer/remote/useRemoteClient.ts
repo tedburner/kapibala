@@ -36,9 +36,10 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
   const generation = useRef(0);
   const lists = useRef(0);
   const reconnect = useMemo(reconnectBackoff, []);
+  const receiptHost = hostId ?? state.binding?.hostId;
   const pending = useMemo(
-    () => (hostId ? pendingOperations(hostId) : new Map<string, string>()),
-    [hostId],
+    () => (receiptHost ? pendingOperations(receiptHost) : new Map<string, string>()),
+    [receiptHost],
   );
   const directory = useRef(0);
   const subscription = useRef<string | undefined>(undefined);

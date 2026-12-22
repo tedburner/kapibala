@@ -775,6 +775,14 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
     const settingsStage = page.getByRole('region', { name: '设置中心', exact: true });
     await expect(convBtn).toBeVisible();
 
+    await test.step('侧栏快捷归档后可通过撤销恢复会话', async () => {
+      await convBtn.hover();
+      await page.getByRole('button', { name: '归档「归档内容验收会话」', exact: true }).click();
+      await expect(convBtn).toHaveCount(0);
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect(convBtn).toBeVisible();
+    });
+
     await test.step('通过键盘从会话标题进入行操作菜单，确认归档后从活跃列表收起。', async () => {
       await convBtn.press('Tab');
       const conversationActions = page.getByRole('button', {
@@ -785,6 +793,7 @@ test('常规设置（三卡配色、中英双语、字体字号、恢复默认�
       await conversationActions.press('Enter');
       await page.getByRole('menuitem', { name: '归档会话', exact: true }).click();
       await expect(convBtn).toHaveCount(0);
+      await page.getByRole('button', { name: /关闭通知：.*归档内容验收会话/ }).click();
     });
 
     await test.step('打开设置默认落入首栏「常规」：验证字体/字号实时写入 CSS 变量、中英双语切换联动原生菜单与恢复默认设置', async () => {

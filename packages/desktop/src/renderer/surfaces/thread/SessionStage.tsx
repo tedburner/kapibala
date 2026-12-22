@@ -100,10 +100,14 @@ export function SessionStage({
     if (target.kind === 'diff') {
       shell.openWorkbenchTab(ctx.sessionKey, {
         kind: 'diff',
-        targetKey: target.filePath,
+        targetKey:
+          target.checkpointOrdinal === undefined
+            ? target.filePath
+            : `cp:${target.checkpointOrdinal}:${target.filePath}`,
         payload: {
           callId: target.callId,
           filePath: target.filePath,
+          turnOrdinal: target.checkpointOrdinal,
           additions: target.additions,
           deletions: target.deletions,
         },
@@ -148,6 +152,7 @@ export function SessionStage({
   return (
     <section aria-label={t('thread.stageAria')} className="kpbl-session-stage">
       <SessionHeader
+        onReport={onReport}
         thread={thread}
         showRailToggle={showRailToggle}
         pinned={pinned}

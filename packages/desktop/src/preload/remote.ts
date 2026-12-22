@@ -109,3 +109,9 @@ contextBridge.exposeInMainWorld('kpblRemote', {
     window.close();
   },
 });
+
+contextBridge.exposeInMainWorld(
+  'kpblReceipt',
+  (host: string, key: string, operation?: string | null) =>
+    ipcRenderer.sendSync('kpbl:remote.receipt', host, key, operation),
+);
