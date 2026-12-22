@@ -100,6 +100,81 @@ describe('M1 · 宿主轻量化 Git 工作台服务', () => {
     expect((await listWorkspaceBranches(repo)).current).toBe(prevBranch);
   });
 
+  it('文件换成同名目录后，单独或混合暂存均不得收录子文件或部分写入索引', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-dir-'));
+    dirs.push(repo);
+    git(repo, ['init']);
+    const target = path.join(repo, 'file');
+    fs.writeFileSync(target, 'old');
+    await stageWorkspacePaths(repo, ['file']);
+    const before = (await readWorkspaceGitStatus(repo)).indexVersion;
+    fs.unlinkSync(target);
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'child'), 'private');
+    fs.writeFileSync(path.join(repo, 'other'), 'other');
+    for (const paths of [['file'], ['other', 'file']]) {
+      await expect(stageWorkspacePaths(repo, paths)).rejects.toMatchObject({
+        code: 'GIT_PATH_INVALID',
+      });
+      expect((await readWorkspaceGitStatus(repo)).indexVersion).toBe(before);
+    }
+    await stageWorkspacePaths(repo, ['file/child']);
+    expect(
+      (await readWorkspaceGitStatus(repo)).files.some((f) => f.path === 'file/child' && f.staged),
+    ).toBe(true);
+  });
+
+  it('同名标签不改变可切换的分支名，超过一页时当前分支与分页结果均准确', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-refs-'));
+    dirs.push(repo);
+    git(repo, ['init', '-b', 'z-main']);
+    git(repo, [
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'user.name=Test',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'initial',
+    ]);
+    const names = Array.from({ length: 500 }, (_, i) => `b${String(i).padStart(3, '0')}`);
+    execFileSync('git', ['update-ref', '--stdin'], {
+      cwd: repo,
+      input: names.map((name) => `create refs/heads/${name} HEAD\n`).join(''),
+    });
+    git(repo, ['tag', 'b000']);
+    const first = await listWorkspaceBranches(repo);
+    expect(first).toEqual({ current: 'z-main', branches: names, nextOffset: 500 });
+    expect(await listWorkspaceBranches(repo, first.nextOffset)).toEqual({
+      current: 'z-main',
+      branches: ['z-main'],
+    });
+    await checkoutWorkspaceBranch(repo, first.branches[0]!);
+    expect((await listWorkspaceBranches(repo)).current).toBe('b000');
+  });
+
+  it('切换分支不得覆盖当前分支忽略的本地文件', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-ignore-'));
+    dirs.push(repo);
+    git(repo, ['init', '-b', 'main']);
+    git(repo, ['config', 'user.email', 'fixture@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+    const file = path.join(repo, 'config.local');
+    fs.writeFileSync(file, 'tracked');
+    await stageWorkspacePaths(repo, ['config.local']);
+    await commitWorkspaceChanges(repo, 'tracked');
+    await createWorkspaceBranch(repo, 'local');
+    fs.unlinkSync(file);
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'config.local\n');
+    await stageWorkspacePaths(repo, ['config.local', '.gitignore']);
+    await commitWorkspaceChanges(repo, 'ignore local config');
+    fs.writeFileSync(file, 'private');
+    await expect(checkoutWorkspaceBranch(repo, 'main')).rejects.toThrow();
+    expect((await readWorkspaceGitStatus(repo)).branch).toBe('local');
+    expect(fs.readFileSync(file, 'utf8')).toBe('private');
+  });
+
   it('只允许逐文件丢弃，不递归删除忽略项，子工作区无法读取父仓库', async () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-leaf-'));
     dirs.push(repo);

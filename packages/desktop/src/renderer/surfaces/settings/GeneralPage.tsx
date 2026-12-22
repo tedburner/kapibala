@@ -9,7 +9,7 @@ import type {
 import { useI18n } from '../../i18n.js';
 import { type ThemeMode, useSettingsStore } from '../../stores/index.js';
 import { Select, SettingRow, SettingSection, Switch, TextField } from '../../ui/index.js';
-import { GeneralQuickSetupSection } from './GeneralQuickSetupSection.js';
+import { GeneralQuickSetupSection, type QuickSetupProps } from './GeneralQuickSetupSection.js';
 import { GeneralThemeCards } from './GeneralThemeCards.js';
 import { GeneralUpdatesSection } from './GeneralUpdatesSection.js';
 
@@ -32,7 +32,7 @@ const TERMINAL_SIZES = [11, 12, 13, 14, 15, 16, 17, 18] as const;
  * 壳内设置中心左轨第 1 项「常规（General）」，整合 T3 Code 三卡配色模式、中英双语、时间格式、
  * 界面/代码字体与对话/终端字号调节、发送快捷键、后台通知、三项确认开关及终端与更新。
  */
-export interface GeneralPageProps {
+export interface GeneralPageProps extends QuickSetupProps {
   readonly active?: boolean;
   readonly appInfo?: Output<'app.getInfo'>;
   readonly initialTheme?: ThemeMode;
@@ -47,6 +47,10 @@ export interface GeneralPageProps {
  */
 export function GeneralPage({
   active = true,
+  catalog,
+  workspaceId,
+  hostDown,
+  initialHarnesses,
   appInfo,
   initialTheme,
   preferredShell: controlledShell,
@@ -98,7 +102,13 @@ export function GeneralPage({
 
   return (
     <div className="kpbl-settings-stack">
-      <GeneralQuickSetupSection />
+      <GeneralQuickSetupSection
+        key={workspaceId}
+        catalog={catalog}
+        workspaceId={workspaceId}
+        hostDown={hostDown}
+        initialHarnesses={initialHarnesses}
+      />
 
       <SettingSection title={t('general.colorSection')} description={t('general.colorSectionDesc')}>
         <GeneralThemeCards

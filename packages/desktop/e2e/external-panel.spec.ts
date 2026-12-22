@@ -118,6 +118,13 @@ test.describe
         timeout: 15_000,
       });
       await expect(page.getByText(/模型缓存：已缓存 \d+ 个模型/)).toBeVisible();
+      const enabled = await page.evaluate(
+        async () =>
+          (await window.kapibala.external.harnesses()).harnesses.filter((h) => h.enabled).length,
+      );
+      expect(enabled).toBeGreaterThan(0);
+      await page.getByRole('tab', { name: '常规', exact: true }).click();
+      await expect(page.getByText(`已启用 ${enabled} 个外部代理。`, { exact: true })).toBeVisible();
     });
 
     test('Antigravity 额度在输入框右端按需查询，支持刷新和 Esc 关闭', async () => {

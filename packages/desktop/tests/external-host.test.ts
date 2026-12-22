@@ -98,6 +98,13 @@ describe('DesktopHost external.* IPC 契约与 LatestSnapshot 通知桥接', () 
       expect(withApr).toBeDefined();
     });
 
+    const scope = { workspaceId: ws.id, sessionId: opened.session.id };
+    const closeTerminals = vi.spyOn(host.terminals, 'closeBySession');
+    await expect(host.dispatch('external.archive', scope)).rejects.toMatchObject({
+      code: 'EXTERNAL_SESSION_BUSY',
+    });
+    expect(closeTerminals).not.toHaveBeenCalled();
+
     const aprSnap = events
       .filter(
         (e): e is Extract<Notification, { type: 'external.snapshotChanged' }> =>
@@ -133,6 +140,34 @@ describe('DesktopHost external.* IPC 契约与 LatestSnapshot 通知桥接', () 
     expect(closedSnap.session.status).toBe('ended');
     expect(closedSnap.session.hasArchive).toBe(true);
     expect(closedSnap.messages).toHaveLength(2);
+
+    // 保留之前的订阅及完整 ID，逻辑归档必须同时限制状态投影和实际执行。
+    expect(closedSnap.session.canContinue).toBe(true);
+    closeTerminals.mockClear();
+    await expect(host.dispatch('external.archive', scope)).resolves.toEqual({ archived: true });
+    expect(closeTerminals).toHaveBeenCalledWith(`external:${scope.sessionId}`);
+    await expect(host.dispatch('external.snapshot', scope)).resolves.toMatchObject({
+      session: { canContinue: false, hasArchive: true },
+    });
+    await expect(
+      host.dispatch('external.prompt', { ...scope, text: 'stale' }),
+    ).rejects.toMatchObject({ code: 'EXTERNAL_PROTOCOL_ERROR' });
+    await expect(
+      host.dispatch('external.setConfig', {
+        ...scope,
+        category: 'model',
+        configId: 'model',
+        value: 'demo',
+      }),
+    ).rejects.toMatchObject({ code: 'EXTERNAL_PROTOCOL_ERROR' });
+    await expect(
+      host.external.restoreSessionCheckpoint({ sessionId: scope.sessionId, targetOrdinal: 0 }),
+    ).rejects.toMatchObject({ code: 'EXTERNAL_PROTOCOL_ERROR' });
+    await host.dispatch('external.unarchive', scope);
+    await expect(host.dispatch('external.snapshot', scope)).resolves.toMatchObject({
+      session: { canContinue: true },
+    });
+    closeTerminals.mockRestore();
 
     // 6. 验证超大工具输出（> 1.2 MiB）自动裁剪至桌面单帧预算（1 MiB）以内，且内置代理支持空串清空 command 覆写
     await host.dispatch('external.saveHarness', {

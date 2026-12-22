@@ -1,5 +1,6 @@
 import {
   type ViewBlock,
+  type ViewCheckpointItem,
   type ViewEvidence,
   type ViewExternalTransport,
   type ViewMessage,
@@ -22,6 +23,7 @@ import {
   projectExternalApproval,
   projectNativeApproval,
 } from './index.js';
+import { indexTurnChanges, summarizeTurnChanges } from './turn-changes.js';
 import { projectToolGroup } from './turn-tools.js';
 
 export {
@@ -113,7 +115,7 @@ export function buildUnifiedTurns(
     readonly isIdleOrFailed: boolean;
     readonly canRegenerateSession: boolean;
     readonly canForkOrCheckpoint: boolean;
-    readonly checkpointOrdinals?: ReadonlySet<number>;
+    readonly checkpoints?: readonly ViewCheckpointItem[];
   },
 ): UnifiedTurn[] {
   const buckets: Array<{
@@ -142,16 +144,17 @@ export function buildUnifiedTurns(
     if (b.userMsg && !isSystemText(readPlainUserText(b.userMsg))) lastRealUserIdx = idx;
   });
 
+  const checkpoints = new Map(opts.checkpoints?.map((cp) => [cp.ordinal, cp]));
+  const changes = indexTurnChanges(opts.evidence);
   return buckets.map((bucket, idx) => {
     const state: UnifiedTurn['state'] = bucket.assistantMsgs.some((m) => m.state === 'streaming')
       ? 'streaming'
       : bucket.assistantMsgs.some((m) => m.state === 'interrupted')
         ? 'interrupted'
         : 'completed';
-    const checkpointOrdinal =
-      bucket.userTurnIndex !== undefined && opts.checkpointOrdinals?.has(bucket.userTurnIndex)
-        ? bucket.userTurnIndex
-        : undefined;
+    const checkpoint =
+      bucket.userTurnIndex === undefined ? undefined : checkpoints.get(bucket.userTurnIndex);
+    const checkpointOrdinal = checkpoint?.ordinal;
     const userText = bucket.userMsg ? readPlainUserText(bucket.userMsg) : '';
     const userIsSystemEvent = bucket.userMsg ? isSystemText(userText) : false;
     const canRegenerate =
@@ -176,6 +179,8 @@ export function buildUnifiedTurns(
         assistantMsgs: bucket.assistantMsgs,
         expandedMap,
       });
+      if (checkpoint)
+        cacheSig += `|${checkpoint.endTree}|${checkpoint.changedFilesCount}|${checkpoint.additions}|${checkpoint.deletions}`;
       const cached = completedTurnCache.get(cacheKey);
       if (
         cached &&
@@ -216,6 +221,7 @@ export function buildUnifiedTurns(
         pendingTools,
         opts.workspaceRoot,
         opts.evidence,
+        changes,
       );
       processSteps.push(step);
       streamItems.push({ kind: 'process', step });
@@ -259,6 +265,7 @@ export function buildUnifiedTurns(
       id: bucket.id,
       turnOrdinal: idx + 1,
       checkpointOrdinal,
+      changes: summarizeTurnChanges(processSteps, changes, checkpoint, opts.workspaceRoot),
       userMessage,
       processSteps,
       proseBlocks,
@@ -278,8 +285,8 @@ export function buildUnifiedTurns(
       }
       completedTurnCache.set(cacheKey, {
         signature: cacheSig,
-        hasTools,
-        evidence: hasTools ? opts.evidence : undefined,
+        hasTools: hasTools || !!checkpoint,
+        evidence: hasTools || checkpoint ? opts.evidence : undefined,
         turn,
       });
     }
@@ -322,7 +329,6 @@ export function projectNativeThread(input: ProjectNativeThreadInput): UnifiedThr
             : 'idle';
   const worktreeMissing = Boolean(input.worktree?.missing);
   const canFork = !worktreeMissing && (input.canForkOrCheckpoint ?? true);
-  const checkpointOrdinals = new Set((input.checkpoints ?? []).map((cp) => cp.ordinal));
   const sessionKey = buildNativeSessionKey(input.workspaceId, input.conversationId);
   const turns = buildUnifiedTurns(selectMessages(input.presentation), input.presentation.expanded, {
     sessionKey,
@@ -331,7 +337,7 @@ export function projectNativeThread(input: ProjectNativeThreadInput): UnifiedThr
     isIdleOrFailed: phase === 'idle' || phase === 'failed',
     canRegenerateSession: !worktreeMissing,
     canForkOrCheckpoint: canFork,
-    checkpointOrdinals,
+    checkpoints: input.checkpoints,
   });
   return {
     sessionKey,

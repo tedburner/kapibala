@@ -1,17 +1,47 @@
+import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n.js';
-import { useSettingsStore, useShellStore } from '../../stores/index.js';
+import { useShellStore } from '../../stores/index.js';
 import { Button, SettingRow, SettingSection } from '../../ui/index.js';
+import type { ExternalHarnessItem } from './external-helpers.js';
+import type { SettingsCatalog } from './settings-helpers.js';
 
-/**
- * 设置首屏快捷入口（UX-5）：在常规页顶部直出「默认模型」与「外部代理」状态及一步前往按钮。
- */
-export function GeneralQuickSetupSection() {
+/** 模型与服务商页共享宿主目录。预置代理仅供首帧展示，工作区切换后重新读取。 */
+export interface QuickSetupProps {
+  readonly catalog?: SettingsCatalog;
+  readonly workspaceId?: string;
+  readonly hostDown?: boolean;
+  readonly initialHarnesses?: readonly ExternalHarnessItem[];
+}
+
+/** 返回常规页时重新核对代理启用状态，读取失败或尚未加载时不提示用户重复配置。 */
+export function GeneralQuickSetupSection({
+  catalog,
+  workspaceId,
+  hostDown,
+  initialHarnesses,
+}: QuickSetupProps) {
   const { locale } = useI18n();
-  const profiles = useSettingsStore((s) => s.profiles);
-  const defaultModel = useSettingsStore((s) => s.defaultModel);
-  const harnesses = useSettingsStore((s) => s.harnesses);
-  const hasConfiguredModel = profiles.some((p) => !p.disabled && p.credential.configured);
-  const activeHarnessCount = harnesses.filter((h) => h.enabled).length;
+  const profile = catalog?.profiles.find((p) => p.id === catalog.defaultModel);
+  const hasConfiguredModel = !!profile && !profile.disabled && profile.credential.configured;
+  const defaultModel = profile?.name || catalog?.defaultModel;
+  const [harnesses, setHarnesses] = useState(initialHarnesses);
+  useEffect(() => {
+    if (hostDown || typeof window === 'undefined' || !window.kapibala?.external) return;
+    let active = true;
+    void window.kapibala.external.harnesses(workspaceId).then(
+      (result) => {
+        if (active) setHarnesses(result.harnesses);
+      },
+      () => {
+        if (active) setHarnesses(undefined);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [hostDown, workspaceId]);
+  const activeHarnessCount = harnesses?.filter((h) => h.enabled).length ?? 0;
+  const unavailable = locale === 'en' ? 'Status unavailable' : '暂无法获取配置状态';
 
   return (
     <SettingSection
@@ -25,13 +55,15 @@ export function GeneralQuickSetupSection() {
       <SettingRow
         title={locale === 'en' ? 'Default Model' : '默认模型'}
         description={
-          hasConfiguredModel
-            ? locale === 'en'
-              ? `Current default: ${defaultModel}`
-              : `当前默认模型：${defaultModel}`
-            : locale === 'en'
-              ? 'No configured API credential yet — configure a provider to start.'
-              : '尚未配置可用模型凭证，点击一步前往配置。'
+          !catalog || hostDown
+            ? unavailable
+            : hasConfiguredModel
+              ? locale === 'en'
+                ? `Current default: ${defaultModel}`
+                : `当前默认模型：${defaultModel}`
+              : locale === 'en'
+                ? 'The default model is disabled or has no configured credentials.'
+                : '默认模型未启用或尚未配置凭证。'
         }
         control={
           <Button
@@ -52,13 +84,15 @@ export function GeneralQuickSetupSection() {
       <SettingRow
         title={locale === 'en' ? 'External Agents' : '外部代理'}
         description={
-          activeHarnessCount > 0
-            ? locale === 'en'
-              ? `${activeHarnessCount} external harness(es) enabled.`
-              : `已启用 ${activeHarnessCount} 个外部代理。`
-            : locale === 'en'
-              ? 'Connect Claude Code, Codex, Pi, or custom ACP agents.'
-              : '尚未连接外部代理，可一步前往接入 Claude Code / Codex / ACP。'
+          !harnesses || hostDown
+            ? unavailable
+            : activeHarnessCount > 0
+              ? locale === 'en'
+                ? `${activeHarnessCount} external harness(es) enabled.`
+                : `已启用 ${activeHarnessCount} 个外部代理。`
+              : locale === 'en'
+                ? 'Connect Claude Code, Codex, Pi, or custom ACP agents.'
+                : '尚未连接外部代理，可一步前往接入 Claude Code / Codex / ACP。'
         }
         control={
           <Button

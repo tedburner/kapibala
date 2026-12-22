@@ -144,6 +144,13 @@ export type UnifiedProcessStep =
 export interface UnifiedTurn {
   readonly id: string;
   readonly turnOrdinal: number;
+  /** 本轮净变更或工具事实汇总，文件明细只保留可展示的前三个跳转目标。 */
+  readonly changes?: {
+    readonly count: number;
+    readonly files: readonly { readonly path: string; readonly callId: string }[];
+    readonly additions?: number;
+    readonly deletions?: number;
+  };
   /** 宿主 Shadow Git 检查点真实 0-based 序号；该轮缺少快照时为 `undefined`。 */
   readonly checkpointOrdinal?: number;
   readonly userMessage?: {

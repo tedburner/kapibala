@@ -205,7 +205,14 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
       await workbench.getByRole('button', { name: '发送到输入框', exact: true }).click();
       await expect(composer).toHaveValue(/验证审阅批注/);
       await composer.fill('');
+      execFileSync('git', ['-C', projectDir, 'update-ref', '--stdin'], {
+        input: Array.from({ length: 500 }, (_, i) => `create refs/heads/test-${i} HEAD\n`).join(''),
+      });
       await workbench.getByRole('radio', { name: 'Git', exact: true }).click();
+      await workbench.getByRole('button', { name: '下一页分支' }).click();
+      await expect(workbench.getByRole('button', { name: '分支首页' })).toBeVisible();
+      await expect(workbench.getByRole('combobox', { name: '切换分支' })).toBeVisible();
+      await expect(workbench.getByRole('button', { name: '下一页分支' })).toHaveCount(0);
       await workbench.getByRole('button', { name: '暂存 src/app.ts', exact: true }).click();
       await expect(workbench.getByRole('button', { name: '提交已暂存文件（1）' })).toBeDisabled();
       await workbench.getByRole('button', { name: '取消暂存 src/app.ts', exact: true }).click();
@@ -547,6 +554,10 @@ test('受管 Git Worktree 物理隔离编辑与两阶段可视化合并审阅（
       await page.getByRole('button', { name: /查看变更/ }).click();
       const workbench = page.getByRole('complementary', { name: '工作台面板', exact: true });
       await expect(workbench).toBeVisible();
+      await workbench.getByRole('radio', { name: 'Git', exact: true }).click();
+      await expect(workbench.getByRole('button', { name: '刷新 Git 状态' })).toBeVisible();
+      await expect(workbench.getByRole('combobox', { name: '切换分支' })).toHaveCount(0);
+      await expect(workbench.getByRole('button', { name: '新建分支' })).toHaveCount(0);
       await workbench.getByRole('button', { name: '预览合并到主分支', exact: true }).click();
       await expect(
         workbench.getByText('当前工作树含未提交文件改动，确认合并时将在工作树分支内自动创建提交。'),

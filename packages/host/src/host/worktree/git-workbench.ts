@@ -43,6 +43,7 @@ export interface GitWorkbenchStatus {
 export interface GitWorkbenchBranchList {
   readonly current: string;
   readonly branches: readonly string[];
+  readonly nextOffset?: number;
 }
 
 /** AI 生成提交信息草稿所需的有界只读上下文。 */
@@ -185,6 +186,11 @@ export async function stageWorkspacePaths(
   if (rawPaths.length === 0) return;
   await requireRoot(workspaceRoot);
   const safePaths = rawPaths.map((p) => sanitizeGitRelativePath(workspaceRoot, p));
+  // 字面路径仍会递归匹配目录。文件被替换时拒绝整批，避免误收同名目录下的新文件。
+  for (const rel of safePaths) {
+    if (fs.lstatSync(path.join(workspaceRoot, rel), { throwIfNoEntry: false })?.isDirectory())
+      throw new GitWorkbenchError('GIT_PATH_INVALID', '目标已是目录，请刷新并逐个选择文件');
+  }
   await executeGit(
     {
       args: ['add', '--', ...safePaths],
@@ -297,14 +303,20 @@ export async function discardWorkspacePaths(
   });
 }
 
-/** 列出当前工作区本地分支列表及当前分支名。 */
+/** 按引用名稳定分页。当前分支独立于页面，移除固定前缀以避免同名标签改变分支名。 */
 export async function listWorkspaceBranches(
   workspaceRoot: string,
+  offset = 0,
 ): Promise<GitWorkbenchBranchList> {
   if (!(await checkRoot(workspaceRoot))) return { current: '', branches: [] };
   const res = await executeGit(
     {
-      args: ['for-each-ref', '--format=%(HEAD)\t%(refname:short)', 'refs/heads'],
+      args: [
+        'for-each-ref',
+        '--sort=refname',
+        '--format=%(HEAD)\t%(refname:strip=2)',
+        'refs/heads',
+      ],
       cwd: workspaceRoot,
       allowedExitCodes: [0, 128],
     },
@@ -321,7 +333,12 @@ export async function listWorkspaceBranches(
     branches.push(name.trim());
     if (headFlag === '*') current = name.trim();
   }
-  return { current, branches };
+  const end = offset + 500;
+  return {
+    current,
+    branches: branches.slice(offset, end),
+    ...(end < branches.length ? { nextOffset: end } : {}),
+  };
 }
 
 /** 安全切换工作区分支（不强制丢弃脏改动），并登记审计日志。 */
@@ -336,7 +353,7 @@ export async function checkoutWorkspaceBranch(
     throw new GitWorkbenchError('GIT_BRANCH_INVALID', '非法的分支名称');
   }
   await executeGit(
-    { args: ['switch', '--', name], cwd: workspaceRoot },
+    { args: ['switch', '--no-overwrite-ignore', '--', name], cwd: workspaceRoot },
     'git checkout',
     makeGitError,
   );

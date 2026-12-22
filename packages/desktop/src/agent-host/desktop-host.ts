@@ -1018,6 +1018,7 @@ export class DesktopHost {
         const p = this.validatedParams(method, params);
         const ws = this.workspaces.get(p.workspaceId, true);
         if (ws.kind !== 'project') throw new Error('WORKSPACE_KIND_INVALID');
+        if (this.worktrees.findByPath(ws.root)) throw new Error('WORKTREE_BRANCH_MISMATCH');
         return await checkoutLocalGitBranch(ws.root, p.branch, p.create === true);
       }
       case 'worktree.create': {
@@ -1489,8 +1490,8 @@ export class DesktopHost {
       case 'external.archive': {
         const p = this.validatedParams(method, params);
         const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
-        await this.terminals.closeBySession(`external:${current.session.id}`);
         const archived = await this.external.archiveSession(current.session.id, ws.root);
+        if (archived) await this.terminals.closeBySession(`external:${current.session.id}`);
         return { archived };
       }
       case 'external.unarchive': {
@@ -1587,6 +1588,7 @@ export class DesktopHost {
         if (configRes.handled) return configRes.result;
         const gitRes = await handleGitWorkbenchRpc(method, params, {
           resolveRoot: this.resolveVerifiedExecutionRoot.bind(this),
+          isManaged: (root) => !!this.worktrees.findByPath(root),
           logger: this.observability.logger,
           homeDirectory: this.workspaces.home,
         });
@@ -2837,7 +2839,7 @@ async function readLocalGitBranches(
   try {
     const { stdout } = await execFileAsync(
       'git',
-      ['branch', '--format=%(HEAD)\t%(refname:short)', '--sort=-committerdate'],
+      ['branch', '--format=%(HEAD)\t%(refname:strip=2)', '--sort=-committerdate'],
       { cwd, timeout: 3_000, maxBuffer: 512 * 1024, windowsHide: true },
     );
     let currentBranch: string | undefined;
@@ -2881,7 +2883,9 @@ async function checkoutLocalGitBranch(
   ) {
     throw new Error('INVALID_BRANCH_NAME');
   }
-  const args = create ? ['checkout', '-b', branch] : ['checkout', branch];
+  const args = create
+    ? ['checkout', '-b', branch]
+    : ['switch', '--no-overwrite-ignore', '--', branch];
   try {
     await execFileAsync('git', args, {
       cwd,

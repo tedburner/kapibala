@@ -8,10 +8,9 @@ import {
   EmptyState,
   IconButton,
   MiddleTruncate,
-  Select,
-  type SelectOption,
   TextField,
 } from '../../ui/index.js';
+import { GitBranchPicker } from './GitBranchPicker.js';
 import { GitCommitForm } from './GitCommitForm.js';
 
 /** `DiffGitPanel` 入参契约：在工作台「变更」标签内提供暂存、丢弃确认、切分支、新建分支与 AI 写提交信息草稿。 */
@@ -30,7 +29,7 @@ export function DiffGitPanel({ workspaceId, worktreeId, sessionKey }: DiffGitPan
   const { locale } = useI18n();
   const isEn = locale === 'en';
   const [status, setStatus] = useState<Output<'git.status'> | null>(null);
-  const [branches, setBranches] = useState<Output<'git.branches'> | null>(null);
+  const [branchRevision, setBranchRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [drafting, setDrafting] = useState(false);
@@ -61,13 +60,10 @@ export function DiffGitPanel({ workspaceId, worktreeId, sessionKey }: DiffGitPan
     const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
-      const [nextStatus, nextBranches] = await Promise.all([
-        gitApi.status(workspaceId, worktreeId),
-        gitApi.branches(workspaceId, worktreeId),
-      ]);
+      const nextStatus = await gitApi.status(workspaceId, worktreeId);
       if (seq !== requestSeqRef.current) return;
       setStatus(nextStatus);
-      setBranches(nextBranches);
+      setBranchRevision(seq);
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
       setFeedback({
@@ -197,11 +193,6 @@ export function DiffGitPanel({ workspaceId, worktreeId, sessionKey }: DiffGitPan
     });
   };
 
-  const branchOptions: SelectOption<string>[] = (branches?.branches ?? []).map((b) => ({
-    value: b,
-    label: b,
-  }));
-
   if (loading && !status) {
     return (
       <EmptyState icon="spinner" title={isEn ? 'Loading Git status…' : '正在读取 Git 状态…'} />
@@ -242,44 +233,42 @@ export function DiffGitPanel({ workspaceId, worktreeId, sessionKey }: DiffGitPan
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          {branchOptions.length > 0 ? (
-            <Select
-              size="xs"
-              aria-label={isEn ? 'Switch branch' : '切换分支'}
-              value={branches?.current ?? status?.branch ?? ''}
-              options={branchOptions}
-              disabled={busy}
-              onValueChange={(nextBranch) => {
-                if (nextBranch && nextBranch !== branches?.current) {
-                  void runAction(
-                    () =>
-                      window.kapibala!.git.checkout({
-                        workspaceId,
-                        worktreeId,
-                        branch: nextBranch,
-                      }),
-                    isEn ? `Switched to ${nextBranch}` : `已切换至分支 ${nextBranch}`,
-                  );
-                }
-              }}
-            />
-          ) : (
+          {worktreeId ? (
             <Badge icon="git-branch">{status?.branch || 'HEAD'}</Badge>
+          ) : (
+            status && (
+              <GitBranchPicker
+                key={branchRevision}
+                workspaceId={workspaceId}
+                worktreeId={worktreeId}
+                status={status}
+                isEn={isEn}
+                busy={busy}
+                onSwitch={(branch) =>
+                  void runAction(
+                    () => window.kapibala!.git.checkout({ workspaceId, worktreeId, branch }),
+                    isEn ? `Switched to ${branch}` : `已切换至分支 ${branch}`,
+                  )
+                }
+              />
+            )
           )}
           {status && (status.ahead > 0 || status.behind > 0) ? (
             <Badge>{`↑${status.ahead} ↓${status.behind}`}</Badge>
           ) : null}
         </div>
         <div className="flex items-center gap-1">
-          <Button
-            size="xs"
-            variant="ghost"
-            leadingIcon="plus"
-            disabled={busy}
-            onClick={() => setShowNewBranch((prev) => !prev)}
-          >
-            {isEn ? 'New Branch' : '新建分支'}
-          </Button>
+          {!worktreeId && (
+            <Button
+              size="xs"
+              variant="ghost"
+              leadingIcon="plus"
+              disabled={busy}
+              onClick={() => setShowNewBranch((prev) => !prev)}
+            >
+              {isEn ? 'New Branch' : '新建分支'}
+            </Button>
+          )}
           <IconButton
             size="xs"
             icon="arrow-clockwise"
@@ -290,7 +279,7 @@ export function DiffGitPanel({ workspaceId, worktreeId, sessionKey }: DiffGitPan
         </div>
       </div>
 
-      {showNewBranch ? (
+      {!worktreeId && showNewBranch ? (
         <div className="flex items-center gap-2">
           <TextField
             containerClassName="flex-1"

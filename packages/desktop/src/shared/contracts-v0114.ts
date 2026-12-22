@@ -82,7 +82,13 @@ export const V0114_PARAMS = {
         .max(200),
     })
     .strict(),
-  'git.branches': z.object({ workspaceId: id, worktreeId: id.optional() }).strict(),
+  'git.branches': z
+    .object({
+      workspaceId: id,
+      worktreeId: id.optional(),
+      offset: z.number().int().nonnegative().optional(),
+    })
+    .strict(),
   'git.checkout': z
     .object({ workspaceId: id, worktreeId: id.optional(), branch: z.string().min(1).max(200) })
     .strict(),
@@ -157,6 +163,7 @@ export const V0114_RESULTS = {
     .object({
       current: z.string().max(256),
       branches: z.array(z.string().max(256)).max(500),
+      nextOffset: z.number().int().positive().optional(),
     })
     .strict(),
   'git.checkout': empty,
@@ -191,6 +198,7 @@ export interface V0114DesktopApiExtension {
     branches(
       workspaceId: string,
       worktreeId?: string,
+      offset?: number,
     ): Promise<z.infer<(typeof V0114_RESULTS)['git.branches']>>;
     checkout(params: z.infer<(typeof V0114_PARAMS)['git.checkout']>): Promise<void>;
     createBranch(params: z.infer<(typeof V0114_PARAMS)['git.createBranch']>): Promise<void>;

@@ -15,6 +15,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   buildExternalSessionKey,
   buildNativeSessionKey,
+  buildUnifiedTurns,
   parseSessionKey,
   projectExternalThread,
   projectNativeThread,
@@ -283,6 +284,81 @@ describe('UnifiedThread 适配器：本地与四类外部代理会话同构投�
       },
     ],
   };
+
+  it('多文件补丁保留每个 Diff 入口，检查点净变化覆盖工具统计并刷新缓存', async () => {
+    const tool = sampleMessages[1]!.blocks.find((b) => b.tool?.callId === 'call-edit-1')!;
+    const messages: ViewMessage[] = [
+      sampleMessages[0]!,
+      {
+        ...sampleMessages[1]!,
+        state: 'completed',
+        blocks: [{ ...tool, tool: { ...tool.tool!, name: 'apply_patch' } }],
+      },
+    ];
+    const file = { ...sampleEvidence.changes[0]!, path: 'a.ts', additions: 2, deletions: 1 };
+    const evidence: ViewEvidence = {
+      ...sampleEvidence,
+      changes: [file, { ...file, path: 'b.ts' }, file],
+    };
+    const options = {
+      sessionKey: 'multi-file',
+      evidence,
+      isIdleOrFailed: true,
+      canRegenerateSession: false,
+      canForkOrCheckpoint: true,
+    };
+    const turn = buildUnifiedTurns(messages, {}, options)[0]!;
+    expect(turn.changes).toEqual({
+      count: 2,
+      additions: 6,
+      deletions: 3,
+      files: [
+        { path: 'a.ts', callId: file.callId },
+        { path: 'b.ts', callId: file.callId },
+      ],
+    });
+    const modPath = '../src/renderer/surfaces/thread/TurnModifiedBar.js';
+    const { TurnModifiedBar } = await import(modPath);
+    const html = renderToStaticMarkup(createElement(TurnModifiedBar, { turn }));
+    expect(html).toContain('+6 −3');
+    expect(html).toContain('title="b.ts"');
+    const cp = {
+      ordinal: 0,
+      createdAt: 1,
+      startTree: 'start',
+      endTree: 'end',
+      changedFilesCount: 3,
+      additions: 4,
+      deletions: 2,
+    };
+    const withCheckpoint = {
+      ...options,
+      evidence: {
+        ...evidence,
+        changes: [...evidence.changes, { ...file, callId: 'checkpoint:turn-0', path: 'c.ts' }],
+      },
+    };
+    const project = (changedFilesCount: number) =>
+      buildUnifiedTurns(
+        messages,
+        {},
+        { ...withCheckpoint, checkpoints: [{ ...cp, changedFilesCount }] },
+      )[0]!.changes;
+    expect(project(3)).toMatchObject({
+      count: 3,
+      additions: 4,
+      deletions: 2,
+      files: expect.arrayContaining([{ path: 'c.ts', callId: 'checkpoint:turn-0' }]),
+    });
+    expect(project(0)).toBeUndefined();
+    expect(
+      buildUnifiedTurns(
+        messages,
+        {},
+        { ...options, evidence: { ...evidence, changes: [{ ...file, additions: null }] } },
+      )[0]!.changes?.additions,
+    ).toBeUndefined();
+  });
 
   it('projectNativeThread 准确归并思考与工具组、映射 Diff/Preview/Delegation/Inspector 目标并剥离审批首屏绝对路径', () => {
     const presentation: PresentationState = {

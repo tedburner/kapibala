@@ -122,6 +122,13 @@ test.describe
       await page.getByRole('button', { name: '打开设置' }).click();
       await expect(page.getByText('首屏快捷入口')).toBeVisible();
 
+      await page
+        .getByRole('button', { name: /配置模型|管理模型/ })
+        .first()
+        .click();
+      await expect(page.getByRole('tab', { name: '模型与服务商', selected: true })).toBeVisible();
+      await page.getByRole('tab', { name: '常规', exact: true }).click();
+
       // 点击直达外部代理设置
       const externalShortcut = page
         .locator('.kpbl-settings-stack')

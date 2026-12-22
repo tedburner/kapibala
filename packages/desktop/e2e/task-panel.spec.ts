@@ -222,3 +222,68 @@ test('后续轮次自动收起已完成任务看板，且继续历史会话支�
     dispose();
   }
 });
+
+test('长会话刻度溢出时首尾仍可点击并定位到对应轮次', async () => {
+  const { home, dispose } = createIsolatedHome('kpbl-electron-ruler-');
+  const root = path.join(home, '.kapibala/workspaces/default');
+  fs.mkdirSync(root, { recursive: true });
+  writeSettings(home, {
+    profiles: [
+      {
+        id: 'fixture',
+        name: '离线观察模型',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'FIXTURE_KEY',
+        apiKey: 'test-only-offline-key',
+        contextWindow: 32000,
+      },
+    ],
+    defaultModel: 'fixture',
+  });
+
+  const handle = await new SessionManager({
+    workspaceRoot: root,
+    projectRootMode: 'exact',
+    homeDirectory: home,
+  }).create();
+  for (let i = 1; i <= 24; i++) {
+    const interactionId = `turn-${i}`;
+    await handle.store.append({
+      role: 'user',
+      interactionId,
+      content: [{ type: 'text', text: `刻度问题 ${i}` }],
+    });
+    await handle.store.append({
+      role: 'assistant',
+      interactionId,
+      content: [{ type: 'text', text: `刻度答案 ${i}` }],
+    });
+  }
+  await handle.release();
+  const app = await launchDesktop({
+    args: [entry],
+    env: desktopEnvironment(home, path.join(home, 'desktop-state')),
+  });
+  try {
+    const page = await firstWindow(app);
+    await page.getByRole('button', { name: '刻度问题 1', exact: true }).click();
+    // 限制轨道高度，稳定模拟总间距超过轨道高度的长会话。
+    await page.addStyleTag({ content: '.kpbl-turn-ruler { height: 72px !important; }' });
+    const rail = page.locator('.kpbl-turn-ruler');
+    await expect(rail).toBeVisible();
+    const ticks = rail.locator('button');
+    await expect(ticks).toHaveCount(24);
+    expect(
+      await ticks.evaluateAll((nodes) => nodes.every((n) => n.getBoundingClientRect().height >= 3)),
+    ).toBe(true);
+    for (const i of [1, 24]) {
+      await ticks.nth(i - 1).click();
+      await expect(page.getByText(`刻度答案 ${i}`, { exact: true })).toBeInViewport();
+    }
+  } finally {
+    await app.close().catch(() => {});
+    dispose();
+  }
+});

@@ -71,6 +71,10 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
       return (
         <GeneralPage
           active
+          catalog={props.catalog}
+          workspaceId={props.workspaceId}
+          hostDown={props.hostDown}
+          initialHarnesses={props.initialHarnesses}
           appInfo={props.appInfo}
           initialTheme={props.initialTheme}
           preferredShell={props.preferredShell}

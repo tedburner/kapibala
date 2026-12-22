@@ -164,6 +164,9 @@ export class ExternalSessionRegistry {
     const saved = this.mutateRecords((records) => {
       const existing = records[record.id];
       this.assertWritable(existing);
+      // 在认领锁内复核，拒绝旧快照恢复进程或覆盖并发写入的归档标记。
+      if (existing?.archived)
+        throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '请先取消归档再修改外部会话');
       if (resume && !existing) {
         throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', '外部会话已被删除');
       }
@@ -212,6 +215,8 @@ export class ExternalSessionRegistry {
       if (!Object.hasOwn(records, id)) return undefined;
       const existing = records[id]!;
       this.assertWritable(existing);
+      if (archived && existing.owner)
+        throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话已重新启动，请稍后再试');
       const next: ExternalSessionRecord = archived
         ? { ...existing, archived: true, archivedAt: Date.now() }
         : { ...existing, archived: undefined, archivedAt: undefined };

@@ -333,7 +333,10 @@
     width: 14px;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    justify-content: safe center;
+    overflow-y: auto;
+    scrollbar-width: none;
+    overscroll-behavior: contain;
     align-items: center;
     gap: 4px;
     z-index: 4;
@@ -341,6 +344,7 @@
   }
 
   .kpbl-turn-ruler-tick {
+    flex: none;
     width: 6px;
     height: 3px;
     padding: 0;

@@ -36,8 +36,11 @@ describe('M0 · 外部代理会话归档持久化', () => {
     expect(registry.listRecords()).toHaveLength(1);
     expect(registry.listRecords(undefined, { onlyArchived: true })).toHaveLength(0);
 
+    const stale = registry.getRecord('ext-1')!;
     const archived = registry.setArchived('ext-1', true);
     expect(archived?.archived).toBe(true);
+    expect(() => registry.upsertRecord({ ...stale, status: 'starting' }, true)).toThrow(/归档/);
+    expect(() => registry.upsertRecord(stale)).toThrow(/归档/);
     expect(typeof archived?.archivedAt).toBe('number');
     expect(registry.listRecords()).toHaveLength(0);
     expect(registry.listRecords(undefined, { onlyArchived: true })).toHaveLength(1);

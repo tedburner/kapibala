@@ -348,7 +348,7 @@ export function DiffTab({
 
       {activeScope === 'git' && resolvedWorkspaceId && hasLocalGitApi ? (
         <DiffGitPanel
-          key={worktree?.id ?? resolvedWorkspaceId}
+          key={`git:${worktree?.id ?? resolvedWorkspaceId}`}
           worktreeId={worktree?.id}
           workspaceId={resolvedWorkspaceId}
           sessionKey={sessionKey}

@@ -15,6 +15,7 @@ import {
   extractToolFailureSummary,
   relativizeWorkspaceText,
 } from './index.js';
+import { indexTurnChanges } from './turn-changes.js';
 
 const TOOL_VERBS: Readonly<Record<string, string>> = {
   read_file: '读取',
@@ -35,10 +36,7 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
 function resolveToolTarget(
   tool: ViewTool,
   workspaceRoot: string | undefined,
-  changeMap: ReadonlyMap<
-    string,
-    { additions: number | null; deletions: number | null; path: string }
-  >,
+  changeMap: ReturnType<typeof indexTurnChanges>,
   delegations: ViewEvidence['delegations'] | undefined,
 ): UnifiedWorkbenchTarget {
   const artifact = tool.status === 'succeeded' ? tool.artifacts?.[0] : undefined;
@@ -94,7 +92,7 @@ function resolveToolTarget(
       };
     }
   }
-  const change = changeMap.get(tool.callId);
+  const change = changeMap.get(tool.callId)?.[0];
   if (
     change ||
     tool.name === 'edit_file' ||
@@ -131,13 +129,8 @@ export function projectToolGroup(
   blocks: readonly ViewBlock[],
   workspaceRoot: string | undefined,
   evidence: ViewEvidence | undefined,
+  changeMap = indexTurnChanges(evidence),
 ): UnifiedProcessStep {
-  const changeMap = new Map(
-    (evidence?.changes ?? []).map((c) => [
-      c.callId,
-      { additions: c.additions, deletions: c.deletions, path: c.path },
-    ]),
-  );
   const rawTools = blocks.flatMap((b) => (b.tool ? [b.tool] : []));
   let durationSum = 0;
   let hasDuration = false;
@@ -146,7 +139,16 @@ export function projectToolGroup(
       durationSum += tool.durationMs;
       hasDuration = true;
     }
-    const stat = changeMap.get(tool.callId);
+    const changes = changeMap.get(tool.callId);
+    const stat = changes?.every((c) => c.additions !== null && c.deletions !== null)
+      ? changes.reduce(
+          (sum, c) => ({
+            additions: sum.additions + (c.additions ?? 0),
+            deletions: sum.deletions + (c.deletions ?? 0),
+          }),
+          { additions: 0, deletions: 0 },
+        )
+      : undefined;
     return {
       callId: tool.callId,
       name: tool.name,
@@ -159,10 +161,7 @@ export function projectToolGroup(
       mono: tool.mono ?? Boolean(tool.chip),
       status: tool.status,
       durationMs: tool.durationMs ?? tool.elapsedMs,
-      diffStat:
-        stat && (stat.additions !== null || stat.deletions !== null)
-          ? { additions: stat.additions, deletions: stat.deletions }
-          : undefined,
+      diffStat: stat,
       failureReason: tool.status === 'failed' ? extractToolFailureSummary(tool.result) : undefined,
       primaryTarget: resolveToolTarget(tool, workspaceRoot, changeMap, evidence?.delegations),
     };

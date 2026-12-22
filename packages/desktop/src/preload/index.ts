@@ -397,7 +397,8 @@ const api: DesktopAPI = {
     stage: (params) => done('git.stage', params),
     unstage: (params) => done('git.unstage', params),
     discard: (params) => done('git.discard', params),
-    branches: (workspaceId, worktreeId) => call('git.branches', { workspaceId, worktreeId }),
+    branches: (workspaceId, worktreeId, offset) =>
+      call('git.branches', { workspaceId, worktreeId, offset }),
     checkout: (params) => done('git.checkout', params),
     createBranch: (params) => done('git.createBranch', params),
     commit: (params) => call('git.commit', params),

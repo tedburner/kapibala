@@ -6,6 +6,7 @@ import { type Method, PARAMS, type Params } from '../shared/contracts.js';
 /** `handleGitWorkbenchRpc` 上下文：仅暴露工作区解析、日志记录器与配置目录。 */
 export interface GitWorkbenchRpcContext {
   readonly resolveRoot: (workspaceId: string, worktreeId?: string) => string;
+  readonly isManaged: (root: string) => boolean;
   readonly logger: EventLogger;
   readonly homeDirectory?: string;
 }
@@ -134,17 +135,19 @@ export async function handleGitWorkbenchRpc(
     case 'git.branches': {
       const p = PARAMS[method].parse(params) as Params<'git.branches'>;
       const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
-      return await gitWorkbench.listBranches(root);
+      return await gitWorkbench.listBranches(root, p.offset);
     }
     case 'git.checkout': {
       const p = PARAMS[method].parse(params) as Params<'git.checkout'>;
       const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      if (p.worktreeId || ctx.isManaged(root)) throw new Error('WORKTREE_BRANCH_MISMATCH');
       await gitWorkbench.checkout(root, p.branch, ctx.logger);
       return {};
     }
     case 'git.createBranch': {
       const p = PARAMS[method].parse(params) as Params<'git.createBranch'>;
       const root = ctx.resolveRoot(p.workspaceId, p.worktreeId);
+      if (p.worktreeId || ctx.isManaged(root)) throw new Error('WORKTREE_BRANCH_MISMATCH');
       await gitWorkbench.createBranch(root, p.branch, ctx.logger);
       return {};
     }

@@ -1639,6 +1639,8 @@ export class ExternalSessionService {
     }
     const { projectRoot, executionRoot } = this.requireTrustedRecord(record);
     this.verifyExpectedWorkspace(projectRoot, input.expectedWorkspaceRoot);
+    if (record.archived)
+      throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '请先取消归档再回滚文件');
     this.coordinator?.assertNotFenced(executionRoot);
     if (this.coordinator?.hasActiveRuns(executionRoot)) {
       throw new ExternalHarnessError(
@@ -2496,6 +2498,7 @@ export class ExternalSessionService {
     record: ExternalSessionRecord,
     harnessMap?: ReadonlyMap<string, ExternalHarnessDefinition>,
   ): boolean {
+    if (record.archived) return false;
     const def = harnessMap
       ? harnessMap.get(record.harnessId)
       : this.buildResolvedHarnessMap().get(record.harnessId);
