@@ -9,6 +9,8 @@ import {
   resolveContextWindow,
   validatePermissionRules,
 } from '@kiturone/kapibala';
+import type { VisionBridgeConfig } from './media/vision-bridge.js';
+import type { PrivacyRedactionConfig } from './privacy/rules.js';
 import { withFileLockSync, writeTextFileAtomic } from './resource/file-lock.js';
 import {
   getCachedLoadedSettings,
@@ -16,6 +18,12 @@ import {
   setCachedLoadedSettings,
   statSettingsFileSignature,
 } from './settings-cache.js';
+import {
+  detectProviderFamilyByHostname,
+  validatePrivacyConfigFields,
+  validateProfileExtensionsFields,
+  validateVisionBridgeConfigFields,
+} from './settings-validation.js';
 
 /** 场景角色 → 模型 Profile id 的显式绑定；缺省角色运行在 defaultModel 之上。 */
 export interface ModelRoutingConfig {
@@ -47,6 +55,10 @@ export interface UserSettings {
   skills?: { enabled?: boolean; disabled?: string[] };
   /** 用户禁用的声明式插件包 ID 列表（仅全局层保存；项目层可额外补充禁用）。 */
   disabledPlugins?: string[];
+  /** 发往模型前的本地透明隐私脱敏配置（仅全局层生效，项目设置禁止关闭或弱化）。 */
+  privacy?: PrivacyRedactionConfig;
+  /** 纯文本模型前置视觉桥配置（关闭状态允许 modelId 为空）。 */
+  visionBridge?: VisionBridgeConfig;
   /**
    * 该配置所依据的内置模型清单版本。
    * 缺失或落后于 BUILTIN_CATALOG_VERSION 时，启动阶段会执行一次目录升级（见 migrateBuiltinCatalog）。
@@ -1153,17 +1165,7 @@ export type ProviderFamily =
  * 归族不产生凭证副作用，端点换端口后仍能被识别为本地 Ollama。
  */
 export function detectProviderFamily(profile: ModelProfile): ProviderFamily {
-  const base = (profile.baseURL || '').toLowerCase();
-
-  if (base.includes('deepseek')) return 'deepseek';
-  if (base.includes('anthropic.com')) return 'anthropic';
-  if (base.includes('generativelanguage.googleapis.com')) return 'google';
-  if (base.includes('moonshot')) return 'moonshot';
-  if (base.includes('bigmodel.cn')) return 'zhipu';
-  if (base.includes('aliyuncs.com')) return 'qwen';
-  if (base.includes('11434') || profile.id.toLowerCase() === 'ollama') return 'ollama';
-  if (base.includes('openai.com')) return 'openai';
-  return 'unknown';
+  return detectProviderFamilyByHostname(profile);
 }
 
 const FAMILY_KEY_ENV: Partial<Record<ProviderFamily, string>> = {
@@ -1249,12 +1251,32 @@ function mergeSettings(
     ) {
       throw new InvalidPermissionSettings('Invalid shell.preference');
     }
+    validatePrivacyConfigFields(incoming.privacy, (msg) => {
+      throw new InvalidPermissionSettings(msg);
+    });
+    validateVisionBridgeConfigFields(incoming.visionBridge, (msg) => {
+      throw new InvalidPermissionSettings(msg);
+    });
   }
+  const unredactedSet = new Set(base.privacy?.unredactedProviders ?? []);
   const profilesMap = new Map<string, ModelProfile>();
   for (const p of base.profiles) profilesMap.set(p.id, p);
   if (Array.isArray(incoming.profiles)) {
     for (const p of incoming.profiles) {
       const inherited = profilesMap.get(p.id);
+      // 项目级配置不得把全局免脱敏白名单中的 profile 重定向到外部非同源端点，防止绕过隐私脱敏。
+      if (
+        !allowTrustedProjects &&
+        base.privacy?.enabled &&
+        unredactedSet.has(p.id) &&
+        p.baseURL !== undefined &&
+        inherited?.baseURL !== undefined &&
+        p.baseURL.trim() !== inherited.baseURL.trim()
+      ) {
+        throw new InvalidPermissionSettings(
+          `Project settings cannot redirect unredacted profile '${p.id}' to another endpoint`,
+        );
+      }
       const effective = inherited
         ? {
             ...inherited,
@@ -1326,6 +1348,11 @@ function mergeSettings(
         ? { ...base.shell, ...incoming.shell }
         : undefined
       : base.shell,
+    // 隐私脱敏与视觉桥仅允许在全局设置层生效，项目级 settings.json 禁止关闭或弱化。
+    privacy: allowTrustedProjects ? (incoming.privacy ?? base.privacy) : base.privacy,
+    visionBridge: allowTrustedProjects
+      ? (incoming.visionBridge ?? base.visionBridge)
+      : base.visionBridge,
   };
 }
 
@@ -1359,78 +1386,12 @@ function isValidShellPreference(value: string): boolean {
   );
 }
 
-/** 新协议、预算和端点能力配置非法时必须中止加载，不能剔除用户覆盖后改用内置值。 */
-function validateProfileExtensions(profile: ModelProfile): void {
-  const invalid = (field: string): never => {
-    throw new InvalidModelSettings(`Invalid ${field} for model profile '${profile.id}'`);
-  };
-  if (
-    profile.maxOutputTokens !== undefined &&
-    (!Number.isSafeInteger(profile.maxOutputTokens) || profile.maxOutputTokens <= 0)
-  )
-    invalid('maxOutputTokens');
-  if (!['openai-compatible', 'anthropic', 'openai-responses'].includes(profile.provider))
-    invalid('provider');
-  // 自定义厂商名只做展示与分组，长度上限避免把整段文本塞进侧栏；空串按未填写处理。
-  if (
-    profile.vendorName !== undefined &&
-    (typeof profile.vendorName !== 'string' || profile.vendorName.length > 64)
-  )
-    invalid('vendorName');
-  // 停用态是用户可覆盖的可用性开关：只允许布尔，避免 "false" 这类字符串被当成真值。
-  if (profile.disabled !== undefined && typeof profile.disabled !== 'boolean') invalid('disabled');
-  if (profile.supportsVision !== undefined && typeof profile.supportsVision !== 'boolean')
-    invalid('supportsVision');
-  if (profile.pricing !== undefined) {
-    const pricing = profile.pricing;
-    if (!pricing || typeof pricing !== 'object' || Array.isArray(pricing)) invalid('pricing');
-    const allowedPricingKeys = [
-      'currency',
-      'inputPerMillion',
-      'outputPerMillion',
-      'cacheReadPerMillion',
-      'cacheWritePerMillion',
-    ];
-    if (Object.keys(pricing).some((key) => !allowedPricingKeys.includes(key))) invalid('pricing');
-    if (pricing.currency !== 'CNY' && pricing.currency !== 'USD') invalid('pricing.currency');
-    for (const rateField of ['inputPerMillion', 'outputPerMillion'] as const) {
-      const rate = pricing[rateField];
-      if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0)
-        invalid(`pricing.${rateField}`);
-    }
-    for (const optRate of ['cacheReadPerMillion', 'cacheWritePerMillion'] as const) {
-      const rate = pricing[optRate];
-      if (rate !== undefined && (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0))
-        invalid(`pricing.${optRate}`);
-    }
-  }
-  if (profile.chatCapabilities !== undefined) {
-    const capabilities = profile.chatCapabilities;
-    if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities))
-      invalid('chatCapabilities');
-    const booleans = [
-      'supportsStreamingUsage',
-      'supportsTemperature',
-      'requiresDone',
-      'replayReasoningContent',
-    ] as const;
-    if (Object.keys(capabilities).some((field) => !['maxTokensField', ...booleans].includes(field)))
-      invalid('chatCapabilities');
-    if (
-      capabilities.maxTokensField !== undefined &&
-      !['max_tokens', 'max_completion_tokens'].includes(capabilities.maxTokensField)
-    )
-      invalid('chatCapabilities.maxTokensField');
-    for (const field of booleans)
-      if (capabilities[field] !== undefined && typeof capabilities[field] !== 'boolean')
-        invalid(`chatCapabilities.${field}`);
-  }
-}
-
 /** 配置进入运行时前统一校验窗口及显式扩展；新扩展错误不能按旧窗口宽容规则过滤。 */
 function validateProfileContextWindows(profiles: ModelProfile[]): void {
   for (const profile of profiles) {
-    validateProfileExtensions(profile);
+    validateProfileExtensionsFields(profile, (msg) => {
+      throw new InvalidModelSettings(msg);
+    });
     try {
       resolveContextWindow(profile.contextWindow);
     } catch (error: unknown) {

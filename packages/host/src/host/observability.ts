@@ -51,6 +51,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'external.dispatch_finished',
       'external.session_archived',
       'external.session_unarchived',
+      'external.history_imported',
     ],
     description: '外部代理连接探测与进程生命周期、额度查询结果分类、人工审批与跨引擎派发安全审计',
   },
@@ -140,7 +141,9 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   media: {
     kind: 'subsystem',
     domain: 'core.media',
-    description: '内容寻址多模态图片 Blob 存储库（魔数验真、SHA-256 去重与 512 MiB LRU 配额清理）',
+    auditEvents: ['vision_bridge.described', 'vision_bridge.blocked_privacy'],
+    description:
+      '内容寻址多模态图片 Blob 存储库（魔数验真、SHA-256 去重与 LRU 清理）及纯文本模型前置视觉桥',
   },
   hooks: {
     kind: 'subsystem',
@@ -204,6 +207,56 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     domain: 'desktop.host',
     auditEvents: ['timeline.resync'],
     description: '统一增量 Timeline 60ms 合并提交（运行日志）、持久化水位与单连接背压恢复审计',
+  },
+  collaboration: {
+    kind: 'subsystem',
+    domain: 'host.collaboration',
+    auditEvents: [
+      'collaboration.side_ask',
+      'collaboration.advisor_started',
+      'collaboration.handoff_created',
+    ],
+    description: '多 Agent 协作流（旁路 /btw、只读 /advisor 顾问与结构化 /handoff 交接）',
+  },
+  privacy: {
+    kind: 'subsystem',
+    domain: 'host.privacy',
+    auditEvents: [
+      'privacy.redacted_summary',
+      'privacy.blocked_fail_closed',
+      'privacy.config_updated',
+    ],
+    description:
+      '发往模型前的本地透明隐私脱敏（HMAC 确定性占位符、流式/JSON 无损回填与 Fail-Closed 阻断）',
+  },
+  pool: {
+    kind: 'subsystem',
+    domain: 'host.pool',
+    auditEvents: ['pool.account_switched', 'pool.account_cooled_down', 'pool.account_marked_dead'],
+    description: '同 Provider 多账号/多订阅额度池、模型级冷却与自动故障转移及厂商余额查询',
+  },
+  catalog: {
+    kind: 'subsystem',
+    domain: 'host.catalog',
+    auditEvents: ['catalog.models_dev_refreshed'],
+    description: 'models.dev 模型目录捆绑兜底快照、按需远端刷新与非覆盖增量补全建议',
+  },
+  channels: {
+    kind: 'subsystem',
+    domain: 'host.channel',
+    auditEvents: [
+      'channel.connected',
+      'channel.disconnected',
+      'channel.message_accepted',
+      'channel.message_rejected',
+    ],
+    description: '飞书长连接与 Slack Socket Mode 出站机器人桥接、白名单隔离与 5 条机器人熔断',
+  },
+  github: {
+    kind: 'subsystem',
+    domain: 'host.github',
+    auditEvents: ['github.write_confirmed', 'github.write_rejected'],
+    description: '基于本机 gh CLI 的 GitHub Issue/PR 只读看板与强制人工确认草稿写入工作台',
   },
 
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──

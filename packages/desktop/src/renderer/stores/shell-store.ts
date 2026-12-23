@@ -39,6 +39,7 @@ export type SettingsTabId =
   | 'general'
   | 'providers'
   | 'routing'
+  | 'pool'
   | 'agents'
   | 'skills'
   | 'mcp'
@@ -47,7 +48,9 @@ export type SettingsTabId =
   | 'memory'
   | 'hooks'
   | 'lsp'
+  | 'channels'
   | 'permissions'
+  | 'privacy'
   | 'archives'
   | 'diagnostics'
   | 'remote';

@@ -4,6 +4,7 @@ import { Button, EmptyState, Icon } from '../../../ui/index.js';
 import { ContextBrowser } from './ContextBrowser.js';
 import { ContextDonutsCard, ContextTrendsCard } from './ContextCharts.js';
 import { ContextOverviewCard, ContextWindowCard } from './ContextStatsCard.js';
+import { PrivacyHitsCard } from './PrivacyHitsCard.js';
 
 /**
  * `ContextTab` 入参契约（019 §3.4）：
@@ -86,6 +87,7 @@ export function ContextTab({
           <ContextDonutsCard inspection={inspection} />
           <ContextWindowCard inspection={inspection} />
           <ContextTrendsCard inspection={inspection} />
+          <PrivacyHitsCard sessionId={inspection.sessionId} refreshKey={inspection.turnCount} />
           <ContextBrowser inspection={inspection} />
         </div>
       )}

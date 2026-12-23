@@ -13,6 +13,7 @@ import type {
   RemoteWindowPhase,
 } from '../shared/remote-window.js';
 import { RpcEndpoint } from '../shared/rpc.js';
+import { createV0115PreloadApi } from './v0115-api.js';
 
 const bootstrapTheme: unknown = ipcRenderer.sendSync('kpbl:bootstrap-theme');
 const initialMode = bootstrapTheme === 'dark' ? 'dark' : 'light';
@@ -404,6 +405,7 @@ const api: DesktopAPI = {
     commit: (params) => call('git.commit', params),
     draftCommitMessage: (params) => call('git.draftCommitMessage', params),
   },
+  v0115: createV0115PreloadApi(call),
   terminal: {
     listShells: (workspaceId) => call('terminal.listShells', { workspaceId }),
     ensure: (params) => call('terminal.ensure', params),

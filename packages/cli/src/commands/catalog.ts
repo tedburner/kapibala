@@ -11,6 +11,7 @@ import { parseMcpConfigArgs, parseMcpImportArgs } from './mcp.js';
 import { isPermissionsCommandMutating, validatePermissionsCommandArgs } from './permissions.js';
 import { isPluginsCommandMutating, validatePluginsCommandArgs } from './plugins.js';
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
+import { V0115_COMMAND_DEFINITIONS, validateHistoryImportArgs } from './v0115-definitions.js';
 import { isWorktreesCommandMutating, validateWorktreesCommandArgs } from './worktrees.js';
 
 /** 单个命令的静态定义：`/help`、注册冲突检查与运行期门禁共用的唯一事实。 */
@@ -81,6 +82,7 @@ const mcp = (args: string[]) => {
 
 const history = (args: string[]) => {
   if (args.length === 0) return undefined;
+  if (args[0] === 'import') return validateHistoryImportArgs(args);
   if (args[0] === '--tree' || args[0] === '--agents') {
     return args.length === 1 ? undefined : '选项 --tree 与 --agents 不接受额外参数';
   }
@@ -373,10 +375,11 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     name: 'history',
     interactionLevel: 'none',
     usage:
-      '/history [page] | /history --all [page] | /history --search <query> | /history --tree | /history --agents',
-    description: '查看或全文检索历史；支持跨项目、因果树与子代理任务',
+      '/history [page] | /history --all [page] | /history --search <query> | /history --tree | /history --agents | /history import [--source claude|codex] [--id <externalId>]',
+    description: '查看、全文检索历史或导入外部 CLI 历史；支持跨项目、因果树与子代理任务',
     group: 'session',
-    mutates: () => false,
+    mutates: (args) =>
+      args[0] === 'import' && args.some((token) => token === '--id' || token.startsWith('--id=')),
     validate: history,
   },
   {
@@ -628,6 +631,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     validate: validateExternalCommandArgs,
   },
   CRON_COMMAND_DEFINITION,
+  ...V0115_COMMAND_DEFINITIONS,
   {
     name: 'exit',
     interactionLevel: 'none',

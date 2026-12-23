@@ -1,6 +1,9 @@
 import { CrossProjectSessionCatalog, sanitizeSessionTitle } from '@kiturone/kapibala';
+import { type ExternalCliHistorySource, v0115HostApi } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
 import type { CommandContext, CommandHandler } from './dispatcher.js';
+
+const { importExternalCliHistory, scanExternalCliHistories } = v0115HostApi;
 
 function controller(ctx: CommandContext) {
   if (!ctx.controller) throw new Error('当前宿主未提供受管历史会话');
@@ -18,6 +21,87 @@ function controller(ctx: CommandContext) {
  */
 export const historyCommand: CommandHandler = async (args, ctx) => {
   const active = controller(ctx);
+
+  // 0. 外部 CLI 历史发现与一次性导入: /history import [--source claude|codex] [--id <externalId>]
+  if (args[0] === 'import') {
+    const out = resolveCommandOutput(ctx);
+    let sourceFilter: ExternalCliHistorySource[] | undefined;
+    let targetId: string | undefined;
+    for (let index = 1; index < args.length; index++) {
+      const token = args[index]!;
+      const parseSource = (rawSource: string): boolean => {
+        const lower = rawSource.toLowerCase();
+        if (lower === 'claude' || lower === 'claude-code') {
+          sourceFilter = ['claude-code'];
+          return true;
+        }
+        if (lower === 'codex') {
+          sourceFilter = ['codex'];
+          return true;
+        }
+        out.error('未知来源，请使用 --source claude 或 --source codex');
+        return false;
+      };
+      if (token === '--source' && args[index + 1]) {
+        if (!parseSource(args[++index]!)) return;
+      } else if (token.startsWith('--source=')) {
+        if (!parseSource(token.slice('--source='.length).trim())) return;
+      } else if (token === '--id' && args[index + 1]) {
+        targetId = args[++index]!;
+      } else if (token.startsWith('--id=')) {
+        targetId = token.slice('--id='.length).trim();
+      }
+    }
+
+    const scan = scanExternalCliHistories({
+      homeDir: ctx.homeDir,
+      sources: sourceFilter,
+    });
+    for (const diagnostic of scan.diagnostics) {
+      out.error(`[history import] ${diagnostic}`);
+    }
+    if (scan.candidates.length === 0) {
+      out.log('未在本机发现可导入的 Claude Code 或 Codex 历史会话。');
+      return;
+    }
+
+    if (!targetId) {
+      out.log(`发现 ${scan.candidates.length} 个外部 CLI 历史会话（只读扫描，不修改源文件）：`);
+      for (const candidate of scan.candidates.slice(0, 20)) {
+        out.log(
+          `• [${candidate.source}] ${candidate.externalId} | ${candidate.messageCount} 条消息 | ${new Date(candidate.updatedAt).toISOString()} | ${sanitizeSessionTitle(candidate.title, 50)}`,
+        );
+      }
+      out.log('使用 `/history import --id <externalId>` 导入指定会话。');
+      return;
+    }
+
+    const matched = scan.candidates.filter((candidate) => candidate.externalId === targetId);
+    if (matched.length === 0) {
+      out.error(`未找到外部会话 '${targetId}'，请先运行 /history import 查看可导入列表。`);
+      return;
+    }
+    if (matched.length > 1) {
+      const sources = [...new Set(matched.map((c) => c.source))].join(', ');
+      out.error(
+        `发现多个来源均包含外部会话 '${targetId}'（${sources}），请配合 --source 指定来源。`,
+      );
+      return;
+    }
+    const selected = matched[0]!;
+
+    const imported = await importExternalCliHistory({
+      candidate: selected,
+      manager: active.manager,
+      homeDir: ctx.homeDir,
+      logger: ctx.eventLogger,
+      sessionId: active.session.conversationId,
+    });
+    out.log(
+      `已导入外部会话 [${imported.source}:${imported.externalId}] → 新会话 ${imported.conversationId}（${imported.importedMessages} 条消息，跳过 ${imported.skippedLines} 条无效行）。`,
+    );
+    return;
+  }
 
   // 1. 因果树视图: /history --tree
   if (args.includes('--tree')) {

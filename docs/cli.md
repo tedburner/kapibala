@@ -123,6 +123,7 @@ pnpm build && node packages/cli/dist/bin.js
 | `/history --search <query>` | 跨项目全文检索（分词、`"短语"`、`project:` / `branch:` / `tag:` 限定） | `/history --search "并发调度"` |
 | `/history --all [page]` | 跨项目全局会话漫游 | `/history --all 2` |
 | `/history --agents` | 列出后台子代理任务树 | `/history --agents` |
+| `/history import [--source claude\|codex] [--id <externalId>]` | 按需只读扫描本机 Claude Code / Codex 历史 JSONL，一次性导入为 Kapibala 原生会话副本（不改源文件） | `/history import --source claude` |
 | `/resume [id]` | 选择历史或按 ID/唯一前缀续答（v1 历史续答前自动升级副本） | `/resume` |
 | `/branch`、`/branch switch <branchId> [--restore-files [--force]]`、`/branch [recordId [name]] [--summary\|--with-summary] [--restore-files [--force]]` | 列出分支、切换活动分支、以指定记录或当前活动叶子为切点分叉并自动切换；`--summary`（或 `--with-summary`）自动附带源分支结构化背景摘要，`--restore-files` 联动按检查点还原归因磁盘文件；未闭合工具事务拒绝分叉 | `/branch msg-12 perf-lab --summary` |
 | `/fork [title]` | 把当前活动分支导出为独立新会话并切换，导入历史不计入新会话费用 | `/fork 性能实验` |
@@ -130,6 +131,10 @@ pnpm build && node packages/cli/dist/bin.js
 | `/agents`、`/agents show <id>`、`/agents cancel <id>`、`/agents collect <id>` | 观测任务树、查看明细、取消任务、把终态通知注入来源分支（异分支拒绝） | `/agents collect a1b2` |
 | `/quote`、`/quote <id\|id#record>`、`/quote --search <query>`、`/quote --list [--remove n]` | 引用其它会话历史：菜单选择、`会话ID#记录ID` 精确引用、项目桶内检索、查看并删除本轮已挂载引用；草稿在下一条输入发送时冻结注入 | `/quote --search 并发调度` |
 | `/delegate <任务> [--role <角色>] [--model <id>] [--name <名称>] [--worktree [--branch <分支名>]]` | 用户级派发 detached 委派会话（`--worktree` 分配受管独立工作树以解除主目录写租约串行限制，派发前自动回收过期委派），终态保留可续聊 | `/delegate 整理 docs/ 链接 --worktree --branch wt/docs` |
+| `/btw <问题>` | 不中断主任务、不污染主历史的单轮无工具旁路问询（复用父会话 Prompt Cache） | `/btw 这个接口的超时时间是多少？` |
+| `/advisor [--model <id>] [--external <harness>] [--keep] <问题>` | 拉起强制只读顾问模型提供异构视角二意见（默认优先选异构厂商，`--keep` 保留可续聊委派） | `/advisor --keep 审阅这套脱敏架构` |
+| `/handoff [--model <id>] [--external <harness>] [--worktree[=<branch>]] [说明]` | 将当前会话浓缩为 8 段自包含交接简报并派发到全新独立会话（原会话保留） | `/handoff --worktree 接力完成集成测试` |
+| `/balance [--refresh]` | 查询当前活跃模型所属厂商的剩余账户余额（支持 DeepSeek / Moonshot / OpenRouter，5 分钟缓存） | `/balance --refresh` |
 | `/delegations [list\|prune\|show <id>\|open <id>\|cancel <id>\|delete <id>]` | 委派会话面板：元数据跨进程可见，按 ID 或唯一前缀操作；`prune` 清理过期或超额委派，`delete` 物理删除释放保留名额 | `/delegations open a1b2` |
 | `/external ...` | 管理外部代理（`harnesses`、`harness test\|add\|enable\|disable\|remove\|reset`）并操作独立外部会话（`list`、`start <harnessId> [--worktree [--branch <name>]] [--model <id>] [--thought <level>] [--mode <mode>] <任务>`，选项可置于 `<harnessId>` 前或后、`config`、`show\|prompt\|approve\|cancel\|close\|delete`） | `/external start codex --worktree 检查测试` |
 | `/checkpoints [list\|diff [n]\|restore <n> [--force]]` | 查看本会话 Shadow Git 轮次检查点、审阅真实文件 Diff 或按归因路径回滚磁盘文件（不动用户原有未跟踪文件） | `/checkpoints restore 1` |

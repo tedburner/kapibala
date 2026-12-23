@@ -7,7 +7,14 @@ import {
 } from '../../adapters/session-export.js';
 import { useI18n } from '../../i18n.js';
 import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
-import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../../ui/index.js';
+import {
+  ActionMenu,
+  type ActionMenuEntry,
+  Button,
+  HarnessBadge,
+  IconButton,
+} from '../../ui/index.js';
+import { SideAskPopover } from './SideAskPopover.js';
 
 /**
  * `SessionHeader` 入参契约（017 §6.2）：
@@ -71,6 +78,7 @@ export function SessionHeader({
         : '会话导出失败，请检查文件大小和保存位置。',
     );
   const [editing, setEditing] = useState(false);
+  const [sideAskOpen, setSideAskOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -345,6 +353,11 @@ export function SessionHeader({
       </div>
 
       <div className="kpbl-header-right">
+        {thread.workspaceId && thread.sessionKey && !thread.sessionKey.startsWith('external:') ? (
+          <Button size="xs" variant="ghost" onClick={() => setSideAskOpen(true)} title="/btw">
+            /btw
+          </Button>
+        ) : null}
         {hasDiffSummary && thread.diffSummary ? (
           <button
             type="button"
@@ -396,6 +409,17 @@ export function SessionHeader({
           )}
         />
       </div>
+      {sideAskOpen &&
+      thread.workspaceId &&
+      thread.sessionKey &&
+      !thread.sessionKey.startsWith('external:') ? (
+        <SideAskPopover
+          open={sideAskOpen}
+          workspaceId={thread.workspaceId}
+          sessionId={thread.sessionKey.replace(/^local:/, '')}
+          onClose={() => setSideAskOpen(false)}
+        />
+      ) : null}
     </header>
   );
 }
