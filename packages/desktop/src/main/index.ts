@@ -407,6 +407,22 @@ async function requestQuit(): Promise<void> {
   });
   return quitTask;
 }
+// 诊断包等导出产物统一先写同目录临时文件再原子落名：避免观测方（E2E、外部工具）
+// 在目标文件刚创建、内容尚未写完的窗口内读到空文件或半截 JSON。
+async function writeExportFileAtomically(target: string, content: string): Promise<void> {
+  const temp = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`,
+  );
+  try {
+    await fs.promises.writeFile(temp, content, { encoding: 'utf8', mode: 0o600 });
+    await fs.promises.rename(temp, target);
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function handle(method: Method, params: unknown, source: RpcEndpoint): Promise<unknown> {
   switch (method) {
     // 更新检查只由用户动作触发：不做启动时自动联网，也不进入宿主子进程。
@@ -580,10 +596,7 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       const e2eTarget = isolated ? process.env.KPBL_DESKTOP_E2E_EXPORT_PATH : undefined;
       if (e2eTarget) {
         await fs.promises.mkdir(path.dirname(e2eTarget), { recursive: true, mode: 0o700 });
-        await fs.promises.writeFile(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`, {
-          encoding: 'utf8',
-          mode: 0o600,
-        });
+        await writeExportFileAtomically(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`);
         return { saved: true, bundle };
       }
       if (!window || window.isDestroyed()) return { saved: false, bundle };
@@ -599,10 +612,7 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       if (picked.canceled || !picked.filePath) {
         return { saved: false, bundle };
       }
-      await fs.promises.writeFile(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
+      await writeExportFileAtomically(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`);
       return { saved: true, bundle };
     }
   }
