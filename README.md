@@ -92,6 +92,15 @@ The built-in engine provides four permission tiers (`Approval`, `Plan`, `Auto`, 
 
 Built-in MCP client with both Stdio and Streamable HTTP transports: each server launch is bound to a full configuration digest and approved individually, and any configuration change requires re-approval. The GUI and CLI can scan Claude Desktop, Claude Code, Codex, Cursor, and OpenCode with redacted previews, importing existing skill packages (`SKILL.md`) and MCP server configurations into the app's own directories in one pass.
 
+### Multi-agent collaboration, transparent privacy redaction, and external channels
+
+- **Collaboration and history import**: `/btw <question>` runs a one-shot, tool-free side question without interrupting the running turn or polluting the session JSONL; `/advisor` brings in a read-only second opinion (preferring a different vendor model) with `--keep` / `--external`; `/handoff` distills the session into an 8-section briefing and dispatches a fresh independent session (optionally in a worktree); `/history import` scans local Claude Code / Codex JSONL history read-only and imports a one-time native copy with provenance.
+- **Local transparent privacy redaction**: a global `privacy` policy in `settings.json` replaces high-confidence secrets and PII (API keys, PEM blocks, JWTs, connection-string passwords, `.env` secrets, emails, phones, ID cards, bank cards, private IPs, custom words and regexes) with deterministic per-session HMAC placeholders before requests leave the machine, restores them losslessly in streams and tool arguments, keeps raw values in memory only, and fails closed on scan errors or timeouts. Desktop Settings → Privacy Redaction includes an offline sandbox preview; the Context tab shows live hit counters.
+- **Multi-account pools, balances, `models.dev`, and Vision Bridge**: same-vendor key pools with `priority` / `least_used` / `round_robin` selection and automatic failover on 401/402/429/5xx; `/balance` queries DeepSeek / Moonshot / OpenRouter balances with a 5-minute cache; on-demand `models.dev` refresh produces opt-in metadata suggestions without overwriting manual values; Vision Bridge describes images for text-only models behind a privacy-linked fail-closed gate.
+- **Feishu / Slack channels and GitHub workbench**: outbound Feishu long-connection and Slack Socket Mode bots (no public URL, strict owner/group whitelist, self-message exclusion, 5-message bot streak breaker); the desktop GitHub tab uses the local `gh` CLI for read-only Issue/PR browsing and bounded PR diffs, while every write is drafted and explicitly confirmed twice.
+
+See the dedicated guides for [collaboration](docs/collaboration.md), [privacy redaction](docs/privacy-redaction.md), [credential pools and Vision Bridge](docs/credential-pools.md), [IM channels](docs/channels.md), and the [GitHub workbench](docs/github-workbench.md).
+
 **Details that work out of the box:**
 
 - **Native multi-protocol, cached billing, and multimodal vision**: Built in **8 vendors / 20 models** (catalog v6 with official pricing and vision capability flags). Native Anthropic Messages (with automatic `cache_control` breakpoints), OpenAI Responses, and Chat Completions compatibility layers, plus role routing, one shared key per vendor, per-currency cached billing, and a `png/jpeg/gif/webp` paste/drag/`@image`/`read_file` vision loop (non-vision models degrade gracefully to a placeholder instead of erroring).
@@ -181,6 +190,11 @@ Inside the interactive terminal you can manage external agents, delegations, per
 /permissions list                            # View three-level permission rules and project digest review status
 /hooks list                                  # View global/project lifecycle hooks and digest review status
 /logs 50 --level warn --audit                # Multi-dimensional search over runtime and durable security audit logs
+/btw where is this timeout configured?        # One-shot side question without touching the running session
+/advisor --keep review this redaction design  # Read-only cross-vendor second opinion
+/handoff --worktree finish the integration tests  # Structured handoff to a fresh session
+/balance --refresh                           # Query provider account balance
+/history import --source claude              # Import local Claude Code history read-only
 ```
 
 ### 3. Sign in external agents or configure model keys
@@ -278,10 +292,15 @@ See the **[GitHub Releases changelog](https://github.com/tedburner/kapibala/rele
 
 | Document | Contents |
 |---|---|
-| [Releases and roadmap](docs/RELEASES.md) | Version numbering rules, delivery history through `v0.1.12`, and the `v0.1.13` Local Daemon / remote multi-route plan |
+| [Releases and roadmap](docs/RELEASES.md) | Version numbering rules, delivery and planning record through `v0.1.15` |
 | [Desktop development guide](docs/desktop-development.md) | Desktop four-process boundaries, development debugging, and the [desktop release process](docs/desktop-release.md) |
 | [CLI guide](docs/cli.md) | Command-line options, full slash command set, and terminal shortcuts |
 | [Configuration](docs/configuration.md) | Configuration layers, `$schema` completion, built-in model catalog, and automatic migration |
+| [Collaboration and history import](docs/collaboration.md) | `/btw`, `/advisor`, `/handoff`, and read-only Claude Code / Codex history import |
+| [Privacy redaction](docs/privacy-redaction.md) | Local transparent pre-model redaction, placeholders, custom rules, and fail-closed boundaries |
+| [Credential pools and Vision Bridge](docs/credential-pools.md) | Multi-account pools, `/balance`, `models.dev` suggestions, and Vision Bridge |
+| [IM channels](docs/channels.md) | Feishu long-connection and Slack Socket Mode bots, whitelist and routing safety |
+| [GitHub workbench](docs/github-workbench.md) | `gh` CLI Issue/PR browsing, bounded diffs, and two-step confirmed writes |
 | [Local host and protocol](docs/local-host.md) | `daemon` / `connect` / `serve --stdio` and the [Wire v2 protocol spec](docs/local-protocol.md) |
 | [MCP guide](docs/mcp.md) | MCP server configuration, per-server digest approval, and cross-tool import |
 | [Skills](docs/skills.md) | `SKILL.md` spec, trust boundaries, on-demand loading, and cross-tool import diagnostics |

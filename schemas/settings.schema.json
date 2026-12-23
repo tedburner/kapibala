@@ -56,6 +56,98 @@
         }
       }
     },
+    "disabledPlugins": {
+      "type": "array",
+      "description": "用户禁用的声明式插件包 ID 列表（仅全局层保存；项目层可额外补充禁用）。",
+      "items": { "type": "string" }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "发往模型前的本地透明隐私脱敏配置，仅允许在全局 ~/.kapibala/settings.json 生效，项目级禁止关闭或弱化。",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "是否启用透明隐私脱敏；开启后默认启用 secrets 与 pii 规则。"
+        },
+        "secrets": {
+          "type": "boolean",
+          "description": "是否脱敏密钥、私钥、JWT、连接串密码与环境变量式密钥。"
+        },
+        "pii": {
+          "type": "boolean",
+          "description": "是否脱敏邮箱、手机号、身份证、银行卡与内网 IP。"
+        },
+        "customWords": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "type": "string", "maxLength": 128 },
+          "description": "自定义敏感词文字列表。"
+        },
+        "wordsAnyCase": { "type": "boolean", "description": "自定义敏感词是否忽略大小写。" },
+        "wordsWhole": { "type": "boolean", "description": "自定义敏感词是否仅按整词边界匹配。" },
+        "customRules": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "自定义正则脱敏规则；拒绝嵌套量词等高风险回溯模式。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind", "pattern"],
+            "properties": {
+              "id": { "type": "string", "maxLength": 128 },
+              "kind": { "type": "string", "maxLength": 64 },
+              "pattern": { "type": "string", "maxLength": 256 },
+              "flags": { "type": "string", "maxLength": 16 }
+            }
+          }
+        },
+        "unredactedProviders": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "type": "string", "maxLength": 128 },
+          "description": "显式信任的免脱敏厂商分组键（如 ollama）。"
+        },
+        "allowRawImagesToVision": {
+          "type": "boolean",
+          "description": "开启脱敏时是否允许向外部视觉模型发送原始图片块；默认 false（Fail-Closed）。"
+        }
+      }
+    },
+    "visionBridge": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "纯文本模型前置视觉桥配置，仅允许在全局 ~/.kapibala/settings.json 生效；关闭时允许 modelId 为空。",
+      "required": ["enabled", "modelId"],
+      "properties": {
+        "enabled": { "type": "boolean", "description": "是否启用视觉桥。" },
+        "modelId": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "用于转述图片的视觉模型 Profile ID。"
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 2,
+          "description": "单批图片转述并发数。"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 300000,
+          "default": 120000,
+          "description": "单张图片转述超时（毫秒）。"
+        },
+        "promptTemplate": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "可选的图片转述提示词模板。"
+        }
+      }
+    },
     "trustedProjects": {
       "type": "array",
       "description": "已由用户永久信任的项目真实绝对路径。仅允许出现在全局配置中，项目级配置里的该字段会被忽略——否则任何仓库都能通过自行声明信任来绕过确认。",

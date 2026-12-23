@@ -167,6 +167,16 @@ pnpm build && node packages/cli/dist/bin.js
 | `/help [command]` | 与注册共用命令目录、别名和参数规则 | `/help resume` |
 | `/exit` 或 `/quit` | 退出交互终端（**裸输入 `exit` / `quit` 亦可，无需斜杠**） | `/exit` |
 
+### v0.1.15 协作流与余额命令说明
+
+- **`/btw <问题>`**：在当前会话上下文前缀上发起单轮无工具提问，不打断运行中的任务、不写入主会话历史，完整复用父会话模型与 `Prompt Cache`。详见 [多 Agent 协作流](collaboration.md)。
+- **`/advisor`**：只读顾问模式，默认优先挑选与主模型不同厂商族的可用模型；`--keep` 保留为可续聊委派会话，`--external <harness>` 转交外部代理。详见 [多 Agent 协作流](collaboration.md)。
+- **`/handoff`**：把当前会话浓缩为 8 段交接简报并派发到全新独立会话；`--worktree[=<branch>]` / `--branch <branch>` 使用隔离工作树，无可用模型时自动降级本地确定性模板。详见 [多 Agent 协作流](collaboration.md)。
+- **`/history import`**：只读扫描本机 `~/.claude/projects` 与 `~/.codex/sessions`，一次性导入为原生会话副本，不修改源文件、不双向同步。详见 [多 Agent 协作流](collaboration.md)。
+- **`/balance [--refresh]`**：只读查询当前模型所属厂商余额（DeepSeek / Moonshot / OpenRouter，5 分钟内存缓存；其它厂商显式提示不支持）。详见 [额度池与视觉桥](credential-pools.md)。
+
+> 隐私脱敏、多账号额度池、视觉桥与飞书 / Slack 通道均通过 `~/.kapibala/` 配置或桌面设置中心管理，不在终端内提供对应斜杠命令；详见 [隐私脱敏](privacy-redaction.md)、[额度池与视觉桥](credential-pools.md) 与 [外部通道](channels.md)。
+
 ### 快捷键规范 (Claude Code 风格状态机)
 
 - **`Ctrl + C`（模型回答生成中）**：单次按下立即中止当前回答，等候模型、工具、摘要及存储清理，事务闭合落盘后才能切换；

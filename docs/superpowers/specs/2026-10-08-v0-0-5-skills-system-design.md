@@ -31,7 +31,7 @@ v0.0.4 已提供多协议接入、场景路由和结构化思考事件。按 [�
 | 参考 | 可借鉴机制 | v0.0.5 取舍 |
 |---|---|---|
 | [pi skills](../../../../../aigc/pi/packages/coding-agent/src/core/skills.ts) | 元数据/正文分离、XML 转义、冲突诊断 | 渐进披露；覆盖优先级按 Kapibala 基线规定 |
-| [opencode skill tool](../../../../../aigc/opencode/packages/core/src/tool/skill.ts) | 加载权限检查、结构化正文与限量资源清单 | 正文/资源共享信任与可用性检查 |
+| opencode skill tool（外部仓库 `aigc/opencode/packages/core/src/tool/skill.ts`） | 加载权限检查、结构化正文与限量资源清单 | 正文/资源共享信任与可用性检查 |
 | [codex discovery](../../../../../aigc/codex/codex-rs/ext/skills/src/loader/discovery.rs) | 深度、目录数、条目数与链接策略 | 有界扫描；防环与授权边界分别检查 |
 | [deepseek-harness skill](../../../../../aigc/deepseek-harness/packages/skill/skill/src/index.ts) | 模型/用户调用分离、共享包装 | 公开宿主查询与显式调用契约 |
 | [hermes-agent context](../../../../../aigc/hermes-agent/agent/context_compressor.py) | 正文丢失提示、重载与去重失效 | 去重依据当前投影，不依据曾经加载 |
