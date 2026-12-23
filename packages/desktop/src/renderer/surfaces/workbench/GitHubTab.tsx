@@ -111,17 +111,30 @@ export function GitHubTab({ workspaceId, worktreeId, onSendToComposer }: GitHubT
 
   const handleSubmitConfirmed = async () => {
     if (!draftTarget || !draftBody.trim()) return;
+    const seq = requestSeqRef.current;
     setLoading(true);
     try {
-      const res = await window.kapibala.v0115.githubWrite({
-        workspaceId,
-        worktreeId,
-        action: draftTarget.kind === 'issue' ? 'comment_issue' : 'review_pr',
-        number: draftTarget.number,
-        event: 'comment',
-        body: draftBody.trim(),
-        confirmedByUser: true,
-      });
+      const payload =
+        draftTarget.kind === 'issue'
+          ? {
+              workspaceId,
+              worktreeId,
+              action: 'comment_issue' as const,
+              number: draftTarget.number,
+              body: draftBody.trim(),
+              confirmedByUser: true,
+            }
+          : {
+              workspaceId,
+              worktreeId,
+              action: 'review_pr' as const,
+              number: draftTarget.number,
+              event: 'comment' as const,
+              body: draftBody.trim(),
+              confirmedByUser: true,
+            };
+      const res = await window.kapibala.v0115.githubWrite(payload);
+      if (seq !== requestSeqRef.current) return;
       setFeedback(
         isEn
           ? `Submitted to GitHub (#${draftTarget.number}): ${res.output || 'ok'}`
@@ -131,9 +144,13 @@ export function GitHubTab({ workspaceId, worktreeId, onSendToComposer }: GitHubT
       setDraftBody('');
       setConfirming(false);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err));
+      if (seq === requestSeqRef.current) {
+        setFeedback(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 

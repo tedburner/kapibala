@@ -191,6 +191,9 @@ export function normalizeFeishuMessageEvent(
   const senderType = sender.sender_type === 'bot' || sender.sender_type === 'app' ? 'bot' : 'human';
   const threadId =
     typeof message.thread_id === 'string' && message.thread_id ? message.thread_id : undefined;
+  const rootId =
+    typeof message.root_id === 'string' && message.root_id ? message.root_id : undefined;
+  const replyToMessageId = rootId ?? (threadId ? messageId : undefined);
   const isDirectMessage = message.chat_type === 'p2p';
   const ts = Number(header.create_time ?? message.create_time ?? Date.now());
 
@@ -199,6 +202,7 @@ export function normalizeFeishuMessageEvent(
     messageId,
     chatId,
     threadId,
+    ...(replyToMessageId ? { replyToMessageId } : {}),
     senderId,
     senderType,
     isDirectMessage,
@@ -319,13 +323,13 @@ export class FeishuBridgeClient {
     return url;
   }
 
-  /** 向指定飞书会话或话题发送文本回复，并校验业务状态码 `code === 0`。 */
-  async sendTextReply(chatId: string, text: string, threadId?: string): Promise<void> {
+  /** 向指定飞书会话或话题发送文本回复，并校验业务状态码 `code === 0`；话题回复须传入 `om_...` 消息 ID。 */
+  async sendTextReply(chatId: string, text: string, replyToMessageId?: string): Promise<void> {
     const token = await this.getTenantAccessToken();
     const fetchImpl = this.options.fetchImpl ?? globalThis.fetch;
-    const isThreadReply = Boolean(threadId?.trim());
+    const isThreadReply = Boolean(replyToMessageId?.trim());
     const url = isThreadReply
-      ? `${this.baseUrl}/im/v1/messages/${encodeURIComponent(threadId!.trim())}/reply`
+      ? `${this.baseUrl}/im/v1/messages/${encodeURIComponent(replyToMessageId!.trim())}/reply`
       : `${this.baseUrl}/im/v1/messages?receive_id_type=chat_id`;
     const body = isThreadReply
       ? {

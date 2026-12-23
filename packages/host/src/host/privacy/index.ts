@@ -7,6 +7,7 @@ import {
   PrivacySessionVault,
   type PrivacyVaultEntryView,
   type PrivacyVaultSummary,
+  clearSessionPrivacyVault,
   getOrCreateSessionPrivacyVault,
   getSessionPrivacySummary,
 } from './engine.js';
@@ -74,6 +75,7 @@ export {
   PrivacyRedactingProvider,
   PrivacySessionVault,
   StreamingPutbackTransformer,
+  clearSessionPrivacyVault,
   compileCustomRule,
   getOrCreateSessionPrivacyVault,
   getSessionPrivacySummary,

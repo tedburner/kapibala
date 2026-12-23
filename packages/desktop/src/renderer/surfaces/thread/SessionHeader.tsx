@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import type { UnifiedThreadViewModel } from '../../adapters/index.js';
+import { type UnifiedThreadViewModel, parseSessionKey } from '../../adapters/index.js';
 import {
   buildExportFileName,
   exportThreadToHtml,
@@ -81,6 +81,14 @@ export function SessionHeader({
   const [sideAskOpen, setSideAskOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const parsedSessionKey = parseSessionKey(thread.sessionKey);
+  const nativeConversationId =
+    parsedSessionKey?.kind === 'native' ? parsedSessionKey.conversationId : undefined;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话时自动关闭旁路问询浮层
+  useEffect(() => {
+    setSideAskOpen(false);
+  }, [thread.sessionKey]);
 
   const storeWorkbenchOpen = useShellStore(
     (s) => s.workbenchBySession[thread.sessionKey]?.open ?? false,
@@ -409,14 +417,12 @@ export function SessionHeader({
           )}
         />
       </div>
-      {sideAskOpen &&
-      thread.workspaceId &&
-      thread.sessionKey &&
-      !thread.sessionKey.startsWith('external:') ? (
+      {sideAskOpen && thread.workspaceId && nativeConversationId ? (
         <SideAskPopover
+          key={thread.sessionKey}
           open={sideAskOpen}
           workspaceId={thread.workspaceId}
-          sessionId={thread.sessionKey.replace(/^local:/, '')}
+          sessionId={nativeConversationId}
           onClose={() => setSideAskOpen(false)}
         />
       ) : null}

@@ -50,7 +50,11 @@ import { createForkSkillLauncher } from './fork-skill-launcher.js';
 import { resolveCliMcpOptions } from './mcp.js';
 import { BlobStore } from './media/index.js';
 import { ProjectMemoryStore } from './memory/store.js';
-import { CliModelBindings, ROUTABLE_MODEL_ROLES } from './model-bindings.js';
+import {
+  CliModelBindings,
+  ROUTABLE_MODEL_ROLES,
+  collectConfiguredSecrets,
+} from './model-bindings.js';
 import { HostObservabilityHub } from './observability.js';
 import { StreamingRedactor, redactText, sanitizeDisplayText } from './redaction.js';
 import { McpServerApprovalStore, createApprovedStartAuthorizer } from './resource/mcp-approval.js';
@@ -65,13 +69,7 @@ import {
   applyManagedSessionSettings,
   attachManagedSessionCapabilities,
 } from './session-capabilities.js';
-import {
-  BUILTIN_PROFILES,
-  type UserSettings,
-  isProjectTrusted,
-  loadSettings,
-  resolveApiKeyDetailed,
-} from './settings.js';
+import { BUILTIN_PROFILES, type UserSettings, isProjectTrusted, loadSettings } from './settings.js';
 import { getCliSkillOptions, hasProjectSkills } from './skills.js';
 import { createCliSubagentResumer, createCliSubagentRunner } from './subagent-runner.js';
 import { formatToolDetail } from './ui/tool-presentation.js';
@@ -162,18 +160,13 @@ async function readPersistedSessionRecords(store: {
   return { ...(persistedMode ? { persistedMode } : {}), turnRecords };
 }
 
-/** 收集可解析的模型凭证；忽略无密钥占位与过短值，避免把常见词整体替换。 */
-function credentialsFromSettings(settings: Pick<UserSettings, 'profiles'>): string[] {
-  return settings.profiles.flatMap((profile) => {
-    const resolved = resolveApiKeyDetailed(profile, settings);
-    return resolved && resolved.source !== 'none' && resolved.key.length >= 4 ? [resolved.key] : [];
-  });
-}
-
 /** 只读加载工作区生效的凭证供标题等非会话出口脱敏；配置不可读时退化为空集。 */
 export function loadCredentialSecrets(workspaceRoot: string, homeDir?: string): string[] {
   try {
-    return credentialsFromSettings(loadSettings({ cwd: workspaceRoot, homeDir }).settings);
+    return collectConfiguredSecrets(
+      loadSettings({ cwd: workspaceRoot, homeDir }).settings,
+      homeDir,
+    );
   } catch {
     return [];
   }
@@ -478,8 +471,13 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     BUILTIN_PROFILES.find((item) => item.id === settings.defaultModel);
   if (!profile) throw new ManagedHostError('CONFIG_REQUIRED');
   let models: CliModelBindings;
+  const sessionBindingOpts = { homeDir: homeDirectory, logger: observability.logger };
   try {
-    models = new CliModelBindings(settings, profile);
+    models = CliModelBindings.forSession(
+      settings,
+      profile,
+      conversationId ? { ...sessionBindingOpts, sessionId: conversationId } : sessionBindingOpts,
+    );
   } catch {
     throw new ManagedHostError('CONFIG_REQUIRED');
   }
@@ -789,7 +787,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     const current = session;
     const ownedHandle = handle;
     const ownedRuntime = runtime;
-    const credentials = credentialsFromSettings(settings);
+    const credentials = collectConfiguredSecrets(settings, homeDirectory);
     const redact = (text: string) => redactText(text, credentials);
     // 引用读取器与会话同源（同一 home 下的 sessions 目录）；无状态、可跨运行复用。
     const referenceReader = new SessionReferenceReader({ homeDirectory });
@@ -901,7 +899,10 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
           ...(role === 'default' ? {} : { [role]: selected.id }),
         },
       };
-      const nextModels = new CliModelBindings(nextSettings, defaultProfile);
+      const nextModels = CliModelBindings.forSession(nextSettings, defaultProfile, {
+        ...sessionBindingOpts,
+        sessionId: managed.conversationId,
+      });
       if (!nextModels.hasRole(role)) throw new ManagedHostError('PROFILE_UNAVAILABLE');
       // 所有目标先完成校验；未配置的角色明确回到本次 default，不能留住旧凭证绑定。
       for (const route of ROUTABLE_MODEL_ROLES)
@@ -922,7 +923,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       nextModels.attach(current, role);
       if (configuration.mode !== undefined) current.switchMode(configuration.mode);
       // 旧值在会话生存期保留，仅供公共输出打码；不把旧凭证带回模型配置。
-      for (const secret of credentialsFromSettings(nextSettings))
+      for (const secret of collectConfiguredSecrets(nextSettings, homeDirectory))
         if (!credentials.includes(secret)) credentials.push(secret);
       Object.assign(settings, nextSettings);
       models = nextModels;

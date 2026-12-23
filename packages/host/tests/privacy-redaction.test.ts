@@ -13,6 +13,7 @@ import {
   PrivacyRedactingProvider,
   PrivacySessionVault,
   StreamingPutbackTransformer,
+  compileCustomRule,
   previewPrivacyRedaction,
 } from '../src/host/privacy/index.js';
 import {
@@ -286,5 +287,30 @@ describe('v0.1.15 M1 local transparent privacy redaction', () => {
     expect(seenThinking[0]).not.toContain(apiKey);
     expect(seenThinking[0]).toContain('{{KPBL_API_KEY_');
     expect(seenThinking[1]).toBe(`signed ${apiKey}`);
+  });
+
+  it('redacts prefixed ENV_SECRET, password-only redis/rediss URLs, overlapping secret suffixes, and blocks ReDoS custom rules', () => {
+    const sample =
+      'OPENAI_API_KEY=my-real-secret-value PROD_DB_PASSWORD=Sup3rDbPass123 redis://:RedisPass99@10.0.1.42:6379 rediss://svc:TlsPass88@10.0.1.43:6380';
+    const preview = previewPrivacyRedaction(sample, { enabled: true });
+    expect(preview.redactedText).not.toContain('my-real-secret-value');
+    expect(preview.redactedText).not.toContain('Sup3rDbPass123');
+    expect(preview.redactedText).not.toContain('RedisPass99');
+    expect(preview.redactedText).not.toContain('TlsPass88');
+    expect(preview.restoredText).toBe(sample);
+
+    // 自定义词与密钥前缀重叠时必须合并覆盖完整后缀，不得泄漏密钥后半段
+    const overlapSample = ['token=', 'sk-test-', '1234567890abcdef123456'].join('');
+    const overlap = previewPrivacyRedaction(overlapSample, {
+      enabled: true,
+      customWords: ['token=sk-'],
+    });
+    expect(overlap.redactedText).not.toContain('1234567890abcdef');
+    expect(overlap.restoredText).toBe(overlapSample);
+
+    // 词法栈 ReDoS 拦截：带内部量词的复杂分组与反向引用均须拒绝
+    expect(() => compileCustomRule({ id: 'r1', kind: 'X', pattern: '(a+b?)+' })).toThrow();
+    expect(() => compileCustomRule({ id: 'r2', kind: 'X', pattern: '([a-z]+_?)+' })).toThrow();
+    expect(() => compileCustomRule({ id: 'r3', kind: 'X', pattern: '(a)\\1+' })).toThrow();
   });
 });

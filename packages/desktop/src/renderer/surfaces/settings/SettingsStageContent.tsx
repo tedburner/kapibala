@@ -106,7 +106,12 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
       );
     case 'pool':
       return (
-        <PoolVisionPage catalog={props.catalog} hostDown={props.hostDown} report={props.report} />
+        <PoolVisionPage
+          catalog={props.catalog}
+          reloadCatalog={props.reloadCatalog}
+          hostDown={props.hostDown}
+          report={props.report}
+        />
       );
     case 'channels':
       return <ChannelsPage hostDown={props.hostDown} report={props.report} />;

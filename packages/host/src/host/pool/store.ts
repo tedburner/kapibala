@@ -51,13 +51,28 @@ function emptyFile(): CredentialPoolsFile {
   return { schemaVersion: 1, pools: {} };
 }
 
+const RESERVED_POOL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertSafeProviderGroup(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || RESERVED_POOL_KEYS.has(trimmed)) {
+    throw new Error('厂商分组名称无效。');
+  }
+  return trimmed;
+}
+
 /** 读取凭据池文件；文件不存在或损坏时安全回退为空结构。 */
 export function loadCredentialPools(homeDir = os.homedir()): CredentialPoolsFile {
   const filePath = getCredentialPoolsPath(homeDir);
   if (!fs.existsSync(filePath)) return emptyFile();
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<CredentialPoolsFile>;
-    if (parsed.schemaVersion !== 1 || !parsed.pools || typeof parsed.pools !== 'object') {
+    if (
+      parsed.schemaVersion !== 1 ||
+      !parsed.pools ||
+      typeof parsed.pools !== 'object' ||
+      Array.isArray(parsed.pools)
+    ) {
       return emptyFile();
     }
     return { schemaVersion: 1, pools: parsed.pools };
@@ -81,10 +96,51 @@ function loadCredentialPoolsForWrite(homeDir = os.homedir()): CredentialPoolsFil
       `凭据池文件损坏，已中止写入以防数据丢失：${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  if (parsed.schemaVersion !== 1 || !parsed.pools || typeof parsed.pools !== 'object') {
+  if (
+    parsed.schemaVersion !== 1 ||
+    !parsed.pools ||
+    typeof parsed.pools !== 'object' ||
+    Array.isArray(parsed.pools)
+  ) {
     throw new Error('凭据池文件格式无效（schemaVersion 或 pools 缺失），已中止写入以防数据丢失。');
   }
   return { schemaVersion: 1, pools: parsed.pools };
+}
+
+/**
+ * 按模型凭据分组（`family:<name>` 或 `host:<host>`）解析匹配的凭据池键与对象。
+ * 兼容历史/界面以裸厂商名（如 `deepseek`）或规范键（如 `family:deepseek`）存储的池配置。
+ */
+export function resolveCredentialPoolForGroup(
+  file: CredentialPoolsFile,
+  group: string,
+): { readonly key: string; readonly pool: ProviderCredentialPool } | undefined {
+  if (Object.hasOwn(file.pools, group)) {
+    const pool = file.pools[group];
+    if (pool) return { key: group, pool };
+  }
+  if (group.startsWith('family:') || group.startsWith('host:')) {
+    const bare = group.slice(group.indexOf(':') + 1);
+    if (bare && !RESERVED_POOL_KEYS.has(bare) && Object.hasOwn(file.pools, bare)) {
+      const pool = file.pools[bare];
+      if (pool) return { key: bare, pool };
+    }
+  }
+  return undefined;
+}
+
+/** 收集凭据池内全部有效 API Key（长度 ≥ 4）供日志与输出脱敏使用；读盘异常时安全返回空数组。 */
+export function collectPoolSecrets(homeDir = os.homedir()): string[] {
+  const file = loadCredentialPools(homeDir);
+  const secrets: string[] = [];
+  for (const pool of Object.values(file.pools)) {
+    if (!pool || !Array.isArray(pool.accounts)) continue;
+    for (const account of pool.accounts) {
+      const key = typeof account?.apiKey === 'string' ? account.apiKey.trim() : '';
+      if (key.length >= 4) secrets.push(key);
+    }
+  }
+  return secrets;
 }
 
 /**
@@ -120,18 +176,21 @@ export function addPoolAccount(
   },
   homeDir = os.homedir(),
 ): PoolAccountEntry {
+  const safeGroup = assertSafeProviderGroup(providerGroup);
   const trimmedKey = input.apiKey.trim();
   if (!trimmedKey) {
     throw new Error('账号槽位 API Key 不能为空。');
   }
   let created!: PoolAccountEntry;
   mutateCredentialPools((file) => {
-    const existing = file.pools[providerGroup] ?? {
-      providerGroup,
-      strategy: input.strategy ?? 'priority',
-      cursor: 0,
-      accounts: [],
-    };
+    const existing = Object.hasOwn(file.pools, safeGroup)
+      ? file.pools[safeGroup]!
+      : {
+          providerGroup: safeGroup,
+          strategy: input.strategy ?? 'priority',
+          cursor: 0,
+          accounts: [],
+        };
     created = {
       id: randomUUID().slice(0, 12),
       label: input.label.trim() || `Account ${existing.accounts.length + 1}`,
@@ -145,7 +204,7 @@ export function addPoolAccount(
       schemaVersion: 1,
       pools: {
         ...file.pools,
-        [providerGroup]: {
+        [safeGroup]: {
           ...existing,
           ...(input.strategy ? { strategy: input.strategy } : {}),
           accounts: [...existing.accounts, created],
@@ -162,9 +221,10 @@ export function resetPoolAccountStatus(
   accountId: string,
   homeDir = os.homedir(),
 ): boolean {
+  const safeGroup = assertSafeProviderGroup(providerGroup);
   let updated = false;
   mutateCredentialPools((file) => {
-    const pool = file.pools[providerGroup];
+    const pool = Object.hasOwn(file.pools, safeGroup) ? file.pools[safeGroup] : undefined;
     if (!pool) return file;
     const accounts = pool.accounts.map((account) => {
       if (account.id !== accountId) return account;
@@ -183,7 +243,7 @@ export function resetPoolAccountStatus(
       schemaVersion: 1,
       pools: {
         ...file.pools,
-        [providerGroup]: { ...pool, accounts },
+        [safeGroup]: { ...pool, accounts },
       },
     };
   }, homeDir);
@@ -196,9 +256,10 @@ export function removePoolAccount(
   accountId: string,
   homeDir = os.homedir(),
 ): boolean {
+  const safeGroup = assertSafeProviderGroup(providerGroup);
   let removed = false;
   mutateCredentialPools((file) => {
-    const pool = file.pools[providerGroup];
+    const pool = Object.hasOwn(file.pools, safeGroup) ? file.pools[safeGroup] : undefined;
     if (!pool) return file;
     const kept = pool.accounts
       .filter((account) => {
@@ -214,7 +275,7 @@ export function removePoolAccount(
       schemaVersion: 1,
       pools: {
         ...file.pools,
-        [providerGroup]: { ...pool, accounts: kept },
+        [safeGroup]: { ...pool, accounts: kept },
       },
     };
   }, homeDir);

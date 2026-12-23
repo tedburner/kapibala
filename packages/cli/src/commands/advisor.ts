@@ -32,7 +32,9 @@ export const advisorCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
-  const messages = ctx.controller ? await ctx.controller.handle.store.load() : [];
+  const messages = ctx.controller
+    ? await ctx.controller.handle.store.load()
+    : ctx.session.getHistory();
   if (parsed.externalHarnessId) {
     if (!ctx.external) {
       out.error('当前宿主未启用外部代理工作台，无法通过 --external 启动外部顾问。');

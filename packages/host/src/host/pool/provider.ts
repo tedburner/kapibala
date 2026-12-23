@@ -141,17 +141,20 @@ export class AccountPoolProvider implements ModelProvider {
                 ...file.pools,
                 [this.options.providerGroup]: {
                   ...current,
-                  accounts: current.accounts.map((entry) =>
-                    entry.id === account.id
-                      ? {
-                          ...entry,
-                          status: 'active' as const,
-                          cooldownUntil: undefined,
-                          lastErrorCode: undefined,
-                          lastStatusAt: Date.now(),
-                        }
-                      : entry,
-                  ),
+                  accounts: current.accounts.map((entry) => {
+                    if (entry.id !== account.id) return entry;
+                    // 若并发请求已将该槽位标死或推进了更新的状态时间戳，禁止旧快照将其复活为 active
+                    if (entry.status === 'dead' || entry.lastStatusAt !== account.lastStatusAt) {
+                      return entry;
+                    }
+                    return {
+                      ...entry,
+                      status: 'active' as const,
+                      cooldownUntil: undefined,
+                      lastErrorCode: undefined,
+                      lastStatusAt: Date.now(),
+                    };
+                  }),
                 },
               },
             };

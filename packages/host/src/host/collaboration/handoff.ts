@@ -243,7 +243,10 @@ export async function generateHandoffBriefing(
         }
       }
       briefing = (finalText ?? streamed).trim();
-    } catch {
+    } catch (error) {
+      if (options.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw error;
+      }
       usedFallback = true;
     }
   }

@@ -240,6 +240,11 @@ export class PrivacyRedactingProvider implements ModelProvider {
         if (remText) yield { type: 'text_delta', text: remText };
         const remThinking = thinkingPutback.flush();
         if (remThinking) yield { type: 'thinking_delta', thinking: remThinking };
+        for (const [id, transformer] of toolArgPutbacks) {
+          const rem = transformer.flush();
+          if (rem) yield { type: 'tool_call_delta', id, argumentChunk: rem };
+        }
+        toolArgPutbacks.clear();
         const restoredFinalContent = event.finalContent?.map((block): ContentBlock => {
           if (block.type === 'text') {
             return { ...block, text: this.vault.unmaskText(block.text) };

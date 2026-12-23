@@ -108,14 +108,14 @@ const BUILTIN_RULES: readonly BuiltinRule[] = [
     kind: 'CONN_PASS',
     category: 'secrets',
     regex:
-      /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|mssql):\/\/[^:\s/@]+:([^@\s/]{4,})@/gi,
+      /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|mssql):\/\/[^:\s/@]*:([^@\s/]{4,})@/gi,
     group: 1,
   },
   {
     kind: 'ENV_SECRET',
     category: 'secrets',
     regex:
-      /\b(?:API_KEY|API_SECRET|ACCESS_TOKEN|SECRET_KEY|PRIVATE_KEY|DB_PASSWORD|DATABASE_PASSWORD|APP_SECRET|CLIENT_SECRET)\s*[:=]\s*['"]?([^\s'"`]{8,})['"]?/gi,
+      /(?:\b|_)(?:API_KEY|API_SECRET|ACCESS_TOKEN|SECRET_KEY|PRIVATE_KEY|DB_PASSWORD|DATABASE_PASSWORD|APP_SECRET|CLIENT_SECRET)\s*[:=]\s*['"]?([^\s'"`]{8,})['"]?/gi,
     group: 1,
   },
   // ── PII ──
@@ -157,19 +157,79 @@ function escapeRegex(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function hasUnsafeBacktrackingPattern(pattern: string): boolean {
+  let inCharClass = false;
+  const groupStack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === '\\') {
+      const next = pattern[i + 1];
+      if (!inCharClass && next !== undefined) {
+        // 拒绝反向引用（\1-\9 或 \k<name>），避免非正则指数回溯
+        if ((next >= '1' && next <= '9') || next === 'k') {
+          return true;
+        }
+      }
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      groupStack.push({ hasQuantifier: false, hasAlternation: false });
+      continue;
+    }
+    if (ch === '|') {
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasAlternation = true;
+      continue;
+    }
+    if (ch === ')') {
+      const closed = groupStack.pop();
+      if (!closed) continue;
+      const next = pattern[i + 1];
+      const isQuantified = next === '+' || next === '*' || next === '{';
+      if (isQuantified && (closed.hasQuantifier || closed.hasAlternation)) {
+        return true;
+      }
+      const parent = groupStack[groupStack.length - 1];
+      if (parent) {
+        if (closed.hasQuantifier || isQuantified || next === '?') {
+          parent.hasQuantifier = true;
+        }
+        if (closed.hasAlternation) {
+          parent.hasAlternation = true;
+        }
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '?' || ch === '{') {
+      // 跳过 (? 开头分组修饰符（如 (?: / (?= / (?<= / (?<name>），避免误判为量词
+      if (ch === '?' && i > 0 && pattern[i - 1] === '(') {
+        continue;
+      }
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasQuantifier = true;
+    }
+  }
+  return false;
+}
+
 /** 校验并编译用户自定义正则规则；拒绝过长或明显嵌套量词/指数回溯模式以防 ReDoS。 */
 export function compileCustomRule(rule: PrivacyCustomRule): RegExp {
   const pattern = rule.pattern.trim();
   if (!pattern || pattern.length > 256) {
     throw new Error(`自定义脱敏规则 '${rule.id}' 模式为空或超过 256 字符上限`);
   }
-  // 拦截多层嵌套量词（如 (a+)+、((a)+)+、(a+){1,100}）以及带重复量词的分支交替（如 (a|aa)+）
-  if (
-    /\([^)]*[+*?]\s*\)[^)]*[+*{]/.test(pattern) ||
-    /\([^()]*\([^()]*[+*{][^()]*\)[^()]*\)[+*{]/.test(pattern) ||
-    /\([^()]*\|[^()]*\)[+*{]/.test(pattern) ||
-    /\([^()]*\{\d+,\d*\}[^()]*\)[+*{]/.test(pattern)
-  ) {
+  // 基于词法栈拦截任意带内部量词或分支交替的重复分组（如 (a+b?)+、([a-z]+_?)+、(a|aa)+）及反向引用
+  if (hasUnsafeBacktrackingPattern(pattern)) {
     throw new Error(`自定义脱敏规则 '${rule.id}' 包含高风险嵌套量词或回溯模式，已拒绝加载`);
   }
   const safeFlags = (rule.flags ?? '').replace(/[^imu]/g, '');
@@ -284,14 +344,36 @@ export function scanPrivacyMatches(
 
   if (rawMatches.length <= 1) return rawMatches;
 
-  // 按起点升序、长度降序排重，消解重叠区间
+  // 按起点升序、长度降序合并重叠区间，防止前缀自定义词吞掉后半段密钥/PII 导致明文泄漏
+  const categoryPriority: Record<PrivacyRuleCategory, number> = {
+    secrets: 3,
+    pii: 2,
+    custom: 1,
+  };
   rawMatches.sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: PrivacyMatch[] = [];
-  let lastEnd = -1;
   for (const item of rawMatches) {
-    if (item.start < lastEnd) continue;
-    merged.push(item);
-    lastEnd = item.end;
+    const prev = merged[merged.length - 1];
+    if (!prev || item.start >= prev.end) {
+      merged.push({ ...item });
+      continue;
+    }
+    if (item.end > prev.end) {
+      const preferItem = categoryPriority[item.category] > categoryPriority[prev.category];
+      merged[merged.length - 1] = {
+        start: prev.start,
+        end: item.end,
+        value: text.slice(prev.start, item.end),
+        kind: preferItem ? item.kind : prev.kind,
+        category: preferItem ? item.category : prev.category,
+      };
+    } else if (categoryPriority[item.category] > categoryPriority[prev.category]) {
+      merged[merged.length - 1] = {
+        ...prev,
+        kind: item.kind,
+        category: item.category,
+      };
+    }
   }
   return merged;
 }

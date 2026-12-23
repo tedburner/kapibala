@@ -31,8 +31,16 @@ export function sanitizeVisionBridgeConfig(input: Partial<VisionBridgeConfig>): 
   if (enabled && !modelId) {
     throw new Error('开启视觉桥时必须指定一个支持视觉的模型 ID。');
   }
-  const concurrency = Math.max(1, Math.min(4, Math.trunc(input.concurrency ?? 2)));
-  const timeoutMs = Math.max(5_000, Math.min(300_000, Math.trunc(input.timeoutMs ?? 120_000)));
+  const rawConcurrency =
+    typeof input.concurrency === 'number' && Number.isFinite(input.concurrency)
+      ? input.concurrency
+      : 2;
+  const rawTimeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs)
+      ? input.timeoutMs
+      : 120_000;
+  const concurrency = Math.max(1, Math.min(4, Math.trunc(rawConcurrency)));
+  const timeoutMs = Math.max(5_000, Math.min(300_000, Math.trunc(rawTimeoutMs)));
   const promptTemplate =
     (input.promptTemplate ?? '').trim().slice(0, 4_000) || DEFAULT_VISION_BRIDGE_PROMPT;
   return { enabled, modelId, concurrency, timeoutMs, promptTemplate };

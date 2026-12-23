@@ -129,7 +129,7 @@ export class ChannelSessionRouter {
     } else if (!this.config.enabledChatIds.includes(msg.chatId)) {
       return this.reject(msg, 'chat_not_enabled');
     }
-    if (!this.rememberMessageId(msg.messageId)) {
+    if (!this.rememberMessageId(`${msg.chatId}:${msg.messageId}`)) {
       return this.reject(msg, 'duplicate_message');
     }
 
@@ -142,14 +142,23 @@ export class ChannelSessionRouter {
       }
     }
 
+    // 必须在任何 await 之前同步推进连续机器人计数、代次与入队，消除并发消息下的 TOCTOU 竞态。
     const nextBotStreak = msg.senderType === 'bot' ? state.consecutiveBotMessages + 1 : 0;
+    state.consecutiveBotMessages = nextBotStreak;
+    state.generation += 1;
+    const myGen = state.generation;
+    state.pendingBatch.push(msg);
+
+    if (state.running && state.abortController) {
+      state.abortController.abort();
+    }
 
     if (this.logger) {
       await this.logger.recordAudit({
         level: 'info',
         event: 'channel.message_accepted',
         domain: 'host.channel',
-        sessionId: routeKey,
+        sessionId: `${this.config.channel}:${digestId(routeKey)}`,
         fields: {
           channelKind: this.config.channel,
           chatDigest: digestId(msg.chatId),
@@ -158,15 +167,6 @@ export class ChannelSessionRouter {
           botStreak: nextBotStreak,
         },
       });
-    }
-
-    state.consecutiveBotMessages = nextBotStreak;
-    state.generation += 1;
-    const myGen = state.generation;
-    state.pendingBatch.push(msg);
-
-    if (state.running && state.abortController) {
-      state.abortController.abort();
     }
 
     // 串行屏障：等待旧轮次收口后再合批提交最新代次；内部吞吐并兜底异常，绝不令 barrier 毒化死锁。
@@ -191,6 +191,17 @@ export class ChannelSessionRouter {
       });
 
     return { accepted: true, routeKey, generation: myGen };
+  }
+
+  /** 中止全部在途批次并清空待处理队列（用于通道停机或热重载时避免旧轮继续回复）。 */
+  abortAll(): void {
+    for (const state of this.routes.values()) {
+      state.generation += 1;
+      state.pendingBatch.length = 0;
+      if (state.abortController) {
+        state.abortController.abort();
+      }
+    }
   }
 
   /** 等待指定路由或全部路由当前屏障任务收口（用于优雅停机与测试确定性断言）。 */

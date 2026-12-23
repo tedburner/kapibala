@@ -13,6 +13,8 @@ export interface ChannelIncomingMessage {
   readonly messageId: string;
   readonly chatId: string;
   readonly threadId?: string;
+  /** 可选回复目标消息 ID（飞书 `/im/v1/messages/{message_id}/reply` 要求 `om_...` 消息 ID 而非 `omt_...` 话题 ID）。 */
+  readonly replyToMessageId?: string;
   readonly senderId: string;
   /** 可选的机器人应用 ID（如 Slack `bot_id`），用于与 `botUserId` 交叉校验排除自身消息。 */
   readonly senderBotId?: string;

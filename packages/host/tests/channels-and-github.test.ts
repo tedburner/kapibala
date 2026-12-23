@@ -7,6 +7,8 @@ import {
   SlackSocketBridgeClient,
   decodeFeishuProtoFrame,
   encodeFeishuProtoFrame,
+  normalizeFeishuMessageEvent,
+  normalizeSlackEventEnvelope,
 } from '../src/host/channels/index.js';
 import { GitHubWorkbenchService, sanitizeGhStderr } from '../src/host/github/index.js';
 
@@ -299,5 +301,99 @@ describe('v0.1.15 M3 IM channel bridges & gh CLI GitHub workbench', () => {
     );
     expect(clean).not.toContain('ghp_1234567890abcdef');
     expect(clean).not.toContain('C:\\Users\\Alice');
+  });
+
+  it('separates Feishu replyToMessageId from threadId, filters Slack system subtypes, and prevents concurrent bot-streak TOCTOU', async () => {
+    // 1. 飞书话题消息：threadId 保留 omt_... 用于路由键，replyToMessageId 使用 root_id/message_id (om_...)
+    const feishuMsg = normalizeFeishuMessageEvent({
+      event: {
+        sender: { sender_id: { open_id: 'ou_1' }, sender_type: 'user' },
+        message: {
+          message_id: 'om_leaf',
+          root_id: 'om_root',
+          thread_id: 'omt_topic_1',
+          chat_id: 'oc_1',
+          chat_type: 'group',
+          content: JSON.stringify({ text: 'hello' }),
+        },
+      },
+    });
+    expect(feishuMsg?.threadId).toBe('omt_topic_1');
+    expect(feishuMsg?.replyToMessageId).toBe('om_root');
+
+    // 2. Slack 系统子类型（如 channel_join）必须被忽略
+    const joinRes = normalizeSlackEventEnvelope({
+      envelope_id: 'env-join',
+      payload: {
+        event: {
+          type: 'message',
+          subtype: 'channel_join',
+          channel: 'C1',
+          user: 'U1',
+          ts: '1700000000.000100',
+          text: '<@U1> has joined the channel',
+        },
+      },
+    });
+    expect(joinRes.message).toBeUndefined();
+
+    // 3. 并发机器人消息在异步 recordAudit 挂起时仍严格受 MAX_CONSECUTIVE_BOT_MESSAGES 限制，且跨频道同 ts 不误去重
+    const asyncLogger: EventLogger = {
+      async record() {},
+      async recordAudit() {
+        await new Promise((r) => setTimeout(r, 15));
+      },
+    };
+    const router = new ChannelSessionRouter(
+      {
+        channel: 'slack',
+        botUserId: 'B_SELF',
+        ownerUserId: 'U_OWNER',
+        enabledChatIds: ['C1', 'C2'],
+      },
+      async () => {},
+      asyncLogger,
+    );
+    const burst = await Promise.all(
+      Array.from({ length: MAX_CONSECUTIVE_BOT_MESSAGES + 3 }, (_, idx) =>
+        router.handleIncoming({
+          channel: 'slack',
+          messageId: `ts-burst-${idx}`,
+          chatId: 'C1',
+          senderId: 'B_OTHER',
+          senderType: 'bot',
+          isDirectMessage: false,
+          text: `bot ${idx}`,
+          timestamp: idx + 1,
+        }),
+      ),
+    );
+    expect(burst.filter((d) => d.accepted)).toHaveLength(MAX_CONSECUTIVE_BOT_MESSAGES);
+
+    // 跨频道相同 ts 不应误判重复
+    const d1 = await router.handleIncoming({
+      channel: 'slack',
+      messageId: '1700000000.000999',
+      chatId: 'C1',
+      senderId: 'U_OWNER',
+      senderType: 'human',
+      isDirectMessage: false,
+      text: 'in C1',
+      timestamp: 100,
+    });
+    const d2 = await router.handleIncoming({
+      channel: 'slack',
+      messageId: '1700000000.000999',
+      chatId: 'C2',
+      senderId: 'U_OWNER',
+      senderType: 'human',
+      isDirectMessage: false,
+      text: 'in C2',
+      timestamp: 101,
+    });
+    expect(d1.accepted).toBe(true);
+    expect(d2.accepted).toBe(true);
+    router.abortAll();
+    await router.waitIdle();
   });
 });

@@ -142,6 +142,7 @@ export async function queryProviderBalance(
     const res = await fetchImpl(safeUrl, {
       method: 'GET',
       headers: { Authorization: `Bearer ${apiKey.trim()}` },
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -152,7 +153,16 @@ export async function queryProviderBalance(
         message: `余额查询失败（HTTP ${res.status}）`,
       };
     }
-    const json = (await res.json()) as Record<string, unknown>;
+    const rawText = await res.text();
+    if (Buffer.byteLength(rawText, 'utf8') > 1024 * 1024) {
+      return {
+        providerFamily: effectiveFamily,
+        supported: true,
+        fetchedAt: now,
+        message: '余额接口响应体积超过 1 MiB 上限，已中止解析。',
+      };
+    }
+    const json = JSON.parse(rawText) as Record<string, unknown>;
     let result: ProviderBalanceResult;
 
     if (effectiveFamily === 'deepseek') {

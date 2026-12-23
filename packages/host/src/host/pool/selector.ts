@@ -102,16 +102,7 @@ export function classifyPoolFailure(error: unknown): PoolFailureClassification {
     };
   }
 
-  if (status === 401 || code.includes('AUTH') || msg.includes('invalid api key')) {
-    return {
-      nextStatus: 'dead',
-      modelScoped: false,
-      failoverEligible: true,
-      reason: status ? `http_${status}` : 'auth_failed',
-    };
-  }
-
-  // HTTP 403 常见于单模型未开通权限或区域/WAF 限制，仅对当前模型做 10 分钟冷却而非永久标死全账号。
+  // HTTP 403 常见于单模型未开通权限或区域/WAF 限制，必须先于通用 AUTH 分类判定，仅对当前模型做 10 分钟冷却而非永久标死全账号。
   if (status === 403) {
     return {
       nextStatus: 'cooldown',
@@ -119,6 +110,15 @@ export function classifyPoolFailure(error: unknown): PoolFailureClassification {
       modelScoped: true,
       failoverEligible: true,
       reason: 'http_403',
+    };
+  }
+
+  if (status === 401 || code.includes('AUTH') || msg.includes('invalid api key')) {
+    return {
+      nextStatus: 'dead',
+      modelScoped: false,
+      failoverEligible: true,
+      reason: status ? `http_${status}` : 'auth_failed',
     };
   }
 

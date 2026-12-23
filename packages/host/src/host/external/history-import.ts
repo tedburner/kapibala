@@ -201,15 +201,17 @@ function parseExternalHistoryFile(
   updatedAt: number;
   fileSizeBytes: number;
 } {
+  let openTarget = filePath;
   if (allowedRootDir) {
     const rootReal = fs.realpathSync.native(allowedRootDir);
     const fileReal = fs.realpathSync.native(filePath);
     if (!isPathInsideRoot(rootReal, fileReal)) {
       throw new Error('外部历史文件路径越出允许目录范围，已拒绝读取');
     }
+    openTarget = fileReal;
   }
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
-  const fd = fs.openSync(filePath, openFlags);
+  const fd = fs.openSync(openTarget, openFlags);
   let stat: fs.Stats;
   let content: string;
   try {
@@ -308,7 +310,13 @@ export function scanExternalCliHistories(
         break;
       }
       try {
-        const parsed = parseExternalHistoryFile(source, filePath, maxFileBytes, rootDir);
+        const remainingBudget = DEFAULT_MAX_TOTAL_SCAN_BYTES - totalReadBytes;
+        const parsed = parseExternalHistoryFile(
+          source,
+          filePath,
+          Math.min(maxFileBytes, remainingBudget),
+          rootDir,
+        );
         totalReadBytes += parsed.fileSizeBytes;
         if (parsed.messages.length === 0) continue;
         candidates.push({
@@ -322,9 +330,11 @@ export function scanExternalCliHistories(
           fileSizeBytes: parsed.fileSizeBytes,
         });
       } catch (error) {
-        diagnostics.push(
-          `跳过 ${source} 历史文件（${path.basename(filePath)}）：${error instanceof Error ? error.message : String(error)}`,
-        );
+        const rawMsg = error instanceof Error ? error.message : String(error);
+        const safeMsg = rawMsg
+          .replace(/[A-Za-z]:\\[^\s'"]+/g, '<path>')
+          .replace(/(?<![:\w])\/(?:[^\s'"/]+\/)+[^\s'"]*/g, '<path>');
+        diagnostics.push(`跳过 ${source} 历史文件（${path.basename(filePath)}）：${safeMsg}`);
       }
     }
   }
@@ -367,29 +377,38 @@ export async function importExternalCliHistory(options: {
 
   const managed = await options.manager.create();
   const title = `[导入 · ${options.candidate.source === 'claude-code' ? 'Claude Code' : 'Codex'}] ${parsed.title}`;
+  let committed = false;
   try {
-    const digest = createHash('sha256')
-      .update(`${options.candidate.source}:${parsed.externalId}`)
-      .digest('hex')
-      .slice(0, 12);
-    const provenanceMessage: CanonicalMessage = {
-      role: 'user',
-      content: [
-        {
-          type: 'text',
-          text: `<imported-history source="${options.candidate.source}" idDigest="${digest}" messageCount="${parsed.messages.length}">\n以下对话一次性导入自本机 ${options.candidate.source} 历史副本（只读快照，不与源 CLI 同步）。\n</imported-history>`,
-        },
-      ],
-      timestamp: parsed.messages[0]!.timestamp,
-    };
-    const toPersist = [provenanceMessage, ...parsed.messages];
-    for (const message of toPersist) {
-      await managed.store.append(message);
+    try {
+      const digest = createHash('sha256')
+        .update(`${options.candidate.source}:${parsed.externalId}`)
+        .digest('hex')
+        .slice(0, 12);
+      const provenanceMessage: CanonicalMessage = {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `<imported-history source="${options.candidate.source}" idDigest="${digest}" messageCount="${parsed.messages.length}">\n以下对话一次性导入自本机 ${options.candidate.source} 历史副本（只读快照，不与源 CLI 同步）。\n</imported-history>`,
+          },
+        ],
+        timestamp: parsed.messages[0]!.timestamp,
+      };
+      const toPersist = [provenanceMessage, ...parsed.messages];
+      for (const message of toPersist) {
+        await managed.store.append(message);
+      }
+    } finally {
+      await managed.release();
     }
-  } finally {
-    await managed.release();
+    await options.manager.renameSession(managed.conversationId, title);
+    committed = true;
+  } catch (error) {
+    if (!committed) {
+      await options.manager.deleteSession(managed.conversationId).catch(() => {});
+    }
+    throw error;
   }
-  await options.manager.renameSession(managed.conversationId, title);
 
   if (options.logger) {
     await options.logger.recordAudit({

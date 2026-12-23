@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { EventLogger } from '@kiturone/kapibala';
 import { afterEach, describe, expect, it } from 'vitest';
 import { handleV0115DesktopRpc } from '../src/agent-host/v0115-handlers.js';
+import { V0115_PARAMS } from '../src/shared/contracts-v0115.js';
 
 const tempDirs: string[] = [];
 
@@ -208,5 +209,26 @@ describe('v0.1.15 desktop RPC handlers', () => {
         ctx,
       ),
     ).rejects.toThrow();
+
+    // 11. github.write comment_issue 严格契约：不接受多余的 event 字段，缺 event 时通过校验
+    expect(
+      V0115_PARAMS['github.write'].safeParse({
+        workspaceId: 'ws-1',
+        action: 'comment_issue',
+        number: 12,
+        body: 'looks good',
+        confirmedByUser: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      V0115_PARAMS['github.write'].safeParse({
+        workspaceId: 'ws-1',
+        action: 'comment_issue',
+        number: 12,
+        event: 'comment',
+        body: 'looks good',
+        confirmedByUser: true,
+      }).success,
+    ).toBe(false);
   });
 });

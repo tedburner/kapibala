@@ -260,6 +260,7 @@
         },
         "vendorName": {
           "type": "string",
+          "maxLength": 64,
           "description": "自定义厂商展示名称。"
         },
         "maxOutputTokens": {

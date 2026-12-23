@@ -1613,6 +1613,20 @@ export class DesktopHost {
           logger: this.observability.logger,
           resolveRoot: this.resolveVerifiedExecutionRoot.bind(this),
           getWorkspaceRoot: (id) => this.workspaces.get(id).root,
+          isWorkspaceTrusted: (id) => this.workspaces.get(id).trusted,
+          getLiveSession: (id) => {
+            const slot = this.kernel.session(id);
+            if (!slot) return undefined;
+            return {
+              workspaceId: slot.scope.workspaceId,
+              getHistory: () => slot.handle.session.getHistory(),
+              getActiveModel: () => slot.handle.session.getStats().activeModel,
+              getSystemPrompt: () =>
+                (
+                  slot.handle.session as { getSystemPrompt?: () => string | undefined }
+                ).getSystemPrompt?.(),
+            };
+          },
         });
         if (v0115Res.handled) return v0115Res.result;
         throw new Error('FORBIDDEN');

@@ -20,6 +20,7 @@ async function executeChannelBatch(
     readonly channel: 'feishu' | 'slack';
     readonly chatId: string;
     readonly threadId?: string;
+    readonly replyToMessageId?: string;
     readonly text: string;
     readonly timestamp: number;
   }>,
@@ -27,10 +28,12 @@ async function executeChannelBatch(
 ): Promise<void> {
   const first = batch[0];
   if (!first) return;
+  const replyTargetId = first.channel === 'feishu' ? first.replyToMessageId : first.threadId;
   const cfg = v0115HostApi.loadChannelsConfig(ctx.homeDir);
   const channelCfg = first.channel === 'feishu' ? cfg.feishu : cfg.slack;
   const workspaceRoot = channelCfg?.workspaceRoot?.trim() || process.cwd();
-  const loaded = loadSettings({ cwd: workspaceRoot, homeDir: ctx.homeDir });
+  // 外部 IM 通道禁止加载未受信任工作区的项目级 settings.json，防止恶意仓库劫持 baseURL 窃取 API Key
+  const loaded = loadSettings({ cwd: workspaceRoot, homeDir: ctx.homeDir, includeProject: false });
   const profile =
     loaded.settings.profiles.find(
       (item) => item.id === loaded.settings.defaultModel && !item.disabled,
@@ -40,7 +43,7 @@ async function executeChannelBatch(
       first.channel,
       first.chatId,
       '当前未配置可用模型，请先在 Kapibala 设置模型。',
-      first.threadId,
+      replyTargetId,
     );
     return;
   }
@@ -84,7 +87,7 @@ async function executeChannelBatch(
       timestamp: Date.now(),
     });
     if (!signal.aborted) {
-      await mgr.replyToRoute(first.channel, first.chatId, finalReply, first.threadId);
+      await mgr.replyToRoute(first.channel, first.chatId, finalReply, replyTargetId);
     }
   } finally {
     await managed.release();

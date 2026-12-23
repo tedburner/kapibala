@@ -117,10 +117,11 @@ export async function probeGhStatus(
       ...(!authenticated ? { message: 'gh CLI 尚未登录，请运行 `gh auth login`。' } : {}),
     };
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
     return {
       installed: false,
       authenticated: false,
-      message: error instanceof Error ? error.message : String(error),
+      message: sanitizeGhStderr(rawMsg),
     };
   }
 }

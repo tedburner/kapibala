@@ -1,4 +1,4 @@
-import { type EventLogger, SessionManager } from '@kiturone/kapibala';
+import { type CanonicalMessage, type EventLogger, SessionManager } from '@kiturone/kapibala';
 import { loadSettings } from '@kiturone/kapibala-host/host';
 import {
   createModelBinding,
@@ -15,12 +15,24 @@ import {
 
 export { startV0115ChannelBridges, stopV0115ChannelBridges };
 
+/** 供 `collab.sideAsk` 读取活跃内存会话快照的最小只读接口，避免与 `SessionLock` 冲突。 */
+export interface V0115LiveSessionView {
+  readonly workspaceId: string;
+  readonly getHistory: () => CanonicalMessage[];
+  readonly getActiveModel?: () => string | undefined;
+  readonly getSystemPrompt?: () => string | undefined;
+}
+
 /** `handleV0115DesktopRpc` 上下文：向桌面 Agent Host 暴露工作区解析、日志与通道管理器。 */
 export interface V0115DesktopRpcContext {
   readonly homeDir?: string;
   readonly logger: EventLogger;
   readonly resolveRoot: (workspaceId: string, worktreeId?: string) => string;
   readonly getWorkspaceRoot: (workspaceId: string) => string;
+  /** 可选的工作区信任状态查询；未提供时默认按非信任处理（不加载项目级 settings.json）。 */
+  readonly isWorkspaceTrusted?: (workspaceId: string) => boolean;
+  /** 可选的活跃会话只读视图；用于 `/btw` 直接复用内存历史、当前模型与系统提示词。 */
+  readonly getLiveSession?: (sessionId: string) => V0115LiveSessionView | undefined;
 }
 
 function maskApiKey(apiKey: string): string {
@@ -41,36 +53,49 @@ export async function handleV0115DesktopRpc(
     case 'collab.sideAsk': {
       const p = PARAMS[method].parse(params) as Params<'collab.sideAsk'>;
       const root = ctx.getWorkspaceRoot(p.workspaceId);
-      const loaded = loadSettings({ cwd: root, homeDir: ctx.homeDir });
+      const trusted = ctx.isWorkspaceTrusted ? ctx.isWorkspaceTrusted(p.workspaceId) : false;
+      const loaded = loadSettings({ cwd: root, homeDir: ctx.homeDir, includeProject: trusted });
+      const liveCandidate = ctx.getLiveSession?.(p.sessionId);
+      const live = liveCandidate?.workspaceId === p.workspaceId ? liveCandidate : undefined;
+      const activeModelId = live?.getActiveModel?.();
       const profile =
+        (activeModelId
+          ? loaded.settings.profiles.find((item) => item.id === activeModelId && !item.disabled)
+          : undefined) ??
         loaded.settings.profiles.find(
           (item) => item.id === loaded.settings.defaultModel && !item.disabled,
-        ) ?? loaded.settings.profiles.find((item) => !item.disabled);
+        ) ??
+        loaded.settings.profiles.find((item) => !item.disabled);
       if (!profile) throw new Error('未找到可用模型配置');
       const binding = createModelBinding(profile, loaded.settings, {
         homeDir: ctx.homeDir,
         sessionId: p.sessionId,
         logger: ctx.logger,
       });
-      const manager = new SessionManager({ cwd: root, homeDirectory: ctx.homeDir });
-      let messages: Awaited<
-        ReturnType<Awaited<ReturnType<SessionManager['open']>>['store']['load']>
-      > = [];
-      try {
-        const opened = await manager.open(p.sessionId);
+      let messages: CanonicalMessage[] = [];
+      let systemPrompt: string | undefined;
+      if (live) {
+        messages = live.getHistory();
+        systemPrompt = live.getSystemPrompt?.();
+      } else {
+        const manager = new SessionManager({ cwd: root, homeDirectory: ctx.homeDir });
         try {
-          messages = await opened.store.load();
-        } finally {
-          await opened.release();
+          const opened = await manager.open(p.sessionId);
+          try {
+            messages = await opened.store.load();
+          } finally {
+            await opened.release();
+          }
+        } catch {
+          // 新建未落盘会话允许空上下文直接旁路问询
         }
-      } catch {
-        // 新建未落盘会话允许空上下文直接旁路问询
       }
       const res = await v0115HostApi.runSideAsk({
         provider: binding.provider,
         profile: binding.profile,
         messages,
         question: p.question,
+        ...(systemPrompt ? { systemPrompt } : {}),
         logger: ctx.logger,
         sessionId: p.sessionId,
       });

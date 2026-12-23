@@ -13,6 +13,7 @@ type BalanceResult = Output<'pool.balance'>;
 /** 多账号额度池、余额、`models.dev` 目录与视觉桥设置页 Props。 */
 export interface PoolVisionPageProps {
   readonly catalog?: SettingsCatalog;
+  readonly reloadCatalog?: () => Promise<void> | void;
   readonly hostDown: boolean;
   readonly report?: (message: string) => void;
 }
@@ -24,7 +25,7 @@ export interface PoolVisionPageProps {
  * 3. `models.dev` 目录状态查看与手动刷新；
  * 4. 纯文本模型前置 Vision Bridge 开关与视觉模型绑定。
  */
-export function PoolVisionPage({ catalog, hostDown, report }: PoolVisionPageProps) {
+export function PoolVisionPage({ catalog, reloadCatalog, hostDown, report }: PoolVisionPageProps) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
   const [pools, setPools] = useState<PoolList>([]);
@@ -123,6 +124,7 @@ export function PoolVisionPage({ catalog, hostDown, report }: PoolVisionPageProp
     try {
       const res = await window.kapibala.v0115.applyCatalogSuggestions({ profileIds: chosen });
       await reloadAll();
+      await reloadCatalog?.();
       report?.(
         isEn
           ? `Applied non-destructive metadata to ${res.appliedCount} profile(s).`

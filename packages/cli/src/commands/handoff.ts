@@ -32,7 +32,9 @@ export const handoffCommand: CommandHandler = async (args, ctx) => {
         logger: ctx.eventLogger,
       })
     : undefined;
-  const messages = ctx.controller ? await ctx.controller.handle.store.load() : [];
+  const messages = ctx.controller
+    ? await ctx.controller.handle.store.load()
+    : ctx.session.getHistory();
 
   const result = await generateHandoffBriefing({
     provider: binding?.provider,
@@ -66,20 +68,34 @@ export const handoffCommand: CommandHandler = async (args, ctx) => {
       });
       targetRoot = allocatedWorktree.binding.worktreePath;
     }
-    const opened = await ctx.external.openSession({
-      workspaceRoot: targetRoot,
-      projectRoot: baseRoot,
-      ...(allocatedWorktree ? { worktree: allocatedWorktree.binding } : {}),
-      harnessId: parsed.externalHarnessId,
-      title: `[Handoff] ${(parsed.note || '交接任务').slice(0, 48)}`,
-      customTitle: true,
-      requireIdleWorkspace: true,
-      ...(parsed.modelId ? { modelId: parsed.modelId } : {}),
-    });
-    // 立即返回不阻塞原会话，首轮交接简报在后台异步投递。
+    let opened: Awaited<ReturnType<typeof ctx.external.openSession>>;
+    try {
+      opened = await ctx.external.openSession({
+        workspaceRoot: targetRoot,
+        projectRoot: baseRoot,
+        ...(allocatedWorktree ? { worktree: allocatedWorktree.binding } : {}),
+        harnessId: parsed.externalHarnessId,
+        title: `[Handoff] ${(parsed.note || '交接任务').slice(0, 48)}`,
+        customTitle: true,
+        requireIdleWorkspace: true,
+        ...(parsed.modelId ? { modelId: parsed.modelId } : {}),
+      });
+    } catch (error) {
+      if (allocatedWorktree && ctx.worktrees) {
+        await ctx.worktrees
+          .remove({ id: allocatedWorktree.binding.id, force: true })
+          .catch(() => {});
+      }
+      throw error;
+    }
+    // 立即返回不阻塞原会话，首轮交接简报在后台异步投递；投递失败时上报错误以便用户感知。
     void ctx.external
       .promptSession({ sessionId: opened.session.id, text: result.briefing })
-      .catch(() => {});
+      .catch((error) => {
+        out.error(
+          `外部代理会话 [${opened.session.id}] 投递交接简报失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
     out.log(
       `已生成 8 段交接简报并派发至外部代理 '${parsed.externalHarnessId}' 会话 [${opened.session.id}]${allocatedWorktree ? `（Worktree: ${allocatedWorktree.binding.branch}）` : ''}，原会话已保留。`,
     );

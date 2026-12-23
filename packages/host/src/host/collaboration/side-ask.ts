@@ -51,8 +51,19 @@ export async function runSideAsk(options: SideAskOptions): Promise<SideAskResult
     throw new Error('旁路提问内容不能为空，请使用 /btw <问题>。');
   }
   const startedAt = Date.now();
+  const clonedHistory = options.messages.map((message) => structuredClone(message));
+  // 若主会话正处于工具调用中途（尾部 assistant 含未配对的 tool_use），剥离悬空 tool_use 块以免上游模型接口报 HTTP 400
+  const lastMsg = clonedHistory[clonedHistory.length - 1];
+  if (lastMsg?.role === 'assistant' && lastMsg.content.some((block) => block.type === 'tool_use')) {
+    const kept = lastMsg.content.filter((block) => block.type !== 'tool_use');
+    if (kept.length > 0) {
+      clonedHistory[clonedHistory.length - 1] = { ...lastMsg, content: kept };
+    } else {
+      clonedHistory.pop();
+    }
+  }
   const promptMessages: CanonicalMessage[] = [
-    ...options.messages.map((message) => structuredClone(message)),
+    ...clonedHistory,
     {
       role: 'user',
       content: [{ type: 'text', text: `${SIDE_ASK_SYSTEM_REMINDER}\n\n${question}` }],

@@ -863,6 +863,11 @@ export function saveGlobalSettings(
 ): string {
   validateProfileContextWindows(settings.profiles);
   validateSkillSettings(settings.skills);
+  const onInvalid = (message: string): never => {
+    throw new Error(message);
+  };
+  validatePrivacyConfigFields(settings.privacy, onInvalid);
+  validateVisionBridgeConfigFields(settings.visionBridge, onInvalid);
   // 盖章前先同步目录字段：若启动迁移失败（仅告警放行），后续写盘不能把旧协议字段
   // 连同新版本号一起固化进用户文件，否则迁移永不触发。
   const migrated = migrateBuiltinCatalog(settings).settings;

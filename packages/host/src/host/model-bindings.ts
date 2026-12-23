@@ -13,7 +13,12 @@ import {
   resolveContextWindow,
 } from '@kiturone/kapibala';
 import { VisionBridgeProvider } from './media/vision-bridge.js';
-import { AccountPoolProvider, loadCredentialPools } from './pool/index.js';
+import {
+  AccountPoolProvider,
+  collectPoolSecrets,
+  loadCredentialPools,
+  resolveCredentialPoolForGroup,
+} from './pool/index.js';
 import { PrivacyRedactingProvider, getOrCreateSessionPrivacyVault } from './privacy/index.js';
 import { providerCategory } from './providers.js';
 import {
@@ -77,7 +82,8 @@ export function createModelBinding(
     baseURL: (options.baseURLOverride ?? resolveBaseURL(profile)).replace(/\/+$/, ''),
   };
   const group = credentialGroup(actual);
-  const configuredPool = loadCredentialPools(options.homeDir).pools[group];
+  const resolvedPool = resolveCredentialPoolForGroup(loadCredentialPools(options.homeDir), group);
+  const configuredPool = resolvedPool?.pool;
   const firstEnabledPoolAccount = configuredPool?.accounts.find(
     (account) => account.enabled && account.apiKey.trim().length > 0,
   );
@@ -145,17 +151,18 @@ export function createModelBinding(
 
   // 第 3 层：同 Provider 多账号额度池与故障转移（仅在已配置多账号池时包装，单 Key 零包装直通）
   const baseProvider = createBaseProvider(primaryApiKey);
-  let provider: ModelProvider = firstEnabledPoolAccount
-    ? new AccountPoolProvider({
-        providerGroup: group,
-        modelId: actual.id,
-        homeDir: options.homeDir,
-        sessionId: options.sessionId,
-        logger: options.logger,
-        createInnerProvider: createBaseProvider,
-        fallbackProvider: baseProvider,
-      })
-    : baseProvider;
+  let provider: ModelProvider =
+    firstEnabledPoolAccount && resolvedPool
+      ? new AccountPoolProvider({
+          providerGroup: resolvedPool.key,
+          modelId: actual.id,
+          homeDir: options.homeDir,
+          sessionId: options.sessionId,
+          logger: options.logger,
+          createInnerProvider: createBaseProvider,
+          fallbackProvider: baseProvider,
+        })
+      : baseProvider;
 
   // 第 2 层：发模型前本地透明隐私脱敏
   const privacyConfig = settings.privacy;
@@ -370,4 +377,29 @@ export class CliModelBindings {
     if (!profile) throw new Error(`未找到模型 Profile '${id}'`);
     return profile;
   }
+
+  /** 为托管会话构造模型绑定并透传 `homeDir`/`sessionId`/`logger`，避免遗漏凭据池与审计日志上下文。 */
+  static forSession(
+    settings: UserSettings,
+    defaultProfile: ModelProfile,
+    bindingOptions: {
+      readonly homeDir?: string;
+      readonly sessionId?: string;
+      readonly logger?: EventLogger;
+    },
+  ): CliModelBindings {
+    return new CliModelBindings(settings, defaultProfile, undefined, false, {}, bindingOptions);
+  }
+}
+
+/** 收集可解析的模型凭证（含多账号额度池密钥）；忽略无密钥占位与过短值，避免把常见词整体替换。 */
+export function collectConfiguredSecrets(
+  settings: Pick<UserSettings, 'profiles'>,
+  homeDir?: string,
+): string[] {
+  const fromProfiles = settings.profiles.flatMap((profile) => {
+    const resolved = resolveApiKeyDetailed(profile, settings);
+    return resolved && resolved.source !== 'none' && resolved.key.length >= 4 ? [resolved.key] : [];
+  });
+  return [...new Set([...fromProfiles, ...collectPoolSecrets(homeDir)])];
 }

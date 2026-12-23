@@ -245,4 +245,69 @@ describe('v0.1.15 M0 collaboration & external CLI history import', () => {
       }),
     ).rejects.toThrow(/越出允许目录范围/);
   });
+
+  it('runSideAsk strips dangling trailing tool_use blocks and generateHandoffBriefing propagates AbortError', async () => {
+    const history: CanonicalMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'run check' }], timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'checking...' },
+          { type: 'tool_use', id: 'tu-1', name: 'bash', input: { command: 'ls' } },
+        ],
+        timestamp: 2,
+      },
+    ];
+    let seenMessages: CanonicalMessage[] = [];
+    const provider: ModelProvider = {
+      name: 'stub',
+      async *create(req) {
+        seenMessages = [...req.messages];
+        yield { type: 'text_delta', text: 'ok' };
+        yield { type: 'message_stop' };
+      },
+      assembleToolResults: assembleCanonicalToolResults,
+    };
+    await runSideAsk({
+      provider,
+      profile: {
+        id: 'p1',
+        name: 'P1',
+        provider: 'openai-compatible',
+        baseURL: 'https://api.example.com/v1',
+        apiKeyEnv: 'OPENAI_API_KEY',
+        modelName: 'm1',
+      },
+      messages: history,
+      question: 'what now?',
+    });
+    // 克隆历史末尾的悬空 tool_use 已被剥离，且原数组未受污染
+    const assistantMsg = seenMessages.find((m) => m.role === 'assistant')!;
+    expect(assistantMsg.content.some((b) => b.type === 'tool_use')).toBe(false);
+    expect(history[1]!.content.some((b) => b.type === 'tool_use')).toBe(true);
+
+    // generateHandoffBriefing 在 AbortSignal 取消时必须抛错，不得静默降级为模板继续建分支/会话
+    const ac = new AbortController();
+    ac.abort();
+    const abortingProvider: ModelProvider = {
+      name: 'abort-stub',
+      async *create(req) {
+        if (req.signal?.aborted) {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        yield { type: 'message_stop' };
+      },
+      assembleToolResults: assembleCanonicalToolResults,
+    };
+    await expect(
+      generateHandoffBriefing({
+        provider: abortingProvider,
+        messages: history,
+        sourceSessionId: 's-1',
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow(/aborted/);
+  });
 });

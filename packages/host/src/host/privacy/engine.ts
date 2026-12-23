@@ -44,9 +44,10 @@ export const PRIVACY_PLACEHOLDER_REGEX = /\{\{KPBL_[A-Z0-9_]{1,16}_[0-9a-f]{8}\}
 export const MAX_PRIVACY_PLACEHOLDER_LENGTH = 36;
 
 function maskPreview(value: string): string {
-  if (value.length <= 4) return '****';
-  if (value.length <= 10) return `${value.slice(0, 2)}****${value.slice(-2)}`;
-  return `${value.slice(0, 3)}…${value.slice(-3)}`;
+  const chars = Array.from(value);
+  if (chars.length <= 6) return '****';
+  if (chars.length <= 10) return `${chars.slice(0, 2).join('')}****${chars.slice(-2).join('')}`;
+  return `${chars.slice(0, 3).join('')}…${chars.slice(-3).join('')}`;
 }
 
 /**

@@ -106,6 +106,26 @@ export function saveChannelsConfig(
   });
 }
 
+/** 原子读改写全局外部 IM 通道配置并强制设置 `0600` 权限（在单次文件锁内完成读与写）。 */
+function mutateChannelsConfig(
+  mutator: (current: ChannelsConfigFile) => ChannelsConfigFile,
+  homeDir = os.homedir(),
+): ChannelsConfigFile {
+  const filePath = getChannelsConfigPath(homeDir);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  return withFileLockSync(filePath, () => {
+    const current = loadChannelsConfig(homeDir);
+    const next = mutator(current);
+    writeTextFileAtomic(filePath, `${JSON.stringify(next, null, 2)}\n`);
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Windows NTFS 忽略 POSIX mode
+    }
+    return next;
+  });
+}
+
 /**
  * Local Daemon 托管的飞书 / Slack 外部通道管理器。
  *
@@ -116,16 +136,20 @@ export function saveChannelsConfig(
  */
 export class ChannelBridgeManager {
   private feishuClient?: FeishuBridgeClient;
+  private feishuRouter?: ChannelSessionRouter;
   private feishuSocket?: WebSocket;
   private feishuReconnectTimer?: ReturnType<typeof setTimeout>;
   private feishuPingTimer?: ReturnType<typeof setInterval>;
   private feishuServiceId = 0;
   private slackClient?: SlackSocketBridgeClient;
+  private slackRouter?: ChannelSessionRouter;
   private slackSocket?: WebSocket;
   private slackReconnectTimer?: ReturnType<typeof setTimeout>;
   private feishuLastError?: string;
   private slackLastError?: string;
   private stopped = false;
+  private lifecycleGen = 0;
+  private lifecycleChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly options: {
@@ -135,6 +159,15 @@ export class ChannelBridgeManager {
       readonly onBatch: ChannelBatchExecutor;
     },
   ) {}
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.lifecycleChain.then(fn, fn);
+    this.lifecycleChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   /** 读取当前配置并返回脱敏后的状态视图（供桌面设置页渲染）。 */
   getStatus(): ChannelBridgeStatusView {
@@ -170,7 +203,12 @@ export class ChannelBridgeManager {
 
   /** 启动已启用的外部 IM 通道（单通道失败仅记录 `lastError`，绝不阻塞 Daemon 主进程）。 */
   async start(): Promise<void> {
+    return this.runSerialized(() => this.startInternal());
+  }
+
+  private async startInternal(): Promise<void> {
     this.stopped = false;
+    const gen = ++this.lifecycleGen;
     const cfg = loadChannelsConfig(this.options.homeDir);
 
     if (cfg.feishu?.enabled && cfg.feishu.appId && cfg.feishu.appSecret) {
@@ -184,13 +222,16 @@ export class ChannelBridgeManager {
         this.options.onBatch,
         this.options.logger,
       );
+      this.feishuRouter = router;
       this.feishuClient = new FeishuBridgeClient(
         { appId: cfg.feishu.appId, appSecret: cfg.feishu.appSecret },
         router,
         { fetchImpl: this.options.fetchImpl, logger: this.options.logger },
       );
-      await this.connectFeishuSocket(0);
+      await this.connectFeishuSocket(0, gen);
     }
+
+    if (this.stopped || this.lifecycleGen !== gen) return;
 
     if (cfg.slack?.enabled && cfg.slack.botToken && cfg.slack.appToken) {
       const router = new ChannelSessionRouter(
@@ -203,29 +244,33 @@ export class ChannelBridgeManager {
         this.options.onBatch,
         this.options.logger,
       );
+      this.slackRouter = router;
       this.slackClient = new SlackSocketBridgeClient(
         { botToken: cfg.slack.botToken, appToken: cfg.slack.appToken },
         router,
         { fetchImpl: this.options.fetchImpl, logger: this.options.logger },
       );
-      await this.connectSlackSocket(0);
+      await this.connectSlackSocket(0, gen);
     }
   }
 
-  private scheduleFeishuReconnect(nextAttempt: number): void {
-    if (this.stopped || this.feishuReconnectTimer) return;
+  private scheduleFeishuReconnect(nextAttempt: number, gen: number): void {
+    if (this.stopped || this.lifecycleGen !== gen || this.feishuReconnectTimer) return;
     const delay = FeishuBridgeClient.reconnectDelayMs(nextAttempt);
     this.feishuReconnectTimer = setTimeout(() => {
       this.feishuReconnectTimer = undefined;
-      void this.connectFeishuSocket(nextAttempt);
+      void this.connectFeishuSocket(nextAttempt, gen);
     }, delay);
   }
 
-  private async connectFeishuSocket(attempt: number): Promise<void> {
-    if (this.stopped || !this.feishuClient) return;
+  private async connectFeishuSocket(attempt: number, gen: number): Promise<void> {
+    if (this.stopped || this.lifecycleGen !== gen || !this.feishuClient) return;
+    const client = this.feishuClient;
     try {
-      await this.feishuClient.getTenantAccessToken();
-      const wsUrl = await this.feishuClient.fetchLongConnectionUrl();
+      await client.getTenantAccessToken();
+      if (this.stopped || this.lifecycleGen !== gen) return;
+      const wsUrl = await client.fetchLongConnectionUrl();
+      if (this.stopped || this.lifecycleGen !== gen) return;
       if (typeof globalThis.WebSocket !== 'function') {
         throw new Error('当前运行时不支持 WebSocket 客户端，无法建立飞书长连接');
       }
@@ -237,47 +282,65 @@ export class ChannelBridgeManager {
       }
       const ws = new globalThis.WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
+      if (this.stopped || this.lifecycleGen !== gen) {
+        try {
+          ws.close();
+        } catch {
+          // 忽略关闭异常
+        }
+        return;
+      }
       this.feishuSocket = ws;
       let currentAttempt = attempt;
       ws.addEventListener('open', () => {
-        if (this.stopped || this.feishuSocket !== ws) return;
+        if (this.stopped || this.lifecycleGen !== gen || this.feishuSocket !== ws) return;
         currentAttempt = 0;
         this.feishuLastError = undefined;
-        void this.feishuClient?.markConnected();
+        void client.markConnected();
         if (this.feishuPingTimer) clearInterval(this.feishuPingTimer);
         this.feishuPingTimer = setInterval(() => {
-          if (ws.readyState !== ws.OPEN) return;
-          const pingFrame = encodeFeishuProtoFrame({
-            seqId: 0n,
-            logId: 0n,
-            service: this.feishuServiceId,
-            method: 0,
-            headers: [{ key: 'type', value: 'ping' }],
-          });
-          ws.send(pingFrame);
+          if (this.stopped || this.feishuSocket !== ws || ws.readyState !== ws.OPEN) return;
+          try {
+            const pingFrame = encodeFeishuProtoFrame({
+              seqId: 0n,
+              logId: 0n,
+              service: this.feishuServiceId,
+              method: 0,
+              headers: [{ key: 'type', value: 'ping' }],
+            });
+            ws.send(pingFrame);
+          } catch {
+            // 忽略并发关闭瞬间的发送异常，由 close 事件驱动重连
+          }
         }, 90_000);
       });
       ws.addEventListener('message', (event) => {
+        if (this.stopped || this.lifecycleGen !== gen || this.feishuSocket !== ws) return;
         void this.handleFeishuMessageEvent(ws, event.data);
       });
+      ws.addEventListener('error', () => {
+        if (this.stopped || this.lifecycleGen !== gen || this.feishuSocket !== ws) return;
+        this.feishuLastError = '飞书长连接 WebSocket 握手或传输异常';
+      });
       ws.addEventListener('close', () => {
+        if (this.stopped || this.lifecycleGen !== gen || this.feishuSocket !== ws) return;
         if (this.feishuPingTimer) {
           clearInterval(this.feishuPingTimer);
           this.feishuPingTimer = undefined;
         }
-        if (this.stopped || this.feishuSocket !== ws) return;
-        void this.feishuClient?.markDisconnected('socket_closed');
-        this.scheduleFeishuReconnect(currentAttempt + 1);
+        void client.markDisconnected('socket_closed');
+        this.scheduleFeishuReconnect(currentAttempt + 1, gen);
       });
     } catch (error) {
+      if (this.stopped || this.lifecycleGen !== gen) return;
       this.feishuLastError = error instanceof Error ? error.message : String(error);
-      await this.feishuClient.markDisconnected('connect_failed');
-      this.scheduleFeishuReconnect(attempt + 1);
+      await client.markDisconnected('connect_failed');
+      this.scheduleFeishuReconnect(attempt + 1, gen);
     }
   }
 
   private async handleFeishuMessageEvent(ws: WebSocket, data: unknown): Promise<void> {
-    if (!this.feishuClient) return;
+    if (this.stopped || !this.feishuClient || this.feishuSocket !== ws) return;
     // 兼容飞书官方二进制 Protobuf 帧（pbbp2.Frame）及本地单测 JSON 文本帧。
     if (typeof data === 'string') {
       await this.handleFeishuJsonFrame(data);
@@ -341,48 +404,64 @@ export class ChannelBridgeManager {
     await this.slackClient.postMessage(chatId, text, threadId);
   }
 
-  private scheduleSlackReconnect(nextAttempt: number): void {
-    if (this.stopped || this.slackReconnectTimer) return;
+  private scheduleSlackReconnect(nextAttempt: number, gen: number): void {
+    if (this.stopped || this.lifecycleGen !== gen || this.slackReconnectTimer) return;
     const delay = SlackSocketBridgeClient.reconnectDelayMs(nextAttempt);
     this.slackReconnectTimer = setTimeout(() => {
       this.slackReconnectTimer = undefined;
-      void this.connectSlackSocket(nextAttempt);
+      void this.connectSlackSocket(nextAttempt, gen);
     }, delay);
   }
 
-  private async connectSlackSocket(attempt: number): Promise<void> {
-    if (this.stopped || !this.slackClient) return;
+  private async connectSlackSocket(attempt: number, gen: number): Promise<void> {
+    if (this.stopped || this.lifecycleGen !== gen || !this.slackClient) return;
+    const client = this.slackClient;
     try {
-      const url = await this.slackClient.openSocketUrl();
+      const url = await client.openSocketUrl();
+      if (this.stopped || this.lifecycleGen !== gen) return;
       if (typeof globalThis.WebSocket !== 'function') {
         throw new Error('当前运行时不支持 WebSocket 客户端，无法建立 Slack Socket Mode 连接');
       }
       const ws = new globalThis.WebSocket(url);
+      if (this.stopped || this.lifecycleGen !== gen) {
+        try {
+          ws.close();
+        } catch {
+          // 忽略关闭异常
+        }
+        return;
+      }
       this.slackSocket = ws;
       let currentAttempt = attempt;
       ws.addEventListener('open', () => {
-        if (this.stopped || this.slackSocket !== ws) return;
+        if (this.stopped || this.lifecycleGen !== gen || this.slackSocket !== ws) return;
         currentAttempt = 0;
         this.slackLastError = undefined;
-        void this.slackClient?.markConnected();
+        void client.markConnected();
       });
       ws.addEventListener('message', (event) => {
+        if (this.stopped || this.lifecycleGen !== gen || this.slackSocket !== ws) return;
         void this.handleSlackFrame(ws, String(event.data ?? ''));
       });
+      ws.addEventListener('error', () => {
+        if (this.stopped || this.lifecycleGen !== gen || this.slackSocket !== ws) return;
+        this.slackLastError = 'Slack Socket Mode WebSocket 握手或传输异常';
+      });
       ws.addEventListener('close', () => {
-        if (this.stopped || this.slackSocket !== ws) return;
-        void this.slackClient?.markDisconnected('socket_closed');
-        this.scheduleSlackReconnect(currentAttempt + 1);
+        if (this.stopped || this.lifecycleGen !== gen || this.slackSocket !== ws) return;
+        void client.markDisconnected('socket_closed');
+        this.scheduleSlackReconnect(currentAttempt + 1, gen);
       });
     } catch (error) {
+      if (this.stopped || this.lifecycleGen !== gen) return;
       this.slackLastError = error instanceof Error ? error.message : String(error);
-      await this.slackClient.markDisconnected('connect_failed');
-      this.scheduleSlackReconnect(attempt + 1);
+      await client.markDisconnected('connect_failed');
+      this.scheduleSlackReconnect(attempt + 1, gen);
     }
   }
 
   private async handleSlackFrame(ws: WebSocket, raw: string): Promise<void> {
-    if (!this.slackClient) return;
+    if (this.stopped || !this.slackClient || this.slackSocket !== ws) return;
     try {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const { ack } = await this.slackClient.ingestEnvelope(parsed);
@@ -399,41 +478,38 @@ export class ChannelBridgeManager {
     kind: ChannelKind,
     patch: Partial<PersistedFeishuChannelConfig> | Partial<PersistedSlackChannelConfig>,
   ): Promise<ChannelBridgeStatusView> {
-    const current = loadChannelsConfig(this.options.homeDir);
-    if (kind === 'feishu') {
-      const prev = current.feishu ?? {
-        enabled: false,
-        appId: '',
-        appSecret: '',
-        botUserId: '',
-        ownerUserId: '',
-        enabledChatIds: [],
-      };
-      const incoming = patch as Partial<PersistedFeishuChannelConfig>;
-      saveChannelsConfig(
-        {
-          ...current,
-          feishu: {
-            ...prev,
-            ...incoming,
-            // 留空密钥时保留既有已保存密钥，避免 UI 表单编辑覆盖清空
-            appSecret: incoming.appSecret?.trim() ? incoming.appSecret.trim() : prev.appSecret,
-          },
-        },
-        this.options.homeDir,
-      );
-    } else {
-      const prev = current.slack ?? {
-        enabled: false,
-        botToken: '',
-        appToken: '',
-        botUserId: '',
-        ownerUserId: '',
-        enabledChatIds: [],
-      };
-      const incoming = patch as Partial<PersistedSlackChannelConfig>;
-      saveChannelsConfig(
-        {
+    return this.runSerialized(async () => {
+      mutateChannelsConfig((current) => {
+        if (kind === 'feishu') {
+          const prev = current.feishu ?? {
+            enabled: false,
+            appId: '',
+            appSecret: '',
+            botUserId: '',
+            ownerUserId: '',
+            enabledChatIds: [],
+          };
+          const incoming = patch as Partial<PersistedFeishuChannelConfig>;
+          return {
+            ...current,
+            feishu: {
+              ...prev,
+              ...incoming,
+              // 留空密钥时保留既有已保存密钥，避免 UI 表单编辑覆盖清空
+              appSecret: incoming.appSecret?.trim() ? incoming.appSecret.trim() : prev.appSecret,
+            },
+          };
+        }
+        const prev = current.slack ?? {
+          enabled: false,
+          botToken: '',
+          appToken: '',
+          botUserId: '',
+          ownerUserId: '',
+          enabledChatIds: [],
+        };
+        const incoming = patch as Partial<PersistedSlackChannelConfig>;
+        return {
           ...current,
           slack: {
             ...prev,
@@ -441,18 +517,26 @@ export class ChannelBridgeManager {
             botToken: incoming.botToken?.trim() ? incoming.botToken.trim() : prev.botToken,
             appToken: incoming.appToken?.trim() ? incoming.appToken.trim() : prev.appToken,
           },
-        },
-        this.options.homeDir,
-      );
-    }
-    await this.stop();
-    await this.start();
-    return this.getStatus();
+        };
+      }, this.options.homeDir);
+      await this.stopInternal();
+      await this.startInternal();
+      return this.getStatus();
+    });
   }
 
-  /** 停止所有通道长连接并释放定时器。 */
+  /** 停止所有通道长连接并释放定时器与在途路由任务。 */
   async stop(): Promise<void> {
+    return this.runSerialized(() => this.stopInternal());
+  }
+
+  private async stopInternal(): Promise<void> {
     this.stopped = true;
+    this.lifecycleGen += 1;
+    this.feishuRouter?.abortAll();
+    this.slackRouter?.abortAll();
+    this.feishuRouter = undefined;
+    this.slackRouter = undefined;
     if (this.feishuReconnectTimer) {
       clearTimeout(this.feishuReconnectTimer);
       this.feishuReconnectTimer = undefined;

@@ -75,7 +75,7 @@ export function ChannelsPage({ hostDown, report }: ChannelsPageProps) {
           .split(/[,，\n]/)
           .map((s) => s.trim())
           .filter(Boolean),
-        workspaceRoot: feishuWorkspace.trim() || undefined,
+        workspaceRoot: feishuWorkspace.trim(),
       });
       setStatus(next);
       setFeishuAppSecret('');
@@ -101,7 +101,7 @@ export function ChannelsPage({ hostDown, report }: ChannelsPageProps) {
           .split(/[,，\n]/)
           .map((s) => s.trim())
           .filter(Boolean),
-        workspaceRoot: slackWorkspace.trim() || undefined,
+        workspaceRoot: slackWorkspace.trim(),
       });
       setStatus(next);
       setSlackBotToken('');

@@ -86,28 +86,38 @@ export function validatePrivacyConfigFields(
   }
   if (
     value.customWords !== undefined &&
-    (!Array.isArray(value.customWords) || value.customWords.some((w) => typeof w !== 'string'))
+    (!Array.isArray(value.customWords) ||
+      value.customWords.length > 200 ||
+      value.customWords.some((w) => typeof w !== 'string' || w.length > 128))
   ) {
-    onInvalid('privacy.customWords must be a string array');
+    onInvalid('privacy.customWords must be a string array (<= 200 items, <= 128 chars each)');
   }
   if (
     value.unredactedProviders !== undefined &&
     (!Array.isArray(value.unredactedProviders) ||
-      value.unredactedProviders.some((p) => typeof p !== 'string'))
+      value.unredactedProviders.length > 100 ||
+      value.unredactedProviders.some((p) => typeof p !== 'string' || p.length > 128))
   ) {
-    onInvalid('privacy.unredactedProviders must be a string array');
+    onInvalid('privacy.unredactedProviders must be a string array (<= 100 items)');
   }
   if (value.customRules !== undefined) {
-    if (!Array.isArray(value.customRules)) {
-      onInvalid('privacy.customRules must be an array');
+    if (!Array.isArray(value.customRules) || value.customRules.length > 64) {
+      onInvalid('privacy.customRules must be an array (<= 64 rules)');
     }
     for (const rule of value.customRules) {
       if (
         !rule ||
         typeof rule !== 'object' ||
         typeof rule.id !== 'string' ||
+        rule.id.length === 0 ||
+        rule.id.length > 64 ||
         typeof rule.kind !== 'string' ||
-        typeof rule.pattern !== 'string'
+        rule.kind.length === 0 ||
+        rule.kind.length > 32 ||
+        typeof rule.pattern !== 'string' ||
+        rule.pattern.length === 0 ||
+        rule.pattern.length > 256 ||
+        (rule.flags !== undefined && (typeof rule.flags !== 'string' || rule.flags.length > 8))
       ) {
         onInvalid('privacy.customRules contains invalid rule entry');
       }
@@ -124,7 +134,11 @@ export function validateVisionBridgeConfigFields(
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     onInvalid('visionBridge must be an object');
   }
-  if (typeof value.enabled !== 'boolean' || typeof value.modelId !== 'string') {
+  if (
+    typeof value.enabled !== 'boolean' ||
+    typeof value.modelId !== 'string' ||
+    value.modelId.length > 200
+  ) {
     onInvalid('visionBridge.enabled and modelId are invalid');
   }
   if (
@@ -138,6 +152,12 @@ export function validateVisionBridgeConfigFields(
     (!Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 5_000 || value.timeoutMs > 300_000)
   ) {
     onInvalid('visionBridge.timeoutMs must be in [5000, 300000]');
+  }
+  if (
+    value.promptTemplate !== undefined &&
+    (typeof value.promptTemplate !== 'string' || value.promptTemplate.length > 4_000)
+  ) {
+    onInvalid('visionBridge.promptTemplate must be a string (<= 4000 chars)');
   }
 }
 

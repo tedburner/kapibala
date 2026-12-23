@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   type EventLogger,
   type LogInput,
+  ModelError,
   type ModelEvent,
   type ModelProfile,
   type ModelProvider,
@@ -19,14 +20,17 @@ import {
   VisionBridgeProvider,
   sanitizeVisionBridgeConfig,
 } from '../src/host/media/vision-bridge.js';
+import { createModelBinding } from '../src/host/model-bindings.js';
 import {
   AccountPoolProvider,
   addPoolAccount,
+  classifyPoolFailure,
   clearBalanceCache,
   loadCredentialPools,
   queryProviderBalance,
   resetPoolAccountStatus,
 } from '../src/host/pool/index.js';
+import { createUserSettingsSkeleton } from '../src/host/settings.js';
 
 const tempDirs: string[] = [];
 
@@ -298,5 +302,46 @@ describe('v0.1.15 M2 account pool, balance, models.dev catalog, and Vision Bridg
       /凭据池文件损坏/,
     );
     expect(fs.readFileSync(poolPath, 'utf8')).toBe('{corrupt json');
+  });
+
+  it('matches bare family pool names in createModelBinding, classifies ModelError(403) as cooldown, and guards invalid pool/vision inputs', () => {
+    // 1. 裸厂商名 'deepseek' 应与 credentialGroup() 返回的 'family:deepseek' 正常匹配
+    const homeDir = makeTempDir('kpbl-pool-bind-');
+    addPoolAccount('deepseek', { label: 'Primary', apiKey: 'sk-pool-key-1234' }, homeDir);
+    const deepseekProfile: ModelProfile = {
+      id: 'deepseek-chat',
+      name: 'DeepSeek Chat',
+      provider: 'openai-compatible',
+      baseURL: 'https://api.deepseek.com/v1',
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      modelName: 'deepseek-chat',
+    };
+    const settings = { ...createUserSettingsSkeleton(), profiles: [deepseekProfile] };
+    const binding = createModelBinding(deepseekProfile, settings, { homeDir });
+    expect(binding.provider).toBeInstanceOf(AccountPoolProvider);
+
+    // 2. ModelError(status: 403) 的 code 为 MODEL_AUTHENTICATION，必须走单模型冷却而非永久标死
+    const err403 = new ModelError('model access forbidden', { status: 403 });
+    const classified = classifyPoolFailure(err403);
+    expect(classified.nextStatus).toBe('cooldown');
+    expect(classified.modelScoped).toBe(true);
+
+    // 3. 拒绝原型链保留键名作为 providerGroup
+    expect(() =>
+      addPoolAccount('constructor', { label: 'Bad', apiKey: 'sk-bad' }, homeDir),
+    ).toThrow(/无效/);
+    expect(() => addPoolAccount('__proto__', { label: 'Bad', apiKey: 'sk-bad' }, homeDir)).toThrow(
+      /无效/,
+    );
+
+    // 4. NaN concurrency 安全回退默认值 2
+    const sanitized = sanitizeVisionBridgeConfig({
+      enabled: false,
+      modelId: '',
+      concurrency: Number.NaN,
+      timeoutMs: Number.POSITIVE_INFINITY,
+    });
+    expect(sanitized.concurrency).toBe(2);
+    expect(sanitized.timeoutMs).toBe(120_000);
   });
 });

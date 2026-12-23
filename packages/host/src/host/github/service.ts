@@ -64,7 +64,20 @@ function assertPositiveItemNumber(num: number, label: string): number {
 function truncateUtf8ByBytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, 'utf8');
   if (buf.byteLength <= maxBytes) return { text, truncated: false };
-  return { text: buf.subarray(0, maxBytes).toString('utf8'), truncated: true };
+  // 避免在多字节 UTF-8 字符中间截断导致尾部出现替换字符 U+FFFD
+  let end = maxBytes;
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+    end--;
+  }
+  if (end > 0) {
+    const lead = buf[end - 1]!;
+    const expectedLen =
+      (lead & 0x80) === 0 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+    if (end - 1 + expectedLen > maxBytes) {
+      end--;
+    }
+  }
+  return { text: buf.subarray(0, end).toString('utf8'), truncated: true };
 }
 
 /** 按 `diff --git` 文件边界逐文件截断至 ≤ 16 KiB，并控制整体 ≤ 64 KiB，防止单个大文件吞掉整个 PR。 */

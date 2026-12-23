@@ -31,7 +31,9 @@ export const btwCommand: CommandHandler = async (args, ctx) => {
     sessionId: ctx.session.conversationId,
     logger: ctx.eventLogger,
   });
-  const messages = ctx.controller ? await ctx.controller.handle.store.load() : [];
+  const messages = ctx.controller
+    ? await ctx.controller.handle.store.load()
+    : ctx.session.getHistory();
   const systemPrompt = (
     ctx.session as { getSystemPrompt?: () => string | undefined }
   ).getSystemPrompt?.();

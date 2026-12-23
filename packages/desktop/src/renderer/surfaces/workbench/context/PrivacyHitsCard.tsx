@@ -22,14 +22,19 @@ export function PrivacyHitsCard({ sessionId, refreshKey }: PrivacyHitsCardProps)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey 变更时需刷新内存命中摘要
   useEffect(() => {
-    if (!sessionId || typeof window === 'undefined' || !window.kapibala?.v0115) return;
+    if (!sessionId || typeof window === 'undefined' || !window.kapibala?.v0115) {
+      setSummary(null);
+      return;
+    }
     let active = true;
     void window.kapibala.v0115
       .sessionPrivacySummary({ sessionId })
       .then((res) => {
         if (active) setSummary(res);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setSummary(null);
+      });
     return () => {
       active = false;
     };

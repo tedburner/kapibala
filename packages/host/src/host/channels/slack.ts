@@ -11,6 +11,8 @@ export interface SlackSocketConfig {
   readonly apiBaseUrl?: string;
 }
 
+const ALLOWED_SLACK_MESSAGE_SUBTYPES = new Set(['bot_message', 'file_share']);
+
 /** 将 Slack Socket Mode `events_api` 载荷归一化为 `ChannelIncomingMessage`。 */
 export function normalizeSlackEventEnvelope(envelope: Record<string, unknown>): {
   envelopeId?: string;
@@ -20,6 +22,13 @@ export function normalizeSlackEventEnvelope(envelope: Record<string, unknown>): 
   const payload = (envelope.payload ?? {}) as Record<string, unknown>;
   const event = (payload.event ?? {}) as Record<string, unknown>;
   if (event.type !== 'message' && event.type !== 'app_mention') {
+    return { envelopeId };
+  }
+  if (
+    event.type === 'message' &&
+    typeof event.subtype === 'string' &&
+    !ALLOWED_SLACK_MESSAGE_SUBTYPES.has(event.subtype)
+  ) {
     return { envelopeId };
   }
   // 优先使用 Slack 事件时间戳 ts 作为幂等键，使同一消息的 `message` 与 `app_mention` 事件共享去重 ID。
