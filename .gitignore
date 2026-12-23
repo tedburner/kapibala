@@ -3,6 +3,7 @@ node_modules/
 dist/
 .turbo/
 .tsup/
+.gradle/
 
 # Logs & caches
 _logs/

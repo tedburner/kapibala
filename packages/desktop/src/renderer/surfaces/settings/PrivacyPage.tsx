@@ -33,7 +33,7 @@ export function PrivacyPage({ hostDown, report }: PrivacyPageProps) {
   const [unredactedInput, setUnredactedInput] = useState('ollama');
   const [saving, setSaving] = useState(false);
   const [sampleText, setSampleText] = useState(
-    '连接 postgres://admin:DemoPass99@10.0.1.8/db 使用 sk-proj-1234567890abcdefghijklmnop 联系 alice@example.com',
+    '连接 postgres://admin:DemoPass99@10.0.1.8/db 使用 sk-test-1234567890abcdef 联系 alice@example.com',
   );
   const [preview, setPreview] = useState<PreviewResult | null>(null);
 

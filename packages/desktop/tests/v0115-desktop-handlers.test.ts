@@ -44,24 +44,24 @@ describe('v0.1.15 desktop RPC handlers', () => {
     const privPreview = await handleV0115DesktopRpc(
       'privacy.preview',
       {
-        sampleText: 'ProjectX key sk-proj-1234567890abcdefghijklmnop',
+        sampleText: 'ProjectX key sk-test-1234567890abcdef',
         config: { enabled: true, secrets: true, pii: true, customWords: ['ProjectX'] },
       },
       ctx,
     );
     const previewRes = privPreview.result as { redactedText: string; restoredText: string };
     expect(previewRes.redactedText).not.toContain('ProjectX');
-    expect(previewRes.restoredText).toBe('ProjectX key sk-proj-1234567890abcdefghijklmnop');
+    expect(previewRes.restoredText).toBe('ProjectX key sk-test-1234567890abcdef');
 
     // 2. Pool add / list / reset / remove (masks API key)
     const added = await handleV0115DesktopRpc(
       'pool.add',
-      { providerGroup: 'deepseek', label: 'Primary', apiKey: 'sk-pool-secret-key-9999' },
+      { providerGroup: 'deepseek', label: 'Primary', apiKey: 'sk-test-should-not-leak' },
       ctx,
     );
     const addedId = (added.result as { id: string }).id;
     const listed = await handleV0115DesktopRpc('pool.list', {}, ctx);
-    expect(JSON.stringify(listed.result)).not.toContain('sk-pool-secret-key-9999');
+    expect(JSON.stringify(listed.result)).not.toContain('sk-test-should-not-leak');
     expect(
       (
         await handleV0115DesktopRpc(

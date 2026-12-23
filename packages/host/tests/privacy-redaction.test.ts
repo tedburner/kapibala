@@ -25,11 +25,11 @@ import {
 describe('v0.1.15 M1 local transparent privacy redaction', () => {
   it('generates deterministic placeholders within a session and restores lossless text', () => {
     const sample =
-      '请连接 postgres://admin:Sup3rSecretPass@10.0.1.42/app 使用密钥 sk-proj-1234567890abcdefghijklmnop 并联系 alice@example.com 或 13800138000';
+      '请连接 postgres://admin:Sup3rSecretPass@10.0.1.42/app 使用密钥 sk-test-1234567890abcdef 并联系 alice@example.com 或 13800138000';
     const preview = previewPrivacyRedaction(sample, { enabled: true });
 
     expect(preview.redactedText).not.toContain('Sup3rSecretPass');
-    expect(preview.redactedText).not.toContain('sk-proj-1234567890abcdefghijklmnop');
+    expect(preview.redactedText).not.toContain('sk-test-1234567890abcdef');
     expect(preview.redactedText).not.toContain('alice@example.com');
     expect(preview.redactedText).not.toContain('13800138000');
     expect(preview.redactedText).not.toContain('10.0.1.42');
@@ -74,7 +74,7 @@ describe('v0.1.15 M1 local transparent privacy redaction', () => {
       },
     };
 
-    const apiKey = 'sk-ant-secretvalue1234567890abcdef';
+    const apiKey = 'sk-test-1234567890abcdef';
     let seenByVendor = '';
 
     const inner: ModelProvider = {
@@ -244,7 +244,7 @@ describe('v0.1.15 M1 local transparent privacy redaction', () => {
   });
 
   it('redacts unsigned thinking blocks on replay while preserving signed thinking blocks untouched', async () => {
-    const apiKey = 'sk-proj-1234567890abcdefghijklmnop';
+    const apiKey = 'sk-test-1234567890abcdef';
     const seenThinking: string[] = [];
     const inner: ModelProvider = {
       name: 'stub',
