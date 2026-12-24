@@ -1,6 +1,6 @@
 {
   "name": "@kiturone/kapibala-client",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "description": "Platform-neutral Kapibala client runtime: OwnedSubscriptions, multi-route selector, and operation receipts",
   "license": "MIT",
