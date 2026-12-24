@@ -310,4 +310,51 @@ describe('v0.1.15 M0 collaboration & external CLI history import', () => {
       }),
     ).rejects.toThrow(/aborted/);
   });
+
+  it('deduplicates mirrored Codex response_item and event_msg records without dropping repeated turns', () => {
+    const homeDir = makeTempDir('kpbl-codex-dedup-');
+    const codexDir = path.join(homeDir, '.codex', 'sessions', '2026', '04', '20');
+    fs.mkdirSync(codexDir, { recursive: true });
+    const codexJsonl = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'codex-dedup-1', cwd: '/repo' } }),
+      // 第 1 轮：event_msg 与 response_item 镜像同一条 user 消息
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'user_message', message: '继续执行' },
+        timestamp: 1000,
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: { role: 'user', content: [{ type: 'input_text', text: '继续执行' }] },
+        timestamp: 1001,
+      }),
+      // 第 1 轮：response_item 与 event_msg 镜像同一条 assistant 消息
+      JSON.stringify({
+        type: 'response_item',
+        payload: { role: 'assistant', content: [{ type: 'output_text', text: '好的，已完成' }] },
+        timestamp: 1002,
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'agent_message', message: '好的，已完成' },
+        timestamp: 1003,
+      }),
+      // 第 2 轮：用户再次发送相同文案“继续执行”，应保留为独立一轮（且其镜像只去重一次）
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'user_message', message: '继续执行' },
+        timestamp: 2000,
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: { role: 'user', content: [{ type: 'input_text', text: '继续执行' }] },
+        timestamp: 2001,
+      }),
+    ].join('\n');
+    fs.writeFileSync(path.join(codexDir, 'rollout-dedup.jsonl'), codexJsonl, 'utf8');
+
+    const scan = scanExternalCliHistories({ homeDir, sources: ['codex'] });
+    expect(scan.candidates).toHaveLength(1);
+    expect(scan.candidates[0]!.messageCount).toBe(3);
+  });
 });

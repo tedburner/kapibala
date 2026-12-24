@@ -21,6 +21,7 @@ export {
   ROUTABLE_MODEL_ROLES,
   createModelBinding,
   parsePrimaryModelRole,
+  resolveEffectiveApiKey,
 } from './model-bindings.js';
 export {
   probeModelCatalog,

@@ -42,6 +42,38 @@ export function parsePrimaryModelRole(value: unknown): PrimaryModelRole {
   throw new Error('Invalid model role; use default, planning, execution or fast');
 }
 
+/**
+ * 解析模型的有效可用密钥（优先独立凭据，其次同厂商启用中的多账号额度池）。
+ *
+ * 前置约束：仅用于可用性判定、顾问自动选型与余额查询；实际模型请求必须经
+ * {@link createModelBinding} 与 `AccountPoolProvider` 实时读盘选槽，禁止将池密钥固化为兜底凭据。
+ */
+export function resolveEffectiveApiKey(
+  profile: ModelProfile,
+  settings?: Pick<UserSettings, 'profiles'>,
+  homeDir?: string,
+): { readonly key: string; readonly source: 'standalone' | 'pool' } | undefined {
+  const standalone = resolveApiKeyDetailed(profile, settings);
+  if (standalone?.key) {
+    return { key: standalone.key, source: 'standalone' };
+  }
+  const actual: ModelProfile = {
+    ...profile,
+    baseURL: resolveBaseURL(profile).replace(/\/+$/, ''),
+  };
+  const group = credentialGroup(actual);
+  const resolvedPool = resolveCredentialPoolForGroup(loadCredentialPools(homeDir), group);
+  const accounts = resolvedPool?.pool.accounts ?? [];
+  const poolAccount =
+    accounts.find(
+      (account) => account.enabled && account.status !== 'dead' && account.apiKey.trim().length > 0,
+    ) ?? accounts.find((account) => account.enabled && account.apiKey.trim().length > 0);
+  if (poolAccount) {
+    return { key: poolAccount.apiKey, source: 'pool' };
+  }
+  return undefined;
+}
+
 /** 一份就绪的角色绑定：端点一致的 Profile 快照与按其协议构造的 Provider 成对出现。 */
 export interface CliModelBinding {
   profile: ModelProfile;
@@ -87,8 +119,9 @@ export function createModelBinding(
   const firstEnabledPoolAccount = configuredPool?.accounts.find(
     (account) => account.enabled && account.apiKey.trim().length > 0,
   );
-  const primaryApiKey = resolved?.key ?? firstEnabledPoolAccount?.apiKey;
-  if (!primaryApiKey) {
+  const standaloneApiKey = resolved?.key;
+  const hasPoolAccount = Boolean(firstEnabledPoolAccount && resolvedPool);
+  if (!standaloneApiKey && !hasPoolAccount) {
     if (!options.allowMissingCredentials)
       throw new Error(`模型 '${profile.id}' 没有可用密钥，请配置该厂商密钥。`);
     return {
@@ -149,10 +182,10 @@ export function createModelBinding(
     }
   };
 
-  // 第 3 层：同 Provider 多账号额度池与故障转移（仅在已配置多账号池时包装，单 Key 零包装直通）
-  const baseProvider = createBaseProvider(primaryApiKey);
+  // 第 3 层：同 Provider 多账号额度池与故障转移（仅在已配置多账号池时包装；严禁把池内密钥固化进 fallbackProvider）
+  const standaloneProvider = standaloneApiKey ? createBaseProvider(standaloneApiKey) : undefined;
   let provider: ModelProvider =
-    firstEnabledPoolAccount && resolvedPool
+    hasPoolAccount && resolvedPool
       ? new AccountPoolProvider({
           providerGroup: resolvedPool.key,
           modelId: actual.id,
@@ -160,9 +193,20 @@ export function createModelBinding(
           sessionId: options.sessionId,
           logger: options.logger,
           createInnerProvider: createBaseProvider,
-          fallbackProvider: baseProvider,
+          ...(standaloneProvider
+            ? { fallbackProvider: standaloneProvider }
+            : {
+                providerName: actual.provider,
+                binding: {
+                  protocol: actual.provider,
+                  baseURL: actual.baseURL,
+                  modelName: actual.modelName,
+                  workspaceId: actual.anthropicWorkspaceId,
+                },
+                credentialsReady: true,
+              }),
         })
-      : baseProvider;
+      : standaloneProvider!;
 
   // 第 2 层：发模型前本地透明隐私脱敏
   const privacyConfig = settings.privacy;

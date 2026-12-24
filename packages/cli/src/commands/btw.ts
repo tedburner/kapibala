@@ -17,12 +17,18 @@ export const btwCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
-  const activeModelId = ctx.session.getStats().activeModel || ctx.settings.defaultModel;
-  const profile =
-    ctx.settings.profiles.find((candidate) => candidate.id === activeModelId) ??
-    ctx.settings.profiles.find((candidate) => candidate.id === ctx.settings.defaultModel);
+  const activeProfile =
+    typeof ctx.session.getActiveProfile === 'function' ? ctx.session.getActiveProfile() : undefined;
+  const activeModelId = activeProfile?.id;
+  const profile = activeModelId
+    ? ctx.settings.profiles.find((candidate) => candidate.id === activeModelId)
+    : ctx.settings.profiles.find((candidate) => candidate.id === ctx.settings.defaultModel);
   if (!profile) {
-    out.error('当前未找到可用模型配置，无法发起旁路问询。');
+    out.error(
+      activeModelId
+        ? `当前活跃模型 '${activeModelId}' 未在模型配置中找到，为避免上下文发往错误厂商，已中止旁路问询。`
+        : '当前未找到可用模型配置，无法发起旁路问询。',
+    );
     return;
   }
 
@@ -34,9 +40,8 @@ export const btwCommand: CommandHandler = async (args, ctx) => {
   const messages = ctx.controller
     ? await ctx.controller.handle.store.load()
     : ctx.session.getHistory();
-  const systemPrompt = (
-    ctx.session as { getSystemPrompt?: () => string | undefined }
-  ).getSystemPrompt?.();
+  const systemPrompt =
+    typeof ctx.session.getSystemPrompt === 'function' ? ctx.session.getSystemPrompt() : undefined;
   const result = await runSideAsk({
     provider: binding.provider,
     profile: binding.profile,

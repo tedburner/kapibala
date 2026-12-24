@@ -23,7 +23,7 @@ import {
   isProjectTrusted,
   loadSettings,
   migrateGlobalSettingsCatalog,
-  resolveApiKey,
+  resolveEffectiveApiKey,
 } from '@kiturone/kapibala-host/internal';
 import { getCliAgentRoots, getCliSkillOptions } from '@kiturone/kapibala-host/internal';
 import {
@@ -212,8 +212,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   if (requestedRole === 'default') activeProfile = { ...activeProfile, ...temporaryOverrides };
 
   // 2. 检测可用性，若完全无配置则唤起初次向导
-  // 传入 settings 才能复用同厂商族已配置的密钥，避免同厂换个模型就要求重新输入。
-  let activeApiKey = resolveApiKey(activeProfile, settings);
+  // 统一检查独立密钥与同厂商启用中的多账号额度池，避免仅配置额度池时误判为无密钥。
+  let activeApiKey = resolveEffectiveApiKey(activeProfile, settings)?.key;
   if (requestedRole !== 'default') {
     const id = settings.modelRouting?.[requestedRole];
     const configured = settings.profiles.find((profile) => profile.id === id);
@@ -222,7 +222,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         `角色 ${requestedRole} 尚未配置可用模型，请使用 /model ${requestedRole} <id>。`,
       );
     const roleProfile = { ...configured, ...temporaryOverrides };
-    if (!resolveApiKey(roleProfile, settings))
+    if (!resolveEffectiveApiKey(roleProfile, settings))
       throw new Error(
         `角色 ${requestedRole} 的模型 '${roleProfile.id}' 没有可用密钥，请先配置厂商密钥。`,
       );

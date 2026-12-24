@@ -23,12 +23,18 @@ export const advisorCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
-  const activeModelId = ctx.session.getStats().activeModel || ctx.settings.defaultModel;
-  const currentProfile =
-    ctx.settings.profiles.find((candidate) => candidate.id === activeModelId) ??
-    ctx.settings.profiles.find((candidate) => candidate.id === ctx.settings.defaultModel);
+  const activeProfile =
+    typeof ctx.session.getActiveProfile === 'function' ? ctx.session.getActiveProfile() : undefined;
+  const activeModelId = activeProfile?.id;
+  const currentProfile = activeModelId
+    ? ctx.settings.profiles.find((candidate) => candidate.id === activeModelId)
+    : ctx.settings.profiles.find((candidate) => candidate.id === ctx.settings.defaultModel);
   if (!currentProfile) {
-    out.error('当前未找到可用模型配置，无法启动顾问。');
+    out.error(
+      activeModelId
+        ? `当前活跃模型 '${activeModelId}' 未在模型配置中找到，为避免误判异构厂商，已中止启动顾问。`
+        : '当前未找到可用模型配置，无法启动顾问。',
+    );
     return;
   }
 
@@ -57,7 +63,7 @@ export const advisorCommand: CommandHandler = async (args, ctx) => {
     return;
   }
   if (parsed.keep && ctx.runtime) {
-    const picked = pickAdvisorProfile(ctx.settings, currentProfile, parsed.modelId);
+    const picked = pickAdvisorProfile(ctx.settings, currentProfile, parsed.modelId, ctx.homeDir);
     const briefing = buildAdvisorBriefing(parsed.question, messages);
     const stamp = randomUUID().slice(0, 8);
     const branchId = ctx.controller?.handle.store.getActiveBranchId?.() ?? 'main';

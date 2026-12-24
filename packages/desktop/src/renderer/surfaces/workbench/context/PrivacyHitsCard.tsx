@@ -48,14 +48,26 @@ export function PrivacyHitsCard({ sessionId, refreshKey }: PrivacyHitsCardProps)
     <section className="kpbl-context-card" data-testid="context-privacy-hits-card">
       <header className="kpbl-context-card-head">
         <h3>{isEn ? 'Privacy Redaction (In-Memory)' : '本地隐私脱敏实时命中'}</h3>
-        <Badge tone={summary.enabled ? 'success' : 'neutral'}>
-          {summary.enabled ? 'Fail-Closed' : isEn ? 'Off' : '已关闭'}
+        <Badge tone={!summary.enabled ? 'neutral' : summary.exemptModel ? 'warning' : 'success'}>
+          {!summary.enabled
+            ? isEn
+              ? 'Off'
+              : '已关闭'
+            : summary.exemptModel
+              ? isEn
+                ? 'Exempt Model'
+                : '当前模型免脱敏'
+              : 'Fail-Closed'}
         </Badge>
       </header>
       <p className="kpbl-context-muted-hint">
-        {isEn
-          ? `${summary.totalEntries} masked values (Secrets ${summary.secretHits} · PII ${summary.piiHits} · Custom ${summary.customHits})`
-          : `本会话已脱敏 ${summary.totalEntries} 项敏感值（密钥 ${summary.secretHits} · 个人隐私 ${summary.piiHits} · 自定义 ${summary.customHits}），原值仅驻内存。`}
+        {summary.exemptModel
+          ? isEn
+            ? `Active model is in the unredacted allowlist (${summary.totalEntries} earlier masked values in memory).`
+            : `当前模型处于免脱敏白名单，本次请求将直通发送（内存中保留历史脱敏 ${summary.totalEntries} 项）。`
+          : isEn
+            ? `${summary.totalEntries} masked values (Secrets ${summary.secretHits} · PII ${summary.piiHits} · Custom ${summary.customHits})`
+            : `本会话已脱敏 ${summary.totalEntries} 项敏感值（密钥 ${summary.secretHits} · 个人隐私 ${summary.piiHits} · 自定义 ${summary.customHits}），原值仅驻内存。`}
       </p>
       {summary.entries.length > 0 ? (
         <div className="kpbl-privacy-hits-list">

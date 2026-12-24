@@ -1620,11 +1620,8 @@ export class DesktopHost {
             return {
               workspaceId: slot.scope.workspaceId,
               getHistory: () => slot.handle.session.getHistory(),
-              getActiveModel: () => slot.handle.session.getStats().activeModel,
-              getSystemPrompt: () =>
-                (
-                  slot.handle.session as { getSystemPrompt?: () => string | undefined }
-                ).getSystemPrompt?.(),
+              getActiveModel: () => slot.handle.session.getActiveProfile().id,
+              getSystemPrompt: () => slot.handle.session.getSystemPrompt(),
             };
           },
         });

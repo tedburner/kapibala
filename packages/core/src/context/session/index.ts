@@ -645,6 +645,20 @@ export class AgentSession {
   }
 
   /**
+   * 返回当前会话的只读系统提示词快照，供旁路问询（`/btw`）复用前缀以保持 Prompt Cache 命中。
+   *
+   * 优先返回最近一次真实模型请求渲染的提示词以保证字节级前缀一致；
+   * 尚未发起请求时按当前活跃模型与投影历史即时装配，无副作用且不修改会话状态。
+   */
+  getSystemPrompt(): string | undefined {
+    if (this.lastRenderedSystemPrompt) return this.lastRenderedSystemPrompt;
+    if (this.destroyed) return undefined;
+    const profile = this.lastPrimaryProfile ?? this.getActiveProfile();
+    const projectedHistory = this.context.project(this.history);
+    return this.createPromptAssembler(profile, projectedHistory).assemble();
+  }
+
+  /**
    * 捕获当前父轮 Fork 快照；仅在已有真实模型请求后可用。
    *
    * 保证：

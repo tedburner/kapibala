@@ -1,4 +1,4 @@
-import { resolveApiKeyDetailed, v0115HostApi } from '@kiturone/kapibala-host/internal';
+import { resolveEffectiveApiKey, v0115HostApi } from '@kiturone/kapibala-host/internal';
 import { resolveCommandOutput } from '../command-output.js';
 import type { CommandHandler } from './dispatcher.js';
 
@@ -10,17 +10,23 @@ const { queryProviderBalance } = v0115HostApi;
 export const balanceCommand: CommandHandler = async (args, ctx) => {
   const out = resolveCommandOutput(ctx);
   const forceRefresh = args.includes('--refresh');
-  const activeModelId = ctx.session.getStats().activeModel || ctx.settings.defaultModel;
-  const profile =
-    ctx.settings.profiles.find((p) => p.id === activeModelId) ??
-    ctx.settings.profiles.find((p) => p.id === ctx.settings.defaultModel);
+  const activeProfile =
+    typeof ctx.session.getActiveProfile === 'function' ? ctx.session.getActiveProfile() : undefined;
+  const activeModelId = activeProfile?.id;
+  const profile = activeModelId
+    ? ctx.settings.profiles.find((p) => p.id === activeModelId)
+    : ctx.settings.profiles.find((p) => p.id === ctx.settings.defaultModel);
 
   if (!profile) {
-    out.error('当前未找到活跃模型配置，无法查询余额。');
+    out.error(
+      activeModelId
+        ? `当前活跃模型 '${activeModelId}' 未在模型配置中找到，无法查询余额。`
+        : '当前未找到活跃模型配置，无法查询余额。',
+    );
     return;
   }
 
-  const keyInfo = resolveApiKeyDetailed(profile, ctx.settings);
+  const keyInfo = resolveEffectiveApiKey(profile, ctx.settings, ctx.homeDir);
   const result = await queryProviderBalance(profile, keyInfo?.key, { forceRefresh });
 
   if (!result.supported) {

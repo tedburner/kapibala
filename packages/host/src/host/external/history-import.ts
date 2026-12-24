@@ -133,6 +133,7 @@ function parseExternalRecord(
   timestamp?: number;
   cwd?: string;
   sessionId?: string;
+  recordKind?: 'response_item' | 'event_msg';
 } {
   const rawTs = raw.timestamp;
   const timestamp =
@@ -171,16 +172,26 @@ function parseExternalRecord(
     const role = payload.role === 'user' || payload.role === 'assistant' ? payload.role : undefined;
     if (role) {
       const text = extractSafeText(payload.content);
-      return { role, text: text || undefined, timestamp };
+      return { role, text: text || undefined, timestamp, recordKind: 'response_item' };
     }
   }
   if (raw.type === 'event_msg' && raw.payload && typeof raw.payload === 'object') {
     const payload = raw.payload as Record<string, unknown>;
     if (payload.type === 'user_message' && typeof payload.message === 'string') {
-      return { role: 'user', text: payload.message.trim() || undefined, timestamp };
+      return {
+        role: 'user',
+        text: payload.message.trim() || undefined,
+        timestamp,
+        recordKind: 'event_msg',
+      };
     }
     if (payload.type === 'agent_message' && typeof payload.message === 'string') {
-      return { role: 'assistant', text: payload.message.trim() || undefined, timestamp };
+      return {
+        role: 'assistant',
+        text: payload.message.trim() || undefined,
+        timestamp,
+        recordKind: 'event_msg',
+      };
     }
   }
   return { timestamp };
@@ -235,6 +246,14 @@ function parseExternalHistoryFile(
   }
   const lines = content.split(/\r?\n/);
   const messages: CanonicalMessage[] = [];
+  // Codex JSONL 常对同一轮消息同时写入 response_item 与 event_msg；按相邻异源镜像配对去重，
+  // 既避免双倍导入，又不误伤单源格式或多轮中内容相同的合法消息。
+  const codexMeta: Array<{
+    role: 'user' | 'assistant';
+    text: string;
+    recordKind?: 'response_item' | 'event_msg';
+    paired: boolean;
+  }> = [];
   let skippedLines = 0;
   let projectRoot: string | undefined;
   let externalId = path.basename(filePath, '.jsonl');
@@ -259,6 +278,26 @@ function parseExternalHistoryFile(
     if (item.sessionId) externalId = item.sessionId;
     if (item.timestamp && item.timestamp > latestTs) latestTs = item.timestamp;
     if (item.role && item.text) {
+      if (source === 'codex' && item.recordKind) {
+        const prev = codexMeta.at(-1);
+        if (
+          prev &&
+          !prev.paired &&
+          prev.role === item.role &&
+          prev.text === item.text &&
+          prev.recordKind !== undefined &&
+          prev.recordKind !== item.recordKind
+        ) {
+          prev.paired = true;
+          continue;
+        }
+        codexMeta.push({
+          role: item.role,
+          text: item.text,
+          recordKind: item.recordKind,
+          paired: false,
+        });
+      }
       messages.push({
         role: item.role,
         content: [{ type: 'text', text: item.text }],

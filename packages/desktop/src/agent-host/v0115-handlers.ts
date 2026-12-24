@@ -1,9 +1,15 @@
-import { type CanonicalMessage, type EventLogger, SessionManager } from '@kiturone/kapibala';
+import {
+  type CanonicalMessage,
+  type EventLogger,
+  type ModelProfile,
+  SessionManager,
+} from '@kiturone/kapibala';
 import { loadSettings } from '@kiturone/kapibala-host/host';
 import {
   createModelBinding,
   mutateGlobalSettings,
-  resolveApiKeyDetailed,
+  providerCategory,
+  resolveEffectiveApiKey,
   v0115HostApi,
 } from '@kiturone/kapibala-host/internal';
 import { type Method, PARAMS, type Params } from '../shared/contracts.js';
@@ -58,14 +64,22 @@ export async function handleV0115DesktopRpc(
       const liveCandidate = ctx.getLiveSession?.(p.sessionId);
       const live = liveCandidate?.workspaceId === p.workspaceId ? liveCandidate : undefined;
       const activeModelId = live?.getActiveModel?.();
-      const profile =
-        (activeModelId
-          ? loaded.settings.profiles.find((item) => item.id === activeModelId && !item.disabled)
-          : undefined) ??
-        loaded.settings.profiles.find(
-          (item) => item.id === loaded.settings.defaultModel && !item.disabled,
-        ) ??
-        loaded.settings.profiles.find((item) => !item.disabled);
+      let profile: ModelProfile | undefined;
+      if (activeModelId) {
+        profile = loaded.settings.profiles.find(
+          (item) => item.id === activeModelId && !item.disabled,
+        );
+        if (!profile) {
+          throw new Error(
+            `当前活跃模型 '${activeModelId}' 未在配置中找到或已禁用，为避免上下文发往错误厂商，已中止旁路问询。`,
+          );
+        }
+      } else {
+        profile =
+          loaded.settings.profiles.find(
+            (item) => item.id === loaded.settings.defaultModel && !item.disabled,
+          ) ?? loaded.settings.profiles.find((item) => !item.disabled);
+      }
       if (!profile) throw new Error('未找到可用模型配置');
       const binding = createModelBinding(profile, loaded.settings, {
         homeDir: ctx.homeDir,
@@ -86,8 +100,14 @@ export async function handleV0115DesktopRpc(
           } finally {
             await opened.release();
           }
-        } catch {
-          // 新建未落盘会话允许空上下文直接旁路问询
+        } catch (err) {
+          const code = (err as { code?: string } | null)?.code;
+          if (code !== 'SESSION_NOT_FOUND' && code !== 'ENOENT') {
+            throw new Error(
+              `读取会话历史失败，已中止旁路问询以避免丢失上下文：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          // 仅新建未落盘会话允许空上下文直接旁路问询
         }
       }
       const res = await v0115HostApi.runSideAsk({
@@ -199,10 +219,24 @@ export async function handleV0115DesktopRpc(
       const p = PARAMS[method].parse(params) as Params<'privacy.sessionSummary'>;
       const loaded = loadSettings({ homeDir: ctx.homeDir, includeProject: false });
       const summary = v0115HostApi.getSessionPrivacySummary(p.sessionId);
+      const privacyConfig = loaded.settings.privacy;
+      const activeModelId = ctx.getLiveSession?.(p.sessionId)?.getActiveModel?.();
+      const activeProfile =
+        (activeModelId
+          ? loaded.settings.profiles.find((item) => item.id === activeModelId)
+          : undefined) ??
+        loaded.settings.profiles.find((item) => item.id === loaded.settings.defaultModel);
+      const exemptModel = Boolean(
+        privacyConfig?.enabled &&
+          activeProfile &&
+          (privacyConfig.unredactedProviders?.includes(providerCategory(activeProfile)) ||
+            privacyConfig.unredactedProviders?.includes(activeProfile.id)),
+      );
       return {
         handled: true,
         result: {
-          enabled: loaded.settings.privacy?.enabled === true,
+          enabled: privacyConfig?.enabled === true,
+          exemptModel,
           ...summary,
         },
       };
@@ -270,7 +304,7 @@ export async function handleV0115DesktopRpc(
         loaded.settings.profiles.find((item) => item.id === targetId) ??
         loaded.settings.profiles[0];
       if (!profile) throw new Error('未找到可查询余额的模型配置');
-      const key = resolveApiKeyDetailed(profile, loaded.settings)?.key;
+      const key = resolveEffectiveApiKey(profile, loaded.settings, ctx.homeDir)?.key;
       const res = await v0115HostApi.queryProviderBalance(profile, key, {
         forceRefresh: p.forceRefresh,
       });

@@ -18,12 +18,18 @@ export const handoffCommand: CommandHandler = async (args, ctx) => {
     return;
   }
 
+  const activeProfile =
+    typeof ctx.session.getActiveProfile === 'function' ? ctx.session.getActiveProfile() : undefined;
   const targetModelId =
     parsed.modelId ??
     ctx.settings.modelRouting?.summary ??
-    ctx.session.getStats().activeModel ??
+    activeProfile?.id ??
     ctx.settings.defaultModel;
   const profile = ctx.settings.profiles.find((candidate) => candidate.id === targetModelId);
+  if (parsed.modelId && !profile) {
+    out.error(`未找到指定的交接模型 '${parsed.modelId}'，请先用 /model 检查已配置模型。`);
+    return;
+  }
   const binding = profile
     ? createModelBinding(profile, ctx.settings, {
         allowMissingCredentials: true,

@@ -28,6 +28,8 @@ export function SideAskPopover({ open, workspaceId, sessionId, onClose }: SideAs
     if (!q) return;
     setLoading(true);
     setError(null);
+    setAnswer(null);
+    setMeta(null);
     try {
       const res = await window.kapibala.v0115.sideAsk({
         workspaceId,

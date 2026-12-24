@@ -6,7 +6,8 @@ import type {
   Usage,
 } from '@kiturone/kapibala';
 import { createModelBinding } from '../model-bindings.js';
-import { type UserSettings, detectProviderFamily, resolveApiKeyDetailed } from '../settings.js';
+import { resolveEffectiveApiKey } from '../model-bindings.js';
+import { type UserSettings, detectProviderFamily } from '../settings.js';
 
 /** `/advisor` 命令行参数解析结果。 */
 export interface ParsedAdvisorInput {
@@ -120,6 +121,7 @@ export function pickAdvisorProfile(
   settings: UserSettings,
   currentProfile: ModelProfile,
   requestedModelId?: string,
+  homeDir?: string,
 ): { profile: ModelProfile; crossVendor: boolean } {
   const currentFamily = detectProviderFamily(currentProfile);
   if (requestedModelId) {
@@ -137,7 +139,7 @@ export function pickAdvisorProfile(
     (profile) =>
       profile.disabled !== true &&
       profile.id !== currentProfile.id &&
-      Boolean(resolveApiKeyDetailed(profile, settings)),
+      Boolean(resolveEffectiveApiKey(profile, settings, homeDir)),
   );
   const crossVendorCandidate = candidates.find(
     (profile) => detectProviderFamily(profile) !== currentFamily,
@@ -204,6 +206,7 @@ export async function runAdvisor(options: RunAdvisorOptions): Promise<AdvisorRes
     options.settings,
     options.currentProfile,
     options.requestedModelId,
+    options.homeDir,
   );
   const provider = options.createProvider
     ? options.createProvider(profile)

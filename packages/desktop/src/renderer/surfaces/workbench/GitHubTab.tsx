@@ -299,7 +299,10 @@ export function GitHubTab({ workspaceId, worktreeId, onSendToComposer }: GitHubT
             className="kpbl-textarea"
             rows={3}
             value={draftBody}
-            onChange={(e) => setDraftBody(e.target.value)}
+            onChange={(e) => {
+              setDraftBody(e.target.value);
+              if (confirming) setConfirming(false);
+            }}
             placeholder={
               isEn ? 'Write your comment draft…' : '输入评论草稿（必须人工二次确认才会提交）…'
             }

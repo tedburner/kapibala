@@ -230,5 +230,51 @@ describe('v0.1.15 desktop RPC handlers', () => {
         confirmedByUser: true,
       }).success,
     ).toBe(false);
+
+    // 12. collab.sideAsk 活跃模型 ID 未命中配置时必须明确中止，不得静默回退到其他厂商默认模型
+    await expect(
+      handleV0115DesktopRpc(
+        'collab.sideAsk',
+        { workspaceId: 'ws-1', sessionId: 'sess-live-1', question: 'hi' },
+        {
+          ...ctx,
+          getLiveSession: () => ({
+            workspaceId: 'ws-1',
+            getHistory: () => [],
+            getActiveModel: () => 'DeepSeek Display Name (not an ID)',
+          }),
+        },
+      ),
+    ).rejects.toThrow(/避免上下文发往错误厂商/);
+
+    // 13. privacy.sessionSummary 在活跃模型命中免脱敏白名单时返回 exemptModel: true
+    await handleV0115DesktopRpc(
+      'privacy.save',
+      {
+        config: {
+          enabled: true,
+          secrets: true,
+          pii: true,
+          unredactedProviders: ['deepseek-flash'],
+        },
+      },
+      ctx,
+    );
+    const exemptRes = await handleV0115DesktopRpc(
+      'privacy.sessionSummary',
+      { sessionId: 'sess-live-2' },
+      {
+        ...ctx,
+        getLiveSession: () => ({
+          workspaceId: 'ws-1',
+          getHistory: () => [],
+          getActiveModel: () => 'deepseek-flash',
+        }),
+      },
+    );
+    expect(exemptRes.result as { enabled: boolean; exemptModel?: boolean }).toMatchObject({
+      enabled: true,
+      exemptModel: true,
+    });
   });
 });

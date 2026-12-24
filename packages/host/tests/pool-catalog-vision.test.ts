@@ -16,11 +16,12 @@ import {
   loadModelsDevCatalog,
   refreshModelsDevCatalog,
 } from '../src/host/catalog/index.js';
+import { pickAdvisorProfile } from '../src/host/collaboration/index.js';
 import {
   VisionBridgeProvider,
   sanitizeVisionBridgeConfig,
 } from '../src/host/media/vision-bridge.js';
-import { createModelBinding } from '../src/host/model-bindings.js';
+import { createModelBinding, resolveEffectiveApiKey } from '../src/host/model-bindings.js';
 import {
   AccountPoolProvider,
   addPoolAccount,
@@ -28,9 +29,10 @@ import {
   clearBalanceCache,
   loadCredentialPools,
   queryProviderBalance,
+  removePoolAccount,
   resetPoolAccountStatus,
 } from '../src/host/pool/index.js';
-import { createUserSettingsSkeleton } from '../src/host/settings.js';
+import { BUILTIN_PROFILES, createUserSettingsSkeleton } from '../src/host/settings.js';
 
 const tempDirs: string[] = [];
 
@@ -343,5 +345,52 @@ describe('v0.1.15 M2 account pool, balance, models.dev catalog, and Vision Bridg
     });
     expect(sanitized.concurrency).toBe(2);
     expect(sanitized.timeoutMs).toBe(120_000);
+  });
+
+  it('never reuses removed pool key as fallback and resolves pool-only credentials consistently', async () => {
+    const homeDir = makeTempDir('kpbl-pool-revoke-');
+    const created = addPoolAccount(
+      'deepseek',
+      { label: 'Only Slot', apiKey: 'sk-revoked-pool-key' },
+      homeDir,
+    );
+    const deepseekProfile: ModelProfile = {
+      id: 'deepseek-chat',
+      name: 'DeepSeek Chat',
+      provider: 'openai-compatible',
+      baseURL: 'https://api.deepseek.com/v1',
+      apiKeyEnv: 'KPBL_UNSET_DEEPSEEK_KEY_TEST',
+      modelName: 'deepseek-chat',
+    };
+    const settings = {
+      ...createUserSettingsSkeleton(),
+      profiles: [
+        deepseekProfile,
+        ...structuredClone(BUILTIN_PROFILES).filter((p) => p.id !== 'deepseek-chat'),
+      ],
+    };
+
+    // 仅配置额度池时 resolveEffectiveApiKey 与 pickAdvisorProfile 均能识别池内凭据
+    const resolved = resolveEffectiveApiKey(deepseekProfile, settings, homeDir);
+    expect(resolved).toEqual({ key: 'sk-revoked-pool-key', source: 'pool' });
+
+    const anthropic = settings.profiles.find((p) => p.provider === 'anthropic')!;
+    const picked = pickAdvisorProfile(settings, anthropic, undefined, homeDir);
+    expect(picked.crossVendor).toBe(true);
+    expect(picked.profile.id).toBe('deepseek-chat');
+
+    // 创建绑定后立即删除最后一个池槽位，继续发请求必须 fail-closed 报错，严禁复用已删密钥
+    const binding = createModelBinding(deepseekProfile, settings, { homeDir });
+    expect(removePoolAccount('deepseek', created.id, homeDir)).toBe(true);
+    expect(resolveEffectiveApiKey(deepseekProfile, settings, homeDir)).toBeUndefined();
+
+    const iter = binding.provider.create({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }], timestamp: 1 }],
+    });
+    await expect(async () => {
+      for await (const _ of iter) {
+        // should fail before yielding
+      }
+    }).rejects.toMatchObject({ code: 'MODEL_CREDENTIALS_MISSING' });
   });
 });

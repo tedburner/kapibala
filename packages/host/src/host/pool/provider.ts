@@ -5,6 +5,7 @@ import {
   type ModelEvent,
   type ModelProvider,
   type ModelRequest,
+  assembleCanonicalToolResults,
 } from '@kiturone/kapibala';
 import { classifyPoolFailure, selectPoolAccount } from './selector.js';
 import { loadCredentialPools, mutateCredentialPools } from './store.js';
@@ -18,15 +19,24 @@ export interface AccountPoolProviderOptions {
   readonly sessionId?: string;
   /** 根据选中的账号 apiKey 构造底层 `ModelProvider`。 */
   readonly createInnerProvider: (apiKey: string) => ModelProvider;
-  /** 仅单槽或未配置池时使用的回退底层 Provider。 */
-  readonly fallbackProvider: ModelProvider;
+  /**
+   * 仅当存在独立（非池内）凭据时才传入的回退底层 Provider。
+   * 严禁将池内账号密钥固化为 `fallbackProvider`，否则删除最后一个槽位后仍可能继续使用已撤销密钥。
+   */
+  readonly fallbackProvider?: ModelProvider;
+  /** 无独立 `fallbackProvider` 时声明 Provider 协议名。 */
+  readonly providerName?: string;
+  /** 无独立 `fallbackProvider` 时声明绑定元信息。 */
+  readonly binding?: ModelProvider['binding'];
+  /** 无独立 `fallbackProvider` 时声明凭据就绪标记。 */
+  readonly credentialsReady?: boolean;
 }
 
 /**
  * 同 Provider 多账号/多订阅额度池与自动故障转移 Provider 装饰器。
  *
  * 约束与安全边界：
- * - 若对应分组未配置多账号池（或仅有 0 个启用槽位），零开销直接透传 `fallbackProvider`；
+ * - 若对应分组未配置多账号池（或仅有 0 个启用槽位）：存在独立 `fallbackProvider` 时透传，否则 fail-closed 抛出缺密钥错误；
  * - 仅在尚未向消费端产出任何流式事件前触发切槽重试，防止半截流式输出拼接损坏；
  * - 切槽、冷却与标死全部经文件锁合并写盘并写入 `host.pool` 审计事件（严禁记录 API Key）。
  */
@@ -36,23 +46,37 @@ export class AccountPoolProvider implements ModelProvider {
   readonly credentialsReady?: boolean;
 
   constructor(private readonly options: AccountPoolProviderOptions) {
-    this.name = options.fallbackProvider.name;
-    this.binding = options.fallbackProvider.binding;
-    this.credentialsReady = options.fallbackProvider.credentialsReady;
+    this.name = options.fallbackProvider?.name ?? options.providerName ?? options.providerGroup;
+    this.binding = options.fallbackProvider?.binding ?? options.binding;
+    this.credentialsReady =
+      options.fallbackProvider?.credentialsReady ?? options.credentialsReady ?? true;
   }
 
   assembleToolResults(
     results: Parameters<ModelProvider['assembleToolResults']>[0],
   ): CanonicalMessage[] {
-    return this.options.fallbackProvider.assembleToolResults(results);
+    if (this.options.fallbackProvider) {
+      return this.options.fallbackProvider.assembleToolResults(results);
+    }
+    return assembleCanonicalToolResults(results);
   }
 
   async *create(req: ModelRequest): AsyncIterable<ModelEvent> {
     const poolsFile = loadCredentialPools(this.options.homeDir);
     const pool = poolsFile.pools[this.options.providerGroup];
     if (!pool || pool.accounts.filter((a) => a.enabled).length === 0) {
-      yield* this.options.fallbackProvider.create(req);
-      return;
+      if (this.options.fallbackProvider) {
+        yield* this.options.fallbackProvider.create(req);
+        return;
+      }
+      throw new ModelError(
+        `厂商分组 '${this.options.providerGroup}' 已无可用额度池账号且未配置独立密钥，请重新添加账号或配置厂商密钥。`,
+        {
+          code: 'MODEL_CREDENTIALS_MISSING',
+          stage: 'request',
+          retryable: false,
+        },
+      );
     }
 
     const triedIds = new Set<string>();
@@ -90,8 +114,18 @@ export class AccountPoolProvider implements ModelProvider {
       }, this.options.homeDir);
 
       if (poolMissing) {
-        yield* this.options.fallbackProvider.create(req);
-        return;
+        if (this.options.fallbackProvider) {
+          yield* this.options.fallbackProvider.create(req);
+          return;
+        }
+        throw new ModelError(
+          `厂商分组 '${this.options.providerGroup}' 额度池已被移除且未配置独立密钥，请重新添加账号或配置厂商密钥。`,
+          {
+            code: 'MODEL_CREDENTIALS_MISSING',
+            stage: 'request',
+            retryable: false,
+          },
+        );
       }
 
       if (!pickedAccount) {

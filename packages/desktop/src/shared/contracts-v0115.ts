@@ -279,6 +279,7 @@ export const V0115_RESULTS = {
   'privacy.sessionSummary': z
     .object({
       enabled: z.boolean(),
+      exemptModel: z.boolean().optional(),
       totalEntries: z.number().int().nonnegative(),
       secretHits: z.number().int().nonnegative(),
       piiHits: z.number().int().nonnegative(),
