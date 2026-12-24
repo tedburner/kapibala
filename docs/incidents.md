@@ -1,0 +1,27 @@
+# Incidents（线上与验收事故评测集）
+
+记录到达用户、已发布版本或集成验收阶段的真实缺陷（"Incidents are the eval"）。修复此类缺陷时，**必须在同一个改动中向本表追加一行**，明确：
+
+- `Introduced`：确认引入该缺陷的 commit 短哈希；未确认时填 `unknown`。
+- `Fixed`：修复 commit 短哈希；本地尚未提交的改动可先填 `pending`，合入前替换为实际提交或由发版前复核补齐。
+- `Layer`：本应拦截该缺陷的**最早层级**，必须取自下表枚举值。
+- `Caught by`：现在锁住该缺陷的真实测试文件、门禁脚本路径或具体测试名（用反引号包裹）。
+
+`scripts/check-incidents.ts` 会在 `pnpm lint` 中自动校验每行格式、层级合法性、提交存在性（完整历史下）以及 `Caught by` 指向的文件或测试真实存在。
+
+## 拦截层级（从早到晚）
+
+- `write-time`：编写阶段的自查、同类点位排查、类型约束或本地预提交检查。
+- `check`：静态门禁（`pnpm typecheck` 与 `pnpm lint` 中的边界/契约/公钥/可观测/不变量脚本）。
+- `unit`：单元与模块集成测试（`pnpm test`）。
+- `compat`：跨版本协议兼容门禁（`pnpm verify:compat`）。
+- `desktop-e2e`：桌面端与打包产物 E2E（`pnpm verify:desktop` / `packaged-e2e`）。
+- `soak`：长稳运行与平台验收（`pnpm verify:soak` / `pnpm verify:platform`）。
+- `review`：人工/Agent diff 审阅或专项安全/架构审计。
+- `field`：仅真实用户环境、网络或操作系统配置才会暴露的问题。
+
+## Incidents
+
+| ID | Reported | Symptom | Introduced | Fixed | Layer | Caught by |
+|---|---|---|---|---|---|---|
+| I-01 | 2026-12-07 | 根目录误建 `CLAUDE.md` 会屏蔽 `AGENTS.md` 与嵌套规则链路 | unknown | `8bcf2f8` | check | `scripts/check-repo-invariants.ts`, `scripts/tests/repo-invariants.test.ts` |
