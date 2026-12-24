@@ -30,7 +30,7 @@
 写操作绝不会由模型或面板自动执行：
 
 1. 在 Issue 行点击「起草评论」，或在 PR 行点击「起草评审」，在草稿区输入内容。
-2. 点击 **预览并确认**，进入二次确认状态。
+2. 点击 **预览并确认**，进入二次确认状态；若在确认后继续修改正文，确认态会自动撤销，需重新确认。
 3. 点击 **确认提交到 GitHub**，此时才会以 `confirmedByUser: true` 调用宿主写入接口并执行对应 `gh` 命令。
 
 宿主侧（`GitHubWorkbenchService`）再次强制校验 `confirmedByUser === true`：未确认请求直接拒绝并记录 `github.write_rejected` 审计事件；确认成功后记录 `github.write_confirmed`。审计字段仅包含仓库目录摘要 `repoDigest`、动作 `ghAction`、条目编号与 `confirmed` 状态，不记录评论正文。

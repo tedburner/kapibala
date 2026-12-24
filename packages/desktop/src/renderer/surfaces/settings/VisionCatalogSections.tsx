@@ -287,18 +287,18 @@ export function VisionCatalogSections({
               label={isEn ? 'Max Concurrency' : '最大并发转述数'}
               type="number"
               min={1}
-              max={8}
+              max={4}
               value={String(vision.concurrency ?? 2)}
               disabled={hostDown}
               onValueChange={(next) => {
                 const parsed = Number.parseInt(next, 10);
                 setVision((v) => ({
                   ...v,
-                  concurrency: Number.isFinite(parsed) ? Math.min(8, Math.max(1, parsed)) : 2,
+                  concurrency: Number.isFinite(parsed) ? Math.min(4, Math.max(1, parsed)) : 2,
                 }));
               }}
               description={
-                isEn ? 'Between 1 and 8 concurrent images.' : '同时转述的图片上限（1–8）。'
+                isEn ? 'Between 1 and 4 concurrent images.' : '同时转述的图片上限（1–4）。'
               }
             />
           </div>
