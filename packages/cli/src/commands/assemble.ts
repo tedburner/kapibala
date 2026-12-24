@@ -1,6 +1,9 @@
+import { advisorCommand } from './advisor.js';
 import { agentsCommand } from './agents.js';
 import { archiveCommand } from './archive.js';
+import { balanceCommand } from './balance.js';
 import { branchCommand } from './branch.js';
+import { btwCommand } from './btw.js';
 import type { CommandDefinition } from './catalog.js';
 import { COMMAND_CATALOG } from './catalog.js';
 import { checkpointsCommand } from './checkpoints.js';
@@ -12,6 +15,7 @@ import { CommandDispatcher, type CommandHandler } from './dispatcher.js';
 import { evidenceCommand } from './evidence.js';
 import { externalCommand } from './external.js';
 import { forkCommand } from './fork.js';
+import { handoffCommand } from './handoff.js';
 import { helpCommand } from './help.js';
 import { historyCommand, newCommand, renameCommand, resumeCommand } from './history.js';
 import { hooksCommand } from './hooks.js';
@@ -82,6 +86,10 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     watches: watchesCommand,
     cron: cronCommand,
     external: externalCommand,
+    btw: btwCommand,
+    advisor: advisorCommand,
+    handoff: handoffCommand,
+    balance: balanceCommand,
     exit: async (_args, context) => {
       await context.onExit();
     },

@@ -95,6 +95,39 @@ export function buildSettingsNavItems(
       keywords: 'routing default planning execution fast summary 路由 默认',
     },
     {
+      id: 'pool',
+      group: 'general',
+      label: locale === 'en' ? 'Pool & Vision' : '额度池与视觉桥',
+      icon: 'sliders',
+      description:
+        locale === 'en'
+          ? 'Multi-account failover pools, balances, models.dev catalog, and Vision Bridge'
+          : '同厂商多账号额度池、余额查询、models.dev 目录刷新与纯文本视觉桥',
+      keywords: 'pool failover balance models.dev vision bridge 额度池 余额 视觉桥',
+    },
+    {
+      id: 'channels',
+      group: 'workflow',
+      label: locale === 'en' ? 'IM Channels' : '外部通道',
+      icon: 'plugs-connected',
+      description:
+        locale === 'en'
+          ? 'Feishu long-connection and Slack Socket Mode bridges'
+          : '飞书官方长连接与 Slack Socket Mode 出站机器人桥接',
+      keywords: 'feishu lark slack bot channel bridge 飞书 机器人 通道',
+    },
+    {
+      id: 'privacy',
+      group: 'operations',
+      label: locale === 'en' ? 'Privacy Redaction' : '隐私脱敏',
+      icon: 'shield-check',
+      description:
+        locale === 'en'
+          ? 'Transparent pre-model secret/PII redaction, lossless putback & offline sandbox'
+          : '发模型前本地透明隐私脱敏、流式无损回填、Fail-Closed 与离线试测',
+      keywords: 'privacy redact mask pii secret fail-closed 隐私 脱敏 占位符',
+    },
+    {
       id: 'agents',
       group: 'agents',
       label: tr('settings.nav.agents'),

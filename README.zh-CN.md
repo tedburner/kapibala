@@ -92,6 +92,15 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 
 内置 Stdio 与 Streamable HTTP 双传输 MCP 客户端，每次启动服务绑定完整配置摘要逐个批准，配置一旦改动即重新待批。图形界面与 CLI 均支持从 Claude Desktop、Claude Code、Codex、Cursor、OpenCode 一键扫描脱敏预览，将已有的技能包（`SKILL.md`）与 MCP 服务配置一次性导入自有目录。
 
+### 多 Agent 协作流、本地透明隐私脱敏与外部通道
+
+- **协作流与外部历史导入**：`/btw <问题>` 执行单轮无工具旁路问询，不打断主任务、不写入主会话历史；`/advisor` 拉起只读顾问模型提供异构视角二意见（支持 `--keep` 保留为委派会话或 `--external` 直派外部代理）；`/handoff` 把当前会话浓缩为 8 段自包含交接简报并派发到全新独立会话（支持 `--worktree` 隔离）；`/history import` 只读扫描本机 Claude Code / Codex 历史 JSONL，一次性导入为原生会话副本并记录溯源信息。
+- **本地透明隐私脱敏**：全局 `settings.json` 的 `privacy` 策略在请求离开本机前，将高置信度密钥与个人敏感信息（API Key、PEM 私钥、JWT、连接串密码、`.env` 密钥、邮箱、手机号、身份证、银行卡、内网 IP 及自定义敏感词/正则）替换为会话内确定性的 HMAC 占位符，在响应流与工具参数中无损回填；原值仅驻内存、零落盘，扫描异常或超时严格 Fail-Closed 阻断。桌面「设置 → 隐私脱敏」内置离线试测沙盒，右侧「上下文」标签实时展示脱敏命中卡片。
+- **多账号额度池、余额、目录与视觉桥**：同厂商多 Key 额度池支持 `priority` / `least_used` / `round_robin` 选槽与 401/402/429/5xx 自动故障转移；`/balance` 查询 DeepSeek / Moonshot / OpenRouter 余额（5 分钟缓存）；`models.dev` 目录按需刷新并生成不覆盖手填值的增量补全建议；Vision Bridge 在隐私联动 Fail-Closed 门禁下为纯文本模型转述图片。
+- **飞书 / Slack 机器人与 GitHub 工作台**：基于出站长连接的飞书长连接与 Slack Socket Mode 机器人桥接（零公网 URL、严格拥有者/群聊白名单、排除自身消息、5 条机器人连续消息熔断）；桌面右侧工作台 GitHub 标签基于本机 `gh` CLI 只读浏览 Issue/PR 与有界 Diff，所有写操作必须经过草稿与两次人工确认。
+
+详细用法见独立指南：[多 Agent 协作流](docs/collaboration.md)、[隐私脱敏](docs/privacy-redaction.md)、[额度池与视觉桥](docs/credential-pools.md)、[外部通道](docs/channels.md) 与 [GitHub 工作台](docs/github-workbench.md)。
+
 **开箱即用的细节：**
 
 - **原生多协议、缓存计费与多模态视觉**：内置 **8 家厂商 / 20 款模型**（目录 v6 含官方定价与视觉能力位），原生实现 Anthropic Messages（含自动 `cache_control` 断点）、OpenAI Responses 与 Chat Completions 兼容层，支持角色路由、同厂商共用单份密钥、分币种缓存计费，以及 `png/jpeg/gif/webp` 剪贴板粘贴/拖拽/`@图片`/`read_file` 看图闭环（非视觉模型自动降级占位不报错）。
@@ -181,6 +190,11 @@ kpbl daemon start                            # 启动本地受控守护进程（
 /permissions list                            # 查看三级权限规则与项目摘要审核状态
 /hooks list                                  # 查看全局/项目生命周期钩子与摘要审核状态
 /logs 50 --level warn --audit                # 多维检索系统运行与永久安全审计日志
+/btw 这个接口的超时时间是多少？                # 单轮旁路问询，不打断当前任务、不写主历史
+/advisor --keep 审阅这套脱敏架构                # 只读异构顾问，保留为可续聊委派
+/handoff --worktree 接力完成集成测试            # 结构化交接并派发新会话
+/balance --refresh                           # 查询当前厂商账户余额
+/history import --source claude              # 只读导入本机 Claude Code 历史
 ```
 
 ### 3. 登录外部代理或配置模型密钥
@@ -278,10 +292,15 @@ pnpm verify:desktop  # 桌面完整门禁：生产构建 → 类型与产物边�
 
 | 文档 | 内容 |
 |---|---|
-| [版本发布与路线图](docs/RELEASES.md) | 版本号规则、`v0.0.1–v0.1.12` 交付明细及 `v0.1.13` Local Daemon / 远程多线路规划 |
+| [版本发布与路线图](docs/RELEASES.md) | 版本号规则、`v0.0.1–v0.1.15` 交付与规划记录 |
 | [桌面开发指南](docs/desktop-development.md) | 桌面四进程边界、开发调试与 [桌面发布流程](docs/desktop-release.md) |
 | [CLI 使用指南](docs/cli.md) | 命令行参数、全量 Slash 命令与终端快捷键 |
 | [配置系统](docs/configuration.md) | 配置文件层级、`$schema` 补全、内置模型目录与自动迁移 |
+| [多 Agent 协作流](docs/collaboration.md) | `/btw`、`/advisor`、`/handoff` 与本机 Claude Code / Codex 历史只读导入 |
+| [隐私脱敏](docs/privacy-redaction.md) | 发模型前本地透明脱敏、确定性占位符、自定义规则与 Fail-Closed 边界 |
+| [额度池与视觉桥](docs/credential-pools.md) | 多账号额度池、`/balance`、`models.dev` 建议与 Vision Bridge |
+| [外部通道](docs/channels.md) | 飞书长连接与 Slack Socket Mode 机器人、白名单与路由安全边界 |
+| [GitHub 工作台](docs/github-workbench.md) | 基于 `gh` CLI 的 Issue/PR 浏览、有界 Diff 与两步确认写操作 |
 | [本地宿主与协议](docs/local-host.md) | `daemon` / `connect` / `serve --stdio` 与 [Wire v2 协议规范](docs/local-protocol.md) |
 | [MCP 使用指南](docs/mcp.md) | MCP 服务器配置、逐服务配置摘要批准与跨工具导入 |
 | [技能体系](docs/skills.md) | `SKILL.md` 规范、信任边界、按需加载与跨工具导入诊断 |

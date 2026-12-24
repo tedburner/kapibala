@@ -8,8 +8,10 @@ import {
   ArchivesPage,
   type ManagedWorktreeSummary,
 } from './ArchivesPage.js';
+import { ChannelsPage } from './ChannelsPage.js';
 import { DiagnosticsPage } from './DiagnosticsPage.js';
 import { ExternalHarnessesPage } from './ExternalHarnessesPage.js';
+import { ExternalHistoryImportSection } from './ExternalHistoryImportSection.js';
 import { GeneralPage, type PreferredShellId } from './GeneralPage.js';
 import { HooksPage } from './HooksPage.js';
 import { LspPage } from './LspPage.js';
@@ -17,6 +19,8 @@ import { McpPage } from './McpPage.js';
 import { MemoryPage } from './MemoryPage.js';
 import { PermissionsPage } from './PermissionsPage.js';
 import { PluginsPage } from './PluginsPage.js';
+import { PoolVisionPage } from './PoolVisionPage.js';
+import { PrivacyPage } from './PrivacyPage.js';
 import { ProvidersPage } from './ProvidersPage.js';
 import { RemoteAccessPage } from './RemoteAccessPage.js';
 import { RoutingPage } from './RoutingPage.js';
@@ -100,6 +104,19 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
           hostDown={props.hostDown}
         />
       );
+    case 'pool':
+      return (
+        <PoolVisionPage
+          catalog={props.catalog}
+          reloadCatalog={props.reloadCatalog}
+          hostDown={props.hostDown}
+          report={props.report}
+        />
+      );
+    case 'channels':
+      return <ChannelsPage hostDown={props.hostDown} report={props.report} />;
+    case 'privacy':
+      return <PrivacyPage hostDown={props.hostDown} report={props.report} />;
     case 'agents':
       return (
         <AgentsPage
@@ -203,18 +220,26 @@ export function SettingsStageContent(props: SettingsStageContentProps) {
       );
     case 'archives':
       return (
-        <ArchivesPage
-          active
-          spaces={props.spaces}
-          archiveRevision={props.archiveRevision}
-          initialArchivedGroups={props.initialArchivedGroups}
-          managedWorktrees={props.managedWorktrees}
-          onArchivedChanged={props.onArchivedChanged}
-          onOpenRestoredConversation={props.onOpenRestoredConversation}
-          onRequestDelete={props.onRequestDelete}
-          onPruneWorktrees={props.onPruneWorktrees}
-          report={props.report}
-        />
+        <>
+          <ArchivesPage
+            active
+            spaces={props.spaces}
+            archiveRevision={props.archiveRevision}
+            initialArchivedGroups={props.initialArchivedGroups}
+            managedWorktrees={props.managedWorktrees}
+            onArchivedChanged={props.onArchivedChanged}
+            onOpenRestoredConversation={props.onOpenRestoredConversation}
+            onRequestDelete={props.onRequestDelete}
+            onPruneWorktrees={props.onPruneWorktrees}
+            report={props.report}
+          />
+          <ExternalHistoryImportSection
+            workspaceId={props.workspaceId}
+            hostDown={props.hostDown}
+            onImported={props.onArchivedChanged}
+            report={props.report}
+          />
+        </>
       );
     case 'diagnostics':
       return (

@@ -802,6 +802,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'ProcessGroup.tsx',
       'SessionHeader.tsx',
       'SessionStage.tsx',
+      'SideAskPopover.tsx',
       'TurnItem.tsx',
       'TurnModifiedBar.tsx',
       'VirtualTurnList.tsx',

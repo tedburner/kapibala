@@ -5,6 +5,7 @@ import {
   V0114_RESULTS,
   archivedSessionPreviewSchema as archivedSessionPreview,
 } from './contracts-v0114.js';
+import { type V0115DesktopApiExtension, V0115_PARAMS, V0115_RESULTS } from './contracts-v0115.js';
 import { type V019DesktopApiExtension, V019_PARAMS, V019_RESULTS } from './contracts-v019.js';
 import {
   type DesktopPreferences,
@@ -15,7 +16,6 @@ import {
 } from './observations.js';
 import type { PickedPreviewElement } from './preview-picker.js';
 export { DesktopPreferencesSchema, type DesktopPreferences };
-
 /** 桌面固定编码预算；不接受页面或环境变量扩大上限。 */
 export const LIMITS = Object.freeze({
   frame: 1024 * 1024,
@@ -1610,6 +1610,7 @@ export const PARAMS = {
   'app.reload': empty,
   'app.openExternal': z.object({ url: z.url().max(2048) }).strict(),
   ...V0114_PARAMS,
+  ...V0115_PARAMS,
   'preferences.read': empty,
   'preferences.update': preferencesPatch,
   'workspace.openDefault': empty,
@@ -2628,6 +2629,7 @@ export const RESULTS = {
   'app.reload': empty,
   'app.openExternal': empty,
   ...V0114_RESULTS,
+  ...V0115_RESULTS,
   'preferences.read': DesktopPreferencesSchema,
   'preferences.update': empty,
   'workspace.openDefault': workspace,
@@ -3121,7 +3123,8 @@ export const ReplySchema = z.discriminatedUnion('ok', [
 ]);
 /** 页面注入的 API 由每个命名方法组成；底层请求、通道和端口不暴露。 */
 export type DesktopAPI = V019DesktopApiExtension &
-  V0114DesktopApiExtension & {
+  V0114DesktopApiExtension &
+  V0115DesktopApiExtension & {
     /** 首帧仅返回 Main 验证来源后的主题枚举，不访问文件或提供同步业务调用。 */
     initialTheme(): 'light' | 'dark';
     ready(): Promise<void>;

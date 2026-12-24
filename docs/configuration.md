@@ -74,6 +74,33 @@ Kapibala 采用统一规范的 `.kapibala` 目录与 `settings.json` 命名。�
 - **声明式生命周期钩子**：`~/.kapibala/hooks.json`、`<projectRoot>/.kapibala/hooks.json`（拒绝符号链接越界，单文件读取上限 `1 MiB`）与用户侧启停覆写 `~/.kapibala/hooks-state.json`。
 - **项目配置摘要信任簿**：`~/.kapibala/trust-digests.json`（仅存用户全局目录，按 `fs.realpathSync.native` 规范化项目根保存已批准的 `permissions.json` / `hooks.json` SHA-256 摘要，文件变更自动重审）。
 - **多模态图片内容寻址库**：`~/.kapibala/blobs/<sha256>.<ext>`（魔数验真 `png / jpeg / gif / webp`，单图 `<= 10 MiB`，总配额 `512 MiB` LRU 回收）。
+- **多账号额度池**：`~/.kapibala/credential-pools.json`（`0600` 权限、跨进程文件锁合并读写，按厂商分组管理多 API Key 槽位、模型级冷却与 401/402/429/5xx 自动故障转移；字段与策略见 [额度池与视觉桥](credential-pools.md)）。
+- **外部 IM 机器人通道**：`~/.kapibala/channels.json`（`0600` 权限，仅全局层生效，保存飞书长连接与 Slack Socket Mode 凭据、绑定拥有者 ID 与允许接入的群聊白名单；配置与安全边界见 [外部通道](channels.md)）。
+- **`models.dev` 模型目录缓存**：`~/.kapibala/cache/models-dev.json`（按需拉取 `https://models.dev/api.json` 的本地缓存，离线回退内置兜底快照，补全建议绝不覆盖用户手填字段）。
+- **全局独占策略字段**：`settings.json` 中的 `privacy`（发模型前本地透明隐私脱敏）与 `visionBridge`（纯文本模型前置视觉桥）仅允许在全局 `~/.kapibala/settings.json` 生效，项目级 `.kapibala/settings.json` 禁止关闭或弱化。
+
+### 全局独占策略配置（`privacy` / `visionBridge`）
+
+以下两段只应写在全局 `~/.kapibala/settings.json`；项目级同名配置不会生效。字段细节分别见 [隐私脱敏](privacy-redaction.md) 与 [Vision Bridge](credential-pools.md)。
+
+```json
+{
+  "privacy": {
+    "enabled": true,
+    "secrets": true,
+    "pii": true,
+    "customWords": [],
+    "unredactedProviders": ["ollama"],
+    "allowRawImagesToVision": false
+  },
+  "visionBridge": {
+    "enabled": false,
+    "modelId": ""
+  }
+}
+```
+
+> 关闭 `visionBridge` 时允许 `modelId` 为空；开启时必须指定一个支持视觉的 Profile ID。开启隐私脱敏后默认阻断原始图片外发，需显式设置 `allowRawImagesToVision` 或将对应厂商加入 `unredactedProviders`。
 
 ## `AGENTS.md` 指令加载与 `.agents` 通用标准
 

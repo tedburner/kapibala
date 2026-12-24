@@ -58,6 +58,7 @@ import {
   recordMainControlClosed,
   recordMainEpochConnected,
   sanitizeMainFields,
+  writeExportFileAtomically,
 } from './main-logger.js';
 import {
   type AppMenuActions,
@@ -407,6 +408,7 @@ async function requestQuit(): Promise<void> {
   });
   return quitTask;
 }
+
 async function handle(method: Method, params: unknown, source: RpcEndpoint): Promise<unknown> {
   switch (method) {
     // 更新检查只由用户动作触发：不做启动时自动联网，也不进入宿主子进程。
@@ -580,10 +582,7 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       const e2eTarget = isolated ? process.env.KPBL_DESKTOP_E2E_EXPORT_PATH : undefined;
       if (e2eTarget) {
         await fs.promises.mkdir(path.dirname(e2eTarget), { recursive: true, mode: 0o700 });
-        await fs.promises.writeFile(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`, {
-          encoding: 'utf8',
-          mode: 0o600,
-        });
+        await writeExportFileAtomically(e2eTarget, `${JSON.stringify(bundle, null, 2)}\n`);
         return { saved: true, bundle };
       }
       if (!window || window.isDestroyed()) return { saved: false, bundle };
@@ -599,10 +598,7 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       if (picked.canceled || !picked.filePath) {
         return { saved: false, bundle };
       }
-      await fs.promises.writeFile(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
+      await writeExportFileAtomically(picked.filePath, `${JSON.stringify(bundle, null, 2)}\n`);
       return { saved: true, bundle };
     }
   }

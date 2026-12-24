@@ -21,6 +21,7 @@ export {
   ROUTABLE_MODEL_ROLES,
   createModelBinding,
   parsePrimaryModelRole,
+  resolveEffectiveApiKey,
 } from './model-bindings.js';
 export {
   probeModelCatalog,
@@ -513,18 +514,42 @@ export type {
   RunGitResult,
 } from './checkpoint/index.js';
 export {
+  type ActiveExecutionRun,
+  type AllocatedSubagentWorktree,
+  type ApplyWorktreeMergeOptions,
+  type ApplyWorktreeMergeResult,
+  type CreateWorktreeOptions,
+  type CreatedWorktree,
   DEFAULT_WORKTREE_COMMIT_MESSAGE,
+  type ExecutionRemovalFence,
   ExecutionRootCoordinator,
+  type ExecutionRunHandle,
+  type ExecutionSubsystemKind,
   MAX_GIT_LINK_READ_BYTES,
   MAX_WORKTREE_FILE_PATCH_BYTES,
   MAX_WORKTREE_INCLUDE_FILE_BYTES,
   MAX_WORKTREE_INCLUDE_TOTAL_BYTES,
   MAX_WORKTREE_TOTAL_PATCH_BYTES,
+  type RemoveWorktreeOptions,
+  type RemoveWorktreeResult,
+  type RunWorktreeGitOptions,
+  type RunWorktreeGitResult,
+  type SessionWorktreeBinding,
+  type SubagentWorktreeProvider,
+  type VerifyManagedWorktreeLinkInput,
   WORKTREE_BUCKET_MAX_RETRIES,
   WORKTREE_REGISTRY_FILE_NAME,
+  type WorktreeChangedFile,
+  type WorktreeDiffResult,
   WorktreeError,
+  type WorktreeErrorCode,
+  type WorktreeFileDiff,
+  type WorktreeMergePreview,
+  type WorktreeRecord,
   WorktreeRegistry,
   WorktreeService,
+  type WorktreeServiceOptions,
+  type WorktreeStatus,
   buildWorktreeGitEnv,
   copyWorktreeIncludeFiles,
   runWorktreeGit,
@@ -532,35 +557,14 @@ export {
   toExecutionRootKey,
   verifyManagedWorktreeLink,
 } from './worktree/index.js';
-export type {
-  ActiveExecutionRun,
-  AllocatedSubagentWorktree,
-  ApplyWorktreeMergeOptions,
-  ApplyWorktreeMergeResult,
-  CreateWorktreeOptions,
-  CreatedWorktree,
-  ExecutionRemovalFence,
-  ExecutionRunHandle,
-  ExecutionSubsystemKind,
-  RemoveWorktreeOptions,
-  RemoveWorktreeResult,
-  RunWorktreeGitOptions,
-  RunWorktreeGitResult,
-  SessionWorktreeBinding,
-  SubagentWorktreeProvider,
-  VerifyManagedWorktreeLinkInput,
-  WorktreeChangedFile,
-  WorktreeDiffResult,
-  WorktreeErrorCode,
-  WorktreeFileDiff,
-  WorktreeMergePreview,
-  WorktreeRecord,
-  WorktreeServiceOptions,
-  WorktreeStatus,
-} from './worktree/index.js';
 export {
+  type DiscoveredPlugin,
   PLUGIN_LIMITS,
+  type PluginDiagnostic,
+  type PluginSummary,
   PluginsService,
+  type PluginsServiceOptions,
+  type PluginsSnapshot,
   buildPluginDiscoveryRoots,
   computePluginDigest,
   discoverPluginsSnapshot,
@@ -569,31 +573,27 @@ export {
   parseDeclarativePluginBundle,
   resolveContainedPluginPath,
 } from './plugins/index.js';
-export type {
-  DiscoveredPlugin,
-  PluginDiagnostic,
-  PluginSummary,
-  PluginsServiceOptions,
-  PluginsSnapshot,
-} from './plugins/index.js';
-export { ProjectMemoryStore } from './memory/store.js';
-export type { MemoryState, ProjectMemoryStoreOptions } from './memory/store.js';
 export {
-  type ForkSkillLauncherOptions,
-  createForkSkillLauncher,
-} from './fork-skill-launcher.js';
-export { InsightsService } from './insights/index.js';
-export type {
-  InsightsDayBucket,
-  InsightsIndex,
-  InsightsServiceOptions,
-  InsightsSnapshot,
+  type MemoryState,
+  ProjectMemoryStore,
+  type ProjectMemoryStoreOptions,
+} from './memory/store.js';
+export { type ForkSkillLauncherOptions, createForkSkillLauncher } from './fork-skill-launcher.js';
+export {
+  type InsightsDayBucket,
+  type InsightsIndex,
+  InsightsService,
+  type InsightsServiceOptions,
+  type InsightsSnapshot,
 } from './insights/index.js';
-export { LspService, attachPostEditDiagnostics, listLanguageServers } from './lsp/index.js';
-export type {
-  LspDiagnostic,
-  LspDiagnosticsResult,
-  LspServerStatus,
-  LspServiceOptions,
-  LspSnapshot,
+export {
+  type LspDiagnostic,
+  type LspDiagnosticsResult,
+  type LspServerStatus,
+  LspService,
+  type LspServiceOptions,
+  type LspSnapshot,
+  attachPostEditDiagnostics,
+  listLanguageServers,
 } from './lsp/index.js';
+export { type ExternalCliHistorySource, v0115HostApi } from './v0115-commands.js';

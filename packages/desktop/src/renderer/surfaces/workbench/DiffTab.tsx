@@ -27,6 +27,7 @@ import {
   type RestoreCheckpointResult,
   formatRestoreSuccessMessage,
 } from './DiffWorktreePanel.js';
+import { GitHubTab } from './GitHubTab.js';
 import { buildConflictConfirmInput, buildSessionRevertConfirmInput } from './diff-confirm.js';
 import { resolveDiffStatusBadge } from './diff-parser.js';
 
@@ -118,6 +119,7 @@ export function DiffTab({
   );
   const [internalPath, setInternalPath] = useState<string | undefined>(() => selectedFilePath);
   const [restoring, setRestoring] = useState(false);
+  const [githubOpen, setGithubOpen] = useState(false);
   const [restoreFeedback, setRestoreFeedback] = useState<{
     readonly tone: 'success' | 'danger';
     readonly text: string;
@@ -281,6 +283,15 @@ export function DiffTab({
         </div>
 
         <div className="kpbl-wb-toolbar-group">
+          {propWorkspaceId ? (
+            <Button
+              variant={githubOpen ? 'solid' : 'outline'}
+              size="xs"
+              onClick={() => setGithubOpen((v) => !v)}
+            >
+              GitHub
+            </Button>
+          ) : null}
           <Segmented
             aria-label={t('diff.viewModeAria')}
             value={viewMode}
@@ -316,6 +327,14 @@ export function DiffTab({
         <div className="kpbl-wb-banner">
           <span>{t('diff.externalBanner')}</span>
         </div>
+      ) : null}
+
+      {githubOpen && propWorkspaceId ? (
+        <GitHubTab
+          workspaceId={propWorkspaceId}
+          worktreeId={worktree?.id}
+          onSendToComposer={onResolveConflictWithAgent}
+        />
       ) : null}
 
       {restoreFeedback ? (

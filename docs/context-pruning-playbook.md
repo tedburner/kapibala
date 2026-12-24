@@ -59,7 +59,7 @@
 
 ## 二、本机多客户端实测避坑备忘
 
-- **Antigravity 子目录 `AGENTS.md` 注入差异**：Antigravity 默认只从会话启动 `cwd` 向上寻址 `AGENTS.md`，调用 `read_file` 读子目录文件**不会**自动加载子目录 `AGENTS.md`；需配合 `.agents/hooks.json` 的 `PreInvocation` 钩子（见 [.agents/hooks/inject-nested-agents.mjs](../.agents/hooks/inject-nested-agents.mjs)）按工具访问路径动态一次性注入。
+- **Antigravity 子目录 `AGENTS.md` 注入差异**：Antigravity 默认只从会话启动 `cwd` 向上寻址 `AGENTS.md`，调用 `read_file` 读子目录文件**不会**自动加载子目录 `AGENTS.md`；需配合 `.agents/hooks.json` 的 `PreInvocation` 钩子（如在项目 `.agents/hooks/` 下提供按工具访问路径动态一次性注入的脚本）按工具访问路径动态一次性注入。
 - **Windows `core.symlinks=false` 与仓库技能去重**：Windows 未开启 Git 符号链接时，`120000` 模式软链会检出为单行纯文本导致 Claude Code 无法识别技能目录，OpenSpec 的 `claude own-files` 属跨平台兼容必需，勿强改软链。
 - **Magpie 同步机制**：改 `~/.config/magpie/library/skills/*/SKILL.md` 后执行 `magpie library sync` 即可分发至全端（Magpie 会保留本地修改不被自动更新覆盖）；停用某个全局技能优先用 `magpie library skill agents <name> none` 保留源码可逆恢复。
 

@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import type { UnifiedThreadViewModel } from '../../adapters/index.js';
+import { type UnifiedThreadViewModel, parseSessionKey } from '../../adapters/index.js';
 import {
   buildExportFileName,
   exportThreadToHtml,
@@ -7,7 +7,14 @@ import {
 } from '../../adapters/session-export.js';
 import { useI18n } from '../../i18n.js';
 import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
-import { ActionMenu, type ActionMenuEntry, HarnessBadge, IconButton } from '../../ui/index.js';
+import {
+  ActionMenu,
+  type ActionMenuEntry,
+  Button,
+  HarnessBadge,
+  IconButton,
+} from '../../ui/index.js';
+import { SideAskPopover } from './SideAskPopover.js';
 
 /**
  * `SessionHeader` 入参契约（017 §6.2）：
@@ -71,8 +78,17 @@ export function SessionHeader({
         : '会话导出失败，请检查文件大小和保存位置。',
     );
   const [editing, setEditing] = useState(false);
+  const [sideAskOpen, setSideAskOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const parsedSessionKey = parseSessionKey(thread.sessionKey);
+  const nativeConversationId =
+    parsedSessionKey?.kind === 'native' ? parsedSessionKey.conversationId : undefined;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话时自动关闭旁路问询浮层
+  useEffect(() => {
+    setSideAskOpen(false);
+  }, [thread.sessionKey]);
 
   const storeWorkbenchOpen = useShellStore(
     (s) => s.workbenchBySession[thread.sessionKey]?.open ?? false,
@@ -345,6 +361,11 @@ export function SessionHeader({
       </div>
 
       <div className="kpbl-header-right">
+        {thread.workspaceId && thread.sessionKey && !thread.sessionKey.startsWith('external:') ? (
+          <Button size="xs" variant="ghost" onClick={() => setSideAskOpen(true)} title="/btw">
+            /btw
+          </Button>
+        ) : null}
         {hasDiffSummary && thread.diffSummary ? (
           <button
             type="button"
@@ -396,6 +417,15 @@ export function SessionHeader({
           )}
         />
       </div>
+      {sideAskOpen && thread.workspaceId && nativeConversationId ? (
+        <SideAskPopover
+          key={thread.sessionKey}
+          open={sideAskOpen}
+          workspaceId={thread.workspaceId}
+          sessionId={nativeConversationId}
+          onClose={() => setSideAskOpen(false)}
+        />
+      ) : null}
     </header>
   );
 }

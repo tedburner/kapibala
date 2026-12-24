@@ -61,6 +61,11 @@ import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';
 import { SettingsService } from './settings-service.js';
 import { TerminalService } from './terminal-service.js';
+import {
+  handleV0115DesktopRpc,
+  startV0115ChannelBridges,
+  stopV0115ChannelBridges,
+} from './v0115-handlers.js';
 import { handleV019DesktopRpc } from './v019-handlers.js';
 import { enumerateWorkspaceFiles, readWorkspaceFile } from './workspace-files.js';
 import { Workspaces } from './workspaces.js';
@@ -324,6 +329,11 @@ export class DesktopHost {
     // 启动清扫：进程异常退出遗留的死锁会让归档/恢复/删除以 SESSION_LOCKED 永久失败。
     // 只清「持有者确认死亡」与超宽限期的损坏锁；存活的锁（含本进程与并行实例的）一律不动。
     void SessionLock.sweepStaleDead(path.join(home, '.kapibala', 'sessions')).catch(() => {});
+    // 若用户已在 ~/.kapibala/channels.json 中启用飞书或 Slack 外部通道，重启后自动恢复长连接（未启用则零开销跳过）。
+    void startV0115ChannelBridges({
+      homeDir: this.workspaces.home,
+      logger: this.observability.logger,
+    }).catch(() => {});
     // 内核在全部服务就绪后装配：会话打开、运行准入、审批结算与本地展示订阅统一交给它，本类只做请求校验与接线。
     this.kernel = new DesktopSessionKernel(
       {
@@ -1598,6 +1608,24 @@ export class DesktopHost {
           observability: this.observability,
         });
         if (res.handled) return res.result;
+        const v0115Res = await handleV0115DesktopRpc(method, params, {
+          homeDir: this.workspaces.home,
+          logger: this.observability.logger,
+          resolveRoot: this.resolveVerifiedExecutionRoot.bind(this),
+          getWorkspaceRoot: (id) => this.workspaces.get(id).root,
+          isWorkspaceTrusted: (id) => this.workspaces.get(id).trusted,
+          getLiveSession: (id) => {
+            const slot = this.kernel.session(id);
+            if (!slot) return undefined;
+            return {
+              workspaceId: slot.scope.workspaceId,
+              getHistory: () => slot.handle.session.getHistory(),
+              getActiveModel: () => slot.handle.session.getActiveProfile().id,
+              getSystemPrompt: () => slot.handle.session.getSystemPrompt(),
+            };
+          },
+        });
+        if (v0115Res.handled) return v0115Res.result;
         throw new Error('FORBIDDEN');
       }
     }
@@ -1619,7 +1647,11 @@ export class DesktopHost {
     const openings = await this.kernel.settleOpenings();
     const [results, externalRes] = await Promise.all([
       this.kernel.closeAll(),
-      Promise.allSettled([this.external.dispose(), this.terminals.dispose()]),
+      Promise.allSettled([
+        this.external.dispose(),
+        this.terminals.dispose(),
+        stopV0115ChannelBridges(this.workspaces.home),
+      ]),
     ]);
     this.operationLedger.close();
     if (
