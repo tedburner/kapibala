@@ -58,6 +58,7 @@ import {
   recordMainControlClosed,
   recordMainEpochConnected,
   sanitizeMainFields,
+  writeExportFileAtomically,
 } from './main-logger.js';
 import {
   type AppMenuActions,
@@ -406,21 +407,6 @@ async function requestQuit(): Promise<void> {
     throw error;
   });
   return quitTask;
-}
-// 诊断包等导出产物统一先写同目录临时文件再原子落名：避免观测方（E2E、外部工具）
-// 在目标文件刚创建、内容尚未写完的窗口内读到空文件或半截 JSON。
-async function writeExportFileAtomically(target: string, content: string): Promise<void> {
-  const temp = path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`,
-  );
-  try {
-    await fs.promises.writeFile(temp, content, { encoding: 'utf8', mode: 0o600 });
-    await fs.promises.rename(temp, target);
-  } catch (error) {
-    await fs.promises.rm(temp, { force: true }).catch(() => {});
-    throw error;
-  }
 }
 
 async function handle(method: Method, params: unknown, source: RpcEndpoint): Promise<unknown> {

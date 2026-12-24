@@ -553,3 +553,24 @@ export function recordMainEpochConnected(
     fields: { epoch, status: 'connected', hostDigest: digestMainValue(hostInstanceId) },
   });
 }
+
+/**
+ * 原子写出诊断包等导出产物：先写同目录临时文件再 rename 落名。
+ * 前置约束：目标父目录已存在；写入内容在调用前已完全序列化。
+ * 失败边界：临时文件写入或 rename 失败时清理临时文件并原样抛出，目标路径保持原状。
+ * 设计取舍：用同目录临时文件保证 rename 同盘原子性，避免观测方（E2E、外部工具）
+ * 在目标文件刚创建、内容尚未写完的窗口内读到空文件或半截 JSON；文件权限固定 0o600。
+ */
+export async function writeExportFileAtomically(target: string, content: string): Promise<void> {
+  const temp = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`,
+  );
+  try {
+    await fs.promises.writeFile(temp, content, { encoding: 'utf8', mode: 0o600 });
+    await fs.promises.rename(temp, target);
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
