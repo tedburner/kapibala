@@ -35,7 +35,7 @@ export type UpdateFetch = (
 /**
  * 平台与安装包资产矩阵。
  *
- * 资产名形如 `Kapibala-0.1.4-mac-arm64-test.dmg`：用显式 token 匹配平台与架构，
+ * 资产名形如 `Kapibala-0.1.15-mac-arm64.dmg`：用显式 token 匹配平台与架构，
  * 未知 target 明确失败而不是模糊猜测（避免把 x64 包当 arm64 下载）。
  */
 const TARGET_MATCHERS: Record<

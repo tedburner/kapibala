@@ -146,20 +146,39 @@ export function readWorkspaceVersion(root: string): string {
 }
 
 /**
- * 拒绝未补全的发布说明骨架，供本地发版预检与 CI 发布门禁共用。
+ * 拒绝未补全或非中英双语的发布说明，供本地发版预检与 CI 发布门禁共用。
  *
  * 前置约束与失败边界：
- * - 同时拦截现役中英双语骨架占位符与历史模板遗留占位符，防止带模板引导语的半成品进入正式 GitHub Release；
+ * - 同时拦截现役中英双语骨架占位符、草案标题标记与历史模板遗留占位符，防止半成品进入正式 GitHub Release；
+ * - 强制要求包含非空的 `## English` 与 `## 简体中文` 双语章节（English 在前、简体中文在后），防止再次发布单语 Release；
  * - 空文件或纯空白直接抛错中止。
  */
 export function validateReleaseNotes(markdown: string): void {
   if (
     !markdown.trim() ||
-    /<发布主题，发布前替换>|<发布前补全：一段话概述>|<发布日期>|<!-- 交付要点：能力、边界、已知限制，逐条列出 -->|待正式打标替换|<!-- 发布前请补全双语条目并删除本注释及无变更的空小节|\*\*<scope>\*\*|<User-facing (?:addition|change|fix) in one sentence>|\*\*<模块>\*\*|<一句话说明面向用户的(?:新增能力|行为变更|缺陷修复)>|<上一版本标签>/.test(
+    /发布说明（草案）|<发布主题，发布前替换>|<发布前补全：一段话概述>|<发布日期>|<!-- 交付要点：能力、边界、已知限制，逐条列出 -->|待正式打标替换|<!-- 发布前请补全双语条目并删除本注释及无变更的空小节|\*\*<scope>\*\*|<User-facing (?:addition|change|fix) in one sentence>|\*\*<模块>\*\*|<一句话说明面向用户的(?:新增能力|行为变更|缺陷修复)>|<上一版本标签>/.test(
       markdown,
     )
   ) {
-    throw new Error('发布说明仍含占位内容，请补全后再发布');
+    throw new Error('发布说明仍含占位或草案内容，请补全后再发布');
+  }
+  const englishMatch = /^## English[ \t]*$/m.exec(markdown);
+  const chineseMatch = /^## 简体中文[ \t]*$/m.exec(markdown);
+  if (!englishMatch || !chineseMatch) {
+    throw new Error('发布说明必须包含 `## English` 与 `## 简体中文` 中英双语章节');
+  }
+  if (englishMatch.index >= chineseMatch.index) {
+    throw new Error('发布说明中 `## English` 必须位于 `## 简体中文` 之前');
+  }
+  const englishBody = markdown
+    .slice(englishMatch.index + englishMatch[0].length, chineseMatch.index)
+    .replace(/^---[ \t]*$/gm, '')
+    .trim();
+  const chineseTail = markdown.slice(chineseMatch.index + chineseMatch[0].length);
+  const chineseEnd = chineseTail.search(/^(?:---|<details>|\*\*Full Changelog\*\*:)/m);
+  const chineseBody = (chineseEnd >= 0 ? chineseTail.slice(0, chineseEnd) : chineseTail).trim();
+  if (!englishBody || !chineseBody) {
+    throw new Error('发布说明的 `## English` 与 `## 简体中文` 章节均不能为空');
   }
 }
 

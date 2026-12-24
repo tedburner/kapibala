@@ -322,9 +322,7 @@ export function desktopPackageConfig(input: {
       'licenses/**/*',
       '!**/*.pdb',
     ],
-    artifactName: input.candidate
-      ? 'Kapibala-${version}-${os}-${arch}.${ext}'
-      : 'Kapibala-${version}-${os}-${arch}-test.${ext}',
+    artifactName: 'Kapibala-${version}-${os}-${arch}.${ext}',
     mac: {
       icon: path.join(input.stage, 'out/main/icon.png'),
       target: ['dmg'],
@@ -688,7 +686,7 @@ export async function packDesktop(args: string[]): Promise<void> {
         appDirectory,
         '-format',
         'UDZO',
-        path.join(artifacts, `Kapibala-${version}-mac-${process.arch}-test.dmg`),
+        path.join(artifacts, `Kapibala-${version}-mac-${process.arch}.dmg`),
       ],
       repository,
       packagingEnvironment(process.env),

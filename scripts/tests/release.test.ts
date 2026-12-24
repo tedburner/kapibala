@@ -65,7 +65,21 @@ describe('release validation', () => {
         '**Full Changelog**: https://github.com/tedburner/kapibala/compare/<上一版本标签>...v0.1.7',
       ),
     ).toThrow(/占位/);
-    expect(() => validateReleaseNotes('# Kapibala v0.0.4\n\n修复历史会话恢复问题。')).not.toThrow();
+    expect(() => validateReleaseNotes('# Kapibala v0.1.15 发布说明（草案）')).toThrow(/草案/);
+    expect(() => validateReleaseNotes('# Kapibala v0.0.4\n\n修复历史会话恢复问题。')).toThrow(
+      /双语/,
+    );
+    expect(() =>
+      validateReleaseNotes('## 简体中文\n\n修复问题。\n\n## English\n\nFixed an issue.'),
+    ).toThrow(/之前/);
+    expect(() => validateReleaseNotes('## English\n\n---\n\n## 简体中文\n\n修复问题。')).toThrow(
+      /不能为空/,
+    );
+    expect(() =>
+      validateReleaseNotes(
+        '## English\n\n### ✨ Fixed\n- **core** Fix session recovery.\n\n---\n\n## 简体中文\n\n### 🐛 修复\n- **core** 修复历史会话恢复问题。',
+      ),
+    ).not.toThrow();
   });
   it('requires an npm version with trusted-publishing support', () => {
     for (const version of ['11.5.1', '11.15.0', '12.0.2']) {

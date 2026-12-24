@@ -257,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$ARTIFACTS"
-          # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64-test.dmg），四个目标互不重名，直接用原名上传。
+          # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64.dmg），四个目标互不重名，直接用原名上传。
           # 各平台的 SHA256SUMS.txt / test-build.json 留在 Actions artifact 供审计。
           assets=()
           for file in "$ARTIFACTS"/*.dmg "$ARTIFACTS"/*.exe "$ARTIFACTS"/*.AppImage; do

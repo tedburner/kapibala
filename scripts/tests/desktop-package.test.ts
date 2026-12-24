@@ -31,6 +31,7 @@ it('测试包固定来源、架构与隔离身份，不自动发布或冒充签�
   expect(config).toMatchObject({
     appId: 'dev.kapibala.desktop.test',
     productName: 'Kapibala Test',
+    artifactName: 'Kapibala-${version}-${os}-${arch}.${ext}',
     asar: true,
     npmRebuild: false,
     allowMissingDependencies: false,
