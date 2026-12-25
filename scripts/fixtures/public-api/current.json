@@ -3577,6 +3577,13 @@
           "declarations": ["export declare function expandIPv6(ip: string): number[];"]
         },
         {
+          "name": "ExtractedWebContent",
+          "kind": "interface",
+          "declarations": [
+            "export interface ExtractedWebContent {\n    /** 最终可供模型消费的文本或 Markdown 内容。 */\n    readonly content: string;\n    /** 实际生效的转换引擎。 */\n    readonly engine: 'webxtract' | 'fallback';\n    /** 仅当 `engine === 'fallback'` 时存在，标识触发回退的原因。 */\n    readonly fallbackReason?: WebExtractFallbackReason;\n    /** 提取到的页面标题（若存在）。 */\n    readonly title?: string | null;\n    /** 模型对页面是否为文章类内容的判定（仅 `webxtract` 路径存在）。 */\n    readonly isArticle?: boolean;\n}"
+          ]
+        },
+        {
           "name": "extractFileDetails",
           "kind": "function",
           "declarations": [
@@ -3602,6 +3609,20 @@
           "kind": "function",
           "declarations": [
             "export declare function extractReferenceIndex(messages: readonly CanonicalMessage[], previous?: readonly ReferenceContentSource[]): ReferenceContentSource[];"
+          ]
+        },
+        {
+          "name": "extractWebContent",
+          "kind": "function",
+          "declarations": [
+            "export declare function extractWebContent(html: string, options: ExtractWebContentOptions): Promise<ExtractedWebContent>;"
+          ]
+        },
+        {
+          "name": "ExtractWebContentOptions",
+          "kind": "interface",
+          "declarations": [
+            "export interface ExtractWebContentOptions {\n    /** 输出格式：`markdown` 或 `text`。 */\n    readonly format: WebExtractFormat;\n    /** 页面的最终请求 URL，用于补全相对链接并在 Markdown frontmatter 中记录来源。 */\n    readonly url?: string;\n    /** 提取模式，默认 `auto`。 */\n    readonly mode?: WebExtractMode;\n    /** 是否为 Markdown 输出附加 YAML frontmatter（默认 `markdown` 开启、`text` 关闭）。 */\n    readonly frontmatter?: boolean;\n    /** 可选覆盖底层提取函数（仅用于测试注入异常或边界返回）。 */\n    readonly extractorImpl?: WebxtractExtractFn;\n}"
           ]
         },
         {
@@ -6515,6 +6536,23 @@
           "declarations": ["export type WatchTerminalStatus = Exclude<WatchStatus, 'armed'>;"]
         },
         {
+          "name": "WebExtractFallbackReason",
+          "kind": "type",
+          "declarations": [
+            "export type WebExtractFallbackReason = 'full_mode' | 'empty_content' | 'extractor_error';"
+          ]
+        },
+        {
+          "name": "WebExtractFormat",
+          "kind": "type",
+          "declarations": ["export type WebExtractFormat = 'markdown' | 'text';"]
+        },
+        {
+          "name": "WebExtractMode",
+          "kind": "type",
+          "declarations": ["export type WebExtractMode = 'auto' | 'full';"]
+        },
+        {
           "name": "WebFetchFormat",
           "kind": "type",
           "declarations": ["export type WebFetchFormat = 'markdown' | 'text' | 'html';"]
@@ -6523,13 +6561,20 @@
           "name": "WebFetchInput",
           "kind": "type",
           "declarations": [
-            "export type WebFetchInput = {\n    readonly url: string;\n    readonly format?: WebFetchFormat;\n    readonly timeout_seconds?: number;\n};"
+            "export type WebFetchInput = {\n    readonly url: string;\n    readonly format?: WebFetchFormat;\n    readonly extract_mode?: WebExtractMode;\n    readonly timeout_seconds?: number;\n};"
           ]
         },
         {
           "name": "webFetchTool",
           "kind": "const",
           "declarations": ["webFetchTool: import(\"../index.js\").Tool<WebFetchInput, string>"]
+        },
+        {
+          "name": "WebxtractExtractFn",
+          "kind": "type",
+          "declarations": [
+            "export type WebxtractExtractFn = (html: string, options: {\n    readonly formats: readonly ('markdown' | 'text')[];\n    readonly frontmatter?: boolean;\n    readonly url?: string | null;\n}) => Promise<{\n    readonly isArticle?: boolean;\n    readonly title?: string | null;\n    readonly bodyText?: string | null;\n    readonly markdown?: string | null;\n}>;"
+          ]
         },
         {
           "name": "WorkspaceContext",

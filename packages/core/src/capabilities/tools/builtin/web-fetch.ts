@@ -3,12 +3,16 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import { AbortError, ToolError } from '../../../errors/index.js';
 import { digestLogPath } from '../../../extensibility/logging/index.js';
-import { htmlToMarkdown, htmlToPlainText } from '../../net/html-markdown.js';
 import {
   type DnsLookupFunction,
   resolveAndValidateHostIps,
   validatePublicHttpUrl,
 } from '../../net/ip-security.js';
+import {
+  type WebExtractMode,
+  extractWebContent,
+  redactFetchedContent,
+} from '../../net/web-extractor.js';
 import type { PermissionRule } from '../../security/permissions.js';
 import {
   type ScopedPermissionRuleEntry,
@@ -32,6 +36,7 @@ export type WebFetchFormat = 'markdown' | 'text' | 'html';
 export type WebFetchInput = {
   readonly url: string;
   readonly format?: WebFetchFormat;
+  readonly extract_mode?: WebExtractMode;
   readonly timeout_seconds?: number;
 };
 
@@ -43,53 +48,30 @@ export interface CreateWebFetchToolOptions {
   readonly isUrlDenied?: (url: URL, ctx: ToolContext) => boolean;
 }
 
+export { redactFetchedContent };
+
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-const SECRET_OUTPUT_PATTERNS: readonly RegExp[] = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\b(?:sk|rk|pk|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs])-[A-Za-z0-9_-]{10,}/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\b((?:api[_-]?key|access[_-]?token|client[_-]?secret|password|secret)["']?\s*[:=]\s*["']?)[^\s"'&<>]{8,}/gi,
-];
-
-/**
- * 对抓取转换后的网页文本执行常见凭证与密钥模式脱敏，避免公网示例或误暴露页面中的真实 Token 进入模型上下文。
- */
-export function redactFetchedContent(text: string): string {
-  let result = text;
-  for (const pattern of SECRET_OUTPUT_PATTERNS) {
-    result = result.replace(pattern, (match, prefix?: string) =>
-      typeof prefix === 'string' && match.startsWith(prefix) ? `${prefix}[REDACTED]` : '[REDACTED]',
-    );
-  }
-  return result;
-}
+const ALLOWED_EXTRA_MIMES = new Set([
+  'application/json',
+  'application/xml',
+  'application/xhtml+xml',
+  'application/javascript',
+  'application/x-javascript',
+  'application/ecmascript',
+]);
 
 function isAllowedTextMimeType(contentTypeHeader: string | null): {
   allowed: boolean;
   mime: string;
 } {
-  if (!contentTypeHeader || !contentTypeHeader.trim()) {
-    return { allowed: true, mime: 'text/plain' };
-  }
-  const mime = contentTypeHeader.split(';')[0]!.trim().toLowerCase();
-  if (!mime) return { allowed: true, mime: 'text/plain' };
-  if (mime.startsWith('text/')) return { allowed: true, mime };
-  if (
-    mime === 'application/json' ||
+  const mime = contentTypeHeader?.split(';')[0]?.trim().toLowerCase() || 'text/plain';
+  const allowed =
+    mime.startsWith('text/') ||
     mime.endsWith('+json') ||
-    mime === 'application/xml' ||
     mime.endsWith('+xml') ||
-    mime === 'application/xhtml+xml' ||
-    mime === 'application/javascript' ||
-    mime === 'application/x-javascript' ||
-    mime === 'application/ecmascript'
-  ) {
-    return { allowed: true, mime };
-  }
-  return { allowed: false, mime };
+    ALLOWED_EXTRA_MIMES.has(mime);
+  return { allowed, mime };
 }
 
 function isDeniedByPermissionRules(
@@ -385,7 +367,7 @@ async function readBoundedResponseText(
  * 强制安全契约：
  * - 严格公网模式（`allowLoopback = false`）：拦截全部私网、CGNAT、云元数据、保留地址与本地回环，命中时必写 `core.net` `audit` 事件（`net.ssrf_blocked`，仅记 `hostDigest` 与 `redirectCount`，绝不记录查询串 Token 或内嵌凭据）；
  * - `redirect: 'manual'` 最多跟随 10 跳，每一跳重新执行协议/凭据检查、权限 `deny` 规则复核及 DNS SSRF 预解析校验；
- * - 流式字节硬上限 `5 MiB`，仅接受文本类 `Content-Type`，HTML 经零依赖状态机转 Markdown 并做敏感凭证脱敏。
+ * - 流式字节硬上限 `5 MiB`，仅接受文本类 `Content-Type`，HTML 优先经 `webxtract` 去噪转 Markdown/纯文本并在退化或 `extract_mode="full"` 时回退单遍状态机，最后执行敏感凭证脱敏。
  */
 export function createWebFetchTool(options: CreateWebFetchToolOptions = {}) {
   return defineTool({
@@ -410,6 +392,12 @@ export function createWebFetchTool(options: CreateWebFetchToolOptions = {}) {
           enum: ['markdown', 'text', 'html'],
           description: 'Output format for HTML pages (default "markdown").',
         },
+        extract_mode: {
+          type: 'string',
+          enum: ['auto', 'full'],
+          description:
+            'HTML extraction mode: "auto" (default, main-content extraction with fallback) or "full" (entire page).',
+        },
         timeout_seconds: {
           type: 'number',
           minimum: 1,
@@ -423,13 +411,15 @@ export function createWebFetchTool(options: CreateWebFetchToolOptions = {}) {
       if (!input || typeof input.url !== 'string' || !input.url.trim()) {
         return { valid: false, message: 'url must be a non-empty string' };
       }
-      if (
-        input.format !== undefined &&
-        input.format !== 'markdown' &&
-        input.format !== 'text' &&
-        input.format !== 'html'
-      ) {
+      if (input.format !== undefined && !['markdown', 'text', 'html'].includes(input.format)) {
         return { valid: false, message: 'format must be one of "markdown", "text", or "html"' };
+      }
+      if (
+        input.extract_mode !== undefined &&
+        input.extract_mode !== 'auto' &&
+        input.extract_mode !== 'full'
+      ) {
+        return { valid: false, message: 'extract_mode must be "auto" or "full"' };
       }
       return { valid: true };
     },
@@ -636,13 +626,14 @@ export function createWebFetchTool(options: CreateWebFetchToolOptions = {}) {
 
           const isHtml =
             mimeCheck.mime === 'text/html' || mimeCheck.mime === 'application/xhtml+xml';
-          let formatted: string;
-          if (isHtml && format === 'markdown') {
-            formatted = htmlToMarkdown(rawBody);
-          } else if (isHtml && format === 'text') {
-            formatted = htmlToPlainText(rawBody);
-          } else {
-            formatted = rawBody;
+          let formatted = rawBody;
+          if (isHtml && (format === 'markdown' || format === 'text')) {
+            const extracted = await extractWebContent(rawBody, {
+              format,
+              url: currentUrl.toString(),
+              mode: input.extract_mode ?? 'auto',
+            });
+            formatted = extracted.content;
           }
 
           return redactFetchedContent(formatted);

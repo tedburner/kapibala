@@ -328,8 +328,11 @@ async function publish(root: string, tag: string, directory: string): Promise<vo
     ) as Manifest;
     if (manifest.name !== name || manifest.version !== version)
       throw new Error(`Invalid packed manifest: ${filename}`);
-    if (name === packageNames[0] && Object.keys(manifest.dependencies ?? {}).length)
-      throw new Error('Core must have zero runtime dependencies');
+    if (
+      name === packageNames[0] &&
+      Object.keys(manifest.dependencies ?? {}).some((dep) => dep !== 'webxtract')
+    )
+      throw new Error('Core contains disallowed runtime dependencies');
     if (name === packageNames[1] && manifest.dependencies?.[packageNames[0]] !== version)
       throw new Error('Packed MCP must depend on the exact Core version; use pnpm pack');
     if (

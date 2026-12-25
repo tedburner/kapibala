@@ -417,7 +417,11 @@ async function executeArtifactChecks(tempRoot: string): Promise<Record<string, u
   const cli = installedPackageJson(installDir, '@kiturone/kapibala-cli');
   const dependencies = (manifest: Record<string, unknown>) =>
     (manifest.dependencies as Record<string, string> | undefined) ?? {};
-  ok(Object.keys(dependencies(core)).length === 0, 'Core must have zero runtime dependencies');
+  const disallowedCoreDeps = Object.keys(dependencies(core)).filter((dep) => dep !== 'webxtract');
+  ok(
+    disallowedCoreDeps.length === 0,
+    `Core has disallowed runtime dependencies: ${disallowedCoreDeps.join(', ')}`,
+  );
   ok(
     dependencies(mcp)['@kiturone/kapibala'] === version,
     'MCP must depend on the exact Core version',

@@ -146,12 +146,17 @@ describe('Headless Core architecture boundary', () => {
     ]);
   });
 
-  it('verifies that Core has zero runtime dependencies in package.json', async () => {
-    const { checkCoreZeroRuntimeDependencies } = await import('../scripts/check-host-boundary.js');
+  it('verifies that Core only declares allowlisted runtime dependencies in package.json', async () => {
+    const { ALLOWED_CORE_RUNTIME_DEPENDENCIES, checkCoreRuntimeDependencies } = await import(
+      '../scripts/check-host-boundary.js'
+    );
     const corePkgPath = path.resolve('packages/core/package.json');
-    const result = checkCoreZeroRuntimeDependencies(corePkgPath);
+    const result = checkCoreRuntimeDependencies(corePkgPath);
     expect(result.valid).toBe(true);
-    expect(result.dependencies).toEqual([]);
+    expect(result.disallowed).toEqual([]);
+    for (const dep of result.dependencies) {
+      expect(ALLOWED_CORE_RUNTIME_DEPENDENCIES.has(dep)).toBe(true);
+    }
   });
 
   it('keeps current MCP source independent from CLI and internal Core imports', async () => {

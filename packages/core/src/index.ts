@@ -50,6 +50,7 @@ export * from './capabilities/security/subagent-policy.js';
 export * from './capabilities/net/ip-security.js';
 export * from './capabilities/net/pinned-http.js';
 export * from './capabilities/net/html-markdown.js';
+export * from './capabilities/net/web-extractor.js';
 export * from './capabilities/media/image.js';
 export * from './capabilities/tools/index.js';
 export * from './capabilities/tools/model-visibility.js';

@@ -324,7 +324,7 @@ describe('M3.2 web_fetch tool execution, SSRF audit, redirects, limits & permiss
       { url: 'https://docs.example.com/page', format: 'markdown' },
       { rootDir: '/workspace' },
     );
-    expect(okMarkdown).toContain('# Hello');
+    expect(okMarkdown).toContain('Hello');
     expect(okMarkdown).not.toContain(['sk', 'x'.repeat(32)].join('-'));
     expect(okMarkdown).toContain('[REDACTED]');
   });
@@ -417,6 +417,6 @@ describe('M3.2 web_fetch tool execution, SSRF audit, redirects, limits & permiss
       { rootDir: '/workspace' },
     );
     expect(visited).toEqual(['https://docs.example.com/old', 'https://docs.example.com/new']);
-    expect(sameOriginBody).toContain('# Same Origin Target');
+    expect(sameOriginBody).toContain('Same Origin Target');
   });
 });
