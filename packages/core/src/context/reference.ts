@@ -78,6 +78,8 @@ export interface ReferenceReadRequest {
   branchId?: string;
   /** 会话级读取条数（默认 6，范围 1–12）；消息级读取忽略该值。 */
   limit?: number;
+  /** 会话级读取截止锚点；给定时仅取该分支因果链上截至该记录（含）为止的可见消息，防止源分支漂移。 */
+  untilRecordId?: string;
   /** 单条正文硬上限（字符，默认 4000，最大 4000）。 */
   maxCharsPerRecord?: number;
 }
@@ -262,7 +264,11 @@ export class SessionReferenceReader {
       );
     }
 
-    const chain = this.buildCausalChain(scanned, targetBranch);
+    const chain = sliceCausalChainUntil(
+      this.buildCausalChain(scanned, targetBranch),
+      targetBranch,
+      request.untilRecordId,
+    );
     const rows = this.collectVisibleRows(chain);
     const rowById = new Map(rows.map((row) => [row.record.recordId, row]));
     const chainById = new Map(chain.map((record) => [record.recordId, record]));
@@ -274,25 +280,22 @@ export class SessionReferenceReader {
       const chosen: VisibleRow[] = [];
       for (const recordId of recordIds) {
         const record = chainById.get(recordId);
-        if (!record) {
+        if (!record)
           throw createReferenceError(
             'REFERENCE_RECORD_NOT_FOUND',
             `Record not found on branch ${targetBranch}: ${recordId}`,
           );
-        }
-        if (record.type !== 'message' && record.type !== 'branch_summary') {
+        if (record.type !== 'message' && record.type !== 'branch_summary')
           throw createReferenceError(
             'REFERENCE_UNSUPPORTED_ROLE',
             `Record is not quotable content: ${recordId} (${record.type})`,
           );
-        }
         const row = rowById.get(recordId);
-        if (!row) {
+        if (!row)
           throw createReferenceError(
             'REFERENCE_UNSUPPORTED_ROLE',
             `Record has no visible text: ${recordId}`,
           );
-        }
         if (row.unclosedToolCalls.length > 0) {
           partialReasons.add('unclosed_tool_transaction');
           this.report(`Skipped reference record in unclosed tool transaction: ${recordId}`);
@@ -575,16 +578,14 @@ export class SessionReferenceReader {
     for (const record of scanned.records) recordById.set(record.recordId, record);
 
     const chain: SessionRecord[] = [];
-    let cursor: string | null = scanned.branchLeaves.get(branchId) ?? null;
-    while (cursor) {
+    for (let cursor: string | null = scanned.branchLeaves.get(branchId) ?? null; cursor; ) {
       const record = recordById.get(cursor);
       if (!record) break;
       chain.push(record);
       cursor = record.parentId;
     }
     chain.reverse();
-    const lastResetIndex = chain.map((record) => record.type).lastIndexOf('reset');
-    return chain.slice(Math.max(1, lastResetIndex + 1));
+    return chain.slice(Math.max(1, chain.map((r) => r.type).lastIndexOf('reset') + 1));
   }
 
   /**
@@ -604,22 +605,22 @@ export class SessionReferenceReader {
     for (const record of chain) {
       order++;
       if (record.type === 'history_repair') {
-        const toolCallId = record.payload.toolCallId;
-        if (typeof toolCallId === 'string') pendingToolCalls.delete(toolCallId);
+        if (typeof record.payload.toolCallId === 'string')
+          pendingToolCalls.delete(record.payload.toolCallId);
         continue;
       }
       if (record.type === 'branch_summary') {
-        const summary = typeof record.payload.summary === 'string' ? record.payload.summary : '';
-        const text = summary.trim();
-        if (!text) continue;
-        drafts.push({
-          record,
-          role: 'branch_summary',
-          text,
-          strippedNonText: false,
-          pendingAfter: Array.from(pendingToolCalls),
-          order,
-        });
+        const text =
+          typeof record.payload.summary === 'string' ? record.payload.summary.trim() : '';
+        if (text)
+          drafts.push({
+            record,
+            role: 'branch_summary',
+            text,
+            strippedNonText: false,
+            pendingAfter: [...pendingToolCalls],
+            order,
+          });
         continue;
       }
       if (record.type !== 'message') continue;
@@ -628,15 +629,13 @@ export class SessionReferenceReader {
       const content = Array.isArray(payload.content) ? payload.content : [];
       if (payload.role === 'assistant') {
         for (const block of content) {
-          if (block.type === 'tool_use' && typeof block.id === 'string') {
+          if (block.type === 'tool_use' && typeof block.id === 'string')
             pendingToolCalls.add(block.id);
-          }
         }
       } else if (payload.role === 'tool') {
         for (const block of content) {
-          if (block.type === 'tool_result' && typeof block.toolUseId === 'string') {
+          if (block.type === 'tool_result' && typeof block.toolUseId === 'string')
             pendingToolCalls.delete(block.toolUseId);
-          }
         }
         const legacyId = (payload as { tool_call_id?: unknown }).tool_call_id;
         if (typeof legacyId === 'string') pendingToolCalls.delete(legacyId);
@@ -728,12 +727,7 @@ export class SessionReferenceReader {
   }
 }
 
-/**
- * 校验单次读取结果是否仍在单轮引用预算内。
- *
- * 为什么放在读取器：一次读取的正文必然属于同一轮引用，超限说明该轮无论如何都会超限，
- * 提前以稳定错误码失败才能保证调用方「零 append」。跨会话的合计校验由引用块装配层完成。
- */
+/** 校验单次读取结果是否仍在单轮引用预算内；提前失败以保证调用方零 append。 */
 function assertReferenceRunBudget(snapshots: readonly ReferenceRecordSnapshot[]): void {
   let chars = 0;
   let bytes = 0;
@@ -749,28 +743,22 @@ function assertReferenceRunBudget(snapshots: readonly ReferenceRecordSnapshot[])
   }
 }
 
-/** 判定 header 是否携带保留型委派标记；D0.2 之前写入的会话一律视为普通会话。 */
-function isDelegationHeader(payload: Record<string, unknown>): boolean {
-  return Boolean(payload.delegation);
-}
+const isDelegationHeader = (payload: Record<string, unknown>): boolean =>
+  Boolean(payload.delegation);
 
-/** 取文本块正文；工具、思考与协议私有块一律丢弃。 */
 function extractText(content: readonly ContentBlock[] | undefined): string {
   if (!Array.isArray(content)) return '';
-  const texts: string[] = [];
-  for (const block of content) {
-    if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text);
-  }
-  return texts.join('\n\n').trim();
+  return content
+    .filter(
+      (b): b is Extract<ContentBlock, { type: 'text' }> =>
+        b.type === 'text' && typeof b.text === 'string',
+    )
+    .map((b) => b.text)
+    .join('\n\n')
+    .trim();
 }
 
-/**
- * 引用正文脱敏。
- *
- * 与 `sanitizeModelErrorMessage` 同族的凭据模式，但面向正文：
- * 不限长、不压缩空白、保留换行与缩进；URL 只遮蔽凭据与敏感查询参数，不整体抹掉链接。
- * 控制字符（含 ESC）统一替换为空格，引用正文因此不会携带终端控制序列。
- */
+/** 引用正文脱敏：覆盖凭据、URL 敏感参数并清理非换行/制表控制字符。 */
 function redactReferenceSecrets(value: string): string {
   return value
     .replace(/\p{Cc}/gu, (char) => (char === '\n' || char === '\t' ? char : ' '))
@@ -788,7 +776,21 @@ function redactReferenceSecrets(value: string): string {
     .replace(/https?:\/\/[^\s<>"']+/gi, (raw) => maskUrlCredentials(raw));
 }
 
-/** 遮蔽 URL 中的用户名、密码与敏感查询参数；解析失败时原样保留，不伪造结果。 */
+function sliceCausalChainUntil(
+  chain: readonly SessionRecord[],
+  targetBranch: string,
+  untilRecordId: string | undefined,
+): readonly SessionRecord[] {
+  if (untilRecordId === undefined) return chain;
+  const idx = chain.findIndex((r) => r.recordId === untilRecordId);
+  if (idx === -1)
+    throw createReferenceError(
+      'REFERENCE_RECORD_NOT_FOUND',
+      `Anchor not found on ${targetBranch}: ${untilRecordId}`,
+    );
+  return chain.slice(0, idx + 1);
+}
+
 function maskUrlCredentials(raw: string): string {
   try {
     const url = new URL(raw);
@@ -796,11 +798,8 @@ function maskUrlCredentials(raw: string): string {
       url.username = 'redacted';
       url.password = 'redacted';
     }
-    for (const key of Array.from(url.searchParams.keys())) {
-      if (/(?:token|key|secret|password|auth|sig)/i.test(key)) {
-        url.searchParams.set(key, 'redacted');
-      }
-    }
+    for (const k of Array.from(url.searchParams.keys()))
+      if (/(?:token|key|secret|password|auth|sig)/i.test(k)) url.searchParams.set(k, 'redacted');
     return url.toString();
   } catch {
     return raw;

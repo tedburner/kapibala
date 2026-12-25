@@ -12,7 +12,7 @@ import type {
   ComposerSendPayload,
   SelectedExternalHarness,
 } from '../surfaces/composer/index.js';
-import { extractComposerSendReferences } from './desktop-helpers.js';
+import { extractComposerSendReferences, toInlineCollaborationIntent } from './desktop-helpers.js';
 import type { OpenedSession, useDesktopRuntime } from './useDesktopRuntime.js';
 import { type StagedExternalNext, executeExternalOrHandoffSend } from './useExternalHandoffs.js';
 
@@ -32,54 +32,6 @@ export function restoreDraftAndChips(
   const cur = useSessionStore.getState();
   if (!cur.draftsByKey[scopeKey]) cur.setDraft(scopeKey, rawInput);
   for (const chip of chips) cur.addReferenceChip(scopeKey, chip);
-}
-
-/**
- * 为外部代理组装携带 `@会话` 引用内容块与 `@文件` 提及的完整提问文本：
- * 生成与本地宿主同构的 `<session-reference>` 包络，既向外部代理注入历史摘录，又能被 `TurnItem` 自动解析为 `@标题` 徽标。
- */
-export async function buildExternalPromptWithReferences(params: {
-  readonly api?: Pick<DesktopAPI, 'reference'>;
-  readonly workspaceId?: string;
-  readonly input: string;
-  readonly chips: readonly ReferenceChip[];
-}): Promise<string> {
-  const sessionChips = params.chips.filter((c) => c.kind === 'session' && c.target);
-  if (sessionChips.length === 0) return params.input;
-  const blocks: string[] = [];
-  for (const chip of sessionChips) {
-    const hashIdx = chip.target.indexOf('#');
-    const sessionId = hashIdx < 0 ? chip.target : chip.target.slice(0, hashIdx);
-    const rest = hashIdx < 0 ? '' : chip.target.slice(hashIdx + 1);
-    const atIdx = rest.indexOf('@');
-    const recordId = rest ? (atIdx >= 0 ? rest.slice(0, atIdx) : rest) : undefined;
-    const branchId = atIdx >= 0 ? rest.slice(atIdx + 1) : undefined;
-    if (!sessionId) continue;
-    let title = chip.label;
-    let body = chip.preview?.trim() ?? '';
-    if (params.api?.reference?.read && params.workspaceId) {
-      try {
-        const snap = await params.api.reference.read({
-          workspaceId: params.workspaceId,
-          sessionId,
-          ...(recordId ? { recordIds: [recordId] } : { limit: 4 }),
-          ...(branchId ? { branchId } : {}),
-        });
-        if (snap.title?.trim()) title = snap.title.trim();
-        if (snap.records.length > 0) {
-          body = snap.records.map((r) => `[${r.role}]: ${r.text}`).join('\n\n');
-        }
-      } catch {
-        /* 引用读取降级保留胶囊自带预览摘要。 */
-      }
-    }
-    const safeTitle = title.replaceAll('"', '&quot;');
-    const recAttr = recordId ? ` record="${recordId}"` : '';
-    blocks.push(
-      `<session-reference session="${sessionId}"${recAttr} title="${safeTitle}">\n${body || title}\n</session-reference>`,
-    );
-  }
-  return blocks.length > 0 ? `${blocks.join('\n')}\n${params.input}`.trim() : params.input;
 }
 
 /**
@@ -134,6 +86,7 @@ export async function executeComposerSend(params: {
     rawInput,
     payload.references,
   );
+  const collaboration = toInlineCollaborationIntent(payload.collaboration);
 
   const extOutcome = await executeExternalOrHandoffSend({
     api,
@@ -144,6 +97,7 @@ export async function executeComposerSend(params: {
     snapshotChips: payload.references,
     queued: payload.queued,
     references,
+    ...(collaboration ? { collaboration } : {}),
     activeExtStaged,
     activeStagedToExt,
     composerHarness,
@@ -232,6 +186,7 @@ export async function executeComposerSend(params: {
         await flushStagedOpenedConfig(target);
         await rt.client.start(scopeOf(target), finalInput, {
           ...(references.length > 0 ? { references } : {}),
+          ...(collaboration ? { collaboration } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         });
         dispatched = true;
@@ -271,6 +226,7 @@ export async function executeComposerSend(params: {
       if (finalInput) sessStore.recordSubmittedPrompt(newScope, finalInput);
       await rt.client.start(scopeOf(created), finalInput, {
         ...(references.length > 0 ? { references } : {}),
+        ...(collaboration ? { collaboration } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       });
       dispatched = true;

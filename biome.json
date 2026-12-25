@@ -15,7 +15,8 @@
       "packages/desktop/src/renderer/icons/icons.js",
       "packages/desktop/src/renderer/icons/app.js",
       "packages/desktop/src/renderer/icons/index.html",
-      "packages/desktop/src/renderer/icons/check.mjs"
+      "packages/desktop/src/renderer/icons/check.mjs",
+      "scripts/fixtures/public-api/current.json"
     ]
   },
   "formatter": {

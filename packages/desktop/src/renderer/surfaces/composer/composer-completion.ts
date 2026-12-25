@@ -1,48 +1,40 @@
 import { useEffect, useMemo, useState } from 'react';
-import { rankFileMatches } from '../../file-completion.js';
 import type { ReferenceChip } from '../../stores/index.js';
+import type {
+  CollaborationIntentDraft,
+  CollaborationReviewerOption,
+} from './CollaborationIntentBar.js';
+import type { PickerHarnessOption } from './ModelHarnessPicker.js';
+import {
+  AT_REFERENCE_TAB_ORDER,
+  type AgentCatalogOption,
+  type AtReferenceTab,
+  type ComposerCompletionEntry,
+  type ReferenceMessageHit,
+  type ReferenceScopeFilter,
+  type ReferenceSessionCandidate,
+  type SkillCatalogOption,
+  type SlashCommandOption,
+  buildUnifiedCompletionEntries,
+  escapeInertReferenceTitle,
+  stepAtReferenceTab,
+} from './composer-catalog.js';
+import { isRasterImagePath } from './image-compress.js';
 
-/** 斜杠命令候选目录项。 */
-export interface SlashCommandOption {
-  readonly name: string;
-  readonly description: string;
-  readonly usage?: string;
-}
-
-/** 技能候选目录项。 */
-export interface SkillCatalogOption {
-  readonly name: string;
-  readonly description: string;
-  readonly scope?: 'global' | 'project' | 'builtin';
-}
-
-/** 自定义代理候选目录项（`@` 补全与委派快捷入口）。 */
-export interface AgentCatalogOption {
-  readonly name: string;
-  readonly description: string;
-  readonly mode?: 'subagent' | 'primary' | 'all';
-  readonly role?: string;
-}
-
-/** 同空间可引用历史会话候选（`reference.candidates`）。 */
-export interface ReferenceSessionCandidate {
-  readonly sessionId: string;
-  readonly title: string;
-  readonly lastActivityAt: number;
-  readonly messageCount: number;
-  readonly isDelegation?: boolean;
-}
-
-/** 同空间历史消息全文检索命中项（`reference.search`）。 */
-export interface ReferenceMessageHit {
-  readonly sessionId: string;
-  readonly title: string;
-  readonly recordId: string;
-  readonly branchId: string;
-  readonly role: 'user' | 'assistant' | 'branch_summary';
-  readonly snippet: string;
-  readonly timestamp: number;
-}
+export {
+  AT_REFERENCE_TAB_ORDER,
+  type AgentCatalogOption,
+  type AtReferenceTab,
+  type ComposerCompletionEntry,
+  type ReferenceMessageHit,
+  type ReferenceScopeFilter,
+  type ReferenceSessionCandidate,
+  type SkillCatalogOption,
+  type SlashCommandOption,
+  buildUnifiedCompletionEntries,
+  escapeInertReferenceTitle,
+  stepAtReferenceTab,
+};
 
 /** 输入框共享的命令、技能、代理、文件与跨会话引用候选数据源契约。 */
 export interface ComposerCompletionCatalogProps {
@@ -50,49 +42,21 @@ export interface ComposerCompletionCatalogProps {
   readonly skills?: readonly SkillCatalogOption[];
   readonly skillsInstalled?: boolean;
   readonly agents?: readonly AgentCatalogOption[];
+  readonly harnesses?: readonly PickerHarnessOption[];
   readonly files?: readonly string[];
   readonly filesTruncated?: boolean;
   readonly referenceCandidates?: readonly ReferenceSessionCandidate[];
   readonly referenceHits?: readonly ReferenceMessageHit[];
   readonly onLoadReferenceCandidates?: (
     ws: string,
+    scope?: ReferenceScopeFilter,
   ) => Promise<readonly ReferenceSessionCandidate[]>;
-  readonly onSearchReferences?: (ws: string, q: string) => Promise<readonly ReferenceMessageHit[]>;
+  readonly onSearchReferences?: (
+    ws: string,
+    q: string,
+    scope?: ReferenceScopeFilter,
+  ) => Promise<readonly ReferenceMessageHit[]>;
 }
-
-/** `@` 三模引用弹层的二级标签枚举（文件 / 会话与消息 / 自定义代理）。 */
-export type AtReferenceTab = 'files' | 'sessions' | 'agents';
-
-/** 统一键盘与鼠标可选补全扁平项。 */
-export type ComposerCompletionEntry =
-  | {
-      readonly kind: 'command' | 'skill';
-      readonly key: string;
-      readonly label: string;
-      readonly detail: string;
-      readonly insertText: string;
-    }
-  | {
-      readonly kind: 'file';
-      readonly key: string;
-      readonly label: string;
-      readonly insertText: string;
-    }
-  | {
-      readonly kind: 'agent';
-      readonly key: string;
-      readonly label: string;
-      readonly detail: string;
-      readonly agentName: string;
-      readonly role?: string;
-    }
-  | {
-      readonly kind: 'session_ref';
-      readonly key: string;
-      readonly label: string;
-      readonly detail: string;
-      readonly chip: ReferenceChip;
-    };
 
 /** 解析当前输入框草稿末尾激活的 `/` 或 `@` 触发器状态（纯函数，无副作用）。 */
 export function resolveActiveTrigger(
@@ -119,18 +83,11 @@ export function resolveActiveTrigger(
   return null;
 }
 
-const toSkillEntry = (s: SkillCatalogOption): ComposerCompletionEntry => ({
-  kind: 'skill',
-  key: `skill:${s.name}`,
-  label: `/skill ${s.name}`,
-  detail: s.description,
-  insertText: `/skill ${s.name} `,
-});
-
-/** 根据激活触发器与数据源构建保序候选数组。 */
+/** 根据激活触发器与数据源构建保序候选数组（委托 `buildUnifiedCompletionEntries`）。 */
 export function buildCompletionEntries(params: {
   readonly trigger: ReturnType<typeof resolveActiveTrigger>;
   readonly atTab: AtReferenceTab;
+  readonly scopeFilter?: ReferenceScopeFilter;
   readonly commands: readonly SlashCommandOption[];
   readonly skills: readonly SkillCatalogOption[];
   readonly agents?: readonly AgentCatalogOption[];
@@ -138,107 +95,21 @@ export function buildCompletionEntries(params: {
   readonly sessionCandidates: readonly ReferenceSessionCandidate[];
   readonly messageHits: readonly ReferenceMessageHit[];
 }): ComposerCompletionEntry[] {
-  const {
-    trigger,
-    atTab,
-    commands,
-    skills,
-    agents = [],
-    files,
-    sessionCandidates,
-    messageHits,
-  } = params;
-  if (!trigger) return [];
-  if (trigger.mode === 'slash') {
-    if (trigger.skillNameOnly) {
-      return skills
-        .filter((s) => s.name.toLowerCase().startsWith(trigger.query))
-        .slice(0, 8)
-        .map(toSkillEntry);
-    }
-    const cmds: ComposerCompletionEntry[] = commands
-      .filter((c) => c.name.toLowerCase().startsWith(trigger.query))
-      .slice(0, 8)
-      .map((c) => ({
-        kind: 'command',
-        key: `cmd:${c.name}`,
-        label: `/${c.name}`,
-        detail: c.description,
-        insertText: `/${c.name} `,
-      }));
-    const sks = skills
-      .filter(
-        (s) =>
-          s.name.toLowerCase().startsWith(trigger.query) ||
-          s.description.toLowerCase().includes(trigger.query),
-      )
-      .slice(0, 8)
-      .map(toSkillEntry);
-    return [...cmds, ...sks];
-  }
-  if (atTab === 'files') {
-    return rankFileMatches(files, trigger.query.toLowerCase(), 8).map((item) => ({
-      kind: 'file' as const,
-      key: `file:${item.label}`,
-      label: item.label,
-      insertText: item.insert,
-    }));
-  }
-  if (atTab === 'agents') {
-    const q = trigger.query.trim().toLowerCase();
-    return agents
-      .filter(
-        (agent) =>
-          !q || agent.name.toLowerCase().includes(q) || agent.description.toLowerCase().includes(q),
-      )
-      .slice(0, 8)
-      .map((agent) => ({
-        kind: 'agent' as const,
-        key: `agent:${agent.name}`,
-        label: `@${agent.name}`,
-        detail: agent.description || agent.role || 'subagent',
-        agentName: agent.name,
-        ...(agent.role ? { role: agent.role } : {}),
-      }));
-  }
-  const q = trigger.query.trim().toLowerCase();
-  const sessItems: ComposerCompletionEntry[] = sessionCandidates
-    .filter((c) => !q || c.title.toLowerCase().includes(q))
-    .slice(0, 6)
-    .map((c) => {
-      const title = c.title || `会话 ${c.sessionId.slice(0, 8)}`;
-      return {
-        kind: 'session_ref' as const,
-        key: `ref-sess:${c.sessionId}`,
-        label: title,
-        detail: `${c.isDelegation ? '↳ 委派 · ' : ''}${c.messageCount} 条消息`,
-        chip: { id: `session:${c.sessionId}`, kind: 'session', label: title, target: c.sessionId },
-      };
-    });
-  const hitItems: ComposerCompletionEntry[] = messageHits.slice(0, 6).map((hit) => ({
-    kind: 'session_ref' as const,
-    key: `ref-hit:${hit.sessionId}:${hit.recordId}`,
-    label: `${hit.title || '会话'} · ${hit.role === 'user' ? '提问' : '回复'}`,
-    detail: hit.snippet,
-    chip: {
-      id: `record:${hit.sessionId}:${hit.recordId}`,
-      kind: 'session',
-      label: `${hit.title || '会话'} #${hit.recordId.slice(0, 6)}`,
-      target: `${hit.sessionId}#${hit.recordId}@${hit.branchId}`,
-      preview: hit.snippet,
-    },
-  }));
-  return [...sessItems, ...hitItems];
+  return buildUnifiedCompletionEntries(params);
 }
 
-/** 管理 `/` 与 `@` 补全状态、自定义代理列表及异步跨会话引用检索的内聚 Hook。 */
+/**
+ * 管理 `/` 与 `@` 综合补全状态、跨项目会话检索（含 IME 组合态防抖取消）与 Agent 目录聚合的内聚 Hook。
+ */
 export function useCompletionPopoverState(
   catalog: ComposerCompletionCatalogProps,
   draft: string,
   workspaceId: string | null | undefined,
   allowSlash: boolean,
+  isComposing = false,
 ) {
-  const [atTab, setAtTab] = useState<AtReferenceTab>('files');
+  const [atTab, setAtTab] = useState<AtReferenceTab>('all');
+  const [scopeFilter, setScopeFilter] = useState<ReferenceScopeFilter>('trusted');
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [dismissedText, setDismissedText] = useState<string | null>(null);
   const [loadedCands, setLoadedCands] = useState<readonly ReferenceSessionCandidate[]>([]);
@@ -258,35 +129,61 @@ export function useCompletionPopoverState(
   }, [dismissedText, draft]);
 
   const { onLoadReferenceCandidates, onSearchReferences, skills = [] } = catalog;
-  useEffect(() => {
-    if (activeTrigger?.mode !== 'at' || atTab !== 'sessions' || !workspaceId) return;
-    let dead = false;
-    setLoadingRefs(true);
-    const q = activeTrigger.query.trim();
-    if (!q || !onSearchReferences) setSearchedHits([]);
-    const p1 = onLoadReferenceCandidates
-      ? onLoadReferenceCandidates(workspaceId).then((r) => {
-          if (!dead) setLoadedCands(r);
-        })
-      : null;
-    const p2 =
-      q && onSearchReferences
-        ? onSearchReferences(workspaceId, q).then((r) => {
-            if (!dead) setSearchedHits(r);
-          })
-        : null;
-    void Promise.allSettled([p1, p2]).finally(() => {
-      if (!dead) setLoadingRefs(false);
-    });
-    return () => {
-      dead = true;
-    };
-  }, [activeTrigger, atTab, workspaceId, onLoadReferenceCandidates, onSearchReferences]);
+  const needSessions = activeTrigger?.mode === 'at' && (atTab === 'all' || atTab === 'sessions');
+  const activeQuery = activeTrigger?.mode === 'at' ? activeTrigger.query.trim() : '';
 
   useEffect(() => {
+    if (!needSessions || !workspaceId || isComposing) return;
+    let dead = false;
+    const effectiveScope: ReferenceScopeFilter = activeQuery ? scopeFilter : 'current';
+    if (!activeQuery || !onSearchReferences) setSearchedHits([]);
+
+    const runQuery = () => {
+      if (dead) return;
+      setLoadingRefs(true);
+      const p1 = onLoadReferenceCandidates
+        ? onLoadReferenceCandidates(workspaceId, effectiveScope).then((r) => {
+            if (!dead) setLoadedCands(r);
+          })
+        : null;
+      const p2 =
+        activeQuery && onSearchReferences
+          ? onSearchReferences(workspaceId, activeQuery, scopeFilter).then((r) => {
+              if (!dead) setSearchedHits(r);
+            })
+          : null;
+      void Promise.allSettled([p1, p2]).finally(() => {
+        if (!dead) setLoadingRefs(false);
+      });
+    };
+
+    if (!activeQuery) {
+      runQuery();
+      return () => {
+        dead = true;
+      };
+    }
+
+    const timer = typeof window !== 'undefined' ? window.setTimeout(runQuery, 120) : undefined;
+    if (timer === undefined) runQuery();
+    return () => {
+      dead = true;
+      if (timer !== undefined && typeof window !== 'undefined') window.clearTimeout(timer);
+    };
+  }, [
+    needSessions,
+    activeQuery,
+    scopeFilter,
+    workspaceId,
+    isComposing,
+    onLoadReferenceCandidates,
+    onSearchReferences,
+  ]);
+
+  const needAgents = activeTrigger?.mode === 'at' && (atTab === 'all' || atTab === 'agents');
+  useEffect(() => {
     if (
-      activeTrigger?.mode !== 'at' ||
-      atTab !== 'agents' ||
+      !needAgents ||
       !workspaceId ||
       catalog.agents !== undefined ||
       loadedAgents?.workspaceId === workspaceId ||
@@ -304,10 +201,14 @@ export function useCompletionPopoverState(
         const items: AgentCatalogOption[] = snap.agents
           .filter((a) => a.available && a.mode !== 'primary')
           .map((a) => ({
+            id: a.name,
             name: a.name,
             description: a.description,
+            kind: 'custom_agent',
             mode: a.mode,
             role: a.role,
+            restrictedReview: false,
+            restrictedReviewReason: '仅支持委派',
           }));
         setLoadedAgents({ workspaceId, items });
       })
@@ -320,15 +221,34 @@ export function useCompletionPopoverState(
     return () => {
       dead = true;
     };
-  }, [activeTrigger, atTab, catalog.agents, loadedAgents?.workspaceId, workspaceId]);
+  }, [needAgents, catalog.agents, loadedAgents?.workspaceId, workspaceId]);
 
-  const effectiveAgents =
-    catalog.agents ??
-    (loadedAgents && loadedAgents.workspaceId === workspaceId ? loadedAgents.items : []);
+  const effectiveAgents = useMemo<readonly AgentCatalogOption[]>(() => {
+    const customAgents =
+      catalog.agents ??
+      (loadedAgents && loadedAgents.workspaceId === workspaceId ? loadedAgents.items : []);
+    const existingKeys = new Set(
+      customAgents.map((a) => `${a.kind ?? 'custom_agent'}:${a.id ?? a.name}`),
+    );
+    const harnessAgents: AgentCatalogOption[] = (catalog.harnesses ?? [])
+      .filter((h) => !existingKeys.has(`external:${h.id}`))
+      .map((h) => ({
+        id: h.id,
+        name: h.name,
+        description: h.restrictedReview
+          ? '支持受限代码审查'
+          : (h.restrictedReviewReason ?? '外部代理'),
+        kind: 'external' as const,
+        restrictedReview: h.restrictedReview === true,
+        ...(h.restrictedReviewReason ? { restrictedReviewReason: h.restrictedReviewReason } : {}),
+      }));
+    return [...harnessAgents, ...customAgents];
+  }, [catalog.agents, catalog.harnesses, loadedAgents, workspaceId]);
 
-  const entries = buildCompletionEntries({
+  const entries = buildUnifiedCompletionEntries({
     trigger: activeTrigger,
     atTab,
+    scopeFilter,
     commands: catalog.commands ?? [],
     skills,
     agents: effectiveAgents,
@@ -343,6 +263,7 @@ export function useCompletionPopoverState(
       ? {
           mode: activeTrigger.mode,
           atTab,
+          scopeFilter,
           entries,
           activeIndex: clampedIdx,
           filesTruncated: catalog.filesTruncated,
@@ -357,15 +278,96 @@ export function useCompletionPopoverState(
             setAtTab(tab);
             setHighlightIdx(0);
           },
+          onScopeFilterChange: (next: ReferenceScopeFilter) => {
+            setScopeFilter(next);
+            setHighlightIdx(0);
+          },
         }
       : null;
 
   return {
+    atTab,
+    setAtTab,
+    stepAtTab: (delta: -1 | 1) => {
+      setAtTab((prev) => stepAtReferenceTab(prev, delta));
+      setHighlightIdx(0);
+    },
     highlightIdx: clampedIdx,
     setHighlightIdx,
     dismissTrigger: () => setDismissedText(draft),
     activeTrigger,
     entries,
+    effectiveAgents,
     popoverProps,
   };
+}
+
+/** 将统一 Agent 目录映射为协作条审查者选项列表。 */
+export function toCollaborationReviewerOptions(
+  agents: readonly AgentCatalogOption[],
+): readonly CollaborationReviewerOption[] {
+  return agents.map((a) => ({
+    id: a.id ?? a.name,
+    name: a.name,
+    kind: a.kind ?? 'custom_agent',
+    restrictedReview: a.restrictedReview === true,
+    ...(a.restrictedReviewReason ? { restrictedReviewReason: a.restrictedReviewReason } : {}),
+  }));
+}
+
+/** 提取已挂载引用胶囊中的去重跨项目来源名清单。 */
+export function extractCrossProjectSources(chips: readonly ReferenceChip[]): readonly string[] {
+  return Array.from(
+    new Set(chips.map((c) => c.projectName).filter((n): n is string => Boolean(n?.trim()))),
+  );
+}
+
+/**
+ * 统一执行补全项接受动作：
+ * - `@文件` 统一转为可移除 `ReferenceChip`（光栅图在原生会话中转为图片附件）；
+ * - `@Agent` 在句首与句中行为完全统一，一律生成结构化 `CollaborationIntentDraft`；
+ * - `@会话` 写入带跨项目与截止锚点的引用胶囊。
+ */
+export function applyComposerCompletionEntry(params: {
+  readonly entry: ComposerCompletionEntry | undefined;
+  readonly trigger: ReturnType<typeof resolveActiveTrigger>;
+  readonly draft: string;
+  readonly isExternalHarness: boolean;
+  readonly updateDraft: (next: string) => void;
+  readonly addChip: (chip: ReferenceChip) => void;
+  readonly stageWorkspaceImage: (relativePath: string) => void | Promise<void>;
+  readonly setCollabIntent: (intent: CollaborationIntentDraft | null) => void;
+  readonly resetHighlight: () => void;
+}): void {
+  const { entry, trigger, draft, isExternalHarness } = params;
+  if (!entry || !trigger) return;
+  if (entry.kind === 'command' || entry.kind === 'skill') {
+    params.updateDraft(
+      trigger.mode === 'slash'
+        ? entry.insertText
+        : `${draft.slice(0, trigger.atIndex)}${entry.insertText}`,
+    );
+  } else if (entry.kind === 'file' && trigger.mode === 'at') {
+    if (isRasterImagePath(entry.chip.target) && !isExternalHarness) {
+      void params.stageWorkspaceImage(entry.chip.target);
+    } else {
+      params.addChip(entry.chip);
+    }
+    params.updateDraft(draft.slice(0, trigger.atIndex));
+  } else if (entry.kind === 'agent' && trigger.mode === 'at') {
+    params.setCollabIntent({
+      action: entry.restrictedReview ? 'review_after_turn' : 'delegate_now',
+      reviewerId: entry.agentId,
+      reviewerName: entry.agentName,
+      reviewerKind: entry.agentKind,
+      scope: 'turn_delta',
+      maxRounds: 3,
+      autoFix: false,
+    });
+    params.updateDraft(draft.slice(0, trigger.atIndex));
+  } else if (entry.kind === 'session_ref' && trigger.mode === 'at') {
+    params.addChip(entry.chip);
+    params.updateDraft(draft.slice(0, trigger.atIndex));
+  }
+  params.resetHighlight();
 }

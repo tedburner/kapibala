@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import { EmptyState, Icon, MiddleTruncate, SearchField } from '../../ui/index.js';
+import { KPBL_INTERNAL_FILE_MIME } from '../composer/useComposerDropAndRefs.js';
 import type { WorkspaceFileSearchHandler } from './file-types.js';
 
 /**
@@ -123,9 +124,17 @@ export function FilesTree({
               <button
                 key={filePath}
                 type="button"
+                draggable
                 data-active={selected ? 'true' : undefined}
                 aria-pressed={selected}
                 className="kpbl-files-item"
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = 'copy';
+                  event.dataTransfer.setData(
+                    KPBL_INTERNAL_FILE_MIME,
+                    JSON.stringify({ path: filePath }),
+                  );
+                }}
                 onClick={() => onSelectFile?.(filePath)}
               >
                 <Icon name="file-code" size={14} />

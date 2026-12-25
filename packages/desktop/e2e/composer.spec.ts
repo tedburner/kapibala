@@ -115,10 +115,12 @@ test.describe
     test('@ 触发沙箱内文件补全且确认后以轻量语义进入草稿', async () => {
       await page.getByLabel('发送消息').fill('@de');
       await expect(page.getByRole('button', { name: /src[/\\]demo\.ts/ })).toBeVisible();
-      // Tab 确认：草稿变为 @src/demo.ts（带尾随空格），模型未收到任何请求
+      // Tab 确认：文件引用以结构化胶囊挂载到引用托盘，并清空触发词，模型未收到任何请求。
       await page.getByLabel('发送消息').press('Tab');
-      // 文件清单来自宿主的原生相对路径：Windows 是反斜杠，断言不能写死 POSIX 分隔符。
-      await expect(page.getByLabel('发送消息')).toHaveValue(/@src[\\/]demo\.ts $/);
+      await expect(page.getByLabel('发送消息')).toHaveValue('');
+      await expect(
+        page.locator('[aria-label="已挂载引用"]').getByText(/@src[\\/]demo\.ts/),
+      ).toBeVisible();
     });
 
     test('补全候选溢出时方向键持续显示当前高亮条目', async () => {
@@ -165,9 +167,12 @@ test.describe
       const secondOption = page.getByRole('button', { name: /sub[/\\]update\.sh/ });
       await expect(secondOption).toBeVisible();
 
-      // 回归守卫 2：真实鼠标点击第 2 项，必须插入被点击项而非停留在 index=0 的首项。
+      // 回归守卫 2：真实鼠标点击第 2 项，必须挂载被点击项胶囊而非停留在 index=0 的首项。
       await secondOption.click();
-      await expect(page.getByLabel('发送消息')).toHaveValue(/@sub[\\/]update\.sh $/);
+      await expect(page.getByLabel('发送消息')).toHaveValue('');
+      await expect(
+        page.locator('[aria-label="已挂载引用"]').getByText(/@sub[\\/]update\.sh/),
+      ).toBeVisible();
 
       // 回归守卫 3：侧栏左下角不再展示常驻版本号。
       await expect(page.locator('.kapibala-sidebar-version')).toHaveCount(0);
@@ -197,7 +202,10 @@ test.describe
       // 补全面板由 effect 异步挂载：先等候选出现再按 Tab，否则按键可能落在面板之前。
       await expect(page.getByRole('button', { name: 'README.md', exact: true })).toBeVisible();
       await page.getByLabel('发送消息').press('Tab');
-      await expect(page.getByLabel('发送消息')).toHaveValue(/@README\.md /);
+      await expect(page.getByLabel('发送消息')).toHaveValue('看看 ');
+      await expect(
+        page.locator('[aria-label="已挂载引用"]').getByText('@README.md', { exact: true }),
+      ).toBeVisible();
     });
 
     test('home 态技能预览与无匹配提示', async () => {

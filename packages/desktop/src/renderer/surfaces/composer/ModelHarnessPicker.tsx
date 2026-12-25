@@ -3,9 +3,16 @@ import type {
   ViewExternalConfigOption,
   ViewExternalTransport,
 } from '@kiturone/kapibala-host/view-model';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import { AnchoredPopover, Badge, Button, Icon, SearchField } from '../../ui/index.js';
+import {
+  NATIVE_ROLE_CHOICES,
+  compactPickerBadge,
+  compactPickerMode,
+  mergeHarnessSelection,
+  useModelPickerNavigation,
+} from './useModelPickerNavigation.js';
 
 /** 本地可选模型摘要项。 */
 export interface PickerModelOption {
@@ -26,6 +33,8 @@ export interface PickerHarnessOption {
   readonly name: string;
   readonly transport: ViewExternalTransport;
   readonly quotaSupported?: boolean;
+  readonly restrictedReview?: boolean;
+  readonly restrictedReviewReason?: string;
   readonly cachedConfigOptions?: readonly ViewExternalConfigOption[];
   readonly cachedConfigUpdatedAt?: number;
 }
@@ -44,44 +53,6 @@ export interface SelectedExternalHarness {
 
 /** Kapibala 本地会话四档角色路由。 */
 export type NativeSessionRole = 'default' | 'planning' | 'execution' | 'fast';
-
-const ROLE_CHOICES: readonly ViewExternalConfigChoice[] = [
-  { value: 'default', name: '默认' },
-  { value: 'planning', name: '规划' },
-  { value: 'execution', name: '执行' },
-  { value: 'fast', name: '快速' },
-];
-
-const compactMode = (raw: string) => /^([^(（]+?)\s*[（(]/.exec(raw)?.[1]?.trim() || raw.trim();
-const compactBadge = (raw: string, id: string) =>
-  raw.toLowerCase().startsWith(`${id.toLowerCase()}/`) && raw.length > id.length + 1
-    ? raw.slice(id.length + 1)
-    : raw;
-
-function mergeHarness(
-  t: PickerHarnessOption,
-  prev: SelectedExternalHarness | undefined,
-  p: Partial<SelectedExternalHarness> & { readonly reset?: boolean },
-): SelectedExternalHarness {
-  if (p.reset) return { id: t.id, name: t.name };
-  const b = prev?.id === t.id ? prev : undefined;
-  const modelId = p.modelId ?? b?.modelId;
-  const thought = p.thoughtLevel ?? b?.thoughtLevel;
-  const modeId = p.modeId ?? b?.modeId;
-  const modeName = p.modeName ?? b?.modeName;
-  return {
-    id: t.id,
-    name: t.name,
-    ...(modelId ? { modelId, modelName: p.modelName ?? b?.modelName ?? modelId } : {}),
-    ...(thought
-      ? {
-          thoughtLevel: thought,
-          thoughtLevelName: p.thoughtLevelName ?? b?.thoughtLevelName ?? thought,
-        }
-      : {}),
-    ...(modeId ? { modeId, ...(modeName ? { modeName } : {}) } : {}),
-  };
-}
 
 /**
  * `ModelHarnessPicker` 入参契约（017 §6.4.3 & §7）：
@@ -157,7 +128,7 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
   const visibleModes = findOpt('mode')?.options ?? [];
 
   const pickPatch = (patch: Partial<SelectedExternalHarness>) => {
-    if (focused) props.onSelectHarness(mergeHarness(focused, selectedHarness, patch));
+    if (focused) props.onSelectHarness(mergeHarnessSelection(focused, selectedHarness, patch));
   };
   const rightSections: {
     heading: string;
@@ -169,7 +140,7 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
   if (activeScope === 'kapibala' && !searching && props.onSelectRole) {
     rightSections.push({
       heading: '会话角色',
-      choices: ROLE_CHOICES,
+      choices: NATIVE_ROLE_CHOICES,
       selectedValue: role,
       onPick: (c) => props.onSelectRole?.(c.value as NativeSessionRole),
     });
@@ -187,8 +158,8 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
       heading: '运行模式',
       choices: visibleModes,
       selectedValue: selectedHarness?.modeId,
-      formatLabel: compactMode,
-      onPick: (c) => pickPatch({ modeId: c.value, modeName: compactMode(c.name) }),
+      formatLabel: compactPickerMode,
+      onPick: (c) => pickPatch({ modeId: c.value, modeName: compactPickerMode(c.name) }),
     });
   }
 
@@ -228,7 +199,8 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
       title: activeScope === 'all' ? h.name : '使用默认模型',
       subtitle: activeScope === 'all' ? `外部代理 · ${h.transport}` : h.name,
       keepOpen: activeScope !== 'all' && hasRight,
-      onPick: () => props.onSelectHarness(mergeHarness(h, selectedHarness, { reset: true })),
+      onPick: () =>
+        props.onSelectHarness(mergeHarnessSelection(h, selectedHarness, { reset: true })),
     });
     for (const c of mOpt?.options ?? []) {
       pushRow(hScope, false, `${c.name} ${c.value} ${c.group ?? ''} ${h.name} ${h.id}`, {
@@ -238,7 +210,7 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
         keepOpen: hasRight,
         onPick: () =>
           props.onSelectHarness(
-            mergeHarness(h, selectedHarness, { modelId: c.value, modelName: c.name }),
+            mergeHarnessSelection(h, selectedHarness, { modelId: c.value, modelName: c.name }),
           ),
       });
     }
@@ -249,13 +221,14 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
       ? `model:${props.selectedModel.id}`
       : '';
   const ariaPrefix = `${contextMode === 'session' ? '当前会话' : '新对话'}${selectedHarness ? '代理' : contextMode === 'session' ? '模型' : '模型或代理'}`;
-  const roleLabel = role !== 'default' ? ROLE_CHOICES.find((r) => r.value === role)?.name : '';
+  const roleLabel =
+    role !== 'default' ? NATIVE_ROLE_CHOICES.find((r) => r.value === role)?.name : '';
   const thoughtLabel =
     selectedHarness?.thoughtLevel && selectedHarness.thoughtLevel !== 'default'
       ? selectedHarness.thoughtLevelName
       : '';
   const modelLabel = selectedHarness?.modelName
-    ? compactBadge(selectedHarness.modelName, selectedHarness.id)
+    ? compactPickerBadge(selectedHarness.modelName, selectedHarness.id)
     : '';
   const triggerText = (
     selectedHarness
@@ -279,6 +252,14 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
     }
     setOpen(next);
   };
+  const closePicker = useCallback(() => setOpen(false), []);
+  const nav = useModelPickerNavigation({
+    open,
+    rows,
+    selectedKey,
+    searching,
+    onClose: closePicker,
+  });
   const scopes = [
     { key: 'all', label: '全部', icon: 'squares-four' as const },
     { key: 'kapibala', label: 'Kapibala', icon: 'cpu' as const },
@@ -323,14 +304,7 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
             placeholder={t('composer.searchHarnessPlaceholder')}
             value={query}
             onValueChange={setQuery}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && rows.length > 0) {
-                e.preventDefault();
-                const first = rows[0]!;
-                first.onPick();
-                if (searching || !first.keepOpen) setOpen(false);
-              }
-            }}
+            onKeyDown={nav.handleNavigationKeyDown}
           />
         </div>
         <div
@@ -358,21 +332,30 @@ export function ModelHarnessPicker(props: ModelHarnessPickerProps) {
             ))}
           </nav>
 
-          {/* biome-ignore lint/a11y/useSemanticElements: 三栏可搜索模型面板需使用自定义 listbox 承载双行富文本候选项。 */}
-          <div className="kpbl-picker-col" role="listbox" aria-label="可用模型列表" tabIndex={-1}>
+          <div
+            className="kpbl-picker-col"
+            // biome-ignore lint/a11y/useSemanticElements: 三栏可搜索模型面板需使用自定义 listbox 承载双行富文本候选项。
+            role="listbox"
+            aria-label="可用模型列表"
+            tabIndex={-1}
+            onKeyDown={nav.handleNavigationKeyDown}
+          >
             {rows.length === 0 ? (
               <p className="kpbl-field-hint p-3 text-center">
                 {searching ? '没有匹配的代理或模型' : '当前没有可用模型'}
               </p>
             ) : (
-              rows.map((row) => (
+              rows.map((row, idx) => (
                 <button
                   key={row.key}
+                  ref={nav.bindRowRef(row.key)}
                   type="button"
                   // biome-ignore lint/a11y/useSemanticElements: 与自定义 listbox 配套的可交互按钮选项。
                   role="option"
                   aria-selected={row.key === selectedKey}
+                  data-highlighted={row.key === nav.highlightedKey ? 'true' : undefined}
                   className="kpbl-option"
+                  onMouseEnter={() => nav.setHighlightedIndex(idx)}
                   onClick={() => {
                     row.onPick();
                     if (searching || !row.keepOpen) setOpen(false);

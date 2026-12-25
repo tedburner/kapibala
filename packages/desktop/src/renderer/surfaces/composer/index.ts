@@ -6,6 +6,15 @@ export {
   type ApprovalDeckProps,
   sanitizeApprovalDisplayText,
 } from './ApprovalDeck.js';
+export {
+  type CollaborationActionKind,
+  CollaborationIntentBar,
+  type CollaborationIntentBarProps,
+  type CollaborationIntentDraft,
+  type CollaborationReviewScope,
+  type CollaborationReviewerOption,
+  formatCollaborationIntentSummary,
+} from './CollaborationIntentBar.js';
 export { ComposerDock, type ComposerDockProps } from './ComposerDock.js';
 export {
   AttachImageButton,
@@ -46,17 +55,33 @@ export {
   stepQueueFlushTracker,
 } from './QueuedSendBar.js';
 export {
+  AT_REFERENCE_TAB_ORDER,
+  type AgentCatalogOption,
   type AtReferenceTab,
   buildCompletionEntries,
+  buildUnifiedCompletionEntries,
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
+  escapeInertReferenceTitle,
   type PopoverKeyAction,
   type ReferenceMessageHit,
   ReferencePopover,
   type ReferencePopoverProps,
+  type ReferenceScopeFilter,
   type ReferenceSessionCandidate,
   resolveActiveTrigger,
   resolvePopoverKeyAction,
   type SkillCatalogOption,
   type SlashCommandOption,
+  stepAtReferenceTab,
 } from './ReferencePopover.js';
+export {
+  type ComposerFileDropBridge,
+  KPBL_INTERNAL_FILE_MIME,
+  type ResolvedDroppedFile,
+  buildFileReferenceChip,
+  classifyDroppedFiles,
+  formatFileChipLabel,
+  parseInternalFileDropPayload,
+  useComposerDropAndRefs,
+} from './useComposerDropAndRefs.js';

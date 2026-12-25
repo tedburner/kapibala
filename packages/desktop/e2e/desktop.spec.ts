@@ -386,9 +386,8 @@ test('隔离默认空间的真实窗口、发送与清理', async ({}, testInfo)
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection] });
     }, project);
     const beforeProjectCalls = requests.length;
-    // 项目创建入口可在输入框旁的空间选择器或左栏标题按钮触发。
-    await page.getByRole('button', { name: /会话空间：|选择空间/ }).click();
-    await page.getByRole('menuitem', { name: '新建项目' }).click();
+    // 已打开会话内不再展示置灰的空间切换器（UX-3），统一经左栏「添加项目工作区」入口创建项目。
+    await page.getByRole('button', { name: '添加项目工作区', exact: true }).first().click();
     const creation = page.getByRole('dialog', { name: '创建项目', exact: true });
     await creation.getByRole('textbox', { name: '项目名称', exact: true }).fill('API 项目');
     await expect(creation.getByText('在此电脑上添加文件夹')).toBeVisible();
@@ -588,12 +587,10 @@ test('产物预览、Markdown 渲染与设置主题恢复', async ({}, testInfo)
     await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
     await workbench.getByRole('button', { name: '查看源码', exact: true }).click();
     await expect(workbench.getByText('# 统一预览 Markdown', { exact: true })).toBeVisible();
-    /* 关闭再展开：文档栈按会话保留，但手动展开先落到「上下文」，切回文件仍停留在 guide.md。 */
+    /* 关闭再展开（UX-1）：文档栈按会话保留，手动重新展开恢复上次停驻的「文件」标签并停留在 guide.md。 */
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toBeHidden();
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
-    await expect(workbench.getByRole('tab', { name: '上下文', selected: true })).toBeVisible();
-    await workbench.getByRole('tab', { name: '文件', exact: true }).click();
     await expect(workbench.getByRole('tab', { name: '文件', selected: true })).toBeVisible();
     await expect(workbench.getByRole('heading', { name: '统一预览 Markdown' })).toBeVisible();
     await page.screenshot({ path: path.join(artifacts, 'unified-preview.png') });
@@ -1410,18 +1407,21 @@ test('项目工作区写入图片后自动预览并保留 chip 入口', async ()
     await expect(chip).toBeVisible();
     await chip.click();
     await expect(dock).toBeVisible();
-    // 页头常驻入口：手动重开先落到「上下文」，文档栈仍保留最新预览，可切回文档标签继续查看。
+    // UX-1：页头常驻入口手动重开恢复收起前正在看的「文件」标签与最新预览，同时可随时切回「上下文」。
     await dock.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(dock).toBeHidden();
     await page.getByRole('button', { name: '展开或收起工作台', exact: true }).click();
     await expect(dock).toBeVisible();
-    await expect(dock.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
+    await expect(dock.getByRole('tab', { name: '文件', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
     );
-    await dock.getByRole('tab', { name: '文件', exact: true }).click();
-    await dock.getByRole('tab', { name: /preview-demo\.png/ }).click();
     await expect(dock.getByRole('tab', { name: /preview-demo\.png/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await dock.getByRole('tab', { name: '上下文', exact: true }).click();
+    await expect(dock.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(
       'aria-selected',
       'true',
     );

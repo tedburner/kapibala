@@ -23,9 +23,7 @@ const operationId = z.uuid();
 /** `workspace.list`：只返回当前设备获准的工作区。 */
 export const WorkspaceListParams = z.object({}).strict();
 export const WorkspaceListResult = z
-  .object({
-    workspaces: z.array(z.object({ id, name: z.string().max(256) }).strict()),
-  })
+  .object({ workspaces: z.array(z.object({ id, name: z.string().max(256) }).strict()) })
   .strict();
 
 /** `model.list`：当前工作区生效、启用且支持文本输入的模型目录（含厂商分组信息）。 */
@@ -42,10 +40,7 @@ export const ModelCatalogEntry = z
   })
   .strict();
 export const ModelProviderEntry = z
-  .object({
-    key: z.string().min(1).max(128),
-    name: z.string().min(1).max(128),
-  })
+  .object({ key: z.string().min(1).max(128), name: z.string().min(1).max(128) })
   .strict();
 export const ModelListResult = z
   .object({
@@ -371,16 +366,18 @@ export const MediaStageWorkspaceFileParams = z
   .strict();
 
 /** `reference.candidates` / `reference.search`：`@` 历史会话引用候选与全文检索。 */
+const referenceScopeFields = {
+  workspaceId,
+  offset: z.number().int().nonnegative().optional(),
+  scope: z.enum(['current', 'trusted']).optional(),
+  excludeSessionId: id.optional(),
+};
 export const ReferenceCandidatesParams = z
-  .object({
-    workspaceId,
-    limit: z.number().int().positive().max(100).optional(),
-  })
+  .object({ ...referenceScopeFields, limit: z.number().int().positive().max(100).optional() })
   .strict();
-
 export const ReferenceSearchParams = z
   .object({
-    workspaceId,
+    ...referenceScopeFields,
     query: z.string().min(1).max(256),
     limit: z.number().int().positive().max(50).optional(),
   })

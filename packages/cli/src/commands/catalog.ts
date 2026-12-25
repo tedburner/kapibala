@@ -10,6 +10,7 @@ import { validateLogsCommandArgs } from './logs.js';
 import { parseMcpConfigArgs, parseMcpImportArgs } from './mcp.js';
 import { isPermissionsCommandMutating, validatePermissionsCommandArgs } from './permissions.js';
 import { isPluginsCommandMutating, validatePluginsCommandArgs } from './plugins.js';
+import { REVIEW_COMMAND_DEFINITION } from './review.js';
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
 import { V0115_COMMAND_DEFINITIONS, validateHistoryImportArgs } from './v0115-definitions.js';
 import { isWorktreesCommandMutating, validateWorktreesCommandArgs } from './worktrees.js';
@@ -621,16 +622,14 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     description: '管理外部代理（ACP / Claude / Codex / Pi）并运行独立外部任务会话',
     group: 'session',
     mutates: (args) => {
-      const parts = (args[0] ?? '').trim().split(/\s+/);
-      const first = parts[0]?.toLowerCase() ?? '';
-      const second = parts[1]?.toLowerCase() ?? '';
-      if (first === 'harness' && second === 'test') return false;
-      if (first === 'config') return false;
+      const [first = '', second = ''] = (args[0] ?? '').trim().toLowerCase().split(/\s+/);
+      if ((first === 'harness' && second === 'test') || first === 'config') return false;
       return !['', 'list', 'harnesses', 'show', 'approve', 'cancel'].includes(first);
     },
     validate: validateExternalCommandArgs,
   },
   CRON_COMMAND_DEFINITION,
+  REVIEW_COMMAND_DEFINITION,
   ...V0115_COMMAND_DEFINITIONS,
   {
     name: 'exit',

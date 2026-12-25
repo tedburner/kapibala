@@ -12,7 +12,14 @@ import {
   useSessionStore,
   useShellStore,
 } from '../stores/index.js';
-import type { DiffScopeMode, WorkbenchStageProps } from '../surfaces/workbench/index.js';
+import { buildFileReferenceChip } from '../surfaces/composer/index.js';
+import type {
+  DiffReviewFindingDisposition,
+  DiffReviewFindingItem,
+  DiffScopeMode,
+  FileLineSelection,
+  WorkbenchStageProps,
+} from '../surfaces/workbench/index.js';
 import { failureMessage } from './desktop-helpers.js';
 import { useContextInspection } from './useContextInspection.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
@@ -24,6 +31,13 @@ export function useWorkbenchController(
   api: DesktopAPI,
   rt: ReturnType<typeof useDesktopRuntime>,
   onOpenDelegationConversation: (childSessionId: string, workspaceId: string) => void,
+  reviewOptions?: {
+    readonly reviewFindings?: readonly DiffReviewFindingItem[];
+    readonly onDispositionFinding?: (
+      findingId: string,
+      disposition: DiffReviewFindingDisposition,
+    ) => void;
+  },
 ): WorkbenchStageProps | undefined {
   const sessionKey = rt.activeThread?.sessionKey ?? null;
   const wbState = useShellStore((state) => selectSessionWorkbench(state, sessionKey));
@@ -252,12 +266,13 @@ export function useWorkbenchController(
   }, [rt.activeExternal, rt.messages]);
 
   const insertFileMention = useCallback(
-    (_path: string, formattedMention: string) => {
+    (filePath: string, _formattedMention: string, lineRange?: FileLineSelection) => {
       const key = buildDraftScopeKey(sessionKey, workspaceId);
-      const store = useSessionStore.getState();
-      const prev = store.draftsByKey[key] ?? '';
-      const prefix = prev && !/\s$/.test(prev) ? `${prev} ` : prev;
-      store.setDraft(key, `${prefix}${formattedMention}`);
+      const chip = buildFileReferenceChip({
+        path: lineRange?.path ?? filePath,
+        ...(lineRange ? { startLine: lineRange.startLine, endLine: lineRange.endLine } : {}),
+      });
+      useSessionStore.getState().addReferenceChip(key, chip);
     },
     [sessionKey, workspaceId],
   );
@@ -301,6 +316,13 @@ export function useWorkbenchController(
     selectedShellBySession[sessionKey] ??
     (rt.preferredShell !== 'auto' ? rt.preferredShell : currentTermSnap?.shells[0]?.id);
 
+  const diffFocusLine =
+    activeTab?.kind === 'diff' &&
+    activeTab.payload?.focusLine &&
+    typeof (activeTab.payload.focusLine as { line?: unknown }).line === 'number'
+      ? (activeTab.payload.focusLine as { readonly side?: 'old' | 'new'; readonly line: number })
+      : null;
+
   return {
     sessionKey,
     diffProps: {
@@ -311,6 +333,9 @@ export function useWorkbenchController(
       isExternalSession: Boolean(rt.activeExternal),
       selectedScope: diffScope,
       selectedCheckpointOrdinal: selectedCpOrdinal,
+      reviewFindings: reviewOptions?.reviewFindings,
+      focusLine: diffFocusLine,
+      onDispositionFinding: reviewOptions?.onDispositionFinding,
       loading: diffLoading,
       error: diffError || undefined,
       onScopeChange: (nextScope, ord) => {

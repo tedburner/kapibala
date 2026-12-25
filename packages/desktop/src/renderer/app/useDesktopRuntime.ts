@@ -22,7 +22,14 @@ export type OpenedSession = Output<'session.open'>;
 export type SettingsCatalog = Output<'settings.read'>;
 export type HarnessCatalogEntry = Pick<
   Output<'external.harnesses'>['harnesses'][number],
-  'id' | 'name' | 'transport' | 'cachedConfigOptions' | 'cachedConfigUpdatedAt'
+  | 'id'
+  | 'name'
+  | 'transport'
+  | 'quotaSupported'
+  | 'restrictedReview'
+  | 'restrictedReviewReason'
+  | 'cachedConfigOptions'
+  | 'cachedConfigUpdatedAt'
 >;
 
 export interface ActiveExternalState {

@@ -14,6 +14,7 @@ import type {
 } from '../shared/remote-window.js';
 import { RpcEndpoint } from '../shared/rpc.js';
 import { createV0115PreloadApi } from './v0115-api.js';
+import { createV0116CollaborationPreloadApi, createV0116ReferencePreloadApi } from './v0116-api.js';
 
 const bootstrapTheme: unknown = ipcRenderer.sendSync('kpbl:bootstrap-theme');
 const initialMode = bootstrapTheme === 'dark' ? 'dark' : 'light';
@@ -373,11 +374,8 @@ const api: DesktopAPI = {
     skillCatalog: (params) => call('run.skillCatalog', params),
   },
   approval: { reply: (params) => done('approval.reply', params) },
-  reference: {
-    candidates: (params) => call('reference.candidates', params),
-    search: (params) => call('reference.search', params),
-    read: (params) => call('reference.read', params),
-  },
+  reference: createV0116ReferencePreloadApi(call),
+  collaboration: createV0116CollaborationPreloadApi(call),
   checkpoint: {
     list: (params) => call('checkpoint.list', params),
     diff: (params) => call('checkpoint.diff', params),
@@ -444,6 +442,7 @@ const api: DesktopAPI = {
     unarchive: (params) => call('external.unarchive', params),
     archived: (workspaceId) => call('external.archived', { workspaceId }),
     delete: (params) => call('external.delete', params),
+    rename: (params) => call('external.rename', params),
   },
   diagnostics: {
     queryLogs: (filter) => call('diagnostics.queryLogs', filter ?? {}),

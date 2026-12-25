@@ -64,14 +64,30 @@ export function stepQueueFlushTracker(
   };
 }
 
-/** 将排队追问回填到当前草稿、引用胶囊与图片附件托盘，供用户修订。 */
+/**
+ * 将取回的排队文本与当前未发草稿无损拼接：
+ * 两者均非空时以空行分隔（排队内容置顶，保留当前正在输入的草稿不丢失）。
+ */
+export function mergeQueuedTextWithDraft(queuedText: string, currentDraft: string): string {
+  if (!currentDraft.trim()) return queuedText;
+  if (!queuedText.trim()) return currentDraft;
+  return `${queuedText.trimEnd()}\n\n${currentDraft.trimStart()}`;
+}
+
+/**
+ * 将排队追问无损合流回填到当前草稿、引用胶囊与图片附件托盘：
+ * - 草稿非空时将排队文本置于上方并以空行拼接当前未发草稿，绝不覆盖或丢失草稿；
+ * - 引用胶囊与图片附件经 `SessionStore` 按 `id`/`target` 与 `blobSha256` 去重合并。
+ */
 export function restoreQueuedPayloadToDraft(
   scopeKey: string,
   payload: QueuedFollowUp,
   updateDraft: (next: string) => void,
+  currentDraftOverride?: string,
 ): void {
-  updateDraft(payload.text);
   const cur = useSessionStore.getState();
+  const existingDraft = currentDraftOverride ?? cur.draftsByKey[scopeKey] ?? '';
+  updateDraft(mergeQueuedTextWithDraft(payload.text, existingDraft));
   for (const chip of payload.references) cur.addReferenceChip(scopeKey, chip);
   for (const att of payload.attachments ?? [])
     cur.addImageAttachment(scopeKey, { attachment: att });
@@ -140,28 +156,46 @@ export function finalizeSubmittedDraft(
   }
 }
 
-/** 编辑只允许回填空输入区。未提交的文字、引用和附件不得自动入队或与旧追问合并。 */
-export function canEditQueued(text: string, references: number, attachments: number) {
-  return !text && !references && !attachments;
+/**
+ * 排队消息允许在草稿非空时点击编辑（UX-5）：回填路径走无损合流拼接与引用/图片去重，不再硬锁编辑按钮。
+ */
+export function canEditQueued(
+  _text?: string,
+  _references?: number,
+  _attachments?: number,
+): boolean {
+  return true;
 }
 
 /**
  * 运行中排队追问预览条：
  * - 正常完成后自动派发队首；前序失败、主动停止或断线时暂停队列，保留顺序并提供「继续发送」「清空」；
- * - 多条排队时可展开列表逐条查看、编辑（仅空草稿可回填）或取消任意条目。
+ * - 多条排队时可展开列表逐条查看、无损合流编辑或取消任意条目。
  */
 export function QueuedSendBar(props: {
   readonly scopeKey: string;
   readonly isRunning: boolean;
   readonly busy: boolean;
   readonly blocked?: boolean;
-  readonly canEdit: boolean;
+  readonly canEdit?: boolean;
+  /** 可选受控排队列表覆盖项（缺省直接订阅 `useSessionStore`）。 */
+  readonly queuedItems?: readonly QueuedFollowUp[];
   readonly onDispatch: (payload: QueuedFollowUp) => Promise<boolean>;
   readonly onRestoreToDraft: (payload: QueuedFollowUp) => void;
 }) {
   const { t } = useI18n();
-  const { scopeKey, isRunning, busy, blocked = false, onDispatch, onRestoreToDraft } = props;
-  const queue = useSessionStore((s) => s.queuedSendByKey[scopeKey]);
+  const {
+    scopeKey,
+    isRunning,
+    busy,
+    blocked = false,
+    canEdit = true,
+    queuedItems,
+    onDispatch,
+    onRestoreToDraft,
+  } = props;
+  const storeQueue = useSessionStore((s) => s.queuedSendByKey[scopeKey]);
+  const queue = queuedItems ?? storeQueue;
   const [paused, setPaused] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const callbacksRef = useRef({ onDispatch, onRestoreToDraft });
@@ -251,7 +285,7 @@ export function QueuedSendBar(props: {
       : '');
   const headPreview = previewOf(head);
   const editAt = (index: number) => {
-    if (!props.canEdit) return;
+    if (!canEdit) return;
     const removed = useSessionStore.getState().removeQueuedSendAt(scopeKey, index);
     if (removed) onRestoreToDraft(removed);
   };
@@ -315,8 +349,8 @@ export function QueuedSendBar(props: {
           <Button
             size="xs"
             variant="ghost"
-            disabled={!props.canEdit}
-            title={props.canEdit ? undefined : t('composer.queuedDraftOccupied')}
+            disabled={!canEdit}
+            title={canEdit ? undefined : t('composer.queuedDraftOccupied')}
             onClick={() => editAt(0)}
           >
             {t('composer.queuedEdit')}
@@ -343,8 +377,8 @@ export function QueuedSendBar(props: {
                   <Button
                     size="xs"
                     variant="ghost"
-                    disabled={!props.canEdit}
-                    title={props.canEdit ? undefined : t('composer.queuedDraftOccupied')}
+                    disabled={!canEdit}
+                    title={canEdit ? undefined : t('composer.queuedDraftOccupied')}
                     onClick={() => editAt(idx)}
                   >
                     {t('composer.queuedEdit')}

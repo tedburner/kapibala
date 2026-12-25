@@ -1,3 +1,18 @@
+export {
+  cancelCollaborationReview,
+  getCollaborationReport,
+  getCollaborationReview,
+  readCrossProjectReferenceFile,
+  renameExternalSession,
+  resumeCollaborationReview,
+  startCollaborationReview,
+  type ClientCollaborationAgentRef,
+  type ClientCollaborationResumeAction,
+  type ClientCollaborationRunSummary,
+  type ClientCollaborationTarget,
+  type ClientCollaborationUpdateEvent,
+  type ClientFileReferenceSnippet,
+} from './collaboration.js';
 export { verifyHandoff } from './route-handoff.js';
 export {
   DEFAULT_RECEIPT_TTL_MS,

@@ -88,6 +88,8 @@ export function useDesktopCatalogs(params: {
                 name,
                 transport,
                 quotaSupported,
+                restrictedReview,
+                restrictedReviewReason,
                 cachedConfigOptions,
                 cachedConfigUpdatedAt,
               }) => ({
@@ -95,6 +97,8 @@ export function useDesktopCatalogs(params: {
                 name,
                 transport,
                 ...(quotaSupported ? { quotaSupported } : {}),
+                ...(restrictedReview !== undefined ? { restrictedReview } : {}),
+                ...(restrictedReviewReason ? { restrictedReviewReason } : {}),
                 ...(cachedConfigOptions ? { cachedConfigOptions } : {}),
                 ...(cachedConfigUpdatedAt !== undefined ? { cachedConfigUpdatedAt } : {}),
               }),

@@ -21,6 +21,7 @@ export interface SessionStageProps
   readonly thread: UnifiedThreadViewModel;
   readonly workspaceRoot?: string;
   readonly composerSlot?: ReactNode;
+  readonly collaborationSlot?: ReactNode;
   readonly defaultShowScrollToBottom?: boolean;
   readonly onOpenDiffWorkbench?: () => void;
   readonly onOpenWorkbenchTarget?: (target: UnifiedWorkbenchTarget) => void;
@@ -41,6 +42,7 @@ export function SessionStage({
   thread,
   workspaceRoot,
   composerSlot,
+  collaborationSlot,
   defaultShowScrollToBottom,
   showRailToggle,
   pinned,
@@ -191,6 +193,7 @@ export function SessionStage({
         onThinkingExpandedChange={onThinkingExpandedChange}
         onContinue={onContinue}
         onReport={onReport}
+        collaborationSlot={collaborationSlot}
       />
 
       {composerSlot ?? null}

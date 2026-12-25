@@ -83,6 +83,49 @@ export {
 } from './resource/trust-digests.js';
 export type { TrustDigestKind, TrustDigestRecord } from './resource/trust-digests.js';
 export {
+  v0116HostApi,
+  type CollaborationAgentRef,
+  type CollaborationFinding,
+  type CollaborationReviewReport,
+  type CollaborationRun,
+  type CollaborationTarget,
+  type CollaborationUpdateEvent,
+  type CrossProjectSessionSearchItem,
+  type CrossProjectSessionSearchResult,
+  type ExternalActiveTurnBaseline,
+  type ExternalPromptInput,
+  type ExternalPromptReferenceInput,
+  type ExternalReferenceDisplayItem,
+  type FileReferenceSelection,
+  type FormattedExternalPrompt,
+  type PublicTrustedProjectInfo,
+  type TrustedProjectFileSnippet,
+} from './v0116-exports.js';
+export {
+  assembleFileReferenceBlocks,
+  formatReferencesForExternalPrompt,
+  readCombinedReferenceBlocks,
+  readFileReferenceBlocks,
+} from './reference-blocks.js';
+export {
+  listVerifiedTrustedProjects,
+  readTrustedProjectFileSnippet,
+  resolveAuthorizedProjectForReference,
+  resolveProjectKeyForRoot,
+  resolveTrustedProjectRoot,
+  searchTrustedProjectSessions,
+} from './trusted-projects.js';
+export {
+  buildClaudeRestrictedReviewArgs,
+  probeClaudeRestrictedReview,
+  runClaudeRestrictedReview,
+} from './external/review-driver.js';
+export {
+  CollaborationError,
+  CollaborationReviewLedger,
+  CollaborationReviewService,
+} from './collaboration/index.js';
+export {
   DEFAULT_HOOK_TIMEOUT_MS,
   HOOKS_CONFIG_FILE,
   HOOKS_STATE_FILE,

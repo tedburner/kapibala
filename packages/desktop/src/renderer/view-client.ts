@@ -131,11 +131,8 @@ export class ViewClient {
     options?: {
       regenerate?: boolean;
       handoff?: { readonly fromTitle: string; readonly context: string };
-      references?: readonly {
-        readonly sessionId: string;
-        readonly recordId?: string;
-        readonly branchId?: string;
-      }[];
+      references?: readonly import('../shared/contracts.js').DesktopReferenceSelection[];
+      collaboration?: import('../shared/contracts.js').DesktopInlineCollaborationIntent;
       attachments?: readonly import('@kiturone/kapibala-host/view-model').ViewImageAttachment[];
     },
   ): Promise<void> {
@@ -149,6 +146,7 @@ export class ViewClient {
         ...(options?.references?.length
           ? { references: options.references.map((item) => ({ ...item })) }
           : {}),
+        ...(options?.collaboration ? { collaboration: options.collaboration } : {}),
         ...(options?.attachments?.length
           ? { attachments: options.attachments.map((item) => ({ ...item })) }
           : {}),
@@ -360,6 +358,7 @@ export class ViewClient {
       event.type === 'external.snapshotChanged' ||
       event.type === 'external.snapshotInvalidated' ||
       event.type === 'external.attention' ||
+      event.type === 'collaboration.updated' ||
       event.type === 'terminal.data' ||
       event.type === 'terminal.exit'
     )

@@ -73,6 +73,9 @@ export interface ViewExternalHarness {
   readonly enabled: boolean;
   /** 是否允许被本地主模型循环程序化派发；`antigravity` 固定为 false。 */
   readonly allowProgrammaticDispatch?: boolean;
+  /** 是否已通过无工具隔离门禁，可承担自动审查者角色；未验真驱动一律 false。 */
+  readonly restrictedReview?: boolean;
+  readonly restrictedReviewReason?: string;
   /** 若刚在设置页执行过连接检测，附带最新探测结论。 */
   readonly probe?: ViewExternalHarnessProbe;
   /** 本地按配置指纹缓存的可用模型/模式/推理档位清单，供新对话选择器零冷启展示。 */
@@ -102,6 +105,8 @@ export interface ViewExternalSession {
   readonly transport: ViewExternalTransport;
   readonly workspaceRoot: string;
   readonly title: string;
+  /** 用户是否已手动重命名过该外部会话标题（为 true 时禁止后续首句自动覆写）。 */
+  readonly customTitle?: boolean;
   readonly status: ViewExternalSessionStatus;
   /** 会话创建时记录的底层恢复能力事实。 */
   readonly resumable: boolean;

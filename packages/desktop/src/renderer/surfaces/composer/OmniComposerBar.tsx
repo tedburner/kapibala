@@ -147,7 +147,7 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
             <span>{t('rail.localHost')}</span>
           </Badge>
         </span>
-        {spaceItems.length > 0 ? (
+        {!isOpenedSession && spaceItems.length > 0 ? (
           <BarMenu
             label={t('composer.spaceMenuLabel')}
             aria={spaceAria}
@@ -205,12 +205,22 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
             items={modeItems}
           />
         ) : null}
-        {!props.selectedHarness ? (
+        {props.selectedHarness ? (
+          <span
+            className="kpbl-tip inline-flex"
+            title={t('composer.attachImageExternalUnsupported')}
+            data-tooltip={t('composer.attachImageExternalUnsupported')}
+            data-tip-side="top"
+            data-tip-align="end"
+          >
+            <AttachImageButton disabled={true} onFilesSelected={props.onFilesSelected} />
+          </span>
+        ) : (
           <AttachImageButton
             disabled={busy || untrustedBlocked}
             onFilesSelected={props.onFilesSelected}
           />
-        ) : null}
+        )}
         {workspaceId && queryQuota && selectedHarness && quotaHarness ? (
           <QuotaPopover
             key={`${workspaceId}:${props.sessionKey ?? 'new'}:${selectedHarness.id}`}

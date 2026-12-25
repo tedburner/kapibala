@@ -8,6 +8,12 @@ import type {
   SnapshotPage,
   WireSnapshot,
 } from './results-types.js';
+import {
+  COLLABORATION_EVENT_SCHEMA,
+  type V0116RequestResults,
+  V0116_RESULT_SCHEMAS,
+  V0116_RESULT_SELECTORS,
+} from './results-v0116.js';
 import { V019_RESULT_SCHEMAS, V019_RESULT_SELECTORS } from './results-v019.js';
 import type { V019RequestResults } from './results-v019.js';
 import {
@@ -31,9 +37,11 @@ import { DEFAULT_LIMITS } from './version.js';
 
 export * from './results-types.js';
 export * from './results-v019.js';
+export { COLLABORATION_EVENT_SCHEMA, V0116_RESULT_SCHEMAS, V0116_RESULT_SELECTORS };
+export type { V0116RequestResults };
 
 /** 每个方法的成功结果；snapshot 的参数相关变体由 WireResult 进一步收窄。 */
-export interface RequestResults extends V019RequestResults {
+export interface RequestResults extends V019RequestResults, V0116RequestResults {
   initialize: NegotiatedProtocol & {
     serverInstanceId: string;
     clientId: string;
@@ -629,6 +637,7 @@ const lspSnapshotSchema = object({
 /** 结果变体目录保留现有 wire 字段，首块和续块不能互相代替。 */
 export const RESULT_SCHEMAS = {
   ...V019_RESULT_SCHEMAS,
+  ...V0116_RESULT_SCHEMAS,
   initialize: object({
     protocolVersion: integer,
     capabilities: array(id),
@@ -1312,6 +1321,7 @@ export const RESULT_SELECTORS = {
   'lsp/approve': fixed('lsp/approve'),
   'lsp/revoke': fixed('lsp/revoke'),
   ...V019_RESULT_SELECTORS,
+  ...V0116_RESULT_SELECTORS,
   'host/shutdown': fixed('host/shutdown'),
 } satisfies { [M in WireMethod]: (params: RequestParams[M]) => keyof typeof RESULT_SCHEMAS };
 

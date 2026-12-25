@@ -2,6 +2,15 @@
  * Kapibala UI 2.0 阶段 3 单一会话流视图面统一公共入口（显式命名重导出，禁用 `export *`）。
  */
 export {
+  type CollaborationCardRound,
+  type CollaborationCardRun,
+  type CollaborationCardStatus,
+  type CollaborationCardVerdict,
+  CollaborationReviewCard,
+  type CollaborationReviewCardProps,
+  CollaborationReviewStack,
+} from './CollaborationReviewCard.js';
+export {
   formatProcessDuration,
   ProcessGroup,
   type ProcessGroupProps,

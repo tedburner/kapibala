@@ -2,7 +2,6 @@ import type { ViewExternalHarness } from '@kiturone/kapibala-host/view-model';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import {
-  CONTEXT_TAB_ID,
   type InboxItem,
   type SettingsTabId,
   type WorkspaceHierarchyNode,
@@ -16,6 +15,7 @@ import {
   useShellStore,
 } from '../../stores/index.js';
 import { IconButton, SplitPane, type ToastItem, ToastViewport } from '../../ui/index.js';
+import { toggleSessionWorkbenchPreservingTab } from '../thread/SessionHeader.js';
 import { CommandPalette } from './CommandPalette.js';
 import { NavigationRail } from './NavigationRail.js';
 import {
@@ -64,6 +64,7 @@ export interface AppShellProps {
   readonly automationsStage?: ReactNode;
   readonly onOpenAutomations?: () => void;
   readonly onNewConversation: () => void;
+  readonly onRequestTrustActiveWorkspace?: () => void;
   readonly onCreateProject?: () => void;
   readonly onToggleWorkspace: (workspaceId: string) => void;
   readonly onSelectWorkspace: (space: WorkspaceSpace) => void;
@@ -105,6 +106,7 @@ export function AppShell({
   automationsStage,
   onOpenAutomations,
   onNewConversation,
+  onRequestTrustActiveWorkspace,
   onCreateProject,
   onToggleWorkspace,
   onSelectWorkspace,
@@ -149,12 +151,8 @@ export function AppShell({
         shell.openWorkbenchTab(key, { kind: 'files' });
         return;
       }
-      /**
-       * 会话内手动展开固定落到常驻「上下文」：历史会话与进行中对话都先看上下文账本；
-       * 文件预览、产物自动弹出与「+」菜单仍由各自动作显式激活目标标签，不受此默认值影响。
-       */
       if (!current.open && key !== launchpadWorkbenchKey) {
-        shell.setActiveWorkbenchTab(key, CONTEXT_TAB_ID);
+        toggleSessionWorkbenchPreservingTab(key);
         return;
       }
       shell.toggleWorkbench(key);
@@ -190,9 +188,7 @@ export function AppShell({
         activeSurface === 'workspace' &&
         useConfirmStore
           .getState()
-          .pending.some(
-            (item) => item.sessionKey === undefined || item.sessionKey === activeSessionKey,
-          );
+          .pending.some((item) => !item.sessionKey || item.sessionKey === activeSessionKey);
       if (hasPendingConfirm && !hasOpenNativeModalOrPopover) {
         return;
       }
@@ -227,14 +223,11 @@ export function AppShell({
           },
           onActivateWorkbenchTab: (key, idx) =>
             useShellStore.getState().activateTabByIndex(key, idx),
-          onApprovalShortcut: (approvalId, actionId) => {
-            void replyApproval(approvalId, actionId);
-          },
+          onApprovalShortcut: (approvalId, actionId) => void replyApproval(approvalId, actionId),
           onEscapeLayer: () =>
-            useShellStore.getState().closeTopmostLayerOnEscape({
-              sessionKey: workbenchKey,
-              viewportWidth,
-            }),
+            useShellStore
+              .getState()
+              .closeTopmostLayerOnEscape({ sessionKey: workbenchKey, viewportWidth }),
         },
       );
     };
@@ -281,9 +274,15 @@ export function AppShell({
 
   const openSettingsTab = (tab?: SettingsTabId) => useShellStore.getState().openSettings(tab);
   const closeDrawer = () => useShellStore.getState().setNarrowRailDrawerOpen(false);
+  const activeSpace = activeWorkspaceId
+    ? spaces.find((s) => s.id === activeWorkspaceId)
+    : undefined;
   const baseRailProps = {
     platform,
     newDisabled,
+    activeWorkspaceName: activeSpace?.name,
+    activeWorkspaceTrusted: activeSpace?.trusted,
+    onRequestTrustActiveWorkspace,
     inboxItems,
     automationsActive: isAutomations,
     onOpenAutomations: onOpenAutomations

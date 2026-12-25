@@ -29,6 +29,7 @@ import { permissionsCommand } from './permissions.js';
 import { pluginsCommand } from './plugins.js';
 import { promptCommand, promptsCommand } from './prompts.js';
 import { quoteCommand } from './quote.js';
+import { reviewCommand } from './review.js';
 import { settingsCommand } from './settings.js';
 import { skillCommand, skillsCommand } from './skills.js';
 import { statusCommand } from './status.js';
@@ -85,6 +86,7 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     todos: todosCommand,
     watches: watchesCommand,
     cron: cronCommand,
+    review: reviewCommand,
     external: externalCommand,
     btw: btwCommand,
     advisor: advisorCommand,

@@ -6,7 +6,7 @@ import {
   exportThreadToMarkdown,
 } from '../../adapters/session-export.js';
 import { useI18n } from '../../i18n.js';
-import { CONTEXT_TAB_ID, useShellStore } from '../../stores/index.js';
+import { CONTEXT_TAB_ID, selectSessionWorkbench, useShellStore } from '../../stores/index.js';
 import {
   ActionMenu,
   type ActionMenuEntry,
@@ -44,6 +44,25 @@ export interface SessionHeaderProps {
 }
 
 /**
+ * 切换会话右侧工作台显隐（UX-1）：
+ * 展开时若上次激活标签仍有效（`CONTEXT_TAB_ID` 或仍存在于当前 `tabs` 中），直接 `setWorkbenchOpen(sessionKey, true)` 恢复上次标签；
+ * 仅当无有效上次标签或目标标签已关闭时，回退激活常驻「上下文」。
+ */
+export function toggleSessionWorkbenchPreservingTab(sessionKey: string): void {
+  const shell = useShellStore.getState();
+  const current = selectSessionWorkbench(shell, sessionKey);
+  if (!current.open) {
+    const hasValidTab =
+      current.activeTabId === CONTEXT_TAB_ID ||
+      current.tabs.some((tab) => tab.id === current.activeTabId);
+    if (hasValidTab) shell.setWorkbenchOpen(sessionKey, true);
+    else shell.setActiveWorkbenchTab(sessionKey, CONTEXT_TAB_ID);
+    return;
+  }
+  shell.toggleWorkbench(sessionKey);
+}
+
+/**
  * 统一会话舞台单行页头（`SessionHeader` · `42px`）。
  *
  * 失败与交互边界：
@@ -57,7 +76,7 @@ export function SessionHeader({
   pinned = false,
   workbenchOpen,
   platform = 'win32',
-  canRename = thread.harness.kind === 'native',
+  canRename,
   onToggleRail,
   onRenameTitle,
   onOpenDiffWorkbench,
@@ -71,6 +90,7 @@ export function SessionHeader({
   onCloseSession,
 }: SessionHeaderProps) {
   const { t, locale } = useI18n();
+  const resolvedCanRename = canRename ?? Boolean(onRenameTitle);
   const onExportFailed = () =>
     onReport?.(
       locale === 'en'
@@ -123,7 +143,7 @@ export function SessionHeader({
   );
 
   const startEditingTitle = () => {
-    if (!canRename || !onRenameTitle) return;
+    if (!resolvedCanRename || !onRenameTitle) return;
     setTitleDraft(thread.title);
     setEditing(true);
   };
@@ -181,16 +201,7 @@ export function SessionHeader({
       onToggleWorkbench();
       return;
     }
-    const shell = useShellStore.getState();
-    /**
-     * 会话内手动展开固定先激活常驻「上下文」；文件预览、产物自动弹出与「+」菜单
-     * 不经过本按钮，仍按各自目标标签显式打开。关闭动作保持原状。
-     */
-    if (!shell.workbenchBySession[thread.sessionKey]?.open) {
-      shell.setActiveWorkbenchTab(thread.sessionKey, CONTEXT_TAB_ID);
-      return;
-    }
-    shell.toggleWorkbench(thread.sessionKey);
+    toggleSessionWorkbenchPreservingTab(thread.sessionKey);
   };
 
   const menuItems: ActionMenuEntry[] = [
@@ -198,7 +209,7 @@ export function SessionHeader({
       id: 'rename',
       label: t('header.renameSession'),
       icon: 'pencil',
-      disabled: !canRename || !onRenameTitle,
+      disabled: !resolvedCanRename || !onRenameTitle,
       onSelect: startEditingTitle,
     },
     {
@@ -321,7 +332,7 @@ export function SessionHeader({
               onBlur={commitTitleEdit}
               onKeyDown={handleTitleKeyDown}
             />
-          ) : canRename && onRenameTitle ? (
+          ) : resolvedCanRename && onRenameTitle ? (
             <button
               type="button"
               className="kpbl-header-title-btn"

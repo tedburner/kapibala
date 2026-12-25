@@ -1,4 +1,4 @@
-import { EXTERNAL_EVENT_SCHEMA } from './results.js';
+import { COLLABORATION_EVENT_SCHEMA, EXTERNAL_EVENT_SCHEMA } from './results.js';
 import {
   APPROVAL_RESPONSE_SCHEMA,
   EVENT_PAYLOAD_SCHEMAS,
@@ -8,6 +8,7 @@ import {
 import type {
   ExternalWireEvent,
   ValidationResult,
+  WireCollaborationUpdateEvent,
   WireError,
   WireEvent,
   WireMessage,
@@ -227,6 +228,16 @@ export function validateExternalEvent(value: unknown): ValidationResult<External
   return { ok: true, value: value as unknown as ExternalWireEvent };
 }
 
+/** 校验 `collaboration/updated` 通知载荷。 */
+export function validateCollaborationEvent(
+  value: unknown,
+): ValidationResult<WireCollaborationUpdateEvent> {
+  if (!isJsonData(value) || !matchesSchema(value, COLLABORATION_EVENT_SCHEMA)) {
+    return failure();
+  }
+  return { ok: true, value: value as unknown as WireCollaborationUpdateEvent };
+}
+
 /** 统一消息入口，不接受 batch、任意 notification 或 JSON 以外的数据。 */
 export function validateMessage(value: unknown): ValidationResult<WireMessage> {
   if (!isJsonData(value) || !record(value)) return failure();
@@ -242,6 +253,16 @@ export function validateMessage(value: unknown): ValidationResult<WireMessage> {
     const event = validateExternalEvent(value.params);
     return event.ok
       ? { ok: true, value: { jsonrpc: '2.0', method: 'external/event', params: event.value } }
+      : event;
+  }
+  if (value.method === 'collaboration/updated' && !has(value, 'id')) {
+    if (value.jsonrpc !== '2.0' || Object.keys(value).length !== 3) return failure();
+    const event = validateCollaborationEvent(value.params);
+    return event.ok
+      ? {
+          ok: true,
+          value: { jsonrpc: '2.0', method: 'collaboration/updated', params: event.value },
+        }
       : event;
   }
   return has(value, 'method') ? validateRequest(value) : validateResponse(value);

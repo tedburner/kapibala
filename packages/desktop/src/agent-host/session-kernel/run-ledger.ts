@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ImageBlock } from '@kiturone/kapibala';
 import type { ManagedHostSession } from '@kiturone/kapibala-host/host';
-import { withTurnModelBinding } from '@kiturone/kapibala-host/internal';
+import { v0116HostApi, withTurnModelBinding } from '@kiturone/kapibala-host/internal';
 import { REMOTE_LIMITS } from '@kiturone/kapibala-protocol/remote';
 import { LIMITS, type Notification, type RunReceipt } from '../../shared/contracts.js';
 import { safeError } from '../../shared/rpc.js';
@@ -150,15 +150,67 @@ export class RunLedger {
       execute
         ? execute(slot.handle)
         : p.references && p.references.length > 0 && !p.regenerate
-          ? (() => {
-              const mappedRefs = p.references.map((ref) => ({
-                sessionId: ref.sessionId,
-                ...(ref.recordId !== undefined ? { recordIds: [ref.recordId] } : {}),
-                ...(ref.branchId !== undefined ? { branchId: ref.branchId } : {}),
-              }));
-              return imageAttachments?.length
-                ? slot.handle.runWithReferences(p.input, mappedRefs, undefined, imageAttachments)
-                : slot.handle.runWithReferences(p.input, mappedRefs);
+          ? (async () => {
+              const sessionRefs = [];
+              const fileRefs = [];
+              for (const ref of p.references!) {
+                if (ref.kind === 'file') {
+                  fileRefs.push({
+                    ...(ref.sourceProjectKey ? { sourceProjectKey: ref.sourceProjectKey } : {}),
+                    relativePath: ref.relativePath,
+                    ...(ref.startLine !== undefined ? { startLine: ref.startLine } : {}),
+                    ...(ref.endLine !== undefined ? { endLine: ref.endLine } : {}),
+                  });
+                } else {
+                  const recordIds =
+                    ref.recordIds && ref.recordIds.length > 0
+                      ? ref.recordIds
+                      : ref.recordId !== undefined
+                        ? [ref.recordId]
+                        : undefined;
+                  sessionRefs.push({
+                    sessionId: ref.sessionId,
+                    ...(recordIds ? { recordIds } : {}),
+                    ...(ref.branchId !== undefined ? { branchId: ref.branchId } : {}),
+                    ...(ref.limit !== undefined ? { limit: ref.limit } : {}),
+                    ...(ref.sourceProjectKey ? { sourceProjectKey: ref.sourceProjectKey } : {}),
+                    ...(ref.untilRecordId ? { untilRecordId: ref.untilRecordId } : {}),
+                  });
+                }
+              }
+              let effectiveInput = p.input;
+              if (fileRefs.length > 0) {
+                const ws = this.host.workspaces.get(p.workspaceId, true);
+                const fileBlocks = v0116HostApi.readFileReferenceBlocks(ws.root, fileRefs, {
+                  homeDir: this.host.workspaces.home,
+                  redact: slot.redact,
+                });
+                const fileContext = fileBlocks.map((b) => b.text).join('\n\n');
+                if (fileContext) {
+                  effectiveInput = `${fileContext}\n\n${p.input}`;
+                }
+              }
+              if (sessionRefs.length > 0) {
+                return imageAttachments?.length
+                  ? slot.handle.runWithReferences(
+                      effectiveInput,
+                      sessionRefs,
+                      undefined,
+                      imageAttachments,
+                    )
+                  : slot.handle.runWithReferences(effectiveInput, sessionRefs);
+              }
+              return slot.handle.run(
+                effectiveInput,
+                undefined,
+                withTurnModelBinding(
+                  {
+                    ...(p.handoff ? { handoff: p.handoff } : {}),
+                    ...(imageAttachments?.length ? { attachments: imageAttachments } : {}),
+                  },
+                  p.turnModelBinding,
+                ),
+              );
             })()
           : slot.handle.run(
               p.input,

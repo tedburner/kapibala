@@ -12,7 +12,11 @@ import type {
   WorktreeService,
 } from '@kiturone/kapibala-host/internal';
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
-import type { Notification, RunReceipt } from '../../shared/contracts.js';
+import type {
+  DesktopReferenceSelection,
+  Notification,
+  RunReceipt,
+} from '../../shared/contracts.js';
 import type { Inspection } from '../../shared/observations.js';
 import type { Lane } from '../../shared/wire-peer.js';
 import type { LatestSnapshot } from '../latest-snapshot.js';
@@ -168,12 +172,8 @@ export interface StartRequest {
   targetMessageId?: string;
   /** 跨代理接力上下文。 */
   handoff?: { readonly fromTitle: string; readonly context: string };
-  /** 跨会话引用身份选择。 */
-  references?: readonly {
-    readonly sessionId: string;
-    readonly recordId?: string;
-    readonly branchId?: string;
-  }[];
+  /** 跨会话与跨项目文件引用身份选择。 */
+  references?: readonly DesktopReferenceSelection[];
   /**
    * 单轮主任务绑定；仅进程内设置（远程发送在准入锁内解析目录后填入），不经本地 wire 传输。
    * 设计取舍：不参与请求摘要——摘要只取模型 ID，Provider 实例与凭据不得进入任何持久或日志路径。

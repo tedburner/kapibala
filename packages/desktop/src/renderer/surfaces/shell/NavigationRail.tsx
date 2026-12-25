@@ -25,6 +25,12 @@ export interface NavigationRailProps {
   readonly hierarchies: Readonly<Record<string, WorkspaceHierarchyView>>;
   readonly historiesByWorkspace?: Readonly<Record<string, WorkspaceHistoryPage>>;
   readonly activeWorkspaceId?: string | null;
+  /** 当前激活工作区名称，用于左侧 `+` 按钮提示明确展示目标项目。 */
+  readonly activeWorkspaceName?: string;
+  /** 当前激活工作区是否已获目录信任；未信任且提供信任回调时允许点击 `+` 触发授权。 */
+  readonly activeWorkspaceTrusted?: boolean;
+  /** 当前激活工作区未信任时点击 `+` 触发的信任确认回调。 */
+  readonly onRequestTrustActiveWorkspace?: () => void;
   readonly activeSessionKey?: string | null;
   readonly expandedWorkspaces?: Readonly<Record<string, boolean>>;
   readonly onNewConversation: () => void;
@@ -65,6 +71,9 @@ export function NavigationRail({
   hierarchies,
   historiesByWorkspace,
   activeWorkspaceId,
+  activeWorkspaceName,
+  activeWorkspaceTrusted,
+  onRequestTrustActiveWorkspace,
   activeSessionKey,
   expandedWorkspaces,
   onNewConversation,
@@ -93,6 +102,28 @@ export function NavigationRail({
   const modSymbol = isMac ? '⌘' : 'Ctrl+';
   const hasWaitingApproval = inboxItems.some((item) => item.status === 'waiting_approval');
   const hasRunning = inboxItems.some((item) => item.status === 'running');
+  const activeSpace = activeWorkspaceId
+    ? spaces.find((space) => space.id === activeWorkspaceId)
+    : undefined;
+  const resolvedWorkspaceName = activeWorkspaceName ?? activeSpace?.name;
+  const resolvedWorkspaceTrusted = activeWorkspaceTrusted ?? activeSpace?.trusted ?? true;
+  const shouldPromptTrustOnNew =
+    !resolvedWorkspaceTrusted && Boolean(onRequestTrustActiveWorkspace);
+  const newChatDisabled = shouldPromptTrustOnNew ? false : newDisabled;
+  const newChatTooltip = shouldPromptTrustOnNew
+    ? resolvedWorkspaceName
+      ? t('rail.newChatUntrustedTooltip', { name: resolvedWorkspaceName })
+      : t('rail.newChatUntrustedFallbackTooltip')
+    : resolvedWorkspaceName
+      ? t('rail.newInWorkspaceAria', { name: resolvedWorkspaceName })
+      : t('rail.newChat');
+  const handleNewChatClick = () => {
+    if (shouldPromptTrustOnNew) {
+      onRequestTrustActiveWorkspace?.();
+      return;
+    }
+    onNewConversation();
+  };
 
   /**
    * 展开、收起和抽屉共用底栏，主机入口紧邻设置，键盘和鼠标均可读取按钮提示。
@@ -145,12 +176,12 @@ export function NavigationRail({
             size="sm"
             icon="plus"
             aria-label={t('rail.newChat')}
-            disabled={newDisabled}
+            disabled={newChatDisabled}
             title=""
-            data-tooltip={t('rail.newChat')}
+            data-tooltip={newChatTooltip}
             data-tip-side="bottom"
             className="kpbl-tip"
-            onClick={onNewConversation}
+            onClick={handleNewChatClick}
           />
           <IconButton
             size="sm"
@@ -235,13 +266,13 @@ export function NavigationRail({
             size="sm"
             icon="plus"
             aria-label={t('rail.newChat')}
-            disabled={newDisabled}
+            disabled={newChatDisabled}
             title=""
-            data-tooltip={t('rail.newChat')}
+            data-tooltip={newChatTooltip}
             data-tip-side="bottom"
             data-tip-align="end"
             className="kpbl-tip"
-            onClick={onNewConversation}
+            onClick={handleNewChatClick}
           />
           <IconButton
             size="sm"

@@ -4,27 +4,37 @@ import {
   shouldSubmitComposerKey,
 } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
-import { Badge, Icon } from '../../ui/index.js';
-import type { AtReferenceTab, ComposerCompletionEntry } from './composer-completion.js';
+import { Badge, Icon, type IconName } from '../../ui/index.js';
+import type {
+  AtReferenceTab,
+  ComposerCompletionEntry,
+  ReferenceScopeFilter,
+} from './composer-completion.js';
 
 export {
+  AT_REFERENCE_TAB_ORDER,
   type AgentCatalogOption,
   type AtReferenceTab,
   type ComposerCompletionCatalogProps,
   type ComposerCompletionEntry,
   type ReferenceMessageHit,
+  type ReferenceScopeFilter,
   type ReferenceSessionCandidate,
   type SkillCatalogOption,
   type SlashCommandOption,
   buildCompletionEntries,
+  buildUnifiedCompletionEntries,
+  escapeInertReferenceTitle,
   resolveActiveTrigger,
+  stepAtReferenceTab,
   useCompletionPopoverState,
 } from './composer-completion.js';
 
-/** `ReferencePopover` 入参契约（017 §6.4.3 & 018 §5.3 R3.3）。 */
+/** `ReferencePopover` 入参契约（017 §6.4.3 & 027 §1.2/§2.2）。 */
 export interface ReferencePopoverProps {
   readonly mode: 'slash' | 'at';
   readonly atTab: AtReferenceTab;
+  readonly scopeFilter?: ReferenceScopeFilter;
   readonly entries: readonly ComposerCompletionEntry[];
   readonly activeIndex: number;
   readonly filesTruncated?: boolean;
@@ -33,23 +43,56 @@ export interface ReferencePopoverProps {
   readonly loadingReferences?: boolean;
   readonly loadingAgents?: boolean;
   readonly onAtTabChange: (tab: AtReferenceTab) => void;
+  readonly onScopeFilterChange?: (next: ReferenceScopeFilter) => void;
   readonly onAcceptIndex: (index: number) => void;
 }
 
 const AT_TABS: readonly {
   readonly id: AtReferenceTab;
-  readonly icon: 'file-code' | 'file-text' | 'cpu';
-  readonly labelKey: 'refPop.tabFiles' | 'refPop.tabSessions' | 'refPop.tabAgents';
+  readonly icon: IconName;
+  readonly labelZh: string;
+  readonly labelEn: string;
 }[] = [
-  { id: 'files', icon: 'file-code', labelKey: 'refPop.tabFiles' },
-  { id: 'sessions', icon: 'file-text', labelKey: 'refPop.tabSessions' },
-  { id: 'agents', icon: 'cpu', labelKey: 'refPop.tabAgents' },
+  { id: 'all', icon: 'squares-four', labelZh: '综合', labelEn: 'All' },
+  { id: 'files', icon: 'file-code', labelZh: '文件', labelEn: 'Files' },
+  { id: 'sessions', icon: 'file-text', labelZh: '会话', labelEn: 'Sessions' },
+  { id: 'skills', icon: 'sparkle', labelZh: '技能', labelEn: 'Skills' },
+  { id: 'agents', icon: 'cpu', labelZh: 'Agent', labelEn: 'Agents' },
 ];
 
-/** `/` 斜杠命令补全与 `@` 三模文件/会话/自定义代理引用浮层（`ReferencePopover`）。 */
+function entryKindBadge(entry: ComposerCompletionEntry, isEn: boolean): string {
+  switch (entry.kind) {
+    case 'file':
+      return isEn ? 'File' : '文件';
+    case 'session_ref':
+      return entry.isCrossProject && entry.projectName
+        ? entry.projectName
+        : isEn
+          ? 'Session'
+          : '会话';
+    case 'skill':
+      return isEn ? 'Skill' : '技能';
+    case 'agent':
+      return entry.restrictedReview ? (isEn ? 'Reviewer' : '可审查') : 'Agent';
+    default:
+      return '';
+  }
+}
+
+/** `/` 斜杠命令补全与 `@` 综合多模引用浮层（支持 `ArrowLeft/Right` 纯键盘切换分类与跨项目筛选）。 */
 export function ReferencePopover(props: ReferencePopoverProps) {
-  const { t } = useI18n();
-  const { mode, atTab, entries, activeIndex, onAtTabChange, onAcceptIndex } = props;
+  const { locale, t } = useI18n();
+  const isEn = locale === 'en';
+  const {
+    mode,
+    atTab,
+    scopeFilter = 'trusted',
+    entries,
+    activeIndex,
+    onAtTabChange,
+    onScopeFilterChange,
+    onAcceptIndex,
+  } = props;
   const listRef = useRef<HTMLDivElement>(null);
   const activeKey = entries[activeIndex]?.key;
   useEffect(() => {
@@ -121,103 +164,109 @@ export function ReferencePopover(props: ReferencePopoverProps) {
     );
   }
 
+  const showScopeToggle = (atTab === 'all' || atTab === 'sessions') && Boolean(onScopeFilterChange);
+  const isLoading =
+    (atTab === 'sessions' && props.loadingReferences) ||
+    (atTab === 'agents' && props.loadingAgents);
+
   return (
     <section className="kpbl-completion-popover" aria-label={t('refPop.atAria')}>
-      <div className="kpbl-picker-head flex items-center justify-between gap-2">
-        <div className="kpbl-segmented">
+      <div className="kpbl-picker-head flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="kpbl-segmented"
+          role="tablist"
+          aria-label={isEn ? 'Mention categories' : '引用分类'}
+        >
           {AT_TABS.map((tab) => (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={atTab === tab.id}
               aria-pressed={atTab === tab.id}
               className="kpbl-segmented-item"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => onAtTabChange(tab.id)}
             >
               <Icon name={tab.icon} size={13} />
-              <span>{t(tab.labelKey)}</span>
+              <span>{isEn ? tab.labelEn : tab.labelZh}</span>
             </button>
           ))}
         </div>
-        <Badge>{t('refPop.atBadge')}</Badge>
+
+        <div className="inline-flex items-center gap-1.5">
+          {showScopeToggle ? (
+            <button
+              type="button"
+              className="kpbl-segmented-item text-xs"
+              aria-pressed={scopeFilter === 'current'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() =>
+                onScopeFilterChange?.(scopeFilter === 'current' ? 'trusted' : 'current')
+              }
+            >
+              {isEn ? 'Current project only' : '仅当前项目'}
+            </button>
+          ) : null}
+          <Badge>{isEn ? '←/→ Tabs' : '←/→ 切分类'}</Badge>
+        </div>
       </div>
 
       <div ref={listRef} className="kpbl-completion-list">
-        {atTab === 'files' ? (
-          <>
-            {props.filesTruncated ? (
-              <p className="kpbl-field-hint px-2 py-0.5">{t('refPop.filesTruncated')}</p>
-            ) : null}
-            {entries.length === 0 ? (
-              <p className="kpbl-field-hint px-2 py-1.5">
-                {props.filesTruncated ? t('refPop.filesEmptyTruncated') : t('refPop.filesEmpty')}
-              </p>
-            ) : (
-              entries.map((entry, idx) => (
-                <button
-                  key={entry.key}
-                  type="button"
-                  aria-label={entry.label}
-                  data-highlighted={idx === activeIndex ? 'true' : undefined}
-                  className="kpbl-option"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => onAcceptIndex(idx)}
-                >
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</span>
-                </button>
-              ))
-            )}
-          </>
-        ) : atTab === 'agents' ? (
-          props.loadingAgents ? (
-            <p className="kpbl-field-hint px-2 py-2">{t('refPop.agentsLoading')}</p>
-          ) : entries.length === 0 ? (
-            <p className="kpbl-field-hint px-2 py-1.5">{t('refPop.agentsEmpty')}</p>
-          ) : (
-            entries.map((entry, idx) =>
-              entry.kind === 'agent' ? (
-                <button
-                  key={entry.key}
-                  type="button"
-                  aria-label={entry.label}
-                  data-highlighted={idx === activeIndex ? 'true' : undefined}
-                  className="kpbl-option"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => onAcceptIndex(idx)}
-                >
-                  <span className="w-40 shrink-0 truncate font-mono text-xs">{entry.label}</span>
-                  <span
-                    className="min-w-0 flex-1 truncate text-left text-xs opacity-75"
-                    title={entry.detail}
-                  >
+        {(atTab === 'files' || atTab === 'all') && props.filesTruncated ? (
+          <p className="kpbl-field-hint px-2 py-0.5">{t('refPop.filesTruncated')}</p>
+        ) : null}
+
+        {isLoading ? (
+          <p className="kpbl-field-hint px-2 py-2">
+            {atTab === 'agents' ? t('refPop.agentsLoading') : t('refPop.sessionsLoading')}
+          </p>
+        ) : entries.length === 0 ? (
+          <p className="kpbl-field-hint px-2 py-1.5">
+            {atTab === 'files'
+              ? props.filesTruncated
+                ? t('refPop.filesEmptyTruncated')
+                : t('refPop.filesEmpty')
+              : atTab === 'agents'
+                ? t('refPop.agentsEmpty')
+                : atTab === 'sessions'
+                  ? t('refPop.sessionsEmpty')
+                  : isEn
+                    ? 'No matching files, sessions, skills, or agents.'
+                    : '未找到匹配的文件、会话、技能或 Agent。'}
+          </p>
+        ) : (
+          entries.map((entry, idx) => (
+            <button
+              key={entry.key}
+              type="button"
+              aria-label={entry.label}
+              data-highlighted={idx === activeIndex ? 'true' : undefined}
+              className="kpbl-option"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onAcceptIndex(idx)}
+            >
+              <span className="flex min-w-0 flex-1 flex-col text-left">
+                <span className="truncate font-mono text-xs font-medium">{entry.label}</span>
+                {'detail' in entry && entry.detail ? (
+                  <span className="truncate text-xs opacity-75" title={entry.detail}>
                     {entry.detail}
                   </span>
-                </button>
-              ) : null,
-            )
-          )
-        ) : props.loadingReferences ? (
-          <p className="kpbl-field-hint px-2 py-2">{t('refPop.sessionsLoading')}</p>
-        ) : entries.length === 0 ? (
-          <p className="kpbl-field-hint px-2 py-1.5">{t('refPop.sessionsEmpty')}</p>
-        ) : (
-          entries.map((entry, idx) =>
-            entry.kind === 'session_ref' ? (
-              <button
-                key={entry.key}
-                type="button"
-                data-highlighted={idx === activeIndex ? 'true' : undefined}
-                className="kpbl-option"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onAcceptIndex(idx)}
+                ) : null}
+              </span>
+              <Badge
+                tone={
+                  entry.kind === 'session_ref' && entry.isCrossProject
+                    ? 'warning'
+                    : entry.kind === 'agent' && entry.restrictedReview
+                      ? 'success'
+                      : 'neutral'
+                }
               >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium">{entry.label}</span>
-                  <span className="truncate text-xs opacity-75">{entry.detail}</span>
-                </span>
-              </button>
-            ) : null,
-          )
+                {entryKindBadge(entry, isEn)}
+              </Badge>
+            </button>
+          ))
         )}
       </div>
     </section>
@@ -225,15 +274,25 @@ export function ReferencePopover(props: ReferencePopoverProps) {
 }
 
 /** 补全弹层打开时对键盘事件的纯函数动作裁决。 */
-export type PopoverKeyAction = 'none' | 'prev' | 'next' | 'accept' | 'submit' | 'dismiss';
+export type PopoverKeyAction =
+  | 'none'
+  | 'prev'
+  | 'next'
+  | 'tab_prev'
+  | 'tab_next'
+  | 'accept'
+  | 'submit'
+  | 'dismiss';
 
 /**
  * 判定补全弹层激活期按键意图：
  * - `Shift+Enter` 恒返回 `none`，保证任何候选状态下都可正常换行；
+ * - `@` 弹层中 `ArrowLeft/ArrowRight`（无修饰键）纯键盘切换分类标签；
  * - `Tab`（无修饰键）接受当前高亮候选，`Escape` 关闭弹层；
  * - 完全匹配的斜杠命令/技能仅在符合 `sendShortcut` 时返回 `submit`，避免绕过用户发送快捷键设置。
  */
 export function resolvePopoverKeyAction(params: {
+  readonly mode?: 'slash' | 'at';
   readonly key: string;
   readonly shiftKey: boolean;
   readonly metaKey: boolean;
@@ -250,16 +309,15 @@ export function resolvePopoverKeyAction(params: {
 }): PopoverKeyAction {
   if (params.isComposing) return 'none';
   if (params.key === 'Escape') return 'dismiss';
+  const noMod = !params.shiftKey && !params.metaKey && !params.ctrlKey && !params.altKey;
+  if (params.mode === 'at' && noMod) {
+    if (params.key === 'ArrowLeft') return 'tab_prev';
+    if (params.key === 'ArrowRight') return 'tab_next';
+  }
   if (params.entryCount <= 0) return 'none';
   if (params.key === 'ArrowDown') return 'next';
   if (params.key === 'ArrowUp') return 'prev';
-  if (
-    params.key === 'Tab' &&
-    !params.shiftKey &&
-    !params.metaKey &&
-    !params.ctrlKey &&
-    !params.altKey
-  ) {
+  if (params.key === 'Tab' && noMod) {
     return 'accept';
   }
   if (params.key === 'Enter' && !params.shiftKey) {
