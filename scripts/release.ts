@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from '../packages/core/scripts/check-host-boundary.js';
+import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from '../packages/core/scripts/core-runtime-deps.mjs';
 
 export interface Manifest {
   name: string;

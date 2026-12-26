@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -407,4 +408,25 @@ it('工作区版本检查包含协议与桌面清单，且覆盖仓库内所有 
     (file) => JSON.parse(fs.readFileSync(path.join(repoRoot, file), 'utf8')) as Manifest,
   );
   expect(validateRelease(`v${currentVersion}`, realManifests, currentVersion)).toBe(currentVersion);
+});
+
+describe('原生 Node 直接执行', () => {
+  it('release.ts 不经 tsx 也能被原生 Node 加载并完成 check（发布工作流的调用方式）', () => {
+    // 发布工作流用原生 Node 直接执行 scripts/release.ts（依赖内置类型擦除），不会把 `.js` 说明符映射回 `.ts`；
+    // vitest 与 tsx 都会做这种映射，所以只有真实起一个 Node 进程才能守住这条路径。
+    // 不支持类型擦除的 Node（最低运行时矩阵的 Node 20）无法直接加载 `.ts`，该环境下不存在这条调用路径，跳过。
+    if (!process.features.typescript) return;
+    const root = path.resolve(import.meta.dirname, '../..');
+    const version = readWorkspaceVersion(root);
+    const result = spawnSync(
+      process.execPath,
+      [path.join(root, 'scripts', 'release.ts'), 'check', `v${version}`],
+      { cwd: root, encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).not.toMatch(
+      /ERR_MODULE_NOT_FOUND|Cannot find module|ERR_UNKNOWN_FILE_EXTENSION|SyntaxError/,
+    );
+    expect(result.stdout.trim()).toBe(`Release version verified: ${version}`);
+  });
 });

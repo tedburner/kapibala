@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from './core-runtime-deps.mjs';
+
+export { ALLOWED_CORE_RUNTIME_DEPENDENCIES };
 
 export type CoreHostBoundaryRule =
   | 'cli-dependency'
@@ -184,12 +187,6 @@ export function scanCoreHostBoundary(coreSourceDir: string): CoreHostBoundaryVio
 export function scanMcpBoundary(mcpSourceDir: string): McpBoundaryViolation[] {
   return findMcpBoundaryViolations(collectSourceFiles(mcpSourceDir));
 }
-
-/**
- * Core 允许的受控运行时依赖白名单。
- * 准入约束：仅限纯 JS、零传递依赖、不耦合宿主 UI/终端的轻量算法包，避免 Core 依赖树失控。
- */
-export const ALLOWED_CORE_RUNTIME_DEPENDENCIES: ReadonlySet<string> = new Set(['webxtract']);
 
 /**
  * 检查 Core 运行时依赖，断言 `dependencies` 全部位于受控白名单内。
