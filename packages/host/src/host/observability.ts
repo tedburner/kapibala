@@ -15,6 +15,7 @@ import {
   projectSafeFields,
   queryLogEvents,
 } from '@kiturone/kapibala';
+import { HOST_BROWSER_TOOL_LOG_MANIFEST } from './browser/log-manifest.js';
 
 /**
  * 宿主子系统与内置工具的可观测性注册表项（`pure !== true` 须接入 `EventLogger`，纯目录须声明 `pureJustification`）。
@@ -371,6 +372,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['tool.requested', 'tool.decided', 'tool.finished'],
     description: '全模式可用的零副作用结构化交互澄清提问卡',
   },
+  ...HOST_BROWSER_TOOL_LOG_MANIFEST,
   run_command: {
     kind: 'tool',
     domain: 'core.process',

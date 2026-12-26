@@ -113,6 +113,24 @@ export function BrowserPanel({
       onReport?.('当前浏览器视图不可截图');
       return;
     }
+    const base64 = shot.dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const stageBlob = typeof window !== 'undefined' ? window.kapibala?.media?.stageBlob : undefined;
+    if (draftScope && stageBlob && base64) {
+      try {
+        const attachment = await stageBlob({
+          base64,
+          name: `browser-${Date.now()}.png`,
+        });
+        useSessionStore.getState().addImageAttachment(draftScope, {
+          attachment,
+          previewUrl: shot.dataUrl,
+        });
+        onReport?.(`已截取页面（${shot.width}×${shot.height}）并插入输入框`);
+        return;
+      } catch {
+        // 降级提示尺寸，不阻断交互
+      }
+    }
     onReport?.(`已截取页面画面（${shot.width}×${shot.height}）`);
   };
 

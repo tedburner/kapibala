@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
+import { useSettingsStore } from '../../stores/index.js';
 import { Badge, Segmented, SettingRow, SettingSection, Switch, TextField } from '../../ui/index.js';
 
 type PreviewMode = 'attended' | 'unattended';
@@ -72,7 +73,9 @@ export function previewAutoReviewFloorCommand(
 export function AutoReviewSettingsCard(props?: { readonly initialEnabled?: boolean }) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
+  const profiles = useSettingsStore((s) => s.profiles);
   const [enabled, setEnabled] = useState(Boolean(props?.initialEnabled));
+  const [advisorModelId, setAdvisorModelId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [sampleCommand, setSampleCommand] = useState('pnpm test');
   const [runMode, setRunMode] = useState<PreviewMode>('attended');
@@ -81,17 +84,47 @@ export function AutoReviewSettingsCard(props?: { readonly initialEnabled?: boole
     if (props?.initialEnabled !== undefined) setEnabled(props.initialEnabled);
   }, [props?.initialEnabled]);
 
-  const handleToggleEnabled = (next: boolean) => {
-    setEnabled(next);
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.kapibala?.autoReview : undefined;
+    if (!api) return;
+    let alive = true;
+    void api
+      .getConfig()
+      .then((cfg) => {
+        if (!alive) return;
+        setEnabled(cfg.enabled);
+        setAdvisorModelId(cfg.advisorModelId ?? '');
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const persistConfig = (nextEnabled: boolean, nextAdvisor: string) => {
     const api = typeof window !== 'undefined' ? window.kapibala?.autoReview : undefined;
     if (!api) return;
     setSaving(true);
     void api
-      .setConfig({ enabled: next })
+      .setConfig({
+        enabled: nextEnabled,
+        advisorModelId: nextAdvisor || null,
+      })
       .catch(() => {
-        setEnabled(!next);
+        setEnabled(enabled);
+        setAdvisorModelId(advisorModelId);
       })
       .finally(() => setSaving(false));
+  };
+
+  const handleToggleEnabled = (next: boolean) => {
+    setEnabled(next);
+    persistConfig(next, advisorModelId);
+  };
+
+  const handleAdvisorChange = (nextAdvisor: string) => {
+    setAdvisorModelId(nextAdvisor);
+    persistConfig(enabled, nextAdvisor);
   };
 
   const preview = useMemo(
@@ -125,6 +158,32 @@ export function AutoReviewSettingsCard(props?: { readonly initialEnabled?: boole
             disabled={saving}
             onCheckedChange={handleToggleEnabled}
           />
+        }
+      />
+      <SettingRow
+        title={isEn ? 'Layer 2 Read-Only Advisor Model' : 'Layer 2 只读副模型'}
+        description={
+          isEn
+            ? 'Optional model for gray-zone commands. Leave empty to fall back to manual approval (Fail-Closed).'
+            : '可选：灰区命令脱敏后交由该只读模型单次裁决；留空则严格 Fail-Closed 回落人工审批。'
+        }
+        control={
+          <select
+            aria-label={isEn ? 'Layer 2 Advisor Model' : 'Layer 2 只读副模型'}
+            className="rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            value={advisorModelId}
+            disabled={saving}
+            onChange={(e) => handleAdvisorChange(e.target.value)}
+          >
+            <option value="">
+              {isEn ? 'None (Fail-Closed to human)' : '不配置（灰区回落人工审批）'}
+            </option>
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name || p.id}
+              </option>
+            ))}
+          </select>
         }
       />
       <SettingRow

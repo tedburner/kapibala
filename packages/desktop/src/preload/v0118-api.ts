@@ -34,6 +34,7 @@ export function createV0118PreloadApi(call: RpcCaller): V0118DesktopApiExtension
       send: (params) => call('run.steer', params),
     },
     autoReview: {
+      getConfig: () => call('settings.getAutoReview', {}),
       setConfig: (params) => call('settings.setAutoReview', params),
     },
     browser: {

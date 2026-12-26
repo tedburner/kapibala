@@ -3,6 +3,7 @@ import type { DesktopAPI } from '../../shared/contracts.js';
 import { applyDesktopPreferencesToDom, useSettingsStore } from '../stores/index.js';
 import type { PreferredShellId } from '../surfaces/settings/index.js';
 import { emitTerminalStreamData } from '../surfaces/workbench/index.js';
+import { DesktopLedgerBridge } from './desktop-ledger-bridge.js';
 import type { ActiveExternalState, SessionTerminalSnapshotMap } from './useDesktopRuntime.js';
 
 export interface ExternalToastNotice {
@@ -38,6 +39,7 @@ export function useDesktopEventStream(params: {
   } = params;
 
   useEffect(() => {
+    const ledger = new DesktopLedgerBridge();
     const off = api.onEvent((event) => {
       if (event.type === 'preferences.changed') {
         useSettingsStore.getState().hydratePreferences(event.preferences);
@@ -60,12 +62,22 @@ export function useDesktopEventStream(params: {
         return;
       }
       if (event.type === 'external.snapshotChanged') {
+        const requestedAt = Date.now();
         setActiveExternal((prev) => {
           if (!prev || prev.subscriptionId !== event.subscriptionId) return prev;
           if (event.snapshot.sequence !== 0 && event.snapshot.sequence < prev.snapshot.sequence) {
             return prev;
           }
-          const next = { ...prev, snapshot: event.snapshot };
+          const reconciledMessages = ledger.reconcileSnapshot(
+            event.sessionId,
+            prev.snapshot.messages,
+            event.snapshot.messages,
+            requestedAt,
+          );
+          const next = {
+            ...prev,
+            snapshot: { ...event.snapshot, messages: [...reconciledMessages] },
+          };
           activeExternalRef.current = next;
           return next;
         });
@@ -152,6 +164,7 @@ export function useDesktopEventStream(params: {
     });
     return () => {
       off();
+      ledger.dispose();
       void detachActiveExternal();
     };
   }, [

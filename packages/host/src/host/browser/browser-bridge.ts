@@ -38,6 +38,13 @@ export interface HostBrowserState {
   readonly networkErrorCount: number;
 }
 
+/** 受控浏览器页面交互指令（仅作用于当前回环预览实例）。 */
+export interface HostBrowserInteractAction {
+  readonly kind: 'click' | 'fill' | 'press';
+  readonly selector: string;
+  readonly value?: string;
+}
+
 /** 由桌面端注入的可选底层浏览器桥接接口。 */
 export interface HostBrowserBridge {
   getState(): Promise<HostBrowserState>;
@@ -48,6 +55,9 @@ export interface HostBrowserBridge {
     readonly height: number;
   } | null>;
   navigate(url: string): Promise<HostBrowserState>;
+  interact?(
+    action: HostBrowserInteractAction,
+  ): Promise<{ readonly ok: boolean; readonly summary: string }>;
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -151,6 +161,20 @@ export class HostBrowserService {
     const state = await bridge.navigate(url.trim());
     this.recordAction(sessionId, 'navigate', url.trim(), true);
     return state;
+  }
+
+  /** 在当前回环预览页执行受控交互（click / fill / press）并写审计日志。 */
+  async interact(
+    action: HostBrowserInteractAction,
+    sessionId = 'host',
+  ): Promise<{ readonly ok: boolean; readonly summary: string }> {
+    const bridge = this.requireBridge();
+    if (!bridge.interact) {
+      throw new Error('BROWSER_INTERACT_UNSUPPORTED: 当前浏览器桥接未启用交互执行');
+    }
+    const res = await bridge.interact(action);
+    this.recordAction(sessionId, `interact:${action.kind}`, 'loopback', res.ok);
+    return res;
   }
 
   private requireBridge(): HostBrowserBridge {

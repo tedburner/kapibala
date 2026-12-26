@@ -8,8 +8,13 @@
  * - 任何配置读取异常或裁决异常均 Fail-Closed 返回 `null`，交由 `InteractionGate` 弹出人工审批卡。
  */
 
-import type { ApprovalChoice, ApprovalRequest, EventLogger } from '@kiturone/kapibala';
-import { loadSettings, v0117HostApi } from '@kiturone/kapibala-host/internal';
+import type {
+  ApprovalChoice,
+  ApprovalRequest,
+  AutoReviewJudgeInvoker,
+  EventLogger,
+} from '@kiturone/kapibala';
+import { createModelBinding, loadSettings, v0117HostApi } from '@kiturone/kapibala-host/internal';
 
 /** 从工具审批请求中提取供 Layer 1/2 评估的命令与路径上下文。 */
 function extractApprovalSubject(request: ApprovalRequest): {
@@ -51,8 +56,36 @@ export async function evaluateNativeApprovalWithAutoReview(params: {
     const cfg = loaded.settings.autoReview;
     if (!cfg?.enabled) return null;
 
+    const advisorProfile = cfg.advisorModelId
+      ? loaded.settings.profiles.find((p) => p.id === cfg.advisorModelId)
+      : undefined;
+
+    const invokeJudge: AutoReviewJudgeInvoker | undefined = advisorProfile
+      ? async (prompt, signal) => {
+          const { provider } = createModelBinding(advisorProfile, loaded.settings, {
+            homeDir: params.homeDir,
+            sessionId: params.sessionId,
+            logger: params.logger,
+          });
+          let text = '';
+          for await (const event of provider.create({
+            systemPrompt:
+              '你是严格只读的安全风险审批裁决器，绝不调用任何工具，仅输出符合 JSON Schema 的单行裁决。',
+            messages: [
+              { role: 'user', content: [{ type: 'text', text: prompt }], timestamp: Date.now() },
+            ],
+            tools: [],
+            signal,
+          })) {
+            if (event.type === 'text_delta') text += event.text;
+          }
+          return text;
+        }
+      : undefined;
+
     const service = new v0117HostApi.HostAutoReviewService({
       enabled: true,
+      ...(invokeJudge ? { invokeJudge } : {}),
       ...(params.logger ? { logger: params.logger } : {}),
     });
     const subject = extractApprovalSubject(params.request);

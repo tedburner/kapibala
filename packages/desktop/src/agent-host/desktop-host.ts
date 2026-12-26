@@ -931,6 +931,8 @@ export class DesktopHost {
         return this.v0118.handleGtdGetState();
       case 'gtd.patch':
         return this.v0118.handleGtdPatch(this.validatedParams(method, params));
+      case 'settings.getAutoReview':
+        return this.v0118.handleGetAutoReview();
       case 'settings.setAutoReview':
         return this.v0118.handleSetAutoReview(this.validatedParams(method, params));
       case 'run.status': {

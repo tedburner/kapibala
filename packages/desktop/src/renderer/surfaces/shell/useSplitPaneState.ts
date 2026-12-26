@@ -10,6 +10,14 @@ import { clampSplitRatio } from './SplitPaneContainer.js';
 /** 双栏分屏焦点栏标识。 */
 export type SplitFocusedPane = 'primary' | 'secondary';
 
+const OPEN_SPLIT_EVENT = 'kpbl:open-split-session';
+
+/** 通过窗口自定义事件请求在右侧分屏打开指定会话（避免向侧栏多层透传回调）。 */
+export function dispatchOpenSplitSession(sessionKey: string): void {
+  if (typeof window === 'undefined' || !sessionKey) return;
+  window.dispatchEvent(new CustomEvent<string>(OPEN_SPLIT_EVENT, { detail: sessionKey }));
+}
+
 /** 管理桌面主区左右双栏分屏状态与 `Cmd/Ctrl+\` 切换。 */
 export function useSplitPaneState(activeSessionKey: string | null) {
   const [splitOpen, setSplitOpen] = useState(false);
@@ -53,9 +61,17 @@ export function useSplitPaneState(activeSessionKey: string | null) {
         toggleSplit();
       }
     };
+    const onOpenSplit = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail) openSplitWith(detail);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleSplit]);
+    window.addEventListener(OPEN_SPLIT_EVENT, onOpenSplit);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener(OPEN_SPLIT_EVENT, onOpenSplit);
+    };
+  }, [openSplitWith, toggleSplit]);
 
   return {
     splitOpen,

@@ -57,6 +57,7 @@ export const V0118_PARAM_SCHEMAS = {
       snoozeUntil: z.number().finite().positive().nullable().optional(),
     })
     .strict(),
+  'settings.getAutoReview': z.object({}).strict(),
   'settings.setAutoReview': z
     .object({
       enabled: z.boolean(),
@@ -70,6 +71,12 @@ export const V0118_RESULT_SCHEMAS = {
   'run.steer': z.object({ accepted: z.boolean() }).strict(),
   'gtd.getState': gtdLedgerSnapshotSchema,
   'gtd.patch': z.object({ entry: gtdLedgerEntrySchema.nullable() }).strict(),
+  'settings.getAutoReview': z
+    .object({
+      enabled: z.boolean(),
+      advisorModelId: z.string().nullable(),
+    })
+    .strict(),
   'settings.setAutoReview': z
     .object({
       enabled: z.boolean(),
@@ -92,6 +99,7 @@ export interface V0118DesktopApiExtension {
     ): Promise<z.infer<(typeof V0118_RESULT_SCHEMAS)['run.steer']>>;
   };
   readonly autoReview?: {
+    getConfig(): Promise<z.infer<(typeof V0118_RESULT_SCHEMAS)['settings.getAutoReview']>>;
     setConfig(
       params: z.infer<(typeof V0118_PARAM_SCHEMAS)['settings.setAutoReview']>,
     ): Promise<z.infer<(typeof V0118_RESULT_SCHEMAS)['settings.setAutoReview']>>;

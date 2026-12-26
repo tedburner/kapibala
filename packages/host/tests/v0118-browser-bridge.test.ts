@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type HostBrowserBridge,
   HostBrowserService,
+  createHostBrowserTools,
   isLoopbackBrowserTarget,
 } from '../src/host/browser/index.js';
 
@@ -81,5 +82,19 @@ describe('v0.1.18 HostBrowserService', () => {
     const shot = await svc.captureScreenshot('sess-1');
     expect(shot?.width).toBe(100);
     expect(audits.filter((a) => a.event === 'browser.action_executed').length).toBe(3);
+
+    const tools = createHostBrowserTools(svc, 'sess-1');
+    expect(tools.map((t) => t.name)).toEqual([
+      'browser_snapshot',
+      'browser_console',
+      'browser_network',
+      'browser_screenshot',
+      'browser_navigate',
+      'browser_interact',
+    ]);
+    const snapJson = await tools[0]!.execute({}, {} as never);
+    expect(snapJson).toContain('Dev App');
+    const consoleJson = await tools[1]!.execute({ onlyErrors: true }, {} as never);
+    expect(consoleJson).toContain('TypeError: boom');
   });
 });

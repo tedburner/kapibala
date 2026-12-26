@@ -233,6 +233,22 @@ export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => stringInput(input, 'handle_id') || undefined,
     mono: true,
   },
+  browser_snapshot: { label: '浏览器快照', verb: '查看' },
+  browser_console: { label: '浏览器控制台', verb: '查看' },
+  browser_network: { label: '浏览器网络', verb: '查看' },
+  browser_screenshot: { label: '浏览器截图', verb: '截图' },
+  browser_navigate: {
+    label: '浏览器导航',
+    verb: '打开',
+    chip: (input) => stringInput(input, 'url') || undefined,
+    mono: true,
+  },
+  browser_interact: {
+    label: '浏览器交互',
+    verb: '操作',
+    chip: (input) => stringInput(input, 'selector') || undefined,
+    mono: true,
+  },
   spawn_agent: {
     label: '派发子代理',
     verb: '派发',

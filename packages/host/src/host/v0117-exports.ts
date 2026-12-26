@@ -2,13 +2,18 @@
  * @fileoverview v0.1.17 宿主层聚合门面与显式具名类型转发（避免膨胀 `internal.ts` 行数）。
  */
 
-import { HostBrowserService, isLoopbackBrowserTarget } from './browser/index.js';
+import {
+  HostBrowserService,
+  createHostBrowserTools,
+  isLoopbackBrowserTarget,
+} from './browser/index.js';
 import { GtdLedgerService, MAX_GTD_LEDGER_ENTRIES } from './gtd/index.js';
 import { HostAutoReviewService } from './security/index.js';
 
 export type {
   HostBrowserBridge,
   HostBrowserDiagnostics,
+  HostBrowserInteractAction,
   HostBrowserState,
 } from './browser/index.js';
 export type {
@@ -28,5 +33,6 @@ export const v0117HostApi = {
   MAX_GTD_LEDGER_ENTRIES,
   HostAutoReviewService,
   HostBrowserService,
+  createHostBrowserTools,
   isLoopbackBrowserTarget,
 } as const;

@@ -5,7 +5,7 @@
  */
 
 import type { EventLogger } from '@kiturone/kapibala';
-import { mutateGlobalSettings, v0117HostApi } from '@kiturone/kapibala-host/internal';
+import { loadSettings, mutateGlobalSettings, v0117HostApi } from '@kiturone/kapibala-host/internal';
 import type { Output, Params } from '../shared/contracts.js';
 
 /** v0.1.18 宿主处理器上下文窄接口。 */
@@ -48,6 +48,16 @@ export class V0118HostController {
     return { entry: entry ?? null };
   }
 
+  /** 读取当前全局 `autoReview` 守卫配置（仅全局层，缺省关闭）。 */
+  handleGetAutoReview(): Output<'settings.getAutoReview'> {
+    const cfg = loadSettings({ homeDir: this.ctx.homeDir, includeProject: false }).settings
+      .autoReview;
+    return {
+      enabled: Boolean(cfg?.enabled),
+      advisorModelId: cfg?.advisorModelId ?? null,
+    };
+  }
+
   /** 持久化全局 `autoReview` 守卫配置（仅允许修改全局层，项目层不可弱化）。 */
   handleSetAutoReview(params: Params<'settings.setAutoReview'>): Output<'settings.setAutoReview'> {
     let savedAdvisor: string | null = null;
@@ -58,12 +68,9 @@ export class V0118HostController {
             ? undefined
             : (params.advisorModelId ?? current.autoReview?.advisorModelId);
         savedAdvisor = nextAdvisor ?? null;
-        return {
-          ...current,
-          autoReview: {
-            enabled: params.enabled,
-            ...(nextAdvisor ? { advisorModelId: nextAdvisor } : {}),
-          },
+        current.autoReview = {
+          enabled: params.enabled,
+          ...(nextAdvisor ? { advisorModelId: nextAdvisor } : {}),
         };
       },
       { homeDir: this.ctx.homeDir },
