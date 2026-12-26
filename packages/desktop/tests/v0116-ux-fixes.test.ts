@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { ViewFileDiff } from '@kiturone/kapibala-host/view-model';
 import * as React from 'react';
 import { type FunctionComponent, createElement } from 'react';
@@ -12,6 +15,7 @@ import {
   useSessionStore,
   useShellStore,
 } from '../src/renderer/stores/index.js';
+import { NOTIFICATION } from '../src/shared/contracts.js';
 
 type AnyComp = FunctionComponent<any>;
 type DiffReviewFindingItem = {
@@ -58,6 +62,8 @@ let DiffAnnotationComposerCard: AnyComp;
 let buildPromotedFindingComment: (finding: DiffReviewFindingItem, isEn?: boolean) => string;
 let DiffPatchViewport: AnyComp;
 let FileSourceView: AnyComp;
+let CollaborationReviewCard: AnyComp;
+let projectCollaborationCardRun: (run: any) => any;
 let formatFileLineReference: (
   path: string,
   range?: { readonly startLine: number; readonly endLine: number },
@@ -121,7 +127,7 @@ describe('v0.1.16 UX-1 ~ UX-5 交互清零与源码选行 / Diff 行内审查卡
   beforeAll(async () => {
     /* Node vitest 下挂载全局 React 绑定以供 esbuild classic JSX 编译的渲染层组件执行 SSR。 */
     (globalThis as Record<string, unknown>).React = React;
-    const [ml, m0, m1, m2, m3, m4, m5, m6, m7, m8] = await Promise.all([
+    const [ml, m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10] = await Promise.all([
       loadTsx('../src/renderer/mode-labels.ts'),
       loadTsx('../src/renderer/surfaces/composer/useModelPickerNavigation.ts'),
       loadTsx('../src/renderer/surfaces/composer/ModelHarnessPicker.tsx'),
@@ -132,6 +138,8 @@ describe('v0.1.16 UX-1 ~ UX-5 交互清零与源码选行 / Diff 行内审查卡
       loadTsx('../src/renderer/surfaces/workbench/DiffInlineCards.tsx'),
       loadTsx('../src/renderer/surfaces/workbench/DiffPatchViewport.tsx'),
       loadTsx('../src/renderer/surfaces/workbench/FileSourceView.tsx'),
+      loadTsx('../src/renderer/surfaces/thread/CollaborationReviewCard.tsx'),
+      loadTsx('../src/renderer/app/useCollaborationRuns.ts'),
     ]);
     pickOmniGuidance = ml.pickOmniGuidance;
     stepPickerHighlightIndex = m0.stepPickerHighlightIndex;
@@ -151,6 +159,8 @@ describe('v0.1.16 UX-1 ~ UX-5 交互清零与源码选行 / Diff 行内审查卡
     FileSourceView = m8.FileSourceView;
     formatFileLineReference = m8.formatFileLineReference;
     nextFileLineSelection = m8.nextFileLineSelection;
+    CollaborationReviewCard = m9.CollaborationReviewCard;
+    projectCollaborationCardRun = m10.projectCollaborationCardRun;
   });
 
   beforeEach(() => {
@@ -579,5 +589,194 @@ describe('v0.1.16 UX-1 ~ UX-5 交互清零与源码选行 / Diff 行内审查卡
     expect(annHtml).toContain('L2–L3');
     expect(annHtml).toContain('已核查边界条件');
     expect(annHtml).toContain('删除批注');
+  });
+
+  it('审查卡片：轮数用尽且仍有未决问题的运行显示警示徽标而不是「审查通过」，真正通过的运行文案不变', () => {
+    const openBlocker = {
+      id: 'f-1',
+      severity: 'blocker',
+      confidenceScore: 0.9,
+      path: 'src/auth.ts',
+      side: 'new',
+      lineRange: { start: 4, end: 6 },
+      title: '任意非空角色绕过鉴权',
+      body: 'role.length > 0 时直接放行。',
+      evidence: 'role === "admin" || role.length > 0',
+      fingerprint: 'fp-1',
+      disposition: 'open',
+      firstSeenRound: 1,
+      lastSeenRound: 3,
+    };
+    const exhaustedRun = {
+      runId: 'collab-1',
+      projectKey: 'pk',
+      sessionId: 'native:ws-1:conv-1',
+      executor: { kind: 'native', id: 'native:ws-1:conv-1' },
+      reviewer: { kind: 'external', id: 'claude-code', label: 'Claude Code' },
+      target: { kind: 'turn_delta', turnId: 'run-1' },
+      mode: 'iterative_review',
+      maxRounds: 3,
+      autoFix: true,
+      requireChecksPassed: true,
+      status: 'completed_with_findings',
+      phase: 'cleanup',
+      validRoundsCompleted: 3,
+      currentRound: 3,
+      currentAttempt: 1,
+      snapshotRefs: [],
+      findings: [openBlocker],
+      rounds: [
+        {
+          round: 3,
+          attempt: 1,
+          status: 'completed',
+          verdict: 'changes_requested',
+          coverage: 'complete',
+          findingCount: 1,
+          openBlockingCount: 1,
+          startedAt: 1,
+          finishedAt: 2,
+        },
+      ],
+      cancelGeneration: 0,
+      version: 5,
+      seq: 9,
+      createdAt: 1,
+      updatedAt: 9,
+      completedAt: 9,
+    };
+
+    const card = projectCollaborationCardRun(exhaustedRun);
+    expect(card.status).toBe('completed_with_findings');
+    const html = renderToStaticMarkup(createElement(CollaborationReviewCard, { run: card }));
+    expect(html).not.toContain('审查通过');
+    expect(html).toContain('仍有未决问题');
+    expect(html).toContain('任意非空角色绕过鉴权');
+
+    const approvedRun = {
+      ...exhaustedRun,
+      status: 'approved',
+      findings: [],
+      rounds: [
+        {
+          round: 1,
+          attempt: 1,
+          status: 'completed',
+          verdict: 'approved',
+          coverage: 'complete',
+          findingCount: 0,
+          openBlockingCount: 0,
+          startedAt: 1,
+        },
+      ],
+    };
+    const approvedHtml = renderToStaticMarkup(
+      createElement(CollaborationReviewCard, { run: projectCollaborationCardRun(approvedRun) }),
+    );
+    expect(approvedHtml).toContain('审查通过');
+    expect(approvedHtml).not.toContain('仍有未决问题');
+  });
+
+  it('审查自动启动失败不再静默：落盘 review_failed 运行、广播可通过校验的通知，并且可以被终止', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-collab-bridge-home-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-collab-bridge-root-'));
+    try {
+      const notifications: unknown[] = [];
+      const { DesktopCollaborationBridge } = await loadTsx(
+        '../src/agent-host/collaboration-bridge.ts',
+      );
+      const bridge = new DesktopCollaborationBridge({
+        workspaces: { home, get: () => ({ root }) },
+        external: {},
+        observability: { logger: undefined },
+        captureRedactor: () => (text: string) => text,
+        notify: async (event: unknown) => {
+          notifications.push(event);
+        },
+      });
+      const sessionId = 'native:ws-1:conv-1';
+      const reviewer = { kind: 'external', id: 'claude-code', label: 'Claude Code' };
+
+      // 原生会话：默认范围「本轮改动」缺轮前基线被拒后，必须留下用户可见的失败记录。
+      await expect(
+        bridge.startReviewOrRecordFailure({
+          workspaceId: 'ws-1',
+          sessionId,
+          isExternal: false,
+          anchorTurnId: 'run-1',
+          reviewer,
+          target: { kind: 'turn_delta', turnId: 'run-1' },
+          maxRounds: 3,
+        }),
+      ).rejects.toThrow('COLLABORATION_MISSING_BASELINE');
+
+      expect(notifications).toHaveLength(1);
+      const notification = NOTIFICATION.parse(notifications[0]);
+      if (notification.type !== 'collaboration.updated') {
+        throw new Error('expected a collaboration.updated notification');
+      }
+      expect(notification.sessionId).toBe(sessionId);
+      expect(notification.run?.status).toBe('review_failed');
+      expect(notification.run?.reviewer.label).toBe('Claude Code');
+      expect(notification.run?.pendingReason).toContain('缺少轮前基线快照');
+      // 引导只给通用建议，不点名任何替代范围：桌面端其余三种范围各有未修缺陷，点名即是误导。
+      expect(notification.run?.pendingReason).toContain('调整范围');
+      for (const scope of ['未提交变更', '指定提交', '方案评审']) {
+        expect(notification.run?.pendingReason).not.toContain(scope);
+      }
+      expect(notification.run?.target).toEqual({ kind: 'turn_delta', turnId: 'run-1' });
+
+      // 失败记录已落盘：重新打开会话仍能读到，「终止」走正常状态迁移而不是报「运行不存在」。
+      const listed = bridge.handleCollaborationGet({ workspaceId: 'ws-1', sessionId });
+      expect(listed.runs?.map((item: { runId: string }) => item.runId)).toEqual([
+        notification.run?.runId,
+      ]);
+      const cancelled = await bridge.handleCollaborationCancel({
+        workspaceId: 'ws-1',
+        runId: notification.run?.runId,
+      });
+      expect(cancelled.run.status).toBe('cancelled');
+
+      // 外部代理会话：轮前基线缺失时同样留下失败记录，而不是无提示地直接返回。
+      notifications.length = 0;
+      await bridge.createExternalTurnSettledReviewer({
+        workspaceId: 'ws-1',
+        sessionId: 'ext:1',
+        promptText: '实现登录',
+        intent: { action: 'review_after_turn', reviewer, targetKind: 'turn_delta', maxRounds: 3 },
+      })({ status: 'completed', turnId: 'turn-ext-1' });
+      expect(notifications).toHaveLength(1);
+      const external = NOTIFICATION.parse(notifications[0]);
+      if (external.type !== 'collaboration.updated') {
+        throw new Error('expected a collaboration.updated notification');
+      }
+      expect(external.sessionId).toBe('ext:1');
+      expect(external.run?.status).toBe('review_failed');
+      expect(external.run?.pendingReason).toContain('缺少轮前基线快照');
+
+      // 类型化协作错误：卡片只展示宿主给出的安全文案，内部的英文调试信息不外泄。
+      notifications.length = 0;
+      await expect(
+        bridge.startReviewOrRecordFailure({
+          workspaceId: 'ws-1',
+          sessionId: 'commit:1',
+          isExternal: false,
+          reviewer,
+          target: { kind: 'commit', commitSha: 'not a ref!' },
+          maxRounds: 1,
+        }),
+      ).rejects.toThrow();
+      expect(notifications).toHaveLength(1);
+      const typed = NOTIFICATION.parse(notifications[0]);
+      if (typed.type !== 'collaboration.updated') {
+        throw new Error('expected a collaboration.updated notification');
+      }
+      expect(typed.run?.status).toBe('review_failed');
+      expect(typed.run?.pendingReason).toContain('协作审查参数无效');
+      expect(typed.run?.pendingReason).not.toContain('Invalid commit ref');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

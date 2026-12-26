@@ -29,14 +29,16 @@ function mapSeverity(sev: DesktopCollaborationFinding['severity']): DiffReviewFi
   return sev;
 }
 
+/**
+ * 把 Host 运行状态映射为卡片状态。
+ * `completed_with_findings` 表示轮数用尽后仍有未决问题，必须原样保留，不能并入 `completed`（即「审查通过」）。
+ */
 function mapStatus(status: DesktopCollaborationRun['status']): CollaborationCardStatus {
   switch (status) {
     case 'awaiting_fix_confirmation':
     case 'awaiting_user_decision':
     case 'snapshot_stale':
       return 'awaiting_confirmation';
-    case 'completed_with_findings':
-      return 'completed';
     default:
       return status;
   }

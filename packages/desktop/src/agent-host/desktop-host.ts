@@ -2791,7 +2791,7 @@ export class DesktopHost {
         if (slot.run?.result !== 'completed') return;
         const targetKind = intent.targetKind ?? 'uncommitted_changes';
         await this.collaboration
-          .handleCollaborationStart({
+          .startReviewOrRecordFailure({
             workspaceId: p.workspaceId,
             sessionId: p.sessionId,
             isExternal: false,

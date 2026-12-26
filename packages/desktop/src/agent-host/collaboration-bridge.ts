@@ -6,6 +6,7 @@
  * - 受限审查启动前自动回收空闲外部子进程槽位，并通过 `collaboration.updated` 广播轻量状态增量。
  */
 
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { computeProjectKey } from '@kiturone/kapibala';
 import {
@@ -33,8 +34,43 @@ import {
 } from './collaboration-bridge-refs.js';
 import type { Workspaces } from './workspaces.js';
 
-const { CollaborationReviewService: CollaborationReviewServiceCtor, runClaudeRestrictedReview } =
-  v0116HostApi;
+const {
+  CollaborationError: CollaborationErrorCtor,
+  CollaborationReviewService: CollaborationReviewServiceCtor,
+  runClaudeRestrictedReview,
+} = v0116HostApi;
+
+type HostCollaborationRun = Parameters<CollaborationReviewService['ledger']['saveRun']>[0];
+
+/**
+ * 自动审查缺少轮前基线、无法界定「本轮改动」时给用户的提示（027 §3.2：不得无基线盲审）。
+ * 设计取舍：不点名替代范围——桌面端「未提交变更」会在项目目录内落裸仓、「指定提交」因侧挂仓路径不符而启动失败、
+ * 「方案评审」送审的是本轮用户输入而不是模型回复（027 §8 D2 / D6 / D7），把用户引向任何一条都是误导；各范围的真实状态由发布说明披露。
+ */
+const AUTO_START_MISSING_BASELINE_REASON =
+  '审查未能自动启动：缺少轮前基线快照，无法界定「本轮改动」的范围。可调整范围后重新发起。';
+/** 自动审查在准备快照或审查者时失败、且拿不到可操作文案时的兜底提示。 */
+const AUTO_START_GENERIC_REASON =
+  '审查未能自动启动：准备审查快照或审查者失败。可调整范围或审查者后重新发起。';
+
+/**
+ * 把自动启动失败的异常换算成面向用户的提示。
+ * 类型化协作错误只取其安全文案（内部 message 面向维护者，可能带路径等细节）；桥接层自己抛出的缺基线错误单独措辞；
+ * 其余异常（Git、检查点等）的原始文案对用户不可操作，统一换成兜底提示，原始信息仍由调用方写入日志。
+ */
+function autoStartFailureReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  if (message.startsWith('COLLABORATION_MISSING_BASELINE')) {
+    return AUTO_START_MISSING_BASELINE_REASON;
+  }
+  if (err instanceof CollaborationErrorCtor) {
+    return `审查未能自动启动：${err.safeMessage.slice(0, 300)}`;
+  }
+  if (message.startsWith('COLLABORATION_')) {
+    return `审查未能自动启动：${message.replace(/^COLLABORATION_[A-Z_]+:\s*/, '').slice(0, 300)}`;
+  }
+  return AUTO_START_GENERIC_REASON;
+}
 
 /** `DesktopCollaborationBridge` 构造依赖。 */
 export interface DesktopCollaborationBridgeDeps {
@@ -258,6 +294,99 @@ export class DesktopCollaborationBridge {
     return { run: run as unknown as DesktopCollaborationRun };
   }
 
+  /**
+   * 启动审查，并在启动失败时留下用户可见的失败记录。
+   * 前置约束：用于用户可见的发起入口（主轮结算后的自动审查、显式发起）；记录完成后原异常照常抛出，由调用方写日志。
+   */
+  async startReviewOrRecordFailure(
+    p: Params<'collaboration.start'>,
+  ): Promise<Output<'collaboration.start'>> {
+    try {
+      return await this.handleCollaborationStart(p);
+    } catch (err) {
+      this.recordAutoStartFailure(p, autoStartFailureReason(err));
+      throw err;
+    }
+  }
+
+  /**
+   * 把一次未能启动的审查落盘为 `review_failed` 终态运行并广播。
+   * 设计取舍：失败发生在宿主创建运行记录之前，宿主侧没有任何痕迹，过去只能静默跳过；这里由桥接层补一条终态运行，
+   * 让时间线卡片、`collaboration.get` 与「终止」全部沿用既有语义，重开会话后提示仍在。
+   * `target` 按用户请求原样保留，缺基线时不补造树对象；不消耗轮次、不写轮次报告。
+   * 失败边界：落盘或广播出错只吞掉，绝不反向影响已结算的主轮；原始错误由调用方写日志。
+   */
+  recordAutoStartFailure(
+    p: Pick<
+      Params<'collaboration.start'>,
+      | 'workspaceId'
+      | 'sessionId'
+      | 'isExternal'
+      | 'anchorTurnId'
+      | 'reviewer'
+      | 'target'
+      | 'maxRounds'
+    >,
+    reason: string,
+  ): void {
+    try {
+      const ws = this.deps.workspaces.get(p.workspaceId, true);
+      const now = Date.now();
+      const run: DesktopCollaborationRun = {
+        runId: `collab-${randomUUID().slice(0, 12)}`,
+        projectKey: computeProjectKey(ws.root),
+        sessionId: p.sessionId,
+        ...(p.anchorTurnId ? { anchorTurnId: p.anchorTurnId } : {}),
+        executor: { kind: p.isExternal ? 'external' : 'native', id: p.sessionId },
+        reviewer: p.reviewer,
+        target: p.target,
+        mode: 'iterative_review',
+        maxRounds: Math.min(3, Math.max(1, p.maxRounds ?? 3)),
+        autoFix: false,
+        requireChecksPassed: true,
+        status: 'review_failed',
+        phase: 'capture_baseline',
+        validRoundsCompleted: 0,
+        currentRound: 1,
+        currentAttempt: 1,
+        snapshotRefs: [],
+        findings: [],
+        rounds: [],
+        pendingReason: reason.slice(0, 600),
+        cancelGeneration: 0,
+        version: 1,
+        seq: 1,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: now,
+      };
+      this.service.ledger.saveRun(run as unknown as HostCollaborationRun);
+      this.runWorkspaceMap.set(run.runId, { workspaceId: p.workspaceId, sessionId: p.sessionId });
+      void this.deps
+        .notify(
+          {
+            type: 'collaboration.updated',
+            workspaceId: p.workspaceId,
+            sessionId: p.sessionId,
+            event: {
+              runId: run.runId,
+              seq: run.seq,
+              version: run.version,
+              phase: run.phase,
+              round: run.currentRound,
+              status: run.status,
+              timestamp: run.updatedAt,
+            },
+            run,
+          },
+          'control',
+        )
+        .catch(() => {});
+    } catch {
+      /* 记录失败不影响主流程；原始错误由调用方写日志。 */
+    }
+  }
+
   /** 处理 `collaboration.get`。 */
   handleCollaborationGet(p: Params<'collaboration.get'>): Output<'collaboration.get'> {
     const ws = this.deps.workspaces.get(p.workspaceId, true);
@@ -359,8 +488,23 @@ export class DesktopCollaborationBridge {
     return async (outcome) => {
       if (outcome.status !== 'completed') return;
       const targetKind = input.intent.targetKind ?? 'turn_delta';
-      if (targetKind === 'turn_delta' && !outcome.baselineTree) return;
-      await this.handleCollaborationStart({
+      if (targetKind === 'turn_delta' && !outcome.baselineTree) {
+        // 缺轮前基线就无法界定本轮净改动，宿主侧没有可登记的运行，这里直接留下可见的失败记录。
+        this.recordAutoStartFailure(
+          {
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            isExternal: true,
+            anchorTurnId: outcome.turnId,
+            reviewer: input.intent.reviewer,
+            target: { kind: 'turn_delta', turnId: outcome.turnId },
+            ...(input.intent.maxRounds !== undefined ? { maxRounds: input.intent.maxRounds } : {}),
+          },
+          AUTO_START_MISSING_BASELINE_REASON,
+        );
+        return;
+      }
+      await this.startReviewOrRecordFailure({
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         isExternal: true,

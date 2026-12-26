@@ -15,6 +15,7 @@ export type CollaborationCardStatus =
   | 'fixing'
   | 'approved'
   | 'completed'
+  | 'completed_with_findings'
   | 'report_invalid'
   | 'review_failed'
   | 'cancelled'
@@ -87,6 +88,7 @@ const STATUS_META: Readonly<
   awaiting_confirmation: { zh: '待确认回传', en: 'Action Required', tone: 'warning' },
   approved: { zh: '审查通过', en: 'Approved', tone: 'success' },
   completed: { zh: '审查通过', en: 'Approved', tone: 'success' },
+  completed_with_findings: { zh: '仍有未决问题', en: 'Open Findings', tone: 'warning' },
   report_invalid: { zh: '报告解析失败', en: 'Invalid Report', tone: 'danger' },
   sandbox_violation: { zh: '沙箱隔离熔断', en: 'Sandbox Blocked', tone: 'danger' },
   review_failed: { zh: '审查异常', en: 'Review Failed', tone: 'danger' },
