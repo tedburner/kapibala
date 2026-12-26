@@ -1,6 +1,6 @@
 # 架构设计
 
-Kapibala 是 pnpm monorepo：`packages/core`（`@kiturone/kapibala`，运行时 0 依赖的 Headless 核心）、`packages/host`（`@kiturone/kapibala-host`，私有可复用宿主层，不进 npm 发布集）、`packages/cli`（`kpbl` 终端应用与兼容转发子路径）、`packages/mcp`（MCP 扩展）与 `packages/desktop`（Electron 桌面客户端）。完整设计基线见 [docs/design/001-agent-framework-design.md](design/001-agent-framework-design.md)。
+Kapibala 是 pnpm monorepo：`packages/core`（`@kiturone/kapibala`，运行时依赖仅限受控白名单的 Headless 核心）、`packages/host`（`@kiturone/kapibala-host`，私有可复用宿主层，不进 npm 发布集）、`packages/cli`（`kpbl` 终端应用与兼容转发子路径）、`packages/mcp`（MCP 扩展）与 `packages/desktop`（Electron 桌面客户端）。完整设计基线见 [docs/design/001-agent-framework-design.md](design/001-agent-framework-design.md)。
 
 ## 模块分层与依赖方向（单向依赖，禁止反向）
 
@@ -13,7 +13,7 @@ runtime/               AgentLoop / ToolExecutor / AgentRuntime / ChildProcessReg
 context/               AgentSession / SessionManager / Store / History / Compaction
 
 Session 协调各子系统；runtime 不导入具体 ContextManager 或 Store。
-Core 保持 Headless 与零运行时依赖，公开 SDK 导出保持兼容。
+Core 保持 Headless，运行时依赖仅限受控白名单（当前只有 webxtract，供 web_fetch 提取网页正文；由 check-core-boundary 强制），公开 SDK 导出保持兼容。
 ```
 
 ## 核心执行循环时序 (AgentLoop)

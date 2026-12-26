@@ -25,3 +25,5 @@
 | ID | Reported | Symptom | Introduced | Fixed | Layer | Caught by |
 |---|---|---|---|---|---|---|
 | I-01 | 2026-12-07 | 根目录误建 `CLAUDE.md` 会屏蔽 `AGENTS.md` 与嵌套规则链路 | unknown | `8bcf2f8` | check | `scripts/check-repo-invariants.ts`, `scripts/tests/repo-invariants.test.ts` |
+| I-02 | 2026-12-26 | 桌面时间线审查卡片把轮数用尽且仍有未决问题的运行（`completed_with_findings`）显示为「审查通过」 | `b1707f1` | `1317a66` | unit | `packages/desktop/tests/v0116-ux-fixes.test.ts`, `审查卡片：轮数用尽且仍有未决问题的运行显示警示徽标而不是「审查通过」，真正通过的运行文案不变` |
+| I-03 | 2026-12-26 | 桌面端轮后自动审查启动失败（如默认范围缺轮前基线）时被静默跳过，用户得不到任何反馈 | `b1707f1` | `1317a66` | unit | `packages/desktop/tests/v0116-ux-fixes.test.ts`, `审查自动启动失败不再静默：落盘 review_failed 运行、广播可通过校验的通知，并且可以被终止` |

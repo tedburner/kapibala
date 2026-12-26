@@ -34,7 +34,7 @@
 
 ---
 
-**卡皮巴拉**（命令行入口 `kpbl`）是面向桌面与终端的开源多代理编码工作台。打开桌面客户端，在同一个界面里既能直接驱动本机已经安装登录的外部编码代理（Claude Code、Codex、Pi、Antigravity、OpenCode 以及任意兼容 ACP 的 CLI），也能运行内置的零依赖多协议 Agent 引擎，流式查看思考过程、工具操作、任务清单与变更证据，就地完成风险审批。
+**卡皮巴拉**（命令行入口 `kpbl`）是面向桌面与终端的开源多代理编码工作台。打开桌面客户端，在同一个界面里既能直接驱动本机已经安装登录的外部编码代理（Claude Code、Codex、Pi、Antigravity、OpenCode 以及任意兼容 ACP 的 CLI），也能运行内置的多协议 Agent 引擎，流式查看思考过程、工具操作、任务清单与变更证据，就地完成风险审批。
 
 外部代理直接复用你本机已有的订阅和登录态（比如 `claude auth login`、`codex login`、`agy acp --login`），不转售 Token，也不在应用内重复保管第三方明文密钥。你熟悉哪个代理就用哪个，需要切模型或换代理时不用离开当前工作区。
 
@@ -100,6 +100,14 @@ Electron 桌面客户端、交互式终端 `kpbl` 与本地守护进程 `kpbl da
 - **飞书 / Slack 机器人与 GitHub 工作台**：基于出站长连接的飞书长连接与 Slack Socket Mode 机器人桥接（零公网 URL、严格拥有者/群聊白名单、排除自身消息、5 条机器人连续消息熔断）；桌面右侧工作台 GitHub 标签基于本机 `gh` CLI 只读浏览 Issue/PR 与有界 Diff，所有写操作必须经过草稿与两次人工确认。
 
 详细用法见独立指南：[多 Agent 协作流](docs/collaboration.md)、[隐私脱敏](docs/privacy-redaction.md)、[额度池与视觉桥](docs/credential-pools.md)、[外部通道](docs/channels.md) 与 [GitHub 工作台](docs/github-workbench.md)。
+
+### 跨项目引用、受限隔离代码审查与网页正文提取
+
+- **跨项目引用**：桌面输入框的 `@` 打开合并结果列表（文件 / 会话 / 技能 / Agent），分类标签可纯键盘切换；输入关键词即检索全部已信任项目的历史会话（当前项目置顶，选定前只显示标题与项目名），选定的会话固化为快照胶囊，绑定来源项目与截止记录。把文本或代码文件从系统或文件树拖入输入框，或在源码视图选行，即可挂载 `@path#L10-L25` 胶囊；跨项目文件只读、按双方项目已知密钥联合脱敏，越出已信任根一律拒绝。
+- **受限隔离代码审查**：`@` 一位具备资格的审查者（通过无工具隔离门禁的外部代理，目前为 Claude Code）即可在本轮结束后发起审查，单行确认条可调整范围、轮数上限 1–3 与可选的自动回传修复。审查者运行时没有工具、MCP 服务、Hooks 与技能，任何工具请求都会让该轮以「沙箱违规」中止；审查问题以轮次卡片出现在时间线、以行内卡片出现在右侧「变更」标签，可逐条采纳（可附说明）或驳回并回传修复。CLI 新增 `/review`。
+- **网页正文提取**：`web_fetch` 通过 Core 唯一的固定版本依赖 `webxtract`，把 HTML 页面正文提取为 Markdown 或纯文本（`extract_mode: auto | full`）。
+
+v0.1.16 已知限制：桌面端默认范围「本轮改动」的轮后审查与「指定提交」范围的审查都不会启动（时间线会显示写明原因的「审查异常」卡片），「立即委派」只发出普通提问、并不委派——详见 [v0.1.16 发布说明](docs/releases/v0.1.16.md)。
 
 **开箱即用的细节：**
 
@@ -206,10 +214,10 @@ kpbl daemon start                            # 启动本地受控守护进程（
 
 ## Headless SDK
 
-核心包 `@kiturone/kapibala` 保持 **0 外部运行时依赖**，不绑定任何终端或 GUI，可直接嵌入评测流水线、后端服务或自定义前端：
+核心包 `@kiturone/kapibala` 的运行时依赖仅限受控白名单（**仅一个固定版本依赖** `webxtract`，只供 `web_fetch` 提取网页正文），不绑定任何终端或 GUI，可直接嵌入评测流水线、后端服务或自定义前端：
 
 ```bash
-npm install @kiturone/kapibala          # 零运行时依赖 Headless Core
+npm install @kiturone/kapibala          # Headless Core（仅一个固定版本运行时依赖）
 npm install @kiturone/kapibala-mcp      # 可选：MCP 协议扩展包（CLI 与桌面端已内置）
 ```
 
@@ -296,7 +304,7 @@ pnpm verify:desktop  # 桌面完整门禁：生产构建 → 类型与产物边�
 | [桌面开发指南](docs/desktop-development.md) | 桌面四进程边界、开发调试与 [桌面发布流程](docs/desktop-release.md) |
 | [CLI 使用指南](docs/cli.md) | 命令行参数、全量 Slash 命令与终端快捷键 |
 | [配置系统](docs/configuration.md) | 配置文件层级、`$schema` 补全、内置模型目录与自动迁移 |
-| [多 Agent 协作流](docs/collaboration.md) | `/btw`、`/advisor`、`/handoff` 与本机 Claude Code / Codex 历史只读导入 |
+| [多 Agent 协作流](docs/collaboration.md) | `/btw`、`/advisor`、`/handoff`、`/review` 受限隔离审查、跨项目引用与本机 Claude Code / Codex 历史只读导入 |
 | [隐私脱敏](docs/privacy-redaction.md) | 发模型前本地透明脱敏、确定性占位符、自定义规则与 Fail-Closed 边界 |
 | [额度池与视觉桥](docs/credential-pools.md) | 多账号额度池、`/balance`、`models.dev` 建议与 Vision Bridge |
 | [外部通道](docs/channels.md) | 飞书长连接与 Slack Socket Mode 机器人、白名单与路由安全边界 |

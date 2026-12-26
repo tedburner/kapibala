@@ -134,6 +134,7 @@ pnpm build && node packages/cli/dist/bin.js
 | `/btw <问题>` | 不中断主任务、不污染主历史的单轮无工具旁路问询（复用父会话 Prompt Cache） | `/btw 这个接口的超时时间是多少？` |
 | `/advisor [--model <id>] [--external <harness>] [--keep] <问题>` | 拉起强制只读顾问模型提供异构视角二意见（默认优先选异构厂商，`--keep` 保留可续聊委派） | `/advisor --keep 审阅这套脱敏架构` |
 | `/handoff [--model <id>] [--external <harness>] [--worktree[=<branch>]] [说明]` | 将当前会话浓缩为 8 段自包含交接简报并派发到全新独立会话（原会话保留） | `/handoff --worktree 接力完成集成测试` |
+| `/review [--reviewer <id>] [--scope uncommitted\|commit:<sha>\|advisory] [--rounds <1-3>] [任务说明]` | 由通过无工具隔离门禁的审查者（默认 `claude-code`）在隔离环境中对未提交变更、指定提交或最近一条助手回复发起结构化代码审查；默认范围 `uncommitted`、默认 1 轮，不自动回传修复（`--auto-fix` 会被拒绝并提示），`Ctrl+C` 取消 | `/review --scope commit:a1b2c3d --rounds 2` |
 | `/balance [--refresh]` | 查询当前活跃模型所属厂商的剩余账户余额（支持 DeepSeek / Moonshot / OpenRouter，5 分钟缓存） | `/balance --refresh` |
 | `/delegations [list\|prune\|show <id>\|open <id>\|cancel <id>\|delete <id>]` | 委派会话面板：元数据跨进程可见，按 ID 或唯一前缀操作；`prune` 清理过期或超额委派，`delete` 物理删除释放保留名额 | `/delegations open a1b2` |
 | `/external ...` | 管理外部代理（`harnesses`、`harness test\|add\|enable\|disable\|remove\|reset`）并操作独立外部会话（`list`、`start <harnessId> [--worktree [--branch <name>]] [--model <id>] [--thought <level>] [--mode <mode>] <任务>`，选项可置于 `<harnessId>` 前或后、`config`、`show\|prompt\|approve\|cancel\|close\|delete`） | `/external start codex --worktree 检查测试` |
@@ -176,6 +177,12 @@ pnpm build && node packages/cli/dist/bin.js
 - **`/balance [--refresh]`**：只读查询当前模型所属厂商余额（DeepSeek / Moonshot / OpenRouter，5 分钟内存缓存；其它厂商显式提示不支持）。详见 [额度池与视觉桥](credential-pools.md)。
 
 > 隐私脱敏、多账号额度池、视觉桥与飞书 / Slack 通道均通过 `~/.kapibala/` 配置或桌面设置中心管理，不在终端内提供对应斜杠命令；详见 [隐私脱敏](privacy-redaction.md)、[额度池与视觉桥](credential-pools.md) 与 [外部通道](channels.md)。
+
+### v0.1.16 受限隔离代码审查与引用边界
+
+- **`/review`**：只允许选择已启用且通过无工具隔离门禁的审查者（当前仅 `claude-cli` 传输的预设），执行前先做一次受限隔离预检，未通过直接报错，不静默换用同名原生模型。审查包由 Shadow Git 快照的净差异与侧挂对象库中的源码上下文组成，审查者进程在独占空目录中运行且没有任何工具；任何工具请求都会让该轮以 `sandbox_violation` 结束且不计入有效轮次。命令输出 `runId`、状态、结论、问题数与阻塞数，并列出至多 10 条问题；完整报告落盘在 `~/.kapibala/collaborations/`。`--rounds` 设定轮数上限，但 CLI 固定不自动回传修复，只有自动回传开启时状态机才会进入下一轮，因此一次调用实际只完成首轮审查；多轮迭代修复请在桌面端进行。详见 [多 Agent 协作流](collaboration.md)。
+- **跨项目引用**：跨项目会话与文件引用（`@` 综合补全、拖拽文件、`@path#L10-L25` 行段胶囊）本版仅在桌面端提供；终端内 `/quote` 仍限于同一项目桶，`run/start`、`external/prompt` 等本地 wire 发送方法暂不接受跨项目引用或审查意图。
+- **外部会话重命名**：仅通过本地宿主 RPC `external/rename` 提供，终端内暂无对应斜杠命令。
 
 ### 快捷键规范 (Claude Code 风格状态机)
 

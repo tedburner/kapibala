@@ -223,3 +223,15 @@ v0.1.8 继续保持本地 wire `protocolVersion = 2`，全部公共面变化为�
 - **行为变化**：ACP `initialize` 声明图片和 HTTP MCP 能力，`session/prompt` 接受最多 5 个 `image` 块。新 MCP 服务器的批准发生在首轮提示期间，持续批准保存于 ACP 独立账本。`ExternalHarnessDefinition.allowProgrammaticDispatch` 默认 `true`，内置 `antigravity` 固定为 `false`，`delegate_external` 对其返回 `EXTERNAL_DISPATCH_NOT_ALLOWED`。
 
 迁移动作与新增目录见 [v0.1.8 迁移说明](migration/v0.1.8.md)。
+
+## v0.1.16 增量
+
+v0.1.16 保持本地 wire `protocolVersion = 2`，公共面变化全部为增补，没有删除或改签名；以 `scripts/fixtures/public-api/migration.json` 的登记为准。
+
+- **Core 首个运行时依赖**：`@kiturone/kapibala` 的 `dependencies` 新增固定版本的 `webxtract@0.0.7`，仅用于 `web_fetch` 的网页正文提取。此前「Core 运行时依赖为空」的承诺不再成立，架构门禁改为受控白名单（`packages/core/scripts/check-host-boundary.ts` 的 `ALLOWED_CORE_RUNTIME_DEPENDENCIES`）。对离线安装或审计依赖树的使用方，这是本版唯一需要留意的安装期变化。
+- **Core 新增导出**：`extractWebContent` 及其类型 `ExtractWebContentOptions`、`ExtractedWebContent`、`WebExtractMode`、`WebExtractFormat`、`WebExtractFallbackReason`、`WebxtractExtractFn`。
+- **`web_fetch` 新增参数并改变默认输出**：`extract_mode` 缺省为 `'auto'`，HTML 改为主内容提取；需要完整页面文本的调用方须显式传 `'full'`。
+- **CLI Host / Protocol 子路径新增导出**（`@kiturone/kapibala-cli/host`、`/protocol`）：`v0116HostApi` 聚合出口及其成员（`CollaborationReviewService`、`CollaborationReviewLedger`、`CollaborationError`；跨项目授权与检索 `listVerifiedTrustedProjects`、`searchTrustedProjectSessions`、`readTrustedProjectFileSnippet`、`resolveAuthorizedProjectForReference`；受限审查 `probeClaudeRestrictedReview`、`runClaudeRestrictedReview`、`buildClaudeRestrictedReviewArgs` 等），以及 wire 类型 `WireCollaboration*`、`WireFileReferenceSnippet`、`WireReference{Candidates,Read,Search}Params` 与 `validateCollaborationEvent`。类型定义见 `packages/host/src/host/v0116-exports.ts` 与 `packages/host/src/protocol/` 下的 `types-v0116.ts`、`schema-v0116.ts`、`results-v0116.ts`。
+- **既有类型仅追加可选字段**：`ReferenceReadRequest.untilRecordId?`、`ReferenceSelection` 的 `sourceProjectKey?` 与 `untilRecordId?`、`SERVER_CAPABILITIES` 增加 `cross_project_references` 与 `collaboration_review`。
+- **Wire v2 只增方法**：`reference/readFile`、`external/rename`、`collaboration/start`、`collaboration/get`、`collaboration/report`、`collaboration/resume`、`collaboration/cancel` 与通知 `collaboration/updated`，分别由上述两个新增能力门控；`run/start`、`external/open`、`external/prompt` 的参数未扩展，详见 [本地宿主协议 2](local-protocol.md)。
+- **CLI 新模块**：`@kiturone/kapibala-cli` 的 `commands/review` 与 `local-host/v0116-handlers` 进入发布产物的类型清单。
