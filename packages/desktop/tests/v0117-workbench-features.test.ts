@@ -104,4 +104,16 @@ describe('v0.1.17 M1/M2 桌面工作台模块单测', () => {
     expect(reorderQueuedItems(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b']);
     expect(reorderQueuedItems(['a', 'b'], -1, 1)).toEqual(['a', 'b']);
   });
+
+  it('AutoReviewSettingsCard 离线底线试测器正确区分安全放行、高危硬拦截与灰区转交 Layer 2', async () => {
+    const mod = await loadTsx('../src/renderer/surfaces/settings/AutoReviewSettingsCard.js');
+    expect(mod.previewAutoReviewFloorCommand('pnpm test 2>&1', 'attended').verdict).toBe('allow');
+    expect(mod.previewAutoReviewFloorCommand('npm publish', 'attended').verdict).toBe('deny');
+    expect(mod.previewAutoReviewFloorCommand('git push origin main', 'unattended').verdict).toBe(
+      'deny',
+    );
+    expect(mod.previewAutoReviewFloorCommand('npm install lodash', 'attended').verdict).toBe(
+      'judge',
+    );
+  });
 });

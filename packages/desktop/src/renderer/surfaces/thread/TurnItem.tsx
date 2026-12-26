@@ -11,6 +11,7 @@ import { useSettingsStore } from '../../stores/index.js';
 import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
 import { ImageAttachmentGallery } from './ImageAttachmentGallery.js';
 import { ProcessGroup } from './ProcessGroup.js';
+import { StreamingMarkdownBlocks } from './StreamingMarkdownBlocks.js';
 import { TurnModifiedBar } from './TurnModifiedBar.js';
 import { type ParsedUserProvenance, parseUserMessageProvenance } from './user-provenance.js';
 
@@ -233,7 +234,7 @@ export const TurnItem = memo(function TurnItem({
               />
             ) : (
               <div key={item.block.id} className="kpbl-prose-item">
-                <MessageMarkdown
+                <StreamingMarkdownBlocks
                   text={item.block.text}
                   root={workspaceRoot}
                   streaming={item.block.state === 'streaming'}
