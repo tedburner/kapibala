@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from '../packages/core/scripts/check-host-boundary.js';
+import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from '../packages/core/scripts/core-runtime-deps.mjs';
 import { checkHostArtifact } from './check-host.js';
 import { resolvePnpmCommand, toolchainEnv } from './process-env.mjs';
 
