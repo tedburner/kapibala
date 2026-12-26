@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type Manifest,
@@ -418,15 +419,23 @@ describe('原生 Node 直接执行', () => {
     if (!process.features.typescript) return;
     const root = path.resolve(import.meta.dirname, '../..');
     const version = readWorkspaceVersion(root);
+    const releaseModuleUrl = pathToFileURL(path.join(root, 'scripts', 'release.ts')).href;
+    // 通过原生 Node ESM 导入并调用 readWorkspaceVersion：完整验证静态 import 解析与类型擦除，
+    // 且不耦合运行器预装 npm 版本（npm >= 11.5.1 仅在发布工作流的 Node 24 环境中保证）。
     const result = spawnSync(
       process.execPath,
-      [path.join(root, 'scripts', 'release.ts'), 'check', `v${version}`],
+      [
+        '--input-type=module',
+        '-e',
+        `import { readWorkspaceVersion } from ${JSON.stringify(releaseModuleUrl)}; console.log(readWorkspaceVersion(${JSON.stringify(root)}));`,
+      ],
       { cwd: root, encoding: 'utf8', timeout: 60_000 },
     );
     expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).not.toMatch(
       /ERR_MODULE_NOT_FOUND|Cannot find module|ERR_UNKNOWN_FILE_EXTENSION|SyntaxError/,
     );
-    expect(result.stdout.trim()).toBe(`Release version verified: ${version}`);
+    expect(result.stdout.trim()).toBe(version);
   });
 });
