@@ -33,6 +33,8 @@ export interface ReferenceChip {
   readonly sourceProjectKey?: string;
   /** 来源项目可读显示名（跨项目胶囊徽标展示）。 */
   readonly projectName?: string;
+  /** 是否来自当前工作区之外的已信任项目（用于定位与只读边界守卫）。 */
+  readonly isCrossProject?: boolean;
   /** 会话引用锚定的分支 ID。 */
   readonly branchId?: string;
   /** 会话引用冻结快照截止记录 ID（防后续新消息漂移）。 */

@@ -11,6 +11,7 @@
       "@kiturone/kapibala-client": ["../client/src/index.ts"],
       "@kiturone/kapibala": ["../core/src/index.ts"],
       "@kiturone/kapibala-cli/commands": ["../cli/src/commands/index.ts"],
+      "@kiturone/kapibala-host": ["../host/src/index.ts"],
       "@kiturone/kapibala-host/host": ["../host/src/host/index.ts"],
       "@kiturone/kapibala-host/internal": ["../host/src/internal.ts"],
       "@kiturone/kapibala-host/protocol": ["../host/src/protocol/index.ts"],

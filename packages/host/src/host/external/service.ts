@@ -31,6 +31,7 @@ import type {
   CheckpointService,
   RestoreCheckpointResult,
 } from '../checkpoint/index.js';
+import { extractLastAssistantReplyText } from '../collaboration/checkpoint-locator.js';
 import { inspectExternalSessionContext } from '../context/index.js';
 import { loadCredentialSecrets } from '../managed-session.js';
 import { redactText, sanitizeDisplayText } from '../redaction.js';
@@ -1231,6 +1232,7 @@ export class ExternalSessionService {
           else activeSlot.projector.completeTurn(turnRes.usage, settledTurnMeta);
           activeSlot.operation = { id: opId, phase: 'idle', result: status };
           this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, status));
+          const assistantReply = extractLastAssistantReplyText(activeSlot.projector.getMessages());
           void Promise.resolve(
             input.onTurnSettled?.({
               status,
@@ -1238,6 +1240,7 @@ export class ExternalSessionService {
               baselineTree: preTurnStartTree,
               snapshotTree: postTurnEndTree,
               skippedUntrackedFiles: activeSlot.activeTurnBaseline?.skippedUntrackedFiles,
+              ...(assistantReply ? { assistantReply } : {}),
             }),
           ).catch(() => {});
 

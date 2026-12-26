@@ -1,4 +1,10 @@
 export {
+  extractLastAssistantReplyText,
+  resolveCollaborationSideGitDir,
+  type ResolveCollaborationSideGitDirInput,
+  type ResolvedCollaborationSideGitDir,
+} from './checkpoint-locator.js';
+export {
   ADVISOR_NO_EDITS_SUFFIX,
   buildAdvisorBriefing,
   parseAdvisorInput,

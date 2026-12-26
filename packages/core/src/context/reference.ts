@@ -5,7 +5,8 @@
  * 1. 只读：只做 `fs` 读取与 JSONL 解析，不建目录、不写 sidecar、不取 SessionLock；
  *    源会话的压缩、归档或删除都不影响已冻结的引用内容。
  * 2. 桶校验：请求的 projectRoot 先经 `fs.realpathSync.native` 规范化，再与源会话 header.projectRoot
- *    比较；不一致即拒绝。跨项目桶引用会绕过项目信任模型，本版明确不做。
+ *    比较；不一致即拒绝。跨项目只读引用必须经由宿主层 `trustedProjects` 授权解析器显式校验后，
+ *    将已核实的源项目根作为 `projectRoot` 传入本读取器。
  * 3. 零工具重放：只取 user / assistant 的 `text` 块与 `branch_summary` 摘要，
  *    `tool_use` / `tool_result` / `thinking` / `redacted_thinking` / `provider_state` 一律丢弃；
  *    位于未闭合工具事务中的记录不会被引用，避免把别人的工具调用带进当前会话。

@@ -397,9 +397,13 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
     }) => {
       if (!activeSessionKey) return;
       if (chip.isCrossProject) return;
+      const lineMatch = /#L(\d+)(?:-L(\d+))?$/.exec(chip.target);
+      const startLine = lineMatch?.[1] ? Number.parseInt(lineMatch[1], 10) : undefined;
+      const endLine = lineMatch?.[2] ? Number.parseInt(lineMatch[2], 10) : startLine;
       useShellStore.getState().openWorkbenchDocument(activeSessionKey, {
         kind: 'file',
         path: chip.target.replace(/#L\d+(?:-L\d+)?$/, ''),
+        ...(startLine !== undefined ? { payload: { startLine, endLine } } : {}),
       });
     },
     stackProps: {

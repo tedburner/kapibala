@@ -1,3 +1,4 @@
+import type { ThreadStateLedger } from '@kiturone/kapibala-client';
 import { utf8 } from '@kiturone/kapibala-protocol';
 import { TimelineFetchResult, TimelineResumeResult } from '@kiturone/kapibala-protocol/remote';
 import type {
@@ -32,7 +33,9 @@ export async function catchUpTimeline(
   current: readonly MessageView[],
   request: (method: string, params: unknown) => Promise<unknown>,
   initial: boolean | 'snapshot' = true,
+  ledger?: ThreadStateLedger,
 ) {
+  const requestedAt = Date.now();
   const { sessionId, subscriptionId, epoch, projectionId } = cursor;
   let through = cursor.headSeq;
   let messages = current;
@@ -108,10 +111,13 @@ export async function catchUpTimeline(
     } while (pageToken);
     if (reset) {
       through = upper;
-      messages = installBaseline(current, items);
+      const installed = installBaseline(current, items);
+      messages = ledger
+        ? ledger.reconcileSnapshot(current, installed, { requestedAt }).messages
+        : installed;
     } else {
       if (through !== upper) throw new Error('INVALID_PAGE');
-      messages = applyTimelineDeltaToMessages(messages, items);
+      messages = applyTimelineDeltaToMessages(messages, items, ledger);
     }
     const ready = await resumeAtHead();
     if (ready) return ready;
@@ -168,6 +174,7 @@ export function timelineAction(cursor: TimelineSubscribeResult, delta: TimelineD
 export function applyTimelineDeltaToMessages(
   messages: readonly MessageView[],
   items: readonly TimelineItem[],
+  ledger?: ThreadStateLedger,
 ): MessageView[] {
   if (items.length === 0) return messages as MessageView[];
   const next = [...messages];
@@ -204,6 +211,7 @@ export function applyTimelineDeltaToMessages(
     if (msgIndex === -1) {
       positions?.set(msgId, next.length);
       next.push({ id: msgId, role, blocks: [newBlock()] });
+      ledger?.markLiveWrite(msgId);
       changed = true;
       continue;
     }
@@ -232,6 +240,7 @@ export function applyTimelineDeltaToMessages(
     const nextBlocks = [...existingMsg.blocks];
     nextBlocks[blockIndex] = { ...existingBlock, text: mergedText };
     next[msgIndex] = { ...existingMsg, blocks: nextBlocks };
+    ledger?.markLiveWrite(msgId);
     changed = true;
   }
 

@@ -7,7 +7,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
 import { computeProjectKey } from '@kiturone/kapibala';
 import {
   type CollaborationReviewService,
@@ -37,6 +36,7 @@ import type { Workspaces } from './workspaces.js';
 const {
   CollaborationError: CollaborationErrorCtor,
   CollaborationReviewService: CollaborationReviewServiceCtor,
+  resolveCollaborationSideGitDir,
   runClaudeRestrictedReview,
 } = v0116HostApi;
 
@@ -223,6 +223,13 @@ export class DesktopCollaborationBridge {
     return handleDesktopReferenceResolveFiles(this.deps, p);
   }
 
+  /** 从标准化消息视图列表中提取最近一条助手消息正文（供原生会话 `reply_advisory` 方案评审使用）。 */
+  extractLastAssistantReply(
+    messages: Parameters<typeof v0116HostApi.extractLastAssistantReplyText>[0],
+  ): string | undefined {
+    return v0116HostApi.extractLastAssistantReplyText(messages);
+  }
+
   /** 处理 `collaboration.start`。 */
   async handleCollaborationStart(
     p: Params<'collaboration.start'>,
@@ -259,11 +266,15 @@ export class DesktopCollaborationBridge {
         ...(p.target.parentSha ? { parentSha: p.target.parentSha } : {}),
       };
     } else if (p.target.kind === 'reply_advisory') {
+      const replyText = p.target.replyText?.trim() ?? '';
+      if (!replyText) {
+        throw new Error('COLLABORATION_EMPTY_REPLY: 当前轮次无可供评审的助手回复内容');
+      }
       target = {
         kind: 'reply_advisory',
         ...(p.target.turnId ? { turnId: p.target.turnId } : {}),
         ...(p.target.messageId ? { messageId: p.target.messageId } : {}),
-        replyText: p.target.replyText ?? '',
+        replyText,
       };
     } else {
       target = {
@@ -273,13 +284,18 @@ export class DesktopCollaborationBridge {
       };
     }
 
+    const located = resolveCollaborationSideGitDir({
+      projectRoot: ws.root,
+      executionRoot: ws.root,
+      homeDir: this.deps.workspaces.home,
+    });
     const run = await this.service.startRun({
       projectKey,
       sessionId: p.sessionId,
       ...(p.anchorTurnId ? { anchorTurnId: p.anchorTurnId } : {}),
       projectRoot: ws.root,
       executionRoot: ws.root,
-      sideGitDir: path.join(ws.root, '.kapibala', 'checkpoints', 'repo.git'),
+      sideGitDir: located.sideGitDir,
       executor: { kind: p.isExternal ? 'external' : 'native', id: p.sessionId },
       reviewer: p.reviewer,
       target,
@@ -484,6 +500,7 @@ export class DesktopCollaborationBridge {
     readonly baselineTree?: string;
     readonly snapshotTree?: string;
     readonly skippedUntrackedFiles?: readonly string[];
+    readonly assistantReply?: string;
   }) => Promise<void> {
     return async (outcome) => {
       if (outcome.status !== 'completed') return;
@@ -514,7 +531,11 @@ export class DesktopCollaborationBridge {
           targetKind === 'commit' && input.intent.commitSha
             ? { kind: 'commit', commitSha: input.intent.commitSha }
             : targetKind === 'reply_advisory'
-              ? { kind: 'reply_advisory', turnId: outcome.turnId, replyText: input.promptText }
+              ? {
+                  kind: 'reply_advisory',
+                  turnId: outcome.turnId,
+                  replyText: outcome.assistantReply ?? '',
+                }
               : targetKind === 'uncommitted_changes'
                 ? { kind: 'uncommitted_changes' }
                 : {

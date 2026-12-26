@@ -11,6 +11,7 @@ import {
   StatusDot,
 } from '../../ui/index.js';
 import { FullAccessConfirmDialog, WorkspaceTrustDialog } from '../dialogs/index.js';
+import { AutoReviewSettingsCard } from './AutoReviewSettingsCard.js';
 import { PermissionRulesSection } from './PermissionRulesSection.js';
 import { type SettingsCatalog, withSettingsWatchdog } from './settings-helpers.js';
 
@@ -288,6 +289,8 @@ export function PermissionsPage({
         hostDown={hostDown}
         report={report}
       />
+
+      <AutoReviewSettingsCard />
 
       <SettingSection
         title={t('perm.workspaceTrustTitle')}

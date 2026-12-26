@@ -7,6 +7,7 @@ import {
   useSessionStore,
 } from '../../stores/index.js';
 import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
+import { reorderQueuedItems, resolveQueueSteerCapability } from './useQueueSteer.js';
 
 /** 排队状态机跟踪快照：绑定 `scopeKey` 与瞬态 `busy` 挂起标志，防止跨会话误发或卡死。 */
 export interface QueueFlushTracker {
@@ -178,6 +179,8 @@ export function QueuedSendBar(props: {
   readonly busy: boolean;
   readonly blocked?: boolean;
   readonly canEdit?: boolean;
+  readonly harnessKind?: 'native' | 'external';
+  readonly onSteer?: (item: QueuedFollowUp) => void;
   /** 可选受控排队列表覆盖项（缺省直接订阅 `useSessionStore`）。 */
   readonly queuedItems?: readonly QueuedFollowUp[];
   readonly onDispatch: (payload: QueuedFollowUp) => Promise<boolean>;
@@ -292,6 +295,17 @@ export function QueuedSendBar(props: {
   const cancelAt = (index: number) => {
     useSessionStore.getState().removeQueuedSendAt(scopeKey, index);
   };
+  const moveItem = (fromIndex: number, toIndex: number) => {
+    const state = useSessionStore.getState();
+    const cur = state.queuedSendByKey[scopeKey];
+    if (!cur) return;
+    const reordered = reorderQueuedItems(cur, fromIndex, toIndex);
+    if (reordered === cur) return;
+    useSessionStore.setState({
+      queuedSendByKey: { ...state.queuedSendByKey, [scopeKey]: [...reordered] },
+    });
+  };
+  const steerCap = resolveQueueSteerCapability(props.harnessKind ?? 'native');
   return (
     <output className="kpbl-queued-wrap">
       <div className="kpbl-queued-bar">
@@ -374,6 +388,38 @@ export function QueuedSendBar(props: {
                   {text}
                 </span>
                 <div className="inline-flex shrink-0 items-center gap-1">
+                  {idx > 0 ? (
+                    <IconButton
+                      size="xs"
+                      icon="arrow-up"
+                      aria-label="上移排队消息"
+                      onClick={() => moveItem(idx, idx - 1)}
+                    />
+                  ) : null}
+                  {idx < queue.length - 1 ? (
+                    <IconButton
+                      size="xs"
+                      icon="arrow-down"
+                      aria-label="下移排队消息"
+                      onClick={() => moveItem(idx, idx + 1)}
+                    />
+                  ) : null}
+                  {props.onSteer ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={!steerCap.supported || busy}
+                      title={steerCap.reason}
+                      onClick={() => {
+                        const removed = useSessionStore
+                          .getState()
+                          .removeQueuedSendAt(scopeKey, idx);
+                        if (removed) props.onSteer?.(removed);
+                      }}
+                    >
+                      Steer
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     variant="ghost"

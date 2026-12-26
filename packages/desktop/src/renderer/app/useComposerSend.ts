@@ -12,7 +12,11 @@ import type {
   ComposerSendPayload,
   SelectedExternalHarness,
 } from '../surfaces/composer/index.js';
-import { extractComposerSendReferences, toInlineCollaborationIntent } from './desktop-helpers.js';
+import {
+  buildDelegateNowCommand,
+  extractComposerSendReferences,
+  toInlineCollaborationIntent,
+} from './desktop-helpers.js';
 import type { OpenedSession, useDesktopRuntime } from './useDesktopRuntime.js';
 import { type StagedExternalNext, executeExternalOrHandoffSend } from './useExternalHandoffs.js';
 
@@ -87,6 +91,42 @@ export async function executeComposerSend(params: {
     payload.references,
   );
   const collaboration = toInlineCollaborationIntent(payload.collaboration);
+  const delegateCommand = buildDelegateNowCommand(payload.collaboration, finalInput || rawInput);
+
+  if (delegateCommand && !rawInput.startsWith('/')) {
+    const dispatchDelegate = async (target: OpenedSession, scopeKey: string): Promise<boolean> => {
+      let ok = false;
+      await rt.act(async () => {
+        const result = await api.run.command({ ...scopeOf(target), input: delegateCommand });
+        if (!result.handled) {
+          rt.setError('委派命令未能执行，请检查目标代理配置。');
+          return;
+        }
+        ok = true;
+        if (result.feedback.length > 0) pushCommandFeedback(result.feedback);
+        sessStore.recordSubmittedPrompt(scopeKey, rawInput, payload.queued);
+        if (!payload.queued) {
+          sessStore.clearReferenceChips(scopeKey);
+          sessStore.clearImageAttachments(scopeKey);
+        }
+      });
+      return ok;
+    };
+    if (rt.opened) {
+      const openScope = buildDraftScopeKey(
+        buildNativeSessionKey(rt.opened.workspaceId, rt.opened.conversationId),
+        rt.opened.workspaceId,
+      );
+      return dispatchDelegate(rt.opened, openScope);
+    }
+    if (rt.workspace?.trusted && composerModel) {
+      const launchScope = buildDraftScopeKey(null, rt.workspace.id);
+      const created = await createNativeSession(rt.workspace);
+      return dispatchDelegate(created, launchScope);
+    }
+    rt.setError('立即委派需要在已信任的项目或已打开的会话中使用。');
+    return false;
+  }
 
   const extOutcome = await executeExternalOrHandoffSend({
     api,

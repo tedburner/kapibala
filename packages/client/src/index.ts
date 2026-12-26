@@ -1,4 +1,26 @@
 export {
+  GTD_BUCKET_ORDER,
+  projectGtdBucket,
+  projectGtdBuckets,
+  type GtdBucketId,
+  type GtdLedgerEntry,
+  type GtdProjectedSession,
+  type GtdSessionSignal,
+} from './gtd-projection.js';
+export {
+  DEFAULT_STREAM_COALESCE_MS,
+  StreamCoalescer,
+  type StreamCoalescerOptions,
+} from './stream-coalescer.js';
+export {
+  ThreadStateLedger,
+  isTurnCompletionEvent,
+  resolveSendKey,
+  type LedgerMessage,
+  type ReconcileSnapshotOptions,
+  type ReconcileSnapshotResult,
+} from './thread-ledger.js';
+export {
   cancelCollaborationReview,
   getCollaborationReport,
   getCollaborationReview,

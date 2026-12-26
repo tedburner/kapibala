@@ -26,6 +26,7 @@ export interface ResolvedDroppedFile {
   readonly path: string;
   readonly sourceProjectKey?: string;
   readonly projectName?: string;
+  readonly isCrossProject?: boolean;
   readonly startLine?: number;
   readonly endLine?: number;
   readonly preview?: string;
@@ -83,6 +84,7 @@ export function buildFileReferenceChip(input: ResolvedDroppedFile): ReferenceChi
     ...(input.preview ? { preview: input.preview } : {}),
     ...(input.sourceProjectKey ? { sourceProjectKey: input.sourceProjectKey } : {}),
     ...(input.projectName ? { projectName: input.projectName } : {}),
+    ...(input.isCrossProject || input.projectName ? { isCrossProject: true } : {}),
     ...(start !== undefined ? { startLine: start } : {}),
     ...(end !== undefined ? { endLine: end } : {}),
   };
@@ -199,7 +201,9 @@ export function useComposerDropAndRefs(options: {
               buildFileReferenceChip({
                 path: item.relativePath,
                 sourceProjectKey: item.sourceProjectKey,
-                ...(item.isCrossProject ? { projectName: item.projectDisplayName } : {}),
+                ...(item.isCrossProject
+                  ? { projectName: item.projectDisplayName, isCrossProject: true }
+                  : {}),
               }),
             );
           }
@@ -330,6 +334,14 @@ export function useComposerDropAndRefs(options: {
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles = Array.from(e.clipboardData?.files ?? []);
+    if (pastedFiles.length > 0 && !disabled) {
+      const { nonImages } = classifyDroppedFiles(pastedFiles);
+      if (nonImages.length > 0) {
+        e.preventDefault();
+        void resolveOsDroppedFiles(nonImages);
+      }
+    }
     img.handlePaste(e);
   };
 

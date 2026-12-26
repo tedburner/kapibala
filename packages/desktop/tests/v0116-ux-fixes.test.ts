@@ -779,4 +779,114 @@ describe('v0.1.16 UX-1 ~ UX-5 交互清零与源码选行 / Diff 行内审查卡
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('v0.1.17 M0 回归：侧挂仓路径不污染项目目录、立即委派命令映射、文件引用气泡剥离、跨项目标志与助手回复提取', async () => {
+    const { v0116HostApi } = await import('@kiturone/kapibala-host/internal');
+    const { buildDelegateNowCommand } = await loadTsx(
+      '../src/renderer/app/composer-send-helpers.js',
+    );
+    const { parseUserMessageProvenance } = await loadTsx(
+      '../src/renderer/surfaces/thread/user-provenance.js',
+    );
+    const { buildFileReferenceChip } = await loadTsx(
+      '../src/renderer/surfaces/composer/useComposerDropAndRefs.js',
+    );
+
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-m0-home-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-m0-proj-'));
+    try {
+      const located = v0116HostApi.resolveCollaborationSideGitDir({
+        projectRoot: root,
+        executionRoot: root,
+        homeDir: home,
+      });
+      expect(located.sideGitDir.startsWith(path.join(home, '.kapibala', 'checkpoints'))).toBe(true);
+      expect(located.sideGitDir.startsWith(root)).toBe(false);
+
+      expect(
+        buildDelegateNowCommand(
+          {
+            action: 'delegate_now',
+            reviewerKind: 'external',
+            reviewerId: 'codex',
+            reviewerName: 'Codex',
+            scope: 'turn_delta',
+            maxRounds: 1,
+            autoFix: false,
+          },
+          '修复登录单测',
+        ),
+      ).toBe('/external start codex 修复登录单测');
+      expect(
+        buildDelegateNowCommand(
+          {
+            action: 'delegate_now',
+            reviewerKind: 'custom_agent',
+            reviewerId: 'auditor',
+            reviewerName: 'Auditor',
+            scope: 'turn_delta',
+            maxRounds: 1,
+            autoFix: false,
+          },
+          '审查权限逻辑',
+        ),
+      ).toBe('/delegate 审查权限逻辑 --agent auditor');
+      expect(
+        buildDelegateNowCommand(
+          {
+            action: 'review_after_turn',
+            reviewerKind: 'external',
+            reviewerId: 'claude-code',
+            reviewerName: 'Claude Code',
+            scope: 'turn_delta',
+            maxRounds: 3,
+            autoFix: false,
+          },
+          '不触发委派',
+        ),
+      ).toBeUndefined();
+
+      const prov = parseUserMessageProvenance(
+        '<file-reference path="src/auth.ts" lines="L10-L25" project="core">const secret = 1;</file-reference>\n\n请检查这段代码',
+      );
+      expect(prov.cleanText).toBe('请检查这段代码');
+      expect(prov.references).toEqual([
+        { id: 'file:core/src/auth.ts#L10-L25', label: 'core/src/auth.ts#L10-L25' },
+      ]);
+
+      const crossChip = buildFileReferenceChip({
+        path: 'src/auth.ts',
+        sourceProjectKey: 'proj-other',
+        projectName: 'other-repo',
+        isCrossProject: true,
+        startLine: 10,
+        endLine: 25,
+      });
+      expect(crossChip.isCrossProject).toBe(true);
+      expect(crossChip.target).toBe('src/auth.ts#L10-L25');
+
+      const reply = v0116HostApi.extractLastAssistantReplyText([
+        {
+          id: 'm1',
+          role: 'user',
+          state: 'completed',
+          persisted: true,
+          blocks: [{ id: 'b1', kind: 'text', text: '用户提问', state: 'completed', revision: 1 }],
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          state: 'completed',
+          persisted: true,
+          blocks: [
+            { id: 'b2', kind: 'text', text: '助手方案正文', state: 'completed', revision: 1 },
+          ],
+        },
+      ]);
+      expect(reply).toBe('助手方案正文');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

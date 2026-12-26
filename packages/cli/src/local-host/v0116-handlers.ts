@@ -4,8 +4,6 @@
  * 独立拆出以维持 `local-host/server.ts` 存量行数防线（≤2279 行）。
  */
 
-import { createHash } from 'node:crypto';
-import path from 'node:path';
 import {
   CrossProjectSessionCatalog,
   SessionReferenceReader,
@@ -33,6 +31,7 @@ const {
   listVerifiedTrustedProjects,
   readTrustedProjectFileSnippet,
   resolveAuthorizedProjectForReference,
+  resolveCollaborationSideGitDir,
   runClaudeRestrictedReview,
   searchTrustedProjectSessions,
 } = v0116HostApi;
@@ -41,9 +40,11 @@ const requestIdToRunId = new Map<string, string>();
 const MAX_COLLAB_LIST_RUNS = 200;
 
 function computeCheckpointSideGitDir(homeDir: string, canonicalRoot: string): string {
-  const projectKey = computeProjectKey(canonicalRoot);
-  const execHash = createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 16);
-  return path.join(homeDir, '.kapibala', 'checkpoints', projectKey, execHash, 'git');
+  return resolveCollaborationSideGitDir({
+    projectRoot: canonicalRoot,
+    executionRoot: canonicalRoot,
+    homeDir,
+  }).sideGitDir;
 }
 
 /** `LocalHostServer` 注入给 v0.1.16 处理器的最小上下文。 */

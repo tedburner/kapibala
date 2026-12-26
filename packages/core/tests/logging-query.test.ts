@@ -62,6 +62,8 @@ describe('M1.1 Core logging domains, SAFE_FIELDS & query engine', () => {
       'host.catalog',
       'host.channel',
       'host.github',
+      'host.gtd',
+      'host.security',
       'desktop.main',
       'desktop.host',
       'desktop.renderer',

@@ -51,6 +51,8 @@ export const VIEW_LOG_DOMAINS = [
   'host.catalog',
   'host.channel',
   'host.github',
+  'host.gtd',
+  'host.security',
   'desktop.main',
   'desktop.host',
   'desktop.renderer',

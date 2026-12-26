@@ -1,3 +1,5 @@
+import type { GtdLedgerEntry } from '@kiturone/kapibala-client';
+import { useState } from 'react';
 import { useI18n } from '../../i18n.js';
 import type {
   InboxItem,
@@ -6,10 +8,12 @@ import type {
   WorkspaceHistoryPage,
   WorkspaceSpace,
 } from '../../stores/index.js';
-import { BrandMark, Button, IconButton, StatusDot } from '../../ui/index.js';
+import { BrandMark, Button, IconButton, Segmented, StatusDot } from '../../ui/index.js';
+import { type GtdSidebarItem, GtdSidebarView } from './GtdSidebarView.js';
 import { HostMenu } from './HostMenu.js';
 import { InboxSection } from './InboxSection.js';
 import { WorkspaceTree } from './WorkspaceTree.js';
+import { useLiveGtdSidebar } from './useLiveGtdSidebar.js';
 
 /**
  * `NavigationRail` 入参契约（017 §6.1 & §7）：
@@ -56,6 +60,15 @@ export interface NavigationRailProps {
   readonly onArchiveSession?: (node: WorkspaceHierarchyNode) => void;
   readonly onDeleteSession?: (node: WorkspaceHierarchyNode) => void;
   readonly onPageChange?: (space: WorkspaceSpace, page: number) => void;
+  /** 可选 GTD 收件箱分诊数据源；提供时左栏展示「项目树 / 收件箱」模式切换。 */
+  readonly gtdItems?: readonly GtdSidebarItem[];
+  readonly gtdLedger?: Readonly<Record<string, GtdLedgerEntry>>;
+  readonly onSelectGtdSession?: (sessionId: string) => void;
+  readonly onPatchGtdLedger?: (
+    sessionId: string,
+    patch: { readonly settledAt?: number | null; readonly snoozeUntil?: number | null },
+  ) => void;
+  readonly onOpenSplitSession?: (sessionId: string) => void;
 }
 
 /**
@@ -95,8 +108,29 @@ export function NavigationRail({
   onArchiveSession,
   onDeleteSession,
   onPageChange,
+  gtdItems,
+  gtdLedger,
+  onSelectGtdSession,
+  onPatchGtdLedger,
+  onOpenSplitSession,
 }: NavigationRailProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const [railViewMode, setRailViewMode] = useState<'tree' | 'gtd'>('tree');
+  const liveGtd = useLiveGtdSidebar({ hierarchies, inboxItems });
+  const resolvedGtdItems = gtdItems ?? liveGtd.items;
+  const resolvedGtdLedger = gtdLedger ?? liveGtd.ledger;
+  const handleSelectGtdSession = (sessionId: string) => {
+    if (onSelectGtdSession) {
+      onSelectGtdSession(sessionId);
+      return;
+    }
+    const node = liveGtd.nodeBySessionKey.get(sessionId);
+    if (node) {
+      liveGtd.patchLedger(sessionId, { viewedAt: Date.now() });
+      onSelectTreeSession(node);
+    }
+  };
+  const handlePatchGtdLedger = onPatchGtdLedger ?? liveGtd.patchLedger;
   const isCollapsed = collapsed && !drawerMode;
   const isMac = platform === 'darwin';
   const modSymbol = isMac ? '⌘' : 'Ctrl+';
@@ -303,29 +337,56 @@ export function NavigationRail({
       ) : null}
 
       <div className="kpbl-rail-scroll">
-        <InboxSection
-          items={inboxItems}
-          activeSessionKey={activeSessionKey}
-          onSelectSession={onSelectInboxSession}
-        />
-        <WorkspaceTree
-          spaces={spaces}
-          hierarchies={hierarchies}
-          historiesByWorkspace={historiesByWorkspace}
-          activeWorkspaceId={activeWorkspaceId}
-          activeSessionKey={activeSessionKey}
-          expandedWorkspaces={expandedWorkspaces}
-          onToggleWorkspace={onToggleWorkspace}
-          onSelectWorkspace={onSelectWorkspace}
-          onCreateProject={onCreateProject}
-          onNewInWorkspace={onNewInWorkspace}
-          onSelectSession={onSelectTreeSession}
-          onRenameSession={onRenameSession}
-          onTogglePinSession={onTogglePinSession}
-          onArchiveSession={onArchiveSession}
-          onDeleteSession={onDeleteSession}
-          onPageChange={onPageChange}
-        />
+        {resolvedGtdItems.length > 0 ? (
+          <div className="px-2 pb-1.5">
+            <Segmented<'tree' | 'gtd'>
+              aria-label={locale === 'en' ? 'Sidebar view mode' : '侧栏视图模式'}
+              value={railViewMode}
+              options={[
+                { value: 'tree', label: locale === 'en' ? 'Projects' : '项目树' },
+                { value: 'gtd', label: locale === 'en' ? 'Inbox' : '收件箱' },
+              ]}
+              onValueChange={setRailViewMode}
+            />
+          </div>
+        ) : null}
+        {railViewMode === 'gtd' && resolvedGtdItems.length > 0 ? (
+          <GtdSidebarView
+            items={resolvedGtdItems}
+            ledger={resolvedGtdLedger}
+            activeSessionId={activeSessionKey}
+            isEn={locale === 'en'}
+            onSelectSession={handleSelectGtdSession}
+            onPatchLedger={handlePatchGtdLedger}
+            onOpenSplit={onOpenSplitSession}
+          />
+        ) : (
+          <>
+            <InboxSection
+              items={inboxItems}
+              activeSessionKey={activeSessionKey}
+              onSelectSession={onSelectInboxSession}
+            />
+            <WorkspaceTree
+              spaces={spaces}
+              hierarchies={hierarchies}
+              historiesByWorkspace={historiesByWorkspace}
+              activeWorkspaceId={activeWorkspaceId}
+              activeSessionKey={activeSessionKey}
+              expandedWorkspaces={expandedWorkspaces}
+              onToggleWorkspace={onToggleWorkspace}
+              onSelectWorkspace={onSelectWorkspace}
+              onCreateProject={onCreateProject}
+              onNewInWorkspace={onNewInWorkspace}
+              onSelectSession={onSelectTreeSession}
+              onRenameSession={onRenameSession}
+              onTogglePinSession={onTogglePinSession}
+              onArchiveSession={onArchiveSession}
+              onDeleteSession={onDeleteSession}
+              onPageChange={onPageChange}
+            />
+          </>
+        )}
       </div>
 
       <div className="kpbl-rail-footer">{railTools}</div>
