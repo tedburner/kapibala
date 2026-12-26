@@ -9,7 +9,7 @@
 1. 服务端接受连接后分配 `clientId`；客户端**第一条**请求必须是 `initialize`，5 秒内未完成握手即关闭连接。重复 `initialize` 直接 `UNAUTHORIZED`。
 2. 服务端配置了 token 时，`initialize.params.token` 必须等长且时序安全比较通过；token 不进 argv、日志、历史或错误响应，凭证文件模式为 POSIX 0600、运行目录 0700。
 3. 版本协商：整数 `protocolVersion` 必须严格等于 2，不接受区间协商，也不承诺字段级降级。v0.1.3 及更早的 `{major, minMinor, maxMinor}` 报价已废弃，初始化参数白名单直接判定 `INVALID_PARAMS`（不再有“放行到协商层”的兼容分支）。
-4. 能力协商：`capabilities` 声明本次真正依赖的能力，当前集合为 `sessions`、`approval`、`cancel`、`watch`、`process-watch`、`evidence`、`external-session`、`references`、`retry`、`checkpoint`、`worktree`、`logs`、`context-inspect`、`question`、`multimodal`、`permission-rules`、`hooks`、`plugins`、`custom-agents`。任一项不被支持都返回 `PROTOCOL_MISMATCH`，不做静默降级；未知能力拼写一律拒绝而不是忽略；客户端未声明使用的能力，服务端不推送对应事件（服务端对 `session/event` 采用按连接能力位掩码分流的独立序列发生器，未声明 `'retry'` 或 `'question'` 的旧客户端不会收到对应新增事件且 `seq` 仍严格连续无缺口）。
+4. 能力协商：`capabilities` 声明本次真正依赖的能力，当前集合为 `sessions`、`approval`、`cancel`、`watch`、`evidence`、`external-session`、`references`、`retry`、`checkpoint`、`worktree`、`logs`、`context-inspect`、`question`、`multimodal`、`permission-rules`、`hooks`、`process-watch`、`plugins`、`custom-agents`、`os-sandbox`、`automations`、`ci-watch`、`mcp-oauth`、`cross_project_references`、`collaboration_review`。任一项不被支持都返回 `PROTOCOL_MISMATCH`，不做静默降级；未知能力拼写一律拒绝而不是忽略；客户端未声明使用的能力，服务端不推送对应事件（服务端对 `session/event` 采用按连接能力位掩码分流的独立序列发生器，未声明 `'retry'` 或 `'question'` 的旧客户端不会收到对应新增事件且 `seq` 仍严格连续无缺口）。
 5. 服务端返回 `limits`（全部正值整数）。客户端校验任何字段都不得大于自身硬上限，随后调用 `LocalTransport.setLimits()` 在握手后同步收紧帧大小与发送队列；现存缓冲超限时传输关闭并抛错。缺少 `setLimits` 能力的自定义传输在连接期失败，不静默使用默认值。
 
 `DEFAULT_LIMITS`（服务端下发即采用值）：
@@ -61,9 +61,10 @@
 | `hooks/list` | `{ workspaceRoot?, sessionId? }`（能力 `hooks`；传 `sessionId` 需已订阅并优先解析 `projectRoot`） | `WireHooksSnapshot`（全局/项目四事件钩子清单、启停态与项目 SHA-256 摘要审核态） |
 | `hooks/toggle` | `{ hookId, enabled, scope?, workspaceRoot?, sessionId?, streamEpoch?, controlEpoch? }`（能力 `hooks`；传 `sessionId` 须为当前控制连接；持久化至用户侧启停状态并记审计） | `WireHooksSnapshot` |
 | `hooks/approveProject` | `{ workspaceRoot?, projectRoot?, sessionId?, streamEpoch?, controlEpoch?, sha256 }`（能力 `hooks`；传 `sessionId` 须为当前控制连接；写入用户全局 `~/.kapibala/trust-digests.json` 并记审计） | `WireHooksSnapshot` |
-| `reference/candidates` | `{ workspaceRoot, limit? }`（能力 `references`；工作区须已信任） | `{ items: WireReferenceCandidateItem[] }` |
-| `reference/search` | `{ workspaceRoot, query, limit? }`（能力 `references`；工作区须已信任） | `{ hits: WireReferenceSearchHit[] }` |
-| `reference/read` | `{ workspaceRoot, sessionId, recordIds?, branchId?, limit? }`（能力 `references`；只读冻结快照并默认脱敏） | `{ sessionId, title?, branchId, records: WireReferenceRecord[], partial? }` |
+| `reference/candidates` | `{ workspaceRoot, limit?, offset?, scope?, excludeSessionId? }`（能力 `references`，`scope: 'trusted'` 时另需 `cross_project_references`；工作区须已信任；缺省只列当前项目最近会话） | `{ items: WireReferenceCandidateItem[] }` |
+| `reference/search` | `{ workspaceRoot, query, limit?, offset?, scope?, excludeSessionId? }`（能力同上；`scope: 'trusted'` 检索全部已信任项目，跨项目候选只返回标题与项目名） | `{ hits: WireReferenceSearchHit[] }` |
+| `reference/read` | `{ workspaceRoot, sessionId, recordIds?, branchId?, limit?, sourceProjectKey?, untilRecordId? }`（能力 `references`，携带 `sourceProjectKey` 或 `untilRecordId` 时另需 `cross_project_references`；只读冻结快照并默认脱敏） | `{ sessionId, title?, branchId, records: WireReferenceRecord[], partial? }` |
+| `reference/readFile` | `{ workspaceRoot, relativePath, sourceProjectKey?, startLine?, endLine? }`（能力 `cross_project_references`；文件须位于已信任项目根内，拒绝 `..`、`.git`、越界符号链接、非普通文件与超限文件） | `WireFileReferenceSnippet`（`sourceProjectKey`、`projectDisplayName`、`isCrossProject`、`relativePath`、`startLine`、`endLine`、`totalLines`、`text`、`truncated`、`contentDigest`） |
 | `checkpoint/list` | `{ sessionId, external? }`（能力 `checkpoint`；本地需先 attach，外部会话传 `external: true`） | `{ items: WireCheckpointItem[] }` |
 | `checkpoint/diff` | `{ sessionId, ordinal?, fromOrdinal?, toOrdinal?, includeLiveWorktree?, external? }`（能力 `checkpoint`） | `{ available, additions, deletions, truncated, files: WireFileDiff[] }` |
 | `checkpoint/restore` | `{ sessionId, targetOrdinal, force?, external? }`（能力 `checkpoint`；本地会话需当前控制连接且空闲，携带代际字段时校验代际一致） | `{ status: 'restored' \| 'conflict' \| 'noop', restoredFiles, deletedFiles, conflicts }` |
@@ -91,6 +92,12 @@
 | `external/approve` | `{ sessionId, approvalId, optionId?, cancel? }`（须为当前控制连接） | `{ resolved: true }` |
 | `external/cancel` / `external/close` | `{ sessionId }`（须为当前控制连接） | `{ cancellationRequested: true }` / `{ closed: true }` |
 | `external/delete` | `{ sessionId }`（须为当前控制连接；运行中自动先关闭再删除归档） | `{ deleted: boolean }` |
+| `external/rename` | `{ sessionId, title }`（能力 `external-session`；`title` 长度 1–200，经脱敏后写入外部会话记录并标记为自定义标题，活跃与已归档外部会话均可） | `{ sessionId, title, customTitle: true }` |
+| `collaboration/start` | `{ workspaceRoot, sessionId, reviewer, target, isExternal?, anchorTurnId?, requestId?, taskSummary?, mode?, maxRounds? (1–3), multiReviewCount? (1–5), autoFix?, requireChecksPassed? }`（能力 `collaboration_review`；登记并发起一次受限审查） | `{ run: WireCollaborationRun }` |
+| `collaboration/get` | `{ workspaceRoot, runId?, sessionId?, afterSeq? }`（能力 `collaboration_review`；按运行读取状态快照或按会话列出） | `{ run: WireCollaborationRun \| null, runs?: WireCollaborationRun[] }` |
+| `collaboration/report` | `{ workspaceRoot, runId, round, cursor?, limit? (1–200) }`（能力 `collaboration_review`；按游标分页读取脱敏报告） | `{ runId, round, …, nextCursor, totalFindings }` |
+| `collaboration/resume` | `{ workspaceRoot, runId, expectedVersion (≥ 1), action: 'send_fix' \| 'send_fix_on_latest_tree' \| 're_review_latest_tree' \| 'retry_invalid_round' \| 'accept_and_finish' \| 'update_finding_dispositions', findingDispositions?, selectedFindingIds? }`（能力 `collaboration_review`；`expectedVersion` 为乐观锁，版本过期返回 `OPERATION_CONFLICT`） | `{ run: WireCollaborationRun }` |
+| `collaboration/cancel` | `{ workspaceRoot, runId, reason? }`（能力 `collaboration_review`；幂等取消并保留已完成轮次证据） | `{ run: WireCollaborationRun }` |
 | `plugins/list` | `{ workspaceRoot?, sessionId? }`（能力 `plugins`） | `WirePluginsSnapshot`（四层声明式插件清单、摘要批准态、启停态与诊断） |
 | `plugins/toggle` | `{ pluginId, scope, enabled, workspaceRoot?, sessionId? }`（能力 `plugins`） | `WirePluginsSnapshot` |
 | `plugins/approveProject` | `{ pluginId, sha256, workspaceRoot?, projectRoot?, sessionId? }`（能力 `plugins`；逐插件写入 `trust-digests.json` 并记审计） | `WirePluginsSnapshot` |
@@ -114,6 +121,8 @@
 `EvidenceWire` 的 `changes` 按用户发言轮次（0-based）逐轮对齐变更来源：已被 Shadow Git `turn` 检查点覆盖的轮次采用检查点捕获的真实磁盘增删改（涵盖 `write_file`、`edit_file`、`multi_edit`、`apply_patch` 与 `run_command` 间接改写）；未被检查点覆盖的轮次（如未启用检查点、该轮超时/熔断跳过、或正在运行尚未结算后置快照）无损回退统计成功的 `write_file` / `edit_file` / `multi_edit` / `apply_patch` 落盘事实（`status` 为 `recorded` 时带精确 `additions` / `deletions`，`truncated` 与 `missing` 均将数字置为 `null`，调用方必须显示「未记录」而不是 0）。`mcp` 按 `mcp__<server>__<tool>` 归组，失败只认工具结果的 `isError`；`delegations` 只含当前父会话派生的子会话，父会话已收尾但子任务仍在活动时 `state` 为 `ended`。该方法是只读聚合，宿主不提供证据面时返回 `INVALID_REQUEST`。
 
 `SessionControl = { sessionId, streamEpoch, controlEpoch }`。写类方法（`session/close`、`run/start`、`run/cancel`、`run/answerQuestion`、`watch/cancel`）只有当前控制连接可调用：观察或未 attach 的连接返回 `CONTROL_REQUIRED`，代际过期返回 `STALE_CONTROL`。宿主进入停机流程后除 `ping`、`host/shutdown` 外一律 `SHUTTING_DOWN`。
+
+`reference/readFile`、`external/rename` 与 `collaboration/*` 是 v0.1.16 的只增方法。跨项目引用与协作意图只经这些方法提供：`run/start`、`external/open`、`external/prompt` 的参数未扩展，`WireReferenceSelection` 仍只含 `sessionId` / `recordId` / `branchId`，因此经这些入口发送的消息不能携带跨项目引用或审查意图。
 
 `memory/*`、`insights/*`、`lsp/*` 是 v0.1.8 的只增方法，无需协商额外能力位。服务端按 Schema 白名单逐参数校验。记忆读写限定在 `~/.kapibala/projects/<project-key>/memory/` 下的 `MEMORY.md` 和同级主题 `.md` 笔记，注入上限为 200 行 / 25 KB，超限返回截断标记。洞察快照读取 `~/.kapibala/insights/daily-index.json` 派生缓存，删除或损坏时自动重建并把坏索引隔离为 `.corrupt-<时间戳>`。LSP 快照返回命令名称、摘要、批准状态与安全失败码。
 
@@ -140,6 +149,8 @@
 | `diagnostic` | `{ code, message }` |
 
 声明 `external-session` 能力的连接另可通过 `external/event` 通知接收已 `external/attach` 外部会话的实时快照流（`ExternalWireEvent = { sessionId, sequence, snapshot }`），其中 `transport` 枚举支持 `'acp' | 'claude-cli' | 'codex-app-server' | 'pi-rpc'`。未声明 `external-session` 的客户端不会收到任何 `external/event` 帧，调用 `external/*` 方法返回 `PROTOCOL_MISMATCH`。
+
+声明 `collaboration_review` 能力的连接另可通过 `collaboration/updated` 通知接收协作审查的增量状态；载荷只承载单调 `seq`、`version` 与轻量摘要状态，不广播原始补丁。未声明该能力的连接不会收到该帧。
 
 ## 4. 快照与游标
 
@@ -197,7 +208,7 @@
 | `SESSION_CLEANUP_FAILED` | 会话仍在清理，可重试关闭；不代表任务已停止 |
 | `INVALID_PARAMS` / `INVALID_REQUEST` / `METHOD_NOT_FOUND` / `PARSE_ERROR` / `INTERNAL_ERROR` | JSON-RPC 层错误，`INTERNAL_ERROR` 只用于未知内部异常 |
 
-响应错误只暴露分类，不回显原始输入、凭证或堆栈。Core 的稳定 code 按固定映射收敛（如 `SESSION_LOCKED` → `SESSION_BUSY`、`CONFIG_INVALID` → `INVALID_PARAMS`、`WORKTREE_MISSING` → `INVALID_REQUEST`），历史遗留的 message 前缀仅作为保守兜底，主路径不得依赖。
+响应错误只暴露分类，不回显原始输入、凭证或堆栈。Core 的稳定 code 按固定映射收敛（如 `SESSION_LOCKED` → `SESSION_BUSY`、`CONFIG_INVALID` → `INVALID_PARAMS`、`WORKTREE_MISSING` → `INVALID_REQUEST`；v0.1.16 的协作错误同样收敛：`COLLABORATION_RUN_NOT_FOUND` → `RUN_NOT_FOUND`，`COLLABORATION_VERSION_CONFLICT` 与 `COLLABORATION_SNAPSHOT_STALE` → `OPERATION_CONFLICT`，`COLLABORATION_ZERO_CHANGES` 与 `COLLABORATION_INVALID_STATE` → `INVALID_REQUEST`，`COLLABORATION_INVALID_INPUT` 与 `COLLABORATION_REPORT_NOT_FOUND` → `INVALID_PARAMS`），历史遗留的 message 前缀仅作为保守兜底，主路径不得依赖。
 
 ## 9. 生命周期与文件状态
 

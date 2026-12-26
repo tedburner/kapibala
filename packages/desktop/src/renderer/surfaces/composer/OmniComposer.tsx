@@ -1,6 +1,5 @@
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
-import { type ChangeEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from 'react';
-import { flushSync } from 'react-dom';
+import { type ChangeEvent, type KeyboardEvent, useMemo, useRef, useState } from 'react';
 import { shouldSubmitComposerKey } from '../../../shared/i18n/index.js';
 import { useI18n } from '../../i18n.js';
 import {
@@ -20,12 +19,13 @@ import {
   useSessionStore,
   useSettingsStore,
 } from '../../stores/index.js';
-import { Button, Icon, IconButton } from '../../ui/index.js';
+import { Button, IconButton } from '../../ui/index.js';
 import {
-  ComposerAttachmentsTray,
-  type ComposerMediaBridge,
-  useComposerImageStaging,
-} from './ComposerAttachments.js';
+  CollaborationIntentBar,
+  type CollaborationIntentDraft,
+  ComposerReferenceChipsTray,
+} from './CollaborationIntentBar.js';
+import { ComposerAttachmentsTray, type ComposerMediaBridge } from './ComposerAttachments.js';
 import type { ModelHarnessPickerProps } from './ModelHarnessPicker.js';
 import {
   OmniComposerBar,
@@ -41,34 +41,33 @@ import {
 } from './QueuedSendBar.js';
 import {
   type ComposerCompletionCatalogProps,
-  type ComposerCompletionEntry,
   ReferencePopover,
   resolvePopoverKeyAction,
   useCompletionPopoverState,
 } from './ReferencePopover.js';
-import { isRasterImagePath } from './image-compress.js';
+import {
+  applyComposerCompletionEntry,
+  extractCrossProjectSources,
+  toCollaborationReviewerOptions,
+} from './composer-completion.js';
+import {
+  type ComposerFileDropBridge,
+  useComposerDropAndRefs,
+  useComposerTextareaSync,
+} from './useComposerDropAndRefs.js';
 
 export type { ComposerPermissionMode };
-
-/** 命令执行回显卡片项。 */
 export interface CommandFeedbackItem {
   readonly id: string;
   readonly lines: readonly string[];
 }
-
-/** 输入框发送载荷。 */
 export interface ComposerSendPayload {
-  /** 队列已在入队时移走原草稿，派发时不能再次清空正在编辑的新内容。 */
   readonly queued?: boolean;
   readonly text: string;
   readonly references: readonly ReferenceChip[];
   readonly attachments?: readonly ViewImageAttachment[];
+  readonly collaboration?: CollaborationIntentDraft;
 }
-
-/**
- * `OmniComposer` 入参契约：
- * 承载 `@引用` 与图片附件托盘、`/` 命令补全、双模 `@` 引用、粘贴/拖拽/选图、首尾光标历史召回与底栏控制。
- */
 export interface OmniComposerProps
   extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>>,
     OmniComposerBranchProps,
@@ -80,7 +79,6 @@ export interface OmniComposerProps
   readonly isOpenedSession?: boolean;
   readonly isRunning?: boolean;
   readonly isCancelling?: boolean;
-  /** 前序任务失败、中断或断线时阻断队列自动派发，保留队列顺序待用户确认。 */
   readonly queueAutoFlushBlocked?: boolean;
   readonly busy?: boolean;
   readonly draft?: string;
@@ -88,19 +86,21 @@ export interface OmniComposerProps
   readonly referenceChips?: readonly ReferenceChip[];
   readonly imageAttachments?: readonly StagedImageAttachment[];
   readonly mediaBridge?: ComposerMediaBridge;
+  readonly fileDropBridge?: ComposerFileDropBridge;
+  readonly collaborationIntent?: CollaborationIntentDraft | null;
+  readonly onCollaborationIntentChange?: (intent: CollaborationIntentDraft | null) => void;
   readonly commandFeedbacks?: readonly CommandFeedbackItem[];
   readonly permissionMode?: ComposerPermissionMode;
   readonly canSwitchPermissionMode?: boolean;
   readonly worktreeEnabled?: boolean;
   readonly worktreeBranchDraft?: string;
   readonly missingApiKey?: boolean;
-  /** 启动台已有独立首屏配置引导时隐藏输入卡底部重复的缺密钥提示。 */
   readonly hideMissingKeyGuidance?: boolean;
   readonly quotaExhausted?: boolean;
-  /** 使用输入框已选代理的额度来源，缺省时不展示查询入口。 */
   readonly queryQuota?: OmniComposerBarProps['queryQuota'];
   readonly readonlyArchiveActionLabel?: string;
   readonly stagedHintText?: string;
+  readonly onCancelStaged?: () => void;
   readonly onDraftChange?: (draft: string) => void;
   readonly onSend: (
     payload: ComposerSendPayload,
@@ -109,6 +109,8 @@ export interface OmniComposerProps
   readonly onDismissFeedback?: (feedbackId: string) => void;
   readonly onAddReferenceChip?: (chip: ReferenceChip) => void;
   readonly onRemoveReferenceChip?: (chipId: string) => void;
+  readonly onOpenReferenceFile?: (chip: ReferenceChip) => void;
+  readonly onOpenReferenceSession?: (chip: ReferenceChip) => void;
   readonly onAddImageAttachment?: (item: StagedImageAttachment) => void;
   readonly onRemoveImageAttachment?: (blobSha256: string) => void;
   readonly onSelectWorkspace?: (space: WorkspaceSpace) => void;
@@ -142,6 +144,15 @@ export function OmniComposer(props: OmniComposerProps) {
   const wtEnabled = props.worktreeEnabled ?? storeWtEnabled;
   const wtBranch = props.worktreeBranchDraft ?? storeWtBranch;
 
+  const [isComposing, setIsComposing] = useState(false);
+  const [localCollabIntent, setLocalCollabIntent] = useState<CollaborationIntentDraft | null>(null);
+  const collabIntent =
+    props.collaborationIntent !== undefined ? props.collaborationIntent : localCollabIntent;
+  const setCollabIntent = (next: CollaborationIntentDraft | null) => {
+    if (props.onCollaborationIntentChange) props.onCollaborationIntentChange(next);
+    else setLocalCollabIntent(next);
+  };
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeSpace = spaces.find((s) => s.id === workspaceId) ?? spaces[0];
   const pop = useCompletionPopoverState(
@@ -149,10 +160,15 @@ export function OmniComposer(props: OmniComposerProps) {
     draft,
     activeSpace?.id ?? workspaceId,
     !props.selectedHarness,
+    isComposing,
   );
   const store = useSessionStore.getState;
   const updateDraft = (next: string) =>
     props.onDraftChange ? props.onDraftChange(next) : store().setDraft(scopeKey, next);
+  const addChip =
+    props.onAddReferenceChip ?? ((c: ReferenceChip) => store().addReferenceChip(scopeKey, c));
+  const removeChip =
+    props.onRemoveReferenceChip ?? ((id: string) => store().removeReferenceChip(scopeKey, id));
   const addImage =
     props.onAddImageAttachment ??
     ((item: StagedImageAttachment) => store().addImageAttachment(scopeKey, item));
@@ -164,39 +180,41 @@ export function OmniComposer(props: OmniComposerProps) {
   const untrustedBlocked = Boolean(activeSpace && !activeSpace.trusted);
   const missingKeyBlocked =
     props.missingApiKey ?? (!isExternalHarness && models.length === 0 && !isOpenedSession);
-  const img = useComposerImageStaging({
+
+  const drop = useComposerDropAndRefs({
     staged: stagedImages,
-    disabled: busy || untrustedBlocked || isExternalHarness,
+    disabled: busy || untrustedBlocked,
+    isExternalHarness,
     sessionKey: scopeKey,
     workspaceId: activeSpace?.id ?? workspaceId,
     worktreeId: props.worktreeId,
-    bridge: props.mediaBridge,
-    onAdd: addImage,
+    mediaBridge: props.mediaBridge,
+    fileDropBridge: props.fileDropBridge,
+    onAddImage: addImage,
+    onAddReferenceChip: addChip,
+    onRemoveReferenceChip: removeChip,
+    onOpenReferenceFile: props.onOpenReferenceFile,
+    onOpenReferenceSession: props.onOpenReferenceSession,
   });
 
-  const acceptEntry = (entry: ComposerCompletionEntry | undefined) => {
-    const trig = pop.activeTrigger;
-    if (!entry || !trig) return;
-    if (entry.kind === 'command' || entry.kind === 'skill') updateDraft(entry.insertText);
-    else if (entry.kind === 'file' && trig.mode === 'at') {
-      const p = entry.insertText.startsWith('@') ? entry.insertText.slice(1) : entry.insertText;
-      if (isRasterImagePath(p) && !isExternalHarness) {
-        void img.stageWorkspaceImage(p);
-        updateDraft(draft.slice(0, trig.atIndex));
-      } else updateDraft(`${draft.slice(0, trig.atIndex)}${entry.insertText} `);
-    } else if (entry.kind === 'agent' && trig.mode === 'at') {
-      const pre = draft.slice(0, trig.atIndex);
-      updateDraft(
-        pre.trim().length === 0 && !isExternalHarness
-          ? `/delegate --agent ${entry.agentName} `
-          : `${pre}@${entry.agentName} `,
-      );
-    } else if (entry.kind === 'session_ref' && trig.mode === 'at') {
-      (props.onAddReferenceChip ?? ((c) => store().addReferenceChip(scopeKey, c)))(entry.chip);
-      updateDraft(draft.slice(0, trig.atIndex));
-    }
-    pop.setHighlightIdx(0);
-  };
+  const reviewerOptions = useMemo(
+    () => toCollaborationReviewerOptions(pop.effectiveAgents),
+    [pop.effectiveAgents],
+  );
+  const crossProjectSources = useMemo(() => extractCrossProjectSources(chips), [chips]);
+
+  const acceptEntry = (idx: number) =>
+    applyComposerCompletionEntry({
+      entry: pop.entries[idx],
+      trigger: pop.activeTrigger,
+      draft,
+      isExternalHarness,
+      updateDraft,
+      addChip,
+      stageWorkspaceImage: drop.stageWorkspaceImage,
+      setCollabIntent,
+      resetHighlight: () => pop.setHighlightIdx(0),
+    });
 
   const trimmedDraft = draft.trim();
   const isSlashCommand = trimmedDraft.startsWith('/');
@@ -204,19 +222,24 @@ export function OmniComposer(props: OmniComposerProps) {
   const hasPayload = Boolean(trimmedDraft) || (!isExternalHarness && stagedImages.length > 0);
   const canSubmit = hasPayload && !busy && !untrustedBlocked && !explicitKeyBlocked;
 
-  const dispatchPayload = (payload: QueuedFollowUp, clearDraftAfter: boolean) =>
+  const dispatchPayload = (
+    payload: QueuedFollowUp,
+    clearDraftAfter: boolean,
+    collaboration?: CollaborationIntentDraft,
+  ) =>
     dispatchComposerPayload({
       scopeKey,
       payload,
       isExternalHarness,
       controlledDraft: Boolean(props.onDraftChange),
       clearDraftAfter,
-      onSend: (item) => props.onSend(clearDraftAfter ? item : { ...item, queued: true }),
+      onSend: (item) =>
+        props.onSend({
+          ...(clearDraftAfter ? item : { ...item, queued: true }),
+          ...(collaboration ? { collaboration } : {}),
+        }),
     });
-  const restoreQueuedToDraft = (q: QueuedFollowUp) => {
-    restoreQueuedPayloadToDraft(scopeKey, q, updateDraft);
-    textareaRef.current?.focus();
-  };
+
   const submitNow = () => {
     if (!canSubmit) return;
     const atts = !isExternalHarness && !isSlashCommand ? stagedImages.map((s) => s.attachment) : [];
@@ -225,49 +248,28 @@ export function OmniComposer(props: OmniComposerProps) {
       references: [...chips],
       ...(atts.length > 0 ? { attachments: atts } : {}),
     };
-    if (isRunning) enqueueFollowUpPayload(scopeKey, payload, isExternalHarness, updateDraft);
-    else dispatchPayload(payload, true);
+    if (isRunning) {
+      enqueueFollowUpPayload(scopeKey, payload, isExternalHarness, updateDraft);
+      return;
+    }
+    const activeCollab = collabIntent ?? undefined;
+    if (activeCollab) setCollabIntent(null);
+    dispatchPayload(payload, true, activeCollab);
   };
-  useLayoutEffect(() => {
-    void draft;
-    void scopeKey;
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [draft, scopeKey]);
-  useEffect(() => {
-    const onFocusRequest = () => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    };
-    window.addEventListener('kapibala:focus-composer', onFocusRequest);
-    return () => window.removeEventListener('kapibala:focus-composer', onFocusRequest);
-  }, []);
 
-  const handleTextareaChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    pop.setHighlightIdx(0);
-    updateDraft(e.currentTarget.value);
-  };
-  const stepHistory = (dir: -1 | 1) => {
-    let nextVal: string | undefined;
-    flushSync(() => {
-      const res = store().recallPromptHistory(scopeKey, dir);
-      if (!res.consumed || res.value === undefined) return;
-      nextVal = res.value;
-      props.onDraftChange?.(res.value);
-    });
-    if (nextVal !== undefined)
-      textareaRef.current?.setSelectionRange(nextVal.length, nextVal.length);
-  };
+  const stepHistory = useComposerTextareaSync({
+    textareaRef,
+    draft,
+    scopeKey,
+    onDraftChange: props.onDraftChange,
+  });
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || isComposing) return;
     const len = pop.entries.length;
     if (pop.activeTrigger) {
       const action = resolvePopoverKeyAction({
+        mode: pop.activeTrigger.mode,
         key: e.key,
         shiftKey: e.shiftKey,
         metaKey: e.metaKey,
@@ -280,10 +282,12 @@ export function OmniComposer(props: OmniComposerProps) {
       });
       if (action !== 'none') {
         e.preventDefault();
-        if (action === 'next' || action === 'prev') {
+        if (action === 'tab_prev' || action === 'tab_next')
+          pop.stepAtTab(action === 'tab_next' ? 1 : -1);
+        else if (action === 'next' || action === 'prev')
           pop.setHighlightIdx((pop.highlightIdx + (action === 'next' ? 1 : len - 1)) % len);
-        } else if (action === 'submit') submitNow();
-        else if (action === 'accept') acceptEntry(pop.entries[pop.highlightIdx]);
+        else if (action === 'submit') submitNow();
+        else if (action === 'accept') acceptEntry(pop.highlightIdx);
         else pop.dismissTrigger();
         return;
       }
@@ -311,18 +315,17 @@ export function OmniComposer(props: OmniComposerProps) {
     sendShortcut,
     locale,
   });
-  const showMissingKey = !props.hideMissingKeyGuidance && missingKeyBlocked;
-  const guidance = pickOmniGuidance(untrustedBlocked, showMissingKey, props, locale);
-  const removeChip =
-    props.onRemoveReferenceChip ?? ((id: string) => store().removeReferenceChip(scopeKey, id));
+  const guidance = pickOmniGuidance(
+    untrustedBlocked,
+    !props.hideMissingKeyGuidance && missingKeyBlocked,
+    props,
+    locale,
+  );
 
   return (
     <div className="kpbl-omni-shell">
       {pop.popoverProps ? (
-        <ReferencePopover
-          {...pop.popoverProps}
-          onAcceptIndex={(idx) => acceptEntry(pop.entries[idx])}
-        />
+        <ReferencePopover {...pop.popoverProps} onAcceptIndex={acceptEntry} />
       ) : null}
       {(props.commandFeedbacks ?? []).map((fb) => (
         <div key={fb.id} className="kpbl-omni-feedback">
@@ -340,42 +343,40 @@ export function OmniComposer(props: OmniComposerProps) {
 
       <div
         className="kpbl-omni-card"
-        data-dragging={img.dragging ? 'true' : 'false'}
-        onDragOver={img.handleDragOver}
-        onDragLeave={img.handleDragLeave}
-        onDrop={img.handleDrop}
+        data-dragging={drop.dragging ? 'true' : 'false'}
+        onDragOver={drop.handleDragOver}
+        onDragLeave={drop.handleDragLeave}
+        onDrop={drop.handleDrop}
       >
         <ComposerAttachmentsTray
           staged={stagedImages}
-          dragging={img.dragging}
-          errorText={img.errorText}
-          previewItem={img.previewItem}
+          dragging={drop.dragging}
+          errorText={drop.errorText}
+          previewItem={drop.previewItem}
           selectedModel={props.selectedModel}
           selectedHarness={props.selectedHarness}
           models={models}
           onRemove={removeImage}
-          onPreview={img.setPreviewItem}
-          onClosePreview={() => img.setPreviewItem(null)}
+          onPreview={drop.setPreviewItem}
+          onClosePreview={() => drop.setPreviewItem(null)}
           onSelectModel={props.onSelectModel}
         />
-
-        {chips.length > 0 ? (
-          <div className="kpbl-omni-chips" aria-label={t('composer.attachedRefsAria')}>
-            {chips.map((chip) => (
-              <span key={chip.id} className="kpbl-ref-chip" title={chip.preview ?? chip.target}>
-                <Icon name={chip.kind === 'file' ? 'file-code' : 'file-text'} size={12} />
-                <span className="truncate">@{chip.label}</span>
-                <IconButton
-                  size="xs"
-                  icon="x"
-                  aria-label={t('composer.removeRefAria', { label: chip.label })}
-                  onClick={() => removeChip(chip.id)}
-                />
-              </span>
-            ))}
-          </div>
+        <ComposerReferenceChipsTray
+          chips={chips}
+          buildMenuItems={drop.buildChipMenuItems}
+          onRemoveChip={removeChip}
+        />
+        {collabIntent ? (
+          <CollaborationIntentBar
+            intent={collabIntent}
+            reviewers={reviewerOptions}
+            allowAutoFix={!isExternalHarness}
+            crossProjectSources={crossProjectSources}
+            disabled={busy}
+            onChange={setCollabIntent}
+            onClear={() => setCollabIntent(null)}
+          />
         ) : null}
-
         <QueuedSendBar
           canEdit={canEditQueued(draft, chips.length, stagedImages.length)}
           scopeKey={scopeKey}
@@ -383,7 +384,10 @@ export function OmniComposer(props: OmniComposerProps) {
           busy={busy}
           blocked={props.queueAutoFlushBlocked}
           onDispatch={(q) => dispatchPayload(q, false)}
-          onRestoreToDraft={restoreQueuedToDraft}
+          onRestoreToDraft={(q) => {
+            restoreQueuedPayloadToDraft(scopeKey, q, updateDraft, draft);
+            textareaRef.current?.focus();
+          }}
         />
         <textarea
           ref={textareaRef}
@@ -393,9 +397,14 @@ export function OmniComposer(props: OmniComposerProps) {
           value={draft}
           disabled={busy}
           className="kpbl-omni-textarea"
-          onChange={handleTextareaChange}
+          onCompositionStart={() => setIsComposing(true)}
+          onCompositionEnd={() => setIsComposing(false)}
+          onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
+            pop.setHighlightIdx(0);
+            updateDraft(e.currentTarget.value);
+          }}
           onKeyDown={handleKeyDown}
-          onPaste={img.handlePaste}
+          onPaste={drop.handlePaste}
         />
         <OmniComposerBar
           {...props}
@@ -413,14 +422,13 @@ export function OmniComposer(props: OmniComposerProps) {
             (props.onWorktreeEnabledChange ?? store().setWorktreeEnabled)(!wtEnabled)
           }
           onWorktreeBranchChange={props.onWorktreeBranchChange ?? store().setWorktreeBranchDraft}
-          onFilesSelected={(files) => void img.stageFiles(files)}
+          onFilesSelected={(files) => void drop.stageFiles(files)}
           onCancel={() => {
             store().markScopeCancelled(scopeKey);
             props.onCancel?.();
           }}
           onSubmit={submitNow}
         />
-
         {guidance ? (
           <div className="kpbl-omni-guidance">
             <span style={guidance.subtle ? { color: 'var(--kpbl-ink-subtle)' } : undefined}>

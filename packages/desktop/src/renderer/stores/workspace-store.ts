@@ -226,7 +226,7 @@ export function selectWorkspaceHierarchy(
       transportLabel: TRANSPORT_BADGE[ext.transport],
       canArchive: !isRunning && !isWaiting,
       canPin: false,
-      canRename: false,
+      canRename: true,
       children: EMPTY_NODES,
     };
   });

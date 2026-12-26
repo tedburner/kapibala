@@ -14,6 +14,7 @@ export interface WireSchema {
   maxItems?: number;
 }
 
+import { V0116_REQUEST_SCHEMAS } from './schema-v0116.js';
 import { V019_REQUEST_SCHEMAS } from './schema-v019.js';
 
 const string = { type: 'string', minLength: 1, maxLength: 1_048_576 } as const;
@@ -178,6 +179,7 @@ const questionResolutionSchema = object({
 /** 初始化和方法参数 Schema 为协议单一白名单；额外参数不作隐式忽略。 */
 export const REQUEST_SCHEMAS = {
   ...V019_REQUEST_SCHEMAS,
+  ...V0116_REQUEST_SCHEMAS,
   initialize,
   ping: empty,
   'session/list': object(
@@ -248,16 +250,25 @@ export const REQUEST_SCHEMAS = {
     ['projectRuleAllowed', 'riskClass', 'suggestedRule', 'impact', 'batchItems', 'subagentOrigin'],
   ),
   'reference/candidates': object(
-    { workspaceRoot: string, limit: { ...integer, minimum: 1, maximum: 100 } },
-    ['limit'],
+    {
+      workspaceRoot: string,
+      limit: { ...integer, minimum: 1, maximum: 100 },
+      offset: integer,
+      scope: enumeration('current', 'trusted'),
+      excludeSessionId: id,
+    },
+    ['limit', 'offset', 'scope', 'excludeSessionId'],
   ),
   'reference/search': object(
     {
       workspaceRoot: string,
       query: { type: 'string', maxLength: 4_096 },
       limit: { ...integer, minimum: 1, maximum: 200 },
+      offset: integer,
+      scope: enumeration('current', 'trusted'),
+      excludeSessionId: id,
     },
-    ['limit'],
+    ['limit', 'offset', 'scope', 'excludeSessionId'],
   ),
   'reference/read': object(
     {
@@ -266,8 +277,10 @@ export const REQUEST_SCHEMAS = {
       recordIds: referenceRecordIds,
       branchId: id,
       limit: { ...integer, minimum: 1, maximum: 12 },
+      sourceProjectKey: id,
+      untilRecordId: id,
     },
-    ['recordIds', 'branchId', 'limit'],
+    ['recordIds', 'branchId', 'limit', 'sourceProjectKey', 'untilRecordId'],
   ),
   'checkpoint/list': object({ sessionId: id, external: boolean }, ['external']),
   'checkpoint/diff': object(

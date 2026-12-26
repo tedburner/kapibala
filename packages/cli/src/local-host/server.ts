@@ -59,6 +59,13 @@ import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
 import { SnapshotPager } from './snapshots.js';
 import type { ResourceFactory } from './types.js';
+import {
+  createLocalHostCollaborationService,
+  handleReferenceCandidates,
+  handleReferenceRead,
+  handleReferenceSearch,
+  handleV0116Method,
+} from './v0116-handlers.js';
 import { handleV019LocalRpc } from './v019.js';
 import { projectWatchListItems } from './watch-projection.js';
 /** socket 必须提供 token；stdio 依赖父进程管道，不能公开到网络。 */
@@ -303,6 +310,10 @@ export class LocalHostServer {
   private uploadSweepTimer?: ReturnType<typeof setInterval>;
   /** `media/readBlob` 短时编码缓存（最多 4 项、30s TTL），消除分片读取引发的 O(N²) 磁盘重读。 */
   private readonly readBlobCache = new Map<string, { dataUrl: string; expiresAt: number }>();
+  private readonly collaborationServices = new Map<
+    string,
+    ReturnType<typeof createLocalHostCollaborationService>
+  >();
   private stopping = false;
   private stopped = false;
   private stoppedNotified = false;
@@ -946,102 +957,33 @@ export class LocalHostServer {
           pending.resolve(request.params.resolution);
           return { resolved: true };
         }
-        case 'reference/candidates': {
-          requireCapability('references');
-          const { root, home, secrets } = this.resolveTrustedWorkspace(
-            request.params.workspaceRoot,
+        case 'reference/candidates':
+          return handleReferenceCandidates(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.params,
           );
-          const reader = new SessionReferenceReader({ homeDirectory: home });
-          const candidates = await reader.listCandidates({
-            projectRoot: root,
-            ...(request.params.limit !== undefined ? { limit: request.params.limit } : {}),
-          });
-          return {
-            items: candidates.map((item) => ({
-              sessionId: item.sessionId,
-              title: sanitizeDisplayText(redactText(item.title, secrets), 200) ?? '',
-              lastActivityAt: item.lastActivityAt,
-              messageCount: item.messageCount,
-              ...(item.delegation ? { isDelegation: true } : {}),
-            })),
-          };
-        }
-        case 'reference/search': {
-          requireCapability('references');
-          const { root, home, secrets } = this.resolveTrustedWorkspace(
-            request.params.workspaceRoot,
+        case 'reference/search':
+          return handleReferenceSearch(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.params,
           );
-          const rawQuery = request.params.query;
-          const sanitizedQuery = rawQuery.trim().startsWith('re:')
-            ? rawQuery
-            : rawQuery.replace(/\bproject:\S+/gi, '').trim();
-          if (!sanitizedQuery) return { hits: [] };
-          const catalog = new CrossProjectSessionCatalog({ homeDirectory: home });
-          const searchResult = await catalog.search(sanitizedQuery, {
-            project: root,
-            limit: request.params.limit ?? 20,
-          });
-          const matchedHits = searchResult.hits.filter((hit) => isSamePath(hit.projectRoot, root));
-          if (matchedHits.length === 0) return { hits: [] };
-          const reader = new SessionReferenceReader({ homeDirectory: home });
-          const uniqueIds = [...new Set(matchedHits.map((hit) => hit.conversationId))];
-          const titleBySession = new Map<string, string>();
-          await Promise.all(
-            uniqueIds.map(async (sessionId) => {
-              try {
-                const meta = await reader.read({ projectRoot: root, sessionId, limit: 1 });
-                const title = meta.title
-                  ? sanitizeDisplayText(redactText(meta.title, secrets), 200)
-                  : undefined;
-                titleBySession.set(sessionId, title ?? sessionId.slice(0, 8));
-              } catch {
-                titleBySession.set(sessionId, sessionId.slice(0, 8));
-              }
-            }),
+        case 'reference/read':
+          return handleReferenceRead(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.params,
           );
-          return {
-            hits: matchedHits.map((hit) => ({
-              sessionId: hit.conversationId,
-              title: titleBySession.get(hit.conversationId) ?? hit.conversationId.slice(0, 8),
-              recordId: hit.recordId,
-              branchId: hit.branchId,
-              role: hit.role,
-              snippet: sanitizeDisplayText(redactText(hit.snippet, secrets), 400) ?? '',
-              timestamp: hit.timestamp,
-            })),
-          };
-        }
-        case 'reference/read': {
-          requireCapability('references');
-          const { root, home, secrets } = this.resolveTrustedWorkspace(
-            request.params.workspaceRoot,
+        case 'reference/readFile':
+        case 'external/rename':
+        case 'collaboration/start':
+        case 'collaboration/get':
+        case 'collaboration/report':
+        case 'collaboration/resume':
+        case 'collaboration/cancel':
+          return handleV0116Method(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.method,
+            request.params as never,
           );
-          const reader = new SessionReferenceReader({ homeDirectory: home });
-          const readResult = await reader.read({
-            projectRoot: root,
-            sessionId: request.params.sessionId,
-            ...(request.params.recordIds ? { recordIds: request.params.recordIds } : {}),
-            ...(request.params.branchId !== undefined ? { branchId: request.params.branchId } : {}),
-            ...(request.params.limit !== undefined ? { limit: request.params.limit } : {}),
-          });
-          const title = readResult.title
-            ? sanitizeDisplayText(redactText(readResult.title, secrets), 200)
-            : undefined;
-          return {
-            sessionId: readResult.sessionId,
-            ...(title ? { title } : {}),
-            branchId: readResult.branchId,
-            records: readResult.records.map((rec) => ({
-              recordId: rec.recordId,
-              role: rec.role,
-              branchId: rec.branchId,
-              timestamp: rec.timestamp,
-              text: redactText(rec.text, secrets),
-              truncated: rec.truncated,
-            })),
-            ...(readResult.partial ? { partial: readResult.partial } : {}),
-          };
-        }
         case 'checkpoint/list': {
           requireCapability('checkpoint');
           if (request.params.external) {
@@ -2179,6 +2121,65 @@ export class LocalHostServer {
     if (!this.stopped || this.stoppedNotified) return;
     this.stoppedNotified = true;
     this.options.onShutdown?.();
+  }
+
+  private v0116Ctx(
+    requireCapability: (cap: string) => void,
+    clientId: string,
+    subscriptions: ReadonlyMap<string, () => void>,
+  ) {
+    return {
+      external: this.external,
+      resolveTrustedWorkspace: this.resolveTrustedWorkspace.bind(this),
+      requireCapability,
+      verifyExternalControl: (sessionId: string) => {
+        const isLive = this.external
+          .listSessions()
+          .some(
+            (s) =>
+              s.id === sessionId &&
+              (s.status === 'running' || s.status === 'idle' || s.status === 'waiting_approval'),
+          );
+        if (isLive) this.attachOrVerifyExternalController(sessionId, clientId);
+      },
+      verifySessionControl: (sessionId: string, isExternal?: boolean) => {
+        if (isExternal) {
+          this.attachOrVerifyExternalController(sessionId, clientId);
+          return;
+        }
+        try {
+          this.registry.get(sessionId);
+        } catch {
+          return;
+        }
+        if (!subscriptions.has(sessionId)) throw new Error('CONTROL_REQUIRED');
+      },
+      broadcastCollaborationUpdate: (event: Parameters<RpcPeer['notifyCollaboration']>[0]) => {
+        for (const [id, peer] of this.peers) {
+          if (this.peerCapabilities.get(id)?.has('collaboration_review')) {
+            peer.notifyCollaboration(event);
+          }
+        }
+      },
+      getCollaborationService: (homeDir: string) => {
+        let svc = this.collaborationServices.get(homeDir);
+        if (!svc) {
+          svc = createLocalHostCollaborationService({
+            homeDir,
+            external: this.external,
+            onUpdate: (event) => {
+              for (const [id, peer] of this.peers) {
+                if (this.peerCapabilities.get(id)?.has('collaboration_review')) {
+                  peer.notifyCollaboration(event);
+                }
+              }
+            },
+          });
+          this.collaborationServices.set(homeDir, svc);
+        }
+        return svc;
+      },
+    };
   }
 
   /** 显式关闭全部连接与资源；单步失败不跳过其余清理，全部尝试后传播首个错误。 */

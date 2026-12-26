@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n.js';
 import { classifyPreviewFile } from '../../preview-files.js';
 import type { OpenWorkbenchDocumentInput, WorkbenchDocument } from '../../stores/index.js';
 import { Button, EmptyState, Icon, IconButton, type IconName, TextField } from '../../ui/index.js';
-import { FileSourceView } from './FileSourceView.js';
+import { type FileLineSelection, FileSourceView } from './FileSourceView.js';
 import { FilesTree } from './FilesTree.js';
 import { PreviewTab, type PreviewTabProps } from './PreviewTab.js';
 import type { WorkspaceFileReadResult, WorkspaceFileSearchHandler } from './file-types.js';
@@ -17,7 +17,11 @@ export interface FilesWorkspaceInputs {
   readonly error?: string;
   readonly onSearchFiles?: WorkspaceFileSearchHandler;
   readonly onReadFile?: (path: string) => Promise<WorkspaceFileReadResult>;
-  readonly onInsertFileReference?: (path: string, formattedMention: string) => void;
+  readonly onInsertFileReference?: (
+    path: string,
+    formattedMention: string,
+    lineRange?: FileLineSelection,
+  ) => void;
   readonly onCopyContent?: (content: string) => Promise<void> | void;
 }
 

@@ -275,9 +275,11 @@ test('长会话刻度溢出时首尾仍可点击并定位到对应轮次', async
     await expect(rail).toBeVisible();
     const ticks = rail.locator('button');
     await expect(ticks).toHaveCount(24);
-    expect(
-      await ticks.evaluateAll((nodes) => nodes.every((n) => n.getBoundingClientRect().height >= 3)),
-    ).toBe(true);
+    const minTickHeight = await ticks.evaluateAll((nodes) =>
+      Math.min(...nodes.map((n) => n.getBoundingClientRect().height)),
+    );
+    // Chromium 亚像素布局下 `height: 3px` 在部分 DPI 缩放下可能报 2.99999976px，保留 0.1px 浮点容差仍可严防 flex 压缩塌陷。
+    expect(minTickHeight).toBeGreaterThanOrEqual(2.9);
     for (const i of [1, 24]) {
       await ticks.nth(i - 1).click();
       await expect(page.getByText(`刻度答案 ${i}`, { exact: true })).toBeInViewport();

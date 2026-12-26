@@ -12,3 +12,5 @@ allowBuilds:
   electron-winstaller: false
   # node-pty@1.1+ ships N-API prebuilds for win32/darwin/linux; skip node-gyp rebuild.
   node-pty: false
+minimumReleaseAgeExclude:
+  - webxtract@0.0.7

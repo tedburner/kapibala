@@ -5,6 +5,7 @@ import {
   type JsonValue,
   type ProtocolLimits,
   type RequestParams,
+  type WireCollaborationUpdateEvent,
   type WireEvent,
   type WireMethod,
   type WireRequest,
@@ -21,6 +22,7 @@ export interface RpcPeerOptions {
   request?(request: WireRequest): Promise<JsonValue>;
   event?(event: WireEvent): void;
   externalEvent?(event: ExternalWireEvent): void;
+  collaborationEvent?(event: WireCollaborationUpdateEvent): void;
   closed?(): Promise<void>;
   responded?(request: WireRequest): void;
 }
@@ -80,7 +82,9 @@ export class RpcPeer {
           ? this.limits.approvalTimeoutMs
           : method === 'initialize'
             ? this.limits.initializationTimeoutMs
-            : method === 'external/prompt'
+            : method === 'external/prompt' ||
+                method === 'collaboration/start' ||
+                method === 'collaboration/resume'
               ? 610_000
               : method === 'external/open'
                 ? 65_000
@@ -136,6 +140,14 @@ export class RpcPeer {
       .catch(() => this.close());
   }
 
+  /** 向声明 `'collaboration_review'` 的连接推送协作审查增量状态通知。 */
+  notifyCollaboration(event: WireCollaborationUpdateEvent): void {
+    if (this.stopped) return;
+    void this.transport
+      .send({ jsonrpc: '2.0', method: 'collaboration/updated', params: event })
+      .catch(() => this.close());
+  }
+
   private async read(): Promise<void> {
     try {
       for await (const message of this.transport.messages) {
@@ -146,6 +158,10 @@ export class RpcPeer {
           }
           if (message.method === 'external/event') {
             this.options.externalEvent?.(message.params);
+            continue;
+          }
+          if (message.method === 'collaboration/updated') {
+            this.options.collaborationEvent?.(message.params);
             continue;
           }
           if (this.incoming.has(message.id)) {

@@ -748,7 +748,7 @@ describe('surfaces/composer 内联审批、状态条与全能输入坞 SSR 契�
     );
     expect(externalAtFileHtml).toContain('aria-label="README.md"');
     expect(externalAtFileHtml).toContain('文件');
-    expect(externalAtFileHtml).toContain('会话与消息');
+    expect(externalAtFileHtml).toContain('会话');
     expect(externalAtFileHtml).toContain('aria-label="停止"');
 
     /* 空间未信任、缺 API 密钥与配额耗尽引导横幅。 */
@@ -798,6 +798,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       .filter((f) => /\.(ts|tsx)$/.test(f))
       .sort();
     expect(threadFiles).toEqual([
+      'CollaborationReviewCard.tsx',
       'ImageAttachmentGallery.tsx',
       'ProcessGroup.tsx',
       'SessionHeader.tsx',
@@ -815,6 +816,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       .sort();
     expect(composerFiles).toEqual([
       'ApprovalDeck.tsx',
+      'CollaborationIntentBar.tsx',
       'ComposerAttachments.tsx',
       'ComposerDock.tsx',
       'ConfirmDeck.tsx',
@@ -827,10 +829,13 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'QuotaPopover.tsx',
       'ReferencePopover.tsx',
       'WorktreePopover.tsx',
+      'composer-catalog.ts',
       'composer-completion.ts',
       'image-compress.ts',
       'index.ts',
       'quota-selection.ts',
+      'useComposerDropAndRefs.ts',
+      'useModelPickerNavigation.ts',
     ]);
 
     const allCodeFiles = [
@@ -912,9 +917,6 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
       ) => UnifiedThreadViewModel | null;
     };
     const sendMod = (await import(sendPath)) as {
-      readonly buildExternalPromptWithReferences: (
-        params: Record<string, unknown>,
-      ) => Promise<string>;
       readonly executeComposerSend: (params: Record<string, unknown>) => Promise<boolean>;
     };
     const { useSessionStore, buildDraftScopeKey } = (await import(storesPath)) as {
@@ -946,40 +948,19 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
       },
     ];
     const extracted = helpers.extractComposerSendReferences('请核查实现一致性', sampleChips);
-    expect(extracted.input).toBe('@README.md 请核查实现一致性');
+    expect(extracted.input).toBe('请核查实现一致性');
     expect(extracted.references).toEqual([
-      { sessionId: 'sess-prev-1', recordId: 'rec-9', branchId: 'main' },
+      { kind: 'file', relativePath: 'README.md' },
+      { kind: 'session', sessionId: 'sess-prev-1', recordId: 'rec-9', branchId: 'main' },
     ]);
 
-    const externalPrompt = await sendMod.buildExternalPromptWithReferences({
-      workspaceId: 'ws-1',
-      input: extracted.input,
-      chips: sampleChips,
-      api: {
-        reference: {
-          read: async () => ({
-            sessionId: 'sess-prev-1',
-            title: '历史架构评审',
-            branchId: 'main',
-            records: [
-              {
-                recordId: 'rec-9',
-                role: 'assistant',
-                branchId: 'main',
-                timestamp: 1,
-                text: '采用侧挂 Shadow Git 隔离检查点',
-                truncated: false,
-              },
-            ],
-          }),
-        },
-      },
-    });
-    expect(externalPrompt).toContain('<session-reference session="sess-prev-1" record="rec-9"');
-    expect(externalPrompt).toContain('采用侧挂 Shadow Git 隔离检查点');
-    expect(externalPrompt).toContain('@README.md 请核查实现一致性');
-
-    const parsedBack = threadMod.parseUserMessageProvenance(externalPrompt);
+    const assembledPrompt = [
+      '<session-reference session="sess-prev-1" record="rec-9" title="历史架构评审">',
+      '采用侧挂 Shadow Git 隔离检查点',
+      '</session-reference>',
+      '@README.md 请核查实现一致性',
+    ].join('\n');
+    const parsedBack = threadMod.parseUserMessageProvenance(assembledPrompt);
     expect(parsedBack.cleanText).toBe('@README.md 请核查实现一致性');
     expect(parsedBack.references).toEqual([{ id: 'sess-prev-1:rec-9', label: '历史架构评审' }]);
 
@@ -1223,13 +1204,14 @@ describe('C-5 / H-11 / H-12 / M-5 输入草稿与 @ 胶囊防丢、外部引用�
     }
   });
 
-  it('阻止手动回填覆盖已输入的正文、引用或图片', async () => {
+  it('UX-5：草稿、引用或图片非空时仍允许编辑排队消息并无损合流回填', async () => {
     const path = '../src/renderer/surfaces/composer/QueuedSendBar.js';
-    const { canEditQueued } = await import(path);
+    const { canEditQueued, mergeQueuedTextWithDraft } = await import(path);
     expect(canEditQueued('', 0, 0)).toBe(true);
-    expect(canEditQueued('B', 0, 0)).toBe(false);
-    expect(canEditQueued('', 1, 0)).toBe(false);
-    expect(canEditQueued('', 0, 1)).toBe(false);
+    expect(canEditQueued('B', 0, 0)).toBe(true);
+    expect(canEditQueued('', 1, 0)).toBe(true);
+    expect(canEditQueued('', 0, 1)).toBe(true);
+    expect(mergeQueuedTextWithDraft('排队追问 A', '当前草稿 B')).toBe('排队追问 A\n\n当前草稿 B');
   });
 
   it('运行中 FIFO 排队不覆盖、切会话不误发、瞬态 busy 不卡死、取消与拒发均可恢复', async () => {

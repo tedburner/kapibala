@@ -22,7 +22,9 @@
     "os-sandbox",
     "automations",
     "ci-watch",
-    "mcp-oauth"
+    "mcp-oauth",
+    "cross_project_references",
+    "collaboration_review"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",
@@ -415,6 +417,11 @@
     "checkpoint/diff",
     "checkpoint/list",
     "checkpoint/restore",
+    "collaboration/cancel",
+    "collaboration/get",
+    "collaboration/report",
+    "collaboration/resume",
+    "collaboration/start",
     "context/inspect",
     "evidence/read",
     "external/approve",
@@ -432,6 +439,7 @@
     "external/list",
     "external/open",
     "external/prompt",
+    "external/rename",
     "external/snapshot",
     "hooks/approveProject",
     "hooks/list",
@@ -462,6 +470,7 @@
     "plugins/toggle",
     "reference/candidates",
     "reference/read",
+    "reference/readFile",
     "reference/search",
     "run/answerQuestion",
     "run/cancel",
@@ -1113,6 +1122,339 @@
       "required": ["sessionId", "targetOrdinal"],
       "type": "object"
     },
+    "collaboration/cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["workspaceRoot", "runId"],
+      "type": "object"
+    },
+    "collaboration/get": {
+      "additionalProperties": false,
+      "properties": {
+        "afterSeq": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["workspaceRoot"],
+      "type": "object"
+    },
+    "collaboration/report": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "round": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["workspaceRoot", "runId", "round"],
+      "type": "object"
+    },
+    "collaboration/resume": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "send_fix",
+            "send_fix_on_latest_tree",
+            "re_review_latest_tree",
+            "retry_invalid_round",
+            "accept_and_finish",
+            "update_finding_dispositions"
+          ],
+          "type": "string"
+        },
+        "expectedVersion": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "findingDispositions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": ["adopt", "dismiss", "reopen"],
+                "type": "string"
+              },
+              "findingId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "userNote": {
+                "maxLength": 4096,
+                "type": "string"
+              }
+            },
+            "required": ["findingId", "action"],
+            "type": "object"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "selectedFindingIds": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["workspaceRoot", "runId", "expectedVersion", "action"],
+      "type": "object"
+    },
+    "collaboration/start": {
+      "additionalProperties": false,
+      "properties": {
+        "anchorTurnId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "autoFix": {
+          "type": "boolean"
+        },
+        "isExternal": {
+          "type": "boolean"
+        },
+        "maxRounds": {
+          "maximum": 3,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "enum": ["iterative_review", "fixed_snapshot_multi_review"],
+          "type": "string"
+        },
+        "multiReviewCount": {
+          "maximum": 5,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "requestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requireChecksPassed": {
+          "type": "boolean"
+        },
+        "reviewer": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": ["native", "custom_agent", "external"],
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": ["kind", "id"],
+          "type": "object"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "baselineTree": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["turn_delta"],
+                  "type": "string"
+                },
+                "skippedUntrackedFiles": {
+                  "items": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "maxItems": 500,
+                  "type": "array"
+                },
+                "snapshotTree": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "turnId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": ["kind"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "baselineTree": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["uncommitted_changes"],
+                  "type": "string"
+                },
+                "skippedUntrackedFiles": {
+                  "items": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "maxItems": 500,
+                  "type": "array"
+                },
+                "snapshotTree": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": ["kind"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "commitSha": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["commit"],
+                  "type": "string"
+                },
+                "parentSha": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "commitSha"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": ["reply_advisory"],
+                  "type": "string"
+                },
+                "messageId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "replyText": {
+                  "maxLength": 256000,
+                  "type": "string"
+                },
+                "turnId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": ["kind"],
+              "type": "object"
+            }
+          ]
+        },
+        "taskSummary": {
+          "maxLength": 8192,
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["workspaceRoot", "sessionId", "reviewer", "target"],
+      "type": "object"
+    },
     "context/inspect": {
       "additionalProperties": false,
       "properties": {
@@ -1405,6 +1747,23 @@
         }
       },
       "required": ["sessionId", "text"],
+      "type": "object"
+    },
+    "external/rename": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "title"],
       "type": "object"
     },
     "external/snapshot": {
@@ -2128,10 +2487,24 @@
     "reference/candidates": {
       "additionalProperties": false,
       "properties": {
+        "excludeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "limit": {
           "maximum": 100,
           "minimum": 1,
           "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scope": {
+          "enum": ["current", "trusted"],
+          "type": "string"
         },
         "workspaceRoot": {
           "maxLength": 1048576,
@@ -2169,6 +2542,16 @@
           "minLength": 1,
           "type": "string"
         },
+        "sourceProjectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "untilRecordId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "workspaceRoot": {
           "maxLength": 1048576,
           "minLength": 1,
@@ -2178,16 +2561,62 @@
       "required": ["workspaceRoot", "sessionId"],
       "type": "object"
     },
+    "reference/readFile": {
+      "additionalProperties": false,
+      "properties": {
+        "endLine": {
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "relativePath": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceProjectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "startLine": {
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "workspaceRoot": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["workspaceRoot", "relativePath"],
+      "type": "object"
+    },
     "reference/search": {
       "additionalProperties": false,
       "properties": {
+        "excludeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "limit": {
           "maximum": 200,
           "minimum": 1,
           "type": "integer"
         },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "query": {
           "maxLength": 4096,
+          "type": "string"
+        },
+        "scope": {
+          "enum": ["current", "trusted"],
           "type": "string"
         },
         "workspaceRoot": {
@@ -2728,6 +3157,11 @@
     "checkpoint/diff": ["checkpoint/diff"],
     "checkpoint/list": ["checkpoint/list"],
     "checkpoint/restore": ["checkpoint/restore"],
+    "collaboration/cancel": ["collaboration/cancel"],
+    "collaboration/get": ["collaboration/get"],
+    "collaboration/report": ["collaboration/report"],
+    "collaboration/resume": ["collaboration/resume"],
+    "collaboration/start": ["collaboration/start"],
     "context/inspect": ["context/inspect"],
     "evidence/read": ["evidence/read"],
     "external/approve": ["external/approve"],
@@ -2745,6 +3179,7 @@
     "external/list": ["external/list"],
     "external/open": ["external/snapshot"],
     "external/prompt": ["external/snapshot"],
+    "external/rename": ["external/rename"],
     "external/snapshot": ["external/snapshot"],
     "hooks/approveProject": ["hooks/snapshot"],
     "hooks/list": ["hooks/snapshot"],
@@ -2775,6 +3210,7 @@
     "plugins/toggle": ["plugins/snapshot"],
     "reference/candidates": ["reference/candidates"],
     "reference/read": ["reference/read"],
+    "reference/readFile": ["reference/readFile"],
     "reference/search": ["reference/search"],
     "run/answerQuestion": ["run/answerQuestion"],
     "run/cancel": ["run/cancel"],
@@ -3738,6 +4174,2968 @@
         }
       },
       "required": ["status", "restoredFiles", "deletedFiles", "conflicts"],
+      "type": "object"
+    },
+    "collaboration/cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "additionalProperties": false,
+          "properties": {
+            "anchorTurnId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "autoFix": {
+              "type": "boolean"
+            },
+            "baselineTree": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "cancelGeneration": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "completedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "createdAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currentAttempt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currentRound": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "executor": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["native", "custom_agent", "external"],
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 200,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "id"],
+              "type": "object"
+            },
+            "findings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "confidenceScore": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "disposition": {
+                    "enum": [
+                      "open",
+                      "accepted",
+                      "fixed_claimed",
+                      "verified",
+                      "rejected",
+                      "deferred",
+                      "dismissed_by_user"
+                    ],
+                    "type": "string"
+                  },
+                  "disputed": {
+                    "type": "boolean"
+                  },
+                  "evidence": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "firstSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "lastSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lineRange": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": ["start", "end"],
+                    "type": "object"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": ["blocker", "high", "medium", "low", "info"],
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": ["old", "new", "file"],
+                    "type": "string"
+                  },
+                  "suggestion": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "userNote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "severity",
+                  "confidenceScore",
+                  "path",
+                  "side",
+                  "title",
+                  "body",
+                  "evidence",
+                  "fingerprint",
+                  "disposition"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "latestSnapshotTree": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxRounds": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "enum": ["iterative_review", "fixed_snapshot_multi_review"],
+              "type": "string"
+            },
+            "multiReviewCount": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pendingAction": {
+              "enum": [
+                "confirm_fix",
+                "resolve_stale_snapshot",
+                "retry_or_abort_round",
+                "confirm_reconciled_step",
+                "resolve_disputed_findings"
+              ],
+              "type": "string"
+            },
+            "pendingReason": {
+              "type": "string"
+            },
+            "phase": {
+              "enum": [
+                "capture_baseline",
+                "capture_snapshot",
+                "build_package",
+                "review",
+                "parse_report",
+                "dispatch_fix",
+                "multi_review",
+                "cleanup"
+              ],
+              "type": "string"
+            },
+            "projectKey": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "requireChecksPassed": {
+              "type": "boolean"
+            },
+            "reviewer": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["native", "custom_agent", "external"],
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 200,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "id"],
+              "type": "object"
+            },
+            "rounds": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "attempt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "coverage": {
+                    "enum": ["complete", "partial"],
+                    "type": "string"
+                  },
+                  "durationMs": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "failureReason": {
+                    "enum": [
+                      "report_invalid",
+                      "truncated",
+                      "timeout",
+                      "sandbox_violation",
+                      "executor_error",
+                      "zero_changes"
+                    ],
+                    "type": "string"
+                  },
+                  "findingCount": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "finishedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "fixDispatched": {
+                    "type": "boolean"
+                  },
+                  "fixSnapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "openBlockingCount": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "previousSnapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "rawRedactedExcerpt": {
+                    "type": "string"
+                  },
+                  "reportFile": {
+                    "type": "string"
+                  },
+                  "round": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "snapshotRefName": {
+                    "type": "string"
+                  },
+                  "snapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "status": {
+                    "enum": [
+                      "running",
+                      "completed",
+                      "report_invalid",
+                      "review_failed",
+                      "cancelled"
+                    ],
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "enum": ["approved", "changes_requested", "needs_discussion", "blocked"],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "round",
+                  "attempt",
+                  "status",
+                  "findingCount",
+                  "openBlockingCount",
+                  "startedAt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "runId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "seq": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessionId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "snapshotRefs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "reviewing",
+                "awaiting_fix_confirmation",
+                "fixing",
+                "awaiting_confirmation",
+                "awaiting_user_decision",
+                "snapshot_stale",
+                "report_invalid",
+                "review_failed",
+                "approved",
+                "completed_with_findings",
+                "cancelled"
+              ],
+              "type": "string"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baselineTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["turn_delta"],
+                      "type": "string"
+                    },
+                    "skippedUntrackedFiles": {
+                      "items": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "maxItems": 500,
+                      "type": "array"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baselineTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["uncommitted_changes"],
+                      "type": "string"
+                    },
+                    "skippedUntrackedFiles": {
+                      "items": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "maxItems": 500,
+                      "type": "array"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "commitSha": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["commit"],
+                      "type": "string"
+                    },
+                    "parentSha": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind", "commitSha"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": ["reply_advisory"],
+                      "type": "string"
+                    },
+                    "messageId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "replyText": {
+                      "maxLength": 256000,
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                }
+              ]
+            },
+            "updatedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "validRoundsCompleted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "runId",
+            "projectKey",
+            "sessionId",
+            "executor",
+            "reviewer",
+            "target",
+            "mode",
+            "maxRounds",
+            "autoFix",
+            "requireChecksPassed",
+            "status",
+            "phase",
+            "validRoundsCompleted",
+            "currentRound",
+            "currentAttempt",
+            "snapshotRefs",
+            "findings",
+            "rounds",
+            "cancelGeneration",
+            "version",
+            "seq",
+            "createdAt",
+            "updatedAt"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["run"],
+      "type": "object"
+    },
+    "collaboration/get": {
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "anchorTurnId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "autoFix": {
+                  "type": "boolean"
+                },
+                "baselineTree": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "cancelGeneration": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "completedAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "createdAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "currentAttempt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "currentRound": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "executor": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["native", "custom_agent", "external"],
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 200,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind", "id"],
+                  "type": "object"
+                },
+                "findings": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "body": {
+                        "type": "string"
+                      },
+                      "category": {
+                        "type": "string"
+                      },
+                      "confidenceScore": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "disposition": {
+                        "enum": [
+                          "open",
+                          "accepted",
+                          "fixed_claimed",
+                          "verified",
+                          "rejected",
+                          "deferred",
+                          "dismissed_by_user"
+                        ],
+                        "type": "string"
+                      },
+                      "disputed": {
+                        "type": "boolean"
+                      },
+                      "evidence": {
+                        "type": "string"
+                      },
+                      "fingerprint": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "firstSeenRound": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "id": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "lastSeenRound": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "lineRange": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "end": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "start": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": ["start", "end"],
+                        "type": "object"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "severity": {
+                        "enum": ["blocker", "high", "medium", "low", "info"],
+                        "type": "string"
+                      },
+                      "side": {
+                        "enum": ["old", "new", "file"],
+                        "type": "string"
+                      },
+                      "suggestion": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "userNote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "severity",
+                      "confidenceScore",
+                      "path",
+                      "side",
+                      "title",
+                      "body",
+                      "evidence",
+                      "fingerprint",
+                      "disposition"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "latestSnapshotTree": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxRounds": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mode": {
+                  "enum": ["iterative_review", "fixed_snapshot_multi_review"],
+                  "type": "string"
+                },
+                "multiReviewCount": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "pendingAction": {
+                  "enum": [
+                    "confirm_fix",
+                    "resolve_stale_snapshot",
+                    "retry_or_abort_round",
+                    "confirm_reconciled_step",
+                    "resolve_disputed_findings"
+                  ],
+                  "type": "string"
+                },
+                "pendingReason": {
+                  "type": "string"
+                },
+                "phase": {
+                  "enum": [
+                    "capture_baseline",
+                    "capture_snapshot",
+                    "build_package",
+                    "review",
+                    "parse_report",
+                    "dispatch_fix",
+                    "multi_review",
+                    "cleanup"
+                  ],
+                  "type": "string"
+                },
+                "projectKey": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "requireChecksPassed": {
+                  "type": "boolean"
+                },
+                "reviewer": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["native", "custom_agent", "external"],
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 200,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind", "id"],
+                  "type": "object"
+                },
+                "rounds": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "attempt": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "coverage": {
+                        "enum": ["complete", "partial"],
+                        "type": "string"
+                      },
+                      "durationMs": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "failureReason": {
+                        "enum": [
+                          "report_invalid",
+                          "truncated",
+                          "timeout",
+                          "sandbox_violation",
+                          "executor_error",
+                          "zero_changes"
+                        ],
+                        "type": "string"
+                      },
+                      "findingCount": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "finishedAt": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "fixDispatched": {
+                        "type": "boolean"
+                      },
+                      "fixSnapshotTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "openBlockingCount": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "previousSnapshotTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "rawRedactedExcerpt": {
+                        "type": "string"
+                      },
+                      "reportFile": {
+                        "type": "string"
+                      },
+                      "round": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "snapshotRefName": {
+                        "type": "string"
+                      },
+                      "snapshotTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "startedAt": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "status": {
+                        "enum": [
+                          "running",
+                          "completed",
+                          "report_invalid",
+                          "review_failed",
+                          "cancelled"
+                        ],
+                        "type": "string"
+                      },
+                      "verdict": {
+                        "enum": ["approved", "changes_requested", "needs_discussion", "blocked"],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "round",
+                      "attempt",
+                      "status",
+                      "findingCount",
+                      "openBlockingCount",
+                      "startedAt"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "runId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "seq": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "sessionId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "snapshotRefs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "status": {
+                  "enum": [
+                    "pending",
+                    "reviewing",
+                    "awaiting_fix_confirmation",
+                    "fixing",
+                    "awaiting_confirmation",
+                    "awaiting_user_decision",
+                    "snapshot_stale",
+                    "report_invalid",
+                    "review_failed",
+                    "approved",
+                    "completed_with_findings",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                "target": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "baselineTree": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": ["turn_delta"],
+                          "type": "string"
+                        },
+                        "skippedUntrackedFiles": {
+                          "items": {
+                            "maxLength": 1024,
+                            "type": "string"
+                          },
+                          "maxItems": 500,
+                          "type": "array"
+                        },
+                        "snapshotTree": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "turnId": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["kind"],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "baselineTree": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": ["uncommitted_changes"],
+                          "type": "string"
+                        },
+                        "skippedUntrackedFiles": {
+                          "items": {
+                            "maxLength": 1024,
+                            "type": "string"
+                          },
+                          "maxItems": 500,
+                          "type": "array"
+                        },
+                        "snapshotTree": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["kind"],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "commitSha": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": ["commit"],
+                          "type": "string"
+                        },
+                        "parentSha": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["kind", "commitSha"],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {
+                          "enum": ["reply_advisory"],
+                          "type": "string"
+                        },
+                        "messageId": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "replyText": {
+                          "maxLength": 256000,
+                          "type": "string"
+                        },
+                        "turnId": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["kind"],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "updatedAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "validRoundsCompleted": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "version": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "runId",
+                "projectKey",
+                "sessionId",
+                "executor",
+                "reviewer",
+                "target",
+                "mode",
+                "maxRounds",
+                "autoFix",
+                "requireChecksPassed",
+                "status",
+                "phase",
+                "validRoundsCompleted",
+                "currentRound",
+                "currentAttempt",
+                "snapshotRefs",
+                "findings",
+                "rounds",
+                "cancelGeneration",
+                "version",
+                "seq",
+                "createdAt",
+                "updatedAt"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "anchorTurnId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "autoFix": {
+                "type": "boolean"
+              },
+              "baselineTree": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "cancelGeneration": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "completedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "createdAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "currentAttempt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "currentRound": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "executor": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": ["native", "custom_agent", "external"],
+                    "type": "string"
+                  },
+                  "label": {
+                    "maxLength": 200,
+                    "type": "string"
+                  }
+                },
+                "required": ["kind", "id"],
+                "type": "object"
+              },
+              "findings": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "body": {
+                      "type": "string"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "confidenceScore": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "disposition": {
+                      "enum": [
+                        "open",
+                        "accepted",
+                        "fixed_claimed",
+                        "verified",
+                        "rejected",
+                        "deferred",
+                        "dismissed_by_user"
+                      ],
+                      "type": "string"
+                    },
+                    "disputed": {
+                      "type": "boolean"
+                    },
+                    "evidence": {
+                      "type": "string"
+                    },
+                    "fingerprint": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "firstSeenRound": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "lastSeenRound": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "lineRange": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "end": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "start": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": ["start", "end"],
+                      "type": "object"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "enum": ["blocker", "high", "medium", "low", "info"],
+                      "type": "string"
+                    },
+                    "side": {
+                      "enum": ["old", "new", "file"],
+                      "type": "string"
+                    },
+                    "suggestion": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "userNote": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "severity",
+                    "confidenceScore",
+                    "path",
+                    "side",
+                    "title",
+                    "body",
+                    "evidence",
+                    "fingerprint",
+                    "disposition"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "latestSnapshotTree": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxRounds": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mode": {
+                "enum": ["iterative_review", "fixed_snapshot_multi_review"],
+                "type": "string"
+              },
+              "multiReviewCount": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pendingAction": {
+                "enum": [
+                  "confirm_fix",
+                  "resolve_stale_snapshot",
+                  "retry_or_abort_round",
+                  "confirm_reconciled_step",
+                  "resolve_disputed_findings"
+                ],
+                "type": "string"
+              },
+              "pendingReason": {
+                "type": "string"
+              },
+              "phase": {
+                "enum": [
+                  "capture_baseline",
+                  "capture_snapshot",
+                  "build_package",
+                  "review",
+                  "parse_report",
+                  "dispatch_fix",
+                  "multi_review",
+                  "cleanup"
+                ],
+                "type": "string"
+              },
+              "projectKey": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "requireChecksPassed": {
+                "type": "boolean"
+              },
+              "reviewer": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": ["native", "custom_agent", "external"],
+                    "type": "string"
+                  },
+                  "label": {
+                    "maxLength": 200,
+                    "type": "string"
+                  }
+                },
+                "required": ["kind", "id"],
+                "type": "object"
+              },
+              "rounds": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "attempt": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "coverage": {
+                      "enum": ["complete", "partial"],
+                      "type": "string"
+                    },
+                    "durationMs": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "failureReason": {
+                      "enum": [
+                        "report_invalid",
+                        "truncated",
+                        "timeout",
+                        "sandbox_violation",
+                        "executor_error",
+                        "zero_changes"
+                      ],
+                      "type": "string"
+                    },
+                    "findingCount": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "finishedAt": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "fixDispatched": {
+                      "type": "boolean"
+                    },
+                    "fixSnapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "openBlockingCount": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "previousSnapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "rawRedactedExcerpt": {
+                      "type": "string"
+                    },
+                    "reportFile": {
+                      "type": "string"
+                    },
+                    "round": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "snapshotRefName": {
+                      "type": "string"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "startedAt": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "running",
+                        "completed",
+                        "report_invalid",
+                        "review_failed",
+                        "cancelled"
+                      ],
+                      "type": "string"
+                    },
+                    "verdict": {
+                      "enum": ["approved", "changes_requested", "needs_discussion", "blocked"],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "round",
+                    "attempt",
+                    "status",
+                    "findingCount",
+                    "openBlockingCount",
+                    "startedAt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "runId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "seq": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sessionId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "snapshotRefs": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "reviewing",
+                  "awaiting_fix_confirmation",
+                  "fixing",
+                  "awaiting_confirmation",
+                  "awaiting_user_decision",
+                  "snapshot_stale",
+                  "report_invalid",
+                  "review_failed",
+                  "approved",
+                  "completed_with_findings",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baselineTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": ["turn_delta"],
+                        "type": "string"
+                      },
+                      "skippedUntrackedFiles": {
+                        "items": {
+                          "maxLength": 1024,
+                          "type": "string"
+                        },
+                        "maxItems": 500,
+                        "type": "array"
+                      },
+                      "snapshotTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "turnId": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baselineTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": ["uncommitted_changes"],
+                        "type": "string"
+                      },
+                      "skippedUntrackedFiles": {
+                        "items": {
+                          "maxLength": 1024,
+                          "type": "string"
+                        },
+                        "maxItems": 500,
+                        "type": "array"
+                      },
+                      "snapshotTree": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "commitSha": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": ["commit"],
+                        "type": "string"
+                      },
+                      "parentSha": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind", "commitSha"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "enum": ["reply_advisory"],
+                        "type": "string"
+                      },
+                      "messageId": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "replyText": {
+                        "maxLength": 256000,
+                        "type": "string"
+                      },
+                      "turnId": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind"],
+                    "type": "object"
+                  }
+                ]
+              },
+              "updatedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "validRoundsCompleted": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "version": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "runId",
+              "projectKey",
+              "sessionId",
+              "executor",
+              "reviewer",
+              "target",
+              "mode",
+              "maxRounds",
+              "autoFix",
+              "requireChecksPassed",
+              "status",
+              "phase",
+              "validRoundsCompleted",
+              "currentRound",
+              "currentAttempt",
+              "snapshotRefs",
+              "findings",
+              "rounds",
+              "cancelGeneration",
+              "version",
+              "seq",
+              "createdAt",
+              "updatedAt"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["run"],
+      "type": "object"
+    },
+    "collaboration/report": {
+      "additionalProperties": false,
+      "properties": {
+        "nextCursor": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "report": {
+          "additionalProperties": false,
+          "properties": {
+            "checks": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "exitCode": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": ["passed", "failed", "skipped", "not_run"],
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  }
+                },
+                "required": ["name", "status"],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "coverage": {
+              "enum": ["complete", "partial"],
+              "type": "string"
+            },
+            "coverageGaps": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "skipped_untracked",
+                      "binary_file",
+                      "lfs_pointer",
+                      "submodule_gitlink",
+                      "truncated_budget",
+                      "excluded_or_sensitive",
+                      "symlink_rejected",
+                      "context_omitted"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": ["kind", "path", "reason"],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "findings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "confidenceScore": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "disposition": {
+                    "enum": [
+                      "open",
+                      "accepted",
+                      "fixed_claimed",
+                      "verified",
+                      "rejected",
+                      "deferred",
+                      "dismissed_by_user"
+                    ],
+                    "type": "string"
+                  },
+                  "disputed": {
+                    "type": "boolean"
+                  },
+                  "evidence": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "firstSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "lastSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lineRange": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": ["start", "end"],
+                    "type": "object"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": ["blocker", "high", "medium", "low", "info"],
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": ["old", "new", "file"],
+                    "type": "string"
+                  },
+                  "suggestion": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "userNote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "severity",
+                  "confidenceScore",
+                  "path",
+                  "side",
+                  "title",
+                  "body",
+                  "evidence",
+                  "fingerprint",
+                  "disposition"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "rawRedactedExcerpt": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "verdict": {
+              "enum": ["approved", "changes_requested", "needs_discussion", "blocked"],
+              "type": "string"
+            }
+          },
+          "required": ["verdict", "coverage", "coverageGaps", "summary", "findings", "checks"],
+          "type": "object"
+        },
+        "round": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "totalFindings": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["runId", "round", "report", "totalFindings"],
+      "type": "object"
+    },
+    "collaboration/resume": {
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "additionalProperties": false,
+          "properties": {
+            "anchorTurnId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "autoFix": {
+              "type": "boolean"
+            },
+            "baselineTree": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "cancelGeneration": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "completedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "createdAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currentAttempt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currentRound": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "executor": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["native", "custom_agent", "external"],
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 200,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "id"],
+              "type": "object"
+            },
+            "findings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "confidenceScore": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "disposition": {
+                    "enum": [
+                      "open",
+                      "accepted",
+                      "fixed_claimed",
+                      "verified",
+                      "rejected",
+                      "deferred",
+                      "dismissed_by_user"
+                    ],
+                    "type": "string"
+                  },
+                  "disputed": {
+                    "type": "boolean"
+                  },
+                  "evidence": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "firstSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "lastSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lineRange": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": ["start", "end"],
+                    "type": "object"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": ["blocker", "high", "medium", "low", "info"],
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": ["old", "new", "file"],
+                    "type": "string"
+                  },
+                  "suggestion": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "userNote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "severity",
+                  "confidenceScore",
+                  "path",
+                  "side",
+                  "title",
+                  "body",
+                  "evidence",
+                  "fingerprint",
+                  "disposition"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "latestSnapshotTree": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxRounds": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "enum": ["iterative_review", "fixed_snapshot_multi_review"],
+              "type": "string"
+            },
+            "multiReviewCount": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pendingAction": {
+              "enum": [
+                "confirm_fix",
+                "resolve_stale_snapshot",
+                "retry_or_abort_round",
+                "confirm_reconciled_step",
+                "resolve_disputed_findings"
+              ],
+              "type": "string"
+            },
+            "pendingReason": {
+              "type": "string"
+            },
+            "phase": {
+              "enum": [
+                "capture_baseline",
+                "capture_snapshot",
+                "build_package",
+                "review",
+                "parse_report",
+                "dispatch_fix",
+                "multi_review",
+                "cleanup"
+              ],
+              "type": "string"
+            },
+            "projectKey": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "requireChecksPassed": {
+              "type": "boolean"
+            },
+            "reviewer": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["native", "custom_agent", "external"],
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 200,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "id"],
+              "type": "object"
+            },
+            "rounds": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "attempt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "coverage": {
+                    "enum": ["complete", "partial"],
+                    "type": "string"
+                  },
+                  "durationMs": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "failureReason": {
+                    "enum": [
+                      "report_invalid",
+                      "truncated",
+                      "timeout",
+                      "sandbox_violation",
+                      "executor_error",
+                      "zero_changes"
+                    ],
+                    "type": "string"
+                  },
+                  "findingCount": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "finishedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "fixDispatched": {
+                    "type": "boolean"
+                  },
+                  "fixSnapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "openBlockingCount": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "previousSnapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "rawRedactedExcerpt": {
+                    "type": "string"
+                  },
+                  "reportFile": {
+                    "type": "string"
+                  },
+                  "round": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "snapshotRefName": {
+                    "type": "string"
+                  },
+                  "snapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "status": {
+                    "enum": [
+                      "running",
+                      "completed",
+                      "report_invalid",
+                      "review_failed",
+                      "cancelled"
+                    ],
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "enum": ["approved", "changes_requested", "needs_discussion", "blocked"],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "round",
+                  "attempt",
+                  "status",
+                  "findingCount",
+                  "openBlockingCount",
+                  "startedAt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "runId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "seq": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessionId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "snapshotRefs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "reviewing",
+                "awaiting_fix_confirmation",
+                "fixing",
+                "awaiting_confirmation",
+                "awaiting_user_decision",
+                "snapshot_stale",
+                "report_invalid",
+                "review_failed",
+                "approved",
+                "completed_with_findings",
+                "cancelled"
+              ],
+              "type": "string"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baselineTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["turn_delta"],
+                      "type": "string"
+                    },
+                    "skippedUntrackedFiles": {
+                      "items": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "maxItems": 500,
+                      "type": "array"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baselineTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["uncommitted_changes"],
+                      "type": "string"
+                    },
+                    "skippedUntrackedFiles": {
+                      "items": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "maxItems": 500,
+                      "type": "array"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "commitSha": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["commit"],
+                      "type": "string"
+                    },
+                    "parentSha": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind", "commitSha"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": ["reply_advisory"],
+                      "type": "string"
+                    },
+                    "messageId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "replyText": {
+                      "maxLength": 256000,
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                }
+              ]
+            },
+            "updatedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "validRoundsCompleted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "runId",
+            "projectKey",
+            "sessionId",
+            "executor",
+            "reviewer",
+            "target",
+            "mode",
+            "maxRounds",
+            "autoFix",
+            "requireChecksPassed",
+            "status",
+            "phase",
+            "validRoundsCompleted",
+            "currentRound",
+            "currentAttempt",
+            "snapshotRefs",
+            "findings",
+            "rounds",
+            "cancelGeneration",
+            "version",
+            "seq",
+            "createdAt",
+            "updatedAt"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["run"],
+      "type": "object"
+    },
+    "collaboration/start": {
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "additionalProperties": false,
+          "properties": {
+            "anchorTurnId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "autoFix": {
+              "type": "boolean"
+            },
+            "baselineTree": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "cancelGeneration": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "completedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "createdAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currentAttempt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "currentRound": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "executor": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["native", "custom_agent", "external"],
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 200,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "id"],
+              "type": "object"
+            },
+            "findings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "confidenceScore": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "disposition": {
+                    "enum": [
+                      "open",
+                      "accepted",
+                      "fixed_claimed",
+                      "verified",
+                      "rejected",
+                      "deferred",
+                      "dismissed_by_user"
+                    ],
+                    "type": "string"
+                  },
+                  "disputed": {
+                    "type": "boolean"
+                  },
+                  "evidence": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "firstSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "lastSeenRound": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lineRange": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "start": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": ["start", "end"],
+                    "type": "object"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": ["blocker", "high", "medium", "low", "info"],
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": ["old", "new", "file"],
+                    "type": "string"
+                  },
+                  "suggestion": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "userNote": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "severity",
+                  "confidenceScore",
+                  "path",
+                  "side",
+                  "title",
+                  "body",
+                  "evidence",
+                  "fingerprint",
+                  "disposition"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "latestSnapshotTree": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxRounds": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "enum": ["iterative_review", "fixed_snapshot_multi_review"],
+              "type": "string"
+            },
+            "multiReviewCount": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pendingAction": {
+              "enum": [
+                "confirm_fix",
+                "resolve_stale_snapshot",
+                "retry_or_abort_round",
+                "confirm_reconciled_step",
+                "resolve_disputed_findings"
+              ],
+              "type": "string"
+            },
+            "pendingReason": {
+              "type": "string"
+            },
+            "phase": {
+              "enum": [
+                "capture_baseline",
+                "capture_snapshot",
+                "build_package",
+                "review",
+                "parse_report",
+                "dispatch_fix",
+                "multi_review",
+                "cleanup"
+              ],
+              "type": "string"
+            },
+            "projectKey": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "requireChecksPassed": {
+              "type": "boolean"
+            },
+            "reviewer": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["native", "custom_agent", "external"],
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 200,
+                  "type": "string"
+                }
+              },
+              "required": ["kind", "id"],
+              "type": "object"
+            },
+            "rounds": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "attempt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "coverage": {
+                    "enum": ["complete", "partial"],
+                    "type": "string"
+                  },
+                  "durationMs": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "failureReason": {
+                    "enum": [
+                      "report_invalid",
+                      "truncated",
+                      "timeout",
+                      "sandbox_violation",
+                      "executor_error",
+                      "zero_changes"
+                    ],
+                    "type": "string"
+                  },
+                  "findingCount": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "finishedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "fixDispatched": {
+                    "type": "boolean"
+                  },
+                  "fixSnapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "openBlockingCount": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "previousSnapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "rawRedactedExcerpt": {
+                    "type": "string"
+                  },
+                  "reportFile": {
+                    "type": "string"
+                  },
+                  "round": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "snapshotRefName": {
+                    "type": "string"
+                  },
+                  "snapshotTree": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "status": {
+                    "enum": [
+                      "running",
+                      "completed",
+                      "report_invalid",
+                      "review_failed",
+                      "cancelled"
+                    ],
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "enum": ["approved", "changes_requested", "needs_discussion", "blocked"],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "round",
+                  "attempt",
+                  "status",
+                  "findingCount",
+                  "openBlockingCount",
+                  "startedAt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "runId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "seq": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessionId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "snapshotRefs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "reviewing",
+                "awaiting_fix_confirmation",
+                "fixing",
+                "awaiting_confirmation",
+                "awaiting_user_decision",
+                "snapshot_stale",
+                "report_invalid",
+                "review_failed",
+                "approved",
+                "completed_with_findings",
+                "cancelled"
+              ],
+              "type": "string"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baselineTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["turn_delta"],
+                      "type": "string"
+                    },
+                    "skippedUntrackedFiles": {
+                      "items": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "maxItems": 500,
+                      "type": "array"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baselineTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["uncommitted_changes"],
+                      "type": "string"
+                    },
+                    "skippedUntrackedFiles": {
+                      "items": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "maxItems": 500,
+                      "type": "array"
+                    },
+                    "snapshotTree": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "commitSha": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["commit"],
+                      "type": "string"
+                    },
+                    "parentSha": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind", "commitSha"],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": ["reply_advisory"],
+                      "type": "string"
+                    },
+                    "messageId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "replyText": {
+                      "maxLength": 256000,
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["kind"],
+                  "type": "object"
+                }
+              ]
+            },
+            "updatedAt": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "validRoundsCompleted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "runId",
+            "projectKey",
+            "sessionId",
+            "executor",
+            "reviewer",
+            "target",
+            "mode",
+            "maxRounds",
+            "autoFix",
+            "requireChecksPassed",
+            "status",
+            "phase",
+            "validRoundsCompleted",
+            "currentRound",
+            "currentAttempt",
+            "snapshotRefs",
+            "findings",
+            "rounds",
+            "cancelGeneration",
+            "version",
+            "seq",
+            "createdAt",
+            "updatedAt"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["run"],
       "type": "object"
     },
     "context/inspect": {
@@ -5334,6 +8732,25 @@
         }
       },
       "required": ["items"],
+      "type": "object"
+    },
+    "external/rename": {
+      "additionalProperties": false,
+      "properties": {
+        "customTitle": {
+          "enum": [true],
+          "type": "boolean"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "title", "customTitle"],
       "type": "object"
     },
     "external/snapshot": {
@@ -7574,7 +10991,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "projectDisplayName": {
+                "type": "string"
+              },
               "sessionId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sourceProjectKey": {
                 "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
@@ -7652,6 +11077,62 @@
       "required": ["sessionId", "branchId", "records"],
       "type": "object"
     },
+    "reference/readFile": {
+      "additionalProperties": false,
+      "properties": {
+        "contentDigest": {
+          "type": "string"
+        },
+        "endLine": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "isCrossProject": {
+          "type": "boolean"
+        },
+        "projectDisplayName": {
+          "type": "string"
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "sourceProjectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "startLine": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "totalLines": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sourceProjectKey",
+        "projectDisplayName",
+        "isCrossProject",
+        "relativePath",
+        "startLine",
+        "endLine",
+        "totalLines",
+        "text",
+        "truncated",
+        "contentDigest"
+      ],
+      "type": "object"
+    },
     "reference/search": {
       "additionalProperties": false,
       "properties": {
@@ -7662,6 +11143,9 @@
               "branchId": {
                 "maxLength": 256,
                 "minLength": 1,
+                "type": "string"
+              },
+              "projectDisplayName": {
                 "type": "string"
               },
               "recordId": {
@@ -7679,6 +11163,11 @@
                 "type": "string"
               },
               "snippet": {
+                "type": "string"
+              },
+              "sourceProjectKey": {
+                "maxLength": 256,
+                "minLength": 1,
                 "type": "string"
               },
               "timestamp": {

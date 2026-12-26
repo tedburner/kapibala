@@ -7,6 +7,7 @@ import {
   classifyErrorBannerKind,
   failureMessage,
 } from './app/desktop-helpers.js';
+import { useCollaborationRuns } from './app/useCollaborationRuns.js';
 import { useDesktopRuntime } from './app/useDesktopRuntime.js';
 import { useSessionActions } from './app/useSessionActions.js';
 import { useSessionCallbacks } from './app/useSessionCallbacks.js';
@@ -25,7 +26,7 @@ import {
 import { type ActiveWatchSummaryItem, ComposerDock } from './surfaces/composer/index.js';
 import { LaunchpadView } from './surfaces/launchpad/index.js';
 import { AppShell } from './surfaces/shell/index.js';
-import { SessionStage } from './surfaces/thread/index.js';
+import { CollaborationReviewStack, SessionStage } from './surfaces/thread/index.js';
 import { WorkbenchStage } from './surfaces/workbench/index.js';
 const api: DesktopAPI = window.kapibala;
 
@@ -53,7 +54,11 @@ export function App() {
     handleRestoreCheckpoint,
     handleEditUserMessage,
   } = useSessionCallbacks(rt, actions, t);
-  const workbenchProps = useWorkbenchController(api, rt, handleJumpToChildSession);
+  const collab = useCollaborationRuns(api, rt);
+  const workbenchProps = useWorkbenchController(api, rt, handleJumpToChildSession, {
+    reviewFindings: collab.diffReviewFindings,
+    onDispositionFinding: collab.handleDiffDispositionFinding,
+  });
 
   const wsSpaces = useWorkspaceStore((s) => s.spaces);
   const wsHistories = useWorkspaceStore((s) => s.historiesByWorkspace);
@@ -246,15 +251,19 @@ export function App() {
         onCheckoutBranch: rt.checkoutBranch,
         commandFeedbacks: actions.commandFeedbacks,
         stagedHintText,
+        onCancelStaged: actions.cancelStagedSelection,
         commands: rt.commandList?.commands ?? [],
         skills: rt.skillList?.skills ?? [],
         skillsInstalled: rt.skillList?.installed,
         files: rt.fileList?.files ?? [],
         filesTruncated: rt.fileList?.truncated,
-        onLoadReferenceCandidates: async (wsId) =>
-          (await api.reference.candidates({ workspaceId: wsId })).items,
-        onSearchReferences: async (wsId, query) =>
-          (await api.reference.search({ workspaceId: wsId, query })).hits,
+        onLoadReferenceCandidates: collab.loadReferenceCandidates,
+        onSearchReferences: collab.searchReferences,
+        onOpenReferenceFile: collab.openReferenceFile,
+        onOpenReferenceSession: (chip) => {
+          const sid = chip.target.split('#')[0];
+          if (sid && rt.workspace) void rt.act(() => actions.openConversation(sid, rt.workspace));
+        },
         queueAutoFlushBlocked: rt.facts.error ? true : undefined,
         onSend: actions.handleSend,
         onCancel: actions.cancelActiveRun,
@@ -302,6 +311,9 @@ export function App() {
         hierarchies={hierarchies}
         historiesByWorkspace={wsHistories}
         activeWorkspaceId={rt.workspace?.id ?? null}
+        onRequestTrustActiveWorkspace={() => {
+          if (rt.workspace && !rt.workspace.trusted) rt.setTrustTarget(rt.workspace);
+        }}
         expandedWorkspaces={expandedWorkspaces}
         newDisabled={rt.busy || !rt.workspace?.trusted}
         enabledHarnesses={availableHarnesses}
@@ -345,24 +357,13 @@ export function App() {
               platform={platform}
               pinned={currentPinned}
               composerSlot={composerDock}
+              collaborationSlot={<CollaborationReviewStack {...collab.stackProps} />}
               onToggleRail={() =>
                 useShellStore
                   .getState()
                   .toggleRail(typeof window !== 'undefined' ? window.innerWidth : 1280)
               }
-              onRenameTitle={
-                rt.opened
-                  ? (nextTitle) =>
-                      rt.act(async () => {
-                        await api.session.rename({
-                          workspaceId: rt.opened!.workspaceId,
-                          conversationId: rt.opened!.conversationId,
-                          title: nextTitle,
-                        });
-                        await rt.refreshHistory();
-                      })
-                  : undefined
-              }
+              onRenameTitle={actions.renameActiveSession}
               onTogglePin={
                 rt.opened
                   ? () =>
@@ -410,11 +411,11 @@ export function App() {
         onSelectInboxSession={actions.handleInboxSelect}
         onSelectTreeSession={actions.handleTreeNodeSelect}
         onSearchSessions={rt.searchSessionsAcrossSpaces}
-        onLaunchExternalHarness={(harnessId) => {
-          const found = availableHarnesses.find((h) => h.id === harnessId);
-          if (found)
+        onLaunchExternalHarness={(id) => {
+          const h = availableHarnesses.find((x) => x.id === id);
+          if (h)
             void rt.act(() =>
-              actions.showNewConversation(rt.workspace, { id: found.id, name: found.name }),
+              actions.showNewConversation(rt.workspace, { id: h.id, name: h.name }),
             );
         }}
         onRenameSession={(node) =>
@@ -422,12 +423,11 @@ export function App() {
             workspaceId: node.workspaceId,
             conversationId: node.id,
             title: node.title,
+            kind: node.kind,
           })
         }
-        onTogglePinSession={(node) => actions.togglePinNode(node.workspaceId, node.id, node.pinned)}
-        onArchiveSession={(node) =>
-          actions.archiveNode(node.workspaceId, node.id, node.title, node.kind)
-        }
+        onTogglePinSession={(n) => actions.togglePinNode(n.workspaceId, n.id, n.pinned)}
+        onArchiveSession={(n) => actions.archiveNode(n.workspaceId, n.id, n.title, n.kind)}
         onDeleteSession={actions.requestDeleteNode}
         onPageChange={(sp, page) => {
           const target = rt.spaces.find((s) => s.id === sp.id);

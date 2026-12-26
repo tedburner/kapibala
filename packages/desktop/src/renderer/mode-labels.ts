@@ -49,6 +49,7 @@ export function pickOmniGuidance(
     readonly quotaExhausted?: boolean;
     readonly onSwitchModel?: () => void;
     readonly stagedHintText?: string;
+    readonly onCancelStaged?: () => void;
   },
   locale: ResolvedDesktopLocale = 'zh-CN',
 ): OmniGuidanceBanner | null {
@@ -81,7 +82,17 @@ export function pickOmniGuidance(
       fn: options.onSwitchModel,
     };
   }
-  return options.stagedHintText ? { text: options.stagedHintText, subtle: true } : null;
+  if (!options.stagedHintText) return null;
+  return {
+    text: options.stagedHintText,
+    ...(options.onCancelStaged
+      ? {
+          act: translateDesktop(locale, 'composer.cancelStagedSwitchBtn'),
+          fn: options.onCancelStaged,
+        }
+      : {}),
+    subtle: true,
+  };
 }
 
 /**

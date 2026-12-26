@@ -257,7 +257,9 @@ test('五标签工程工作台：真实 Shadow Git 检查点 Diff 与外科还�
         'export const version = 1;',
       );
       await workbench.getByRole('button', { name: '插入 @文件 引用', exact: true }).click();
-      await expect(composer).toHaveValue(/@src[\\/]app\.ts $/);
+      await expect(
+        page.locator('[aria-label="已挂载引用"]').getByText(/@src[\\/]app\.ts/),
+      ).toBeVisible();
     });
 
     await test.step('从 `+` 目录新建终端：验证真实 node-pty 收发回显，且切去其它标签时保持 DOM hidden 保活', async () => {
@@ -417,11 +419,11 @@ test('@ 跨会话引用挂载快照胶囊注入上下文，且流中瞬时断流
     const composer = page.getByRole('textbox', { name: '发送消息' });
     await expect(composer).toBeEnabled();
 
-    await test.step('输入 @ 切至「会话与消息」标签，选中预置历史会话挂载快照胶囊', async () => {
+    await test.step('输入 @ 切至「会话」标签，选中预置历史会话挂载快照胶囊', async () => {
       await composer.fill('@');
       const refPopover = page.getByRole('region', { name: '引用补全', exact: true });
       await expect(refPopover).toBeVisible();
-      await refPopover.getByRole('button', { name: '会话与消息' }).click();
+      await refPopover.getByRole('tab', { name: '会话', exact: true }).click();
       await refPopover.getByRole('button', { name: /架构基线讨论：检查点怎么隔离/ }).click();
       await expect(
         page.locator('[aria-label="已挂载引用"]').getByText(/@架构基线讨论/),

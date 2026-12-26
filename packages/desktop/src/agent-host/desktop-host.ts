@@ -55,6 +55,7 @@ import {
 } from '../shared/contracts.js';
 import { isRemoteAudit } from '../shared/remote-audit.js';
 import type { Lane } from '../shared/wire-peer.js';
+import { DesktopCollaborationBridge } from './collaboration-bridge.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
 import { handleGitWorkbenchRpc } from './git-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
@@ -182,6 +183,7 @@ export class DesktopHost {
   readonly checkpoints: CheckpointService;
   readonly worktrees: WorktreeService;
   readonly external: ExternalSessionService;
+  readonly collaboration: DesktopCollaborationBridge;
   readonly terminals: TerminalService;
   readonly blobStore: BlobStore;
   private readonly pendingBlobUploads = new Map<
@@ -325,6 +327,23 @@ export class DesktopHost {
         },
         'control',
       ).catch(() => {});
+    });
+    this.collaboration = new DesktopCollaborationBridge({
+      workspaces: this.workspaces,
+      external: this.external,
+      observability: this.observability,
+      captureRedactor: (workspaceId) => this.settings.captureRedactor(workspaceId),
+      notify: (event, lane) => this.handleNotify(event, lane),
+      dispatchNativeFix: async ({ workspaceId, sessionId, prompt }) => {
+        const slot = this.kernel.slot({ workspaceId, sessionId });
+        await this.kernel.runs.start({
+          workspaceId,
+          sessionId,
+          operationId: randomUUID(),
+          input: prompt,
+        });
+        await slot.running;
+      },
     });
     // 启动清扫：进程异常退出遗留的死锁会让归档/恢复/删除以 SESSION_LOCKED 永久失败。
     // 只清「持有者确认死亡」与超宽限期的损坏锁；存活的锁（含本进程与并行实例的）一律不动。
@@ -482,19 +501,27 @@ export class DesktopHost {
   async dispatch(method: Method, params: unknown, selection?: string): Promise<unknown> {
     if (this.kernel.dead) throw new Error('HOST_UNAVAILABLE');
     switch (method) {
-      case 'workspace.openDefault':
-        return this.workspaces.openDefault();
+      case 'workspace.openDefault': {
+        const res = this.workspaces.openDefault();
+        if (res.trusted) this.collaboration.reconcileStartupForWorkspace(res.root);
+        return res;
+      }
       case 'workspace.pick':
-      case 'workspace.openRecent':
+      case 'workspace.openRecent': {
         if (!selection) throw new Error('FORBIDDEN');
-        return this.workspaces.registerProject(selection, method === 'workspace.pick');
+        const res = this.workspaces.registerProject(selection, method === 'workspace.pick');
+        if (res.trusted) this.collaboration.reconcileStartupForWorkspace(res.root);
+        return res;
+      }
       case 'workspace.addProject': {
         const p = this.validatedParams(method, params);
         return this.workspaces.addProject(p.workspaceId, p.name, p.trustToken, p.acceptTrust);
       }
       case 'workspace.confirmTrust': {
         const p = this.validatedParams(method, params);
-        return this.workspaces.confirm(p.workspaceId, p.trustToken, p.accept);
+        const res = this.workspaces.confirm(p.workspaceId, p.trustToken, p.accept);
+        if (res.trusted) this.collaboration.reconcileStartupForWorkspace(res.root);
+        return res;
       }
       case 'workspace.listFiles': {
         const p = this.validatedParams(method, params);
@@ -902,112 +929,36 @@ export class DesktopHost {
         this.kernel.interactions.settleApproval(slot, p);
         return {};
       }
-      case 'reference.candidates': {
-        const p = this.validatedParams(method, params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const redact = this.settings.captureRedactor(p.workspaceId);
-        const reader = new SessionReferenceReader({
-          homeDirectory: this.workspaces.home,
-          maxReadBytes: LIMITS.history,
-        });
-        const items = await reader.listCandidates({
-          projectRoot: ws.root,
-          ...(p.limit !== undefined ? { limit: p.limit } : {}),
-        });
-        return {
-          items: items.map((item) => ({
-            sessionId: item.sessionId,
-            title: sanitizeDisplayText(redact(item.title), 200) ?? '',
-            lastActivityAt: item.lastActivityAt,
-            messageCount: item.messageCount,
-            ...(item.delegation ? { isDelegation: true } : {}),
-          })),
-        };
-      }
-      case 'reference.search': {
-        const p = this.validatedParams(method, params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const redact = this.settings.captureRedactor(p.workspaceId);
-        const sanitizedQuery = p.query.trim().startsWith('re:')
-          ? p.query
-          : p.query.replace(/\bproject:\S+/gi, '').trim();
-        if (!sanitizedQuery) return { hits: [] };
-        const catalog = new CrossProjectSessionCatalog({ homeDirectory: this.workspaces.home });
-        const res = await catalog.search(sanitizedQuery, {
-          project: ws.root,
-          limit: p.limit ?? 20,
-        });
-        const matchedHits = res.hits.filter((hit) => isSamePath(hit.projectRoot, ws.root));
-        if (matchedHits.length === 0) return { hits: [] };
-        // 仅按命中的会话 ID 惰性读取标题，避免在 catalog.search() 之外重复全盘扫描所有会话文件。
-        const reader = new SessionReferenceReader({
-          homeDirectory: this.workspaces.home,
-          maxReadBytes: LIMITS.history,
-        });
-        const uniqueSessionIds = [...new Set(matchedHits.map((hit) => hit.conversationId))];
-        const titleBySession = new Map<string, string>();
-        await Promise.all(
-          uniqueSessionIds.map(async (sessionId) => {
-            try {
-              const summary = await reader.read({
-                projectRoot: ws.root,
-                sessionId,
-                limit: 1,
-              });
-              if (summary.title) {
-                const safeTitle = sanitizeDisplayText(redact(summary.title), 200);
-                if (safeTitle) titleBySession.set(sessionId, safeTitle);
-              }
-            } catch {
-              /* 单个历史会话不可读时回退短 ID，不中断其余命中结果。 */
-            }
-          }),
+      case 'reference.candidates':
+        return await this.collaboration.handleReferenceCandidates(
+          this.validatedParams(method, params),
         );
-        return {
-          hits: matchedHits.map((hit) => ({
-            sessionId: hit.conversationId,
-            title: titleBySession.get(hit.conversationId) ?? hit.conversationId.slice(0, 8),
-            recordId: hit.recordId,
-            branchId: hit.branchId,
-            role: hit.role,
-            snippet: sanitizeDisplayText(redact(hit.snippet), 400) ?? '',
-            timestamp: hit.timestamp,
-          })),
-        };
-      }
-      case 'reference.read': {
-        const p = this.validatedParams(method, params);
-        const ws = this.workspaces.get(p.workspaceId, true);
-        const redact = this.settings.captureRedactor(p.workspaceId);
-        const reader = new SessionReferenceReader({
-          homeDirectory: this.workspaces.home,
-          maxReadBytes: LIMITS.history,
-        });
-        const readResult = await reader.read({
-          projectRoot: ws.root,
-          sessionId: p.sessionId,
-          ...(p.recordIds ? { recordIds: p.recordIds } : {}),
-          ...(p.branchId !== undefined ? { branchId: p.branchId } : {}),
-          ...(p.limit !== undefined ? { limit: p.limit } : {}),
-        });
-        const title = readResult.title
-          ? sanitizeDisplayText(redact(readResult.title), 200)
-          : undefined;
-        return {
-          sessionId: readResult.sessionId,
-          ...(title ? { title } : {}),
-          branchId: readResult.branchId,
-          records: readResult.records.map((rec) => ({
-            recordId: rec.recordId,
-            role: rec.role,
-            branchId: rec.branchId,
-            timestamp: rec.timestamp,
-            text: redact(rec.text),
-            truncated: rec.truncated,
-          })),
-          ...(readResult.partial ? { partial: readResult.partial } : {}),
-        };
-      }
+      case 'reference.search':
+        return await this.collaboration.handleReferenceSearch(this.validatedParams(method, params));
+      case 'reference.read':
+        return await this.collaboration.handleReferenceRead(this.validatedParams(method, params));
+      case 'reference.readFile':
+        return await this.collaboration.handleReferenceReadFile(
+          this.validatedParams(method, params),
+        );
+      case 'reference.resolveFiles':
+        return this.collaboration.handleReferenceResolveFiles(this.validatedParams(method, params));
+      case 'collaboration.start':
+        return await this.collaboration.handleCollaborationStart(
+          this.validatedParams(method, params),
+        );
+      case 'collaboration.get':
+        return this.collaboration.handleCollaborationGet(this.validatedParams(method, params));
+      case 'collaboration.report':
+        return this.collaboration.handleCollaborationReport(this.validatedParams(method, params));
+      case 'collaboration.resume':
+        return await this.collaboration.handleCollaborationResume(
+          this.validatedParams(method, params),
+        );
+      case 'collaboration.cancel':
+        return await this.collaboration.handleCollaborationCancel(
+          this.validatedParams(method, params),
+        );
       case 'checkpoint.list': {
         const p = this.validatedParams(method, params);
         return await this.listCheckpointsRpc(p);
@@ -1368,6 +1319,17 @@ export class DesktopHost {
               text: initialPrompt,
               expectedWorkspaceRoot: ws.root,
               ...(p.handoff ? { handoff: p.handoff } : {}),
+              ...(p.references ? { references: p.references } : {}),
+              ...(p.collaboration
+                ? {
+                    onTurnSettled: this.collaboration.createExternalTurnSettledReviewer({
+                      workspaceId: p.workspaceId,
+                      sessionId: opened.session.id,
+                      promptText: initialPrompt,
+                      intent: p.collaboration,
+                    }),
+                  }
+                : {}),
             });
           } catch (err) {
             await this.external.deleteSession(opened.session.id, ws.root).catch(() => {});
@@ -1454,6 +1416,26 @@ export class DesktopHost {
           expectedWorkspaceRoot: ws.root,
           ...(p.configOverrides ? { configOverrides: p.configOverrides } : {}),
           ...(p.handoff ? { handoff: p.handoff } : {}),
+          ...(p.references ? { references: p.references } : {}),
+          ...(p.collaboration
+            ? {
+                onTurnSettled: this.collaboration.createExternalTurnSettledReviewer({
+                  workspaceId: p.workspaceId,
+                  sessionId: current.session.id,
+                  promptText: p.text,
+                  intent: p.collaboration,
+                }),
+              }
+            : {}),
+        });
+      }
+      case 'external.rename': {
+        const p = this.validatedParams(method, params);
+        const { ws, snap: current } = this.requireOwnedExternalSession(p.workspaceId, p.sessionId);
+        return await this.external.renameSession({
+          sessionId: current.session.id,
+          title: p.title,
+          expectedWorkspaceRoot: ws.root,
         });
       }
       case 'external.setConfig': {
@@ -2800,8 +2782,58 @@ export class DesktopHost {
     p: import('../shared/contracts.js').Params<'run.start'>,
   ): Promise<RunReceipt> {
     // 本地发送即本地持有：命中远程独占会话时原子接管，沿用原槽位。
-    this.kernel.claimLocal(this.kernel.slot(p));
-    return this.kernel.runs.start(p);
+    const slot = this.kernel.slot(p);
+    this.kernel.claimLocal(slot);
+    const receipt = await this.kernel.runs.start(p);
+    if (p.collaboration && slot.running) {
+      const intent = p.collaboration;
+      void slot.running.then(async () => {
+        if (slot.run?.result !== 'completed') return;
+        const targetKind = intent.targetKind ?? 'uncommitted_changes';
+        await this.collaboration
+          .startReviewOrRecordFailure({
+            workspaceId: p.workspaceId,
+            sessionId: p.sessionId,
+            isExternal: false,
+            anchorTurnId: receipt.runId,
+            reviewer: intent.reviewer,
+            target:
+              targetKind === 'commit' && intent.commitSha
+                ? { kind: 'commit', commitSha: intent.commitSha }
+                : targetKind === 'reply_advisory'
+                  ? { kind: 'reply_advisory', turnId: receipt.runId, replyText: p.input }
+                  : targetKind === 'turn_delta'
+                    ? { kind: 'turn_delta', turnId: receipt.runId }
+                    : { kind: 'uncommitted_changes' },
+            taskSummary: p.input.slice(0, 2000),
+            mode:
+              intent.action === 'multi_review' ? 'fixed_snapshot_multi_review' : 'iterative_review',
+            ...(intent.maxRounds !== undefined ? { maxRounds: intent.maxRounds } : {}),
+            ...(intent.multiReviewCount !== undefined
+              ? { multiReviewCount: intent.multiReviewCount }
+              : {}),
+            autoFix: intent.autoFix === true,
+            ...(intent.requireChecksPassed !== undefined
+              ? { requireChecksPassed: intent.requireChecksPassed }
+              : {}),
+          })
+          .catch((err) => {
+            this.observability.logger
+              ?.record({
+                level: 'warn',
+                domain: 'host.collaboration',
+                event: 'collaboration.review_started',
+                sessionId: p.sessionId,
+                fields: {
+                  status: 'failed',
+                  reason: err instanceof Error ? err.message.slice(0, 160) : 'auto_start_failed',
+                },
+              })
+              .catch(() => {});
+          });
+      });
+    }
+    return receipt;
   }
 
   private async regenerate(

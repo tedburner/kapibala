@@ -204,6 +204,24 @@ export class ExternalSessionRegistry {
     return saved;
   }
 
+  /** 持久化外部会话自定义标题（`customTitle: true`），活跃与归档会话均支持。 */
+  renameRecord(id: string, title: string): ExternalSessionRecord | undefined {
+    if (!id || isReservedObjectPropertyName(id)) return undefined;
+    return this.mutateRecords((records) => {
+      if (!Object.hasOwn(records, id)) return undefined;
+      const existing = records[id]!;
+      this.assertWritable(existing);
+      const next: ExternalSessionRecord = {
+        ...existing,
+        title,
+        customTitle: true,
+        updatedAt: Date.now(),
+      };
+      records[id] = next;
+      return next;
+    });
+  }
+
   /**
    * 切换指定外部会话的逻辑归档状态，不删除只读展示快照与登记条目。
    *

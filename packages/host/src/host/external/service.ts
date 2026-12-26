@@ -83,6 +83,19 @@ import { ACP_REGISTRY_TEMPLATES } from './presets.js';
 import { findExternalQuotaAdapter } from './quota.js';
 import { type ExternalSessionRecord, ExternalSessionRegistry } from './registry.js';
 import {
+  type ExternalActiveTurnBaseline,
+  type ExternalPromptInput,
+  type ExternalPromptReferenceInput,
+  type ExternalSessionOpsContext,
+  describeHarnessRestrictedReview,
+  diffExternalSessionCheckpoints,
+  executeExternalSessionRename,
+  listExternalSessionCheckpoints,
+  reclaimIdleExternalSlot,
+  resolveExternalPromptReferences,
+} from './session-ops.js';
+export type { ExternalActiveTurnBaseline, ExternalPromptInput, ExternalPromptReferenceInput };
+import {
   type ExternalApprovalDecision,
   type ExternalConfigSelection,
   type ExternalDriverSessionHandle,
@@ -138,6 +151,7 @@ interface LiveSessionSlot {
   closing?: Promise<void>;
   truncatedArchive: boolean;
   readonly secrets: readonly string[];
+  activeTurnBaseline?: ExternalActiveTurnBaseline;
 }
 
 /**
@@ -323,6 +337,7 @@ export class ExternalSessionService {
         hasOverride,
         enabled: definition.enabled,
         allowProgrammaticDispatch: definition.allowProgrammaticDispatch !== false,
+        ...describeHarnessRestrictedReview(definition, probe),
         ...(findExternalQuotaAdapter(definition) ? { quotaSupported: true } : {}),
         ...(probe ? { probe } : {}),
         ...(cached
@@ -888,6 +903,7 @@ export class ExternalSessionService {
       readonly modeId?: string;
       readonly thoughtLevel?: string;
       readonly handoff?: { readonly fromTitle: string; readonly context: string };
+      readonly references?: readonly ExternalPromptReferenceInput[];
       /** 首轮可能立即请求审批，监听必须在发送前安装；清理发生在正常、取消与失败路径。 */
       readonly beforePrompt?: (opened: ViewExternalSnapshot) => () => void | Promise<void>;
     },
@@ -919,6 +935,7 @@ export class ExternalSessionService {
           sessionId: opened.session.id,
           text: input.prompt,
           ...(input.handoff ? { handoff: input.handoff } : {}),
+          ...(input.references ? { references: input.references } : {}),
         },
         signal,
       );
@@ -943,17 +960,7 @@ export class ExternalSessionService {
    * 供桌面端非阻塞 RPC 使用，避免长耗时外部轮次或待审批挂起触发桌面 30s RPC 请求超时。
    */
   async dispatchPrompt(
-    input: {
-      readonly sessionId: string;
-      readonly text: string;
-      readonly expectedWorkspaceRoot?: string;
-      readonly configOverrides?: {
-        readonly modelId?: string;
-        readonly modeId?: string;
-        readonly thoughtLevel?: string;
-      };
-      readonly handoff?: { readonly fromTitle: string; readonly context: string };
-    },
+    input: ExternalPromptInput,
     signal?: AbortSignal,
   ): Promise<ViewExternalSnapshot> {
     const { initialSnapshot, completion } = await this.prepareAndLaunchPrompt(input, signal);
@@ -961,26 +968,9 @@ export class ExternalSessionService {
     return initialSnapshot;
   }
 
-  /**
-   * 向外部会话发送一轮输入并等待该轮结算完成。
-   *
-   * 双轨恢复语义：
-   * - 若子进程仍在场且为 `'idle'`，直接发送；
-   * - 若会话已结束/空闲回收，仅当 `canContinue === true`（`resumable` 为真且 `configDigest` 未漂移）时自动拉起子进程恢复续聊，
-   *   否则拒绝并明确提示当前为只读历史归档。
-   */
+  /** 向外部会话发送一轮输入并等待该轮结算完成（支持离线恢复与结构化跨项目引用装配）。 */
   async promptSession(
-    input: {
-      readonly sessionId: string;
-      readonly text: string;
-      readonly expectedWorkspaceRoot?: string;
-      readonly configOverrides?: {
-        readonly modelId?: string;
-        readonly modeId?: string;
-        readonly thoughtLevel?: string;
-      };
-      readonly handoff?: { readonly fromTitle: string; readonly context: string };
-    },
+    input: ExternalPromptInput,
     signal?: AbortSignal,
   ): Promise<ViewExternalSnapshot> {
     const { completion } = await this.prepareAndLaunchPrompt(input, signal);
@@ -988,17 +978,7 @@ export class ExternalSessionService {
   }
 
   private async prepareAndLaunchPrompt(
-    input: {
-      readonly sessionId: string;
-      readonly text: string;
-      readonly expectedWorkspaceRoot?: string;
-      readonly configOverrides?: {
-        readonly modelId?: string;
-        readonly modeId?: string;
-        readonly thoughtLevel?: string;
-      };
-      readonly handoff?: { readonly fromTitle: string; readonly context: string };
-    },
+    input: ExternalPromptInput,
     signal?: AbortSignal,
   ): Promise<{
     readonly initialSnapshot: ViewExternalSnapshot;
@@ -1143,10 +1123,25 @@ export class ExternalSessionService {
             activeSlot.record.title)
           : activeSlot.record.title;
 
-      activeSlot.projector.beginUserTurn(promptText, input.handoff?.fromTitle);
-      const wirePromptText = input.handoff?.context
-        ? `${input.handoff.context}\n\n${promptText}`
-        : promptText;
+      const resolvedRefs = await resolveExternalPromptReferences(this.sessionOpsCtx(), {
+        sessionId: activeSlot.record.id,
+        currentProjectRoot: activeProjectRoot,
+        userPrompt: promptText,
+        handoffContext: input.handoff?.context,
+        references: input.references,
+        secrets: activeSlot.secrets,
+      });
+      const displayText = resolvedRefs.displayPrompt;
+      const wirePromptText = resolvedRefs.wirePromptText;
+      const referenceLabels = resolvedRefs.displayReferences.map((item) =>
+        item.kind === 'file'
+          ? `@${item.label}${item.projectDisplayName ? ` (${item.projectDisplayName})` : ''}`
+          : `@${item.label}${item.projectDisplayName ? ` (${item.projectDisplayName})` : ''}`,
+      );
+      activeSlot.projector.beginUserTurn(displayText, input.handoff?.fromTitle, {
+        expectedEchoText: wirePromptText,
+        ...(referenceLabels.length > 0 ? { referenceLabels } : {}),
+      });
       const frozenTurnMeta = this.buildSlotTurnMeta(activeSlot);
       const opId = `extop_${randomUUID().slice(0, 8)}`;
       activeSlot.operation = { id: opId, phase: 'running' };
@@ -1167,13 +1162,14 @@ export class ExternalSessionService {
       this.flushSlotImmediate(activeSlot);
       const initialSnapshot = this.buildLiveSnapshot(activeSlot);
 
+      let postTurnEndTree: string | undefined;
       const finalizePostTurnCheckpoint = async (
         startTree?: string,
         startCommitOid?: string,
       ): Promise<ViewDiffSummary | undefined> => {
         if (!this.checkpoints || !startTree) return activeSlot.record.diffSummary;
         try {
-          await this.checkpoints.capturePostTurn({
+          const rec = await this.checkpoints.capturePostTurn({
             projectRoot: activeProjectRoot,
             executionRoot: activeExecutionRoot,
             sessionId: activeSlot.record.id,
@@ -1182,6 +1178,7 @@ export class ExternalSessionService {
             ...(startCommitOid ? { startCommitOid } : {}),
             label: updatedTitle,
           });
+          postTurnEndTree = rec?.endTree;
           return await this.computeRecordDiffSummary(activeSlot.record);
         } catch {
           return activeSlot.record.diffSummary;
@@ -1205,6 +1202,12 @@ export class ExternalSessionService {
             if (preRes?.captured) {
               preTurnStartTree = preRes.startTree;
               preTurnStartCommitOid = preRes.commitOid;
+              activeSlot.activeTurnBaseline = {
+                turnId: opId,
+                ordinal: turnOrdinal,
+                startTree: preRes.startTree,
+                skippedUntrackedFiles: preRes.skippedUntrackedFiles ?? [],
+              };
             }
           }
           const turnRes = await activeSlot.handle.prompt(wirePromptText, signal);
@@ -1228,6 +1231,15 @@ export class ExternalSessionService {
           else activeSlot.projector.completeTurn(turnRes.usage, settledTurnMeta);
           activeSlot.operation = { id: opId, phase: 'idle', result: status };
           this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, status));
+          void Promise.resolve(
+            input.onTurnSettled?.({
+              status,
+              turnId: opId,
+              baselineTree: preTurnStartTree,
+              snapshotTree: postTurnEndTree,
+              skippedUntrackedFiles: activeSlot.activeTurnBaseline?.skippedUntrackedFiles,
+            }),
+          ).catch(() => {});
 
           if (turnRes.processTerminated) {
             if (nextDiffSummary !== undefined) {
@@ -1273,6 +1285,14 @@ export class ExternalSessionService {
             ) ?? '执行失败';
           activeSlot.operation = { id: opId, phase: 'idle', result: 'failed' };
           this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, 'failed'));
+          void Promise.resolve(
+            input.onTurnSettled?.({
+              status: 'failed',
+              turnId: opId,
+              baselineTree: preTurnStartTree,
+              snapshotTree: postTurnEndTree,
+            }),
+          ).catch(() => {});
           this.pushSlotNotice(activeSlot, {
             id: `notice-${randomUUID().slice(0, 8)}`,
             level: 'error',
@@ -1299,6 +1319,7 @@ export class ExternalSessionService {
           });
           throw sanitizedErr;
         } finally {
+          activeSlot.activeTurnBaseline = undefined;
           coordHandle?.release();
         }
       })();
@@ -1477,6 +1498,49 @@ export class ExternalSessionService {
     await slot.closing;
   }
 
+  /** 重命名外部代理会话（活跃或归档均支持）、回收空闲槽位让路审查及读取在途基线快照。 */
+  renameSession = (input: {
+    readonly sessionId: string;
+    readonly title: string;
+    readonly expectedWorkspaceRoot?: string;
+  }) => executeExternalSessionRename(this.sessionOpsCtx(), input);
+  reclaimIdleSlotForReview = (excludeSessionId?: string) =>
+    reclaimIdleExternalSlot(this.sessionOpsCtx(), excludeSessionId);
+  getActiveTurnBaseline(
+    sessionId: string,
+    expectedWorkspaceRoot?: string,
+  ): ExternalActiveTurnBaseline | undefined {
+    const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
+    const slot = this.liveSlots.get(resolvedId);
+    if (!slot) return undefined;
+    this.verifyExpectedWorkspace(this.recordProjectRootOf(slot.record), expectedWorkspaceRoot);
+    return slot.activeTurnBaseline;
+  }
+  private sessionOpsCtx(): ExternalSessionOpsContext {
+    return {
+      homeDir: this.homeDir,
+      registry: this.registry,
+      liveSlots: this.liveSlots,
+      openingSessions: this.openingSessions,
+      maxActiveProcesses: this.maxActiveProcesses,
+      logger: this.options.eventLogger,
+      resolveSessionId: this.resolveSessionId.bind(this),
+      verifyWorkspace: (rec, r) => this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), r),
+      checkpoints: this.checkpoints,
+      requireTrustedRecord: (rec, opts) => this.requireTrustedRecord(rec, opts),
+      collectSecrets: (root, harnessId) =>
+        this.collectSecrets(
+          root,
+          harnessId ? this.buildResolvedHarnessMap().get(harnessId) : undefined,
+        ),
+      updateSlotRecord: (slot, patch) => this.updateSlotRecord(slot as LiveSessionSlot, patch),
+      flushSlotImmediate: (slot) => this.flushSlotImmediate(slot as LiveSessionSlot),
+      closeSession: this.closeSession.bind(this),
+      notifyListChanged: (rec) =>
+        this.notifyListChanged(rec ? this.recordProjectRootOf(rec) : undefined),
+    };
+  }
+
   /** 逻辑归档、取消归档与物理删除外部代理会话。 */
   archiveSession = (id: string, root?: string) =>
     executeExternalSessionArchive(this.archiveCtx(), id, true, root);
@@ -1500,105 +1564,10 @@ export class ExternalSessionService {
     };
   }
 
-  /**
-   * 列出指定外部会话已捕获的轮次级 Shadow Git 检查点摘要。
-   *
-   * 前置约束：必须属于已信任主项目，且若工作树目录仍在盘则必须通过四步 `.git` 回链验真。
-   */
-  async listSessionCheckpoints(
-    sessionId: string,
-    expectedWorkspaceRoot?: string,
-  ): Promise<ViewCheckpointItem[]> {
-    const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
-    const record = this.liveSlots.get(resolvedId)?.record ?? this.registry.getRecord(resolvedId);
-    if (!record) {
-      throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部会话 '${sessionId}'`);
-    }
-    const { projectRoot, executionRoot } = this.requireTrustedRecord(record, {
-      allowRemovedWorktreeForReadOnly: true,
-    });
-    this.verifyExpectedWorkspace(projectRoot, expectedWorkspaceRoot);
-    if (!this.checkpoints || !fs.existsSync(executionRoot)) return [];
-    const secrets = this.collectSecrets(projectRoot);
-    const items = await this.checkpoints.listCheckpoints({
-      projectRoot,
-      executionRoot,
-      sessionId: record.id,
-    });
-    return items.map((item) => ({
-      ordinal: item.ordinal,
-      createdAt: item.createdAt,
-      startTree: item.startTree,
-      endTree: item.endTree,
-      additions: item.additions,
-      deletions: item.deletions,
-      changedFilesCount: item.changedFiles.length,
-      ...(item.label ? { label: sanitizeDisplayText(redactText(item.label, secrets), 120) } : {}),
-    }));
-  }
-
-  /**
-   * 读取指定外部会话单轮或跨轮聚合的真实文件 Diff 明细。
-   */
-  async diffSessionCheckpoints(input: {
-    readonly sessionId: string;
-    readonly expectedWorkspaceRoot?: string;
-    readonly ordinal?: number;
-    readonly fromOrdinal?: number;
-    readonly toOrdinal?: number;
-    readonly includeLiveWorktree?: boolean;
-    readonly signal?: AbortSignal;
-  }): Promise<{
-    readonly available: boolean;
-    readonly files: ViewFileDiff[];
-    readonly additions: number;
-    readonly deletions: number;
-    readonly truncated: boolean;
-  }> {
-    const resolvedId = this.resolveSessionId(input.sessionId, input.expectedWorkspaceRoot);
-    const record = this.liveSlots.get(resolvedId)?.record ?? this.registry.getRecord(resolvedId);
-    if (!record) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_CONFIG_INVALID',
-        `未找到外部会话 '${input.sessionId}'`,
-      );
-    }
-    const { projectRoot, executionRoot } = this.requireTrustedRecord(record, {
-      allowRemovedWorktreeForReadOnly: true,
-    });
-    this.verifyExpectedWorkspace(projectRoot, input.expectedWorkspaceRoot);
-    if (!this.checkpoints || !fs.existsSync(executionRoot)) {
-      return { available: false, files: [], additions: 0, deletions: 0, truncated: false };
-    }
-    const secrets = this.collectSecrets(projectRoot);
-    const result = await this.checkpoints.diff({
-      projectRoot,
-      executionRoot,
-      sessionId: record.id,
-      ...(input.ordinal !== undefined ? { ordinal: input.ordinal } : {}),
-      ...(input.fromOrdinal !== undefined ? { fromOrdinal: input.fromOrdinal } : {}),
-      ...(input.toOrdinal !== undefined ? { toOrdinal: input.toOrdinal } : {}),
-      ...(input.includeLiveWorktree !== undefined
-        ? { includeLiveWorktree: input.includeLiveWorktree }
-        : {}),
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-    return {
-      available: result.available,
-      additions: result.additions,
-      deletions: result.deletions,
-      truncated: result.truncated,
-      files: result.files.map((f) => ({
-        path: redactText(f.path, secrets),
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        binary: f.binary,
-        patch: redactText(f.patch, secrets),
-        truncated: f.truncated,
-      })),
-    };
-  }
+  listSessionCheckpoints = (sessionId: string, expectedWorkspaceRoot?: string) =>
+    listExternalSessionCheckpoints(this.sessionOpsCtx(), sessionId, expectedWorkspaceRoot);
+  diffSessionCheckpoints = (input: Parameters<typeof diffExternalSessionCheckpoints>[1]) =>
+    diffExternalSessionCheckpoints(this.sessionOpsCtx(), input);
 
   /**
    * 仅将外部会话在指定轮次之后修改的归因磁盘文件还原到 `targetOrdinal` 水位（不伪造截断外部代理私有对话历史）。

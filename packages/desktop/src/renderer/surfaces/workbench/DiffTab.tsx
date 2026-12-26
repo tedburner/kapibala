@@ -19,7 +19,11 @@ import {
 } from '../../ui/index.js';
 import { DiffAnnotationSummary } from './DiffAnnotationSummary.js';
 import { DiffGitPanel } from './DiffGitPanel.js';
-import { DiffPatchViewport } from './DiffPatchViewport.js';
+import {
+  DiffPatchViewport,
+  type DiffReviewFindingDisposition,
+  type DiffReviewFindingItem,
+} from './DiffPatchViewport.js';
 import {
   type ApplyWorktreeMergeResult,
   type DiffRestoreTarget,
@@ -60,6 +64,12 @@ export interface DiffTabProps {
   readonly initialRestoreConflicts?: readonly string[];
   readonly initialMergeConflicts?: readonly string[];
   readonly mergePreview?: ViewMergePreview | null;
+  readonly reviewFindings?: readonly DiffReviewFindingItem[];
+  readonly focusLine?: { readonly side?: 'old' | 'new'; readonly line: number } | null;
+  readonly onDispositionFinding?: (
+    findingId: string,
+    disposition: DiffReviewFindingDisposition,
+  ) => void;
   readonly onScopeChange?: (scope: DiffScopeMode, checkpointOrdinal?: number) => void;
   readonly onSelectCheckpoint?: (ordinal: number) => void;
   readonly onSelectFile?: (path: string) => void;
@@ -99,6 +109,9 @@ export function DiffTab({
   initialRestoreConflicts = [],
   initialMergeConflicts = [],
   mergePreview,
+  reviewFindings,
+  focusLine,
+  onDispositionFinding,
   onScopeChange,
   onSelectCheckpoint,
   onSelectFile,
@@ -414,7 +427,14 @@ export function DiffTab({
           </section>
 
           {activeFile ? (
-            <DiffPatchViewport file={activeFile} viewMode={viewMode} sessionKey={sessionKey} />
+            <DiffPatchViewport
+              file={activeFile}
+              viewMode={viewMode}
+              sessionKey={sessionKey}
+              reviewFindings={reviewFindings}
+              focusLine={focusLine}
+              onDispositionFinding={onDispositionFinding}
+            />
           ) : null}
 
           {sessionKey ? <DiffAnnotationSummary sessionKey={sessionKey} isEn={isEn} /> : null}

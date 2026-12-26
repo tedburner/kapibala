@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   UnifiedPreviewableCodeBlock,
   UnifiedThreadViewModel,
@@ -81,6 +81,7 @@ export interface VirtualTurnListProps {
   readonly onThinkingExpandedChange?: (stepId: string, expanded: boolean) => void;
   readonly onContinue?: () => void;
   readonly onReport?: (message: string) => void;
+  readonly collaborationSlot?: ReactNode;
 }
 
 /**
@@ -105,6 +106,7 @@ export function VirtualTurnList({
   onThinkingExpandedChange,
   onContinue,
   onReport,
+  collaborationSlot,
 }: VirtualTurnListProps) {
   const { locale, t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -308,6 +310,8 @@ export function VirtualTurnList({
               );
             })}
           </div>
+
+          {collaborationSlot ?? null}
 
           {isStreamingPhase ? (
             <output aria-live="polite" className="inline-flex items-center gap-2 py-2 text-xs">

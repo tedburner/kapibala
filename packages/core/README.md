@@ -1,6 +1,6 @@
 # Kapibala Core SDK
 
-`@kiturone/kapibala` 是 Kapibala 的 Headless Agent Harness，保持 **0 外部运行时依赖**，提供会话循环、原生多协议模型接入、工具与风险分级权限裁决、路径硬禁区、JSONL 因果树历史存储、两级上下文压缩与按需技能加载，不绑定任何终端或 GUI。
+`@kiturone/kapibala` 是 Kapibala 的 Headless Agent Harness，运行时依赖仅限受控白名单（当前只有 `webxtract`，供 `web_fetch` 提取网页正文），提供会话循环、原生多协议模型接入、工具与风险分级权限裁决、路径硬禁区、JSONL 因果树历史存储、两级上下文压缩与按需技能加载，不绑定任何终端或 GUI。
 
 环境要求：Node.js 20 或更高版本。
 

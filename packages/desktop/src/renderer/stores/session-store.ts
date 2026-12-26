@@ -22,13 +22,25 @@ export function buildDraftScopeKey(
   return `launchpad:${workspaceId ?? 'default'}`;
 }
 
-/** 输入坞顶部 `@` 跨文件/跨会话引用快照胶囊结构（017 §6.4）。 */
+/** 输入坞顶部 `@` 跨文件/跨会话引用快照胶囊结构（017 §6.4 & 027 §1.3/§2.3）。 */
 export interface ReferenceChip {
   readonly id: string;
   readonly kind: 'file' | 'session' | 'symbol';
   readonly label: string;
   readonly target: string;
   readonly preview?: string;
+  /** 跨项目引用来源的不透明项目键（仅 Host 侧解析，不向 wire 暴露裸绝对路径）。 */
+  readonly sourceProjectKey?: string;
+  /** 来源项目可读显示名（跨项目胶囊徽标展示）。 */
+  readonly projectName?: string;
+  /** 会话引用锚定的分支 ID。 */
+  readonly branchId?: string;
+  /** 会话引用冻结快照截止记录 ID（防后续新消息漂移）。 */
+  readonly untilRecordId?: string;
+  /** 文件行段引用起始行（1-indexed）。 */
+  readonly startLine?: number;
+  /** 文件行段引用结束行（1-indexed）。 */
+  readonly endLine?: number;
 }
 
 /** 输入坞暂存的已入库图片胶囊（仅在渲染内存缓存可选即时缩略图 URL，发送只传 `attachment`）。 */

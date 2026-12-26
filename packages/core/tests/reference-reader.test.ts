@@ -317,4 +317,103 @@ describe('SessionReferenceReader - 跨会话引用只读读取', () => {
     expect(candidates[0].messageCount).toBe(1);
     expect(candidates[0].delegation).toBe(false);
   });
+
+  it('untilRecordId 冻结边界：源分支追加新消息不漂移，缺失或跨分支锚点抛 REFERENCE_RECORD_NOT_FOUND', async () => {
+    const manager = new SessionManager({ workspaceRoot: projectADir, homeDirectory: tmpHome });
+    const session = await manager.create();
+    let time = Date.now();
+    for (const [id, role, text] of [
+      ['m1', 'user', '第一条问题'],
+      ['m2', 'assistant', '第一条回答'],
+      ['m3', 'user', '第二条问题'],
+      ['m4', 'assistant', '第二条回答'],
+    ] as const) {
+      await session.store.append({
+        id,
+        role,
+        timestamp: time++,
+        content: [{ type: 'text', text }],
+      });
+    }
+    const recordsBefore = await session.store.readRecords();
+    const recordIdByMessageId = new Map<string, string>();
+    for (const record of recordsBefore) {
+      if (record.type !== 'message') continue;
+      const messageId = (record.payload as { id?: string }).id;
+      if (messageId) recordIdByMessageId.set(messageId, record.recordId);
+    }
+    const anchorM3 = recordIdByMessageId.get('m3')!;
+
+    // 模拟排队/重试期间源分支继续追加消息
+    await session.store.append({
+      id: 'm5',
+      role: 'user',
+      timestamp: time++,
+      content: [{ type: 'text', text: '冻结后新增的第五条' }],
+    });
+    await session.store.append({
+      id: 'm6',
+      role: 'assistant',
+      timestamp: time++,
+      content: [{ type: 'text', text: '冻结后新增的第六条' }],
+    });
+
+    // 在另一条分支上写入一条记录，用于验证跨分支 untilRecordId 被拒绝
+    await session.store.createBranch('side-branch', anchorM3);
+    await session.store.selectBranch('side-branch');
+    await session.store.append({
+      id: 'side1',
+      role: 'user',
+      timestamp: time++,
+      content: [{ type: 'text', text: '旁支消息' }],
+    });
+    const allRecords = await session.store.readRecords();
+    const sideRecordId = allRecords.find(
+      (record) => record.type === 'message' && (record.payload as { id?: string }).id === 'side1',
+    )!.recordId;
+    await session.store.selectBranch('main');
+    await session.release();
+
+    const reader = new SessionReferenceReader({ homeDirectory: tmpHome });
+
+    // 未指定 untilRecordId 时取到最新尾部（含 m5/m6）
+    const latest = await reader.read({
+      projectRoot: projectADir,
+      sessionId: session.conversationId,
+      limit: 2,
+    });
+    expect(latest.records.map((record) => record.text)).toEqual([
+      '冻结后新增的第五条',
+      '冻结后新增的第六条',
+    ]);
+
+    // 指定 untilRecordId = m3 时，只取截至 m3（含）为止的最近 2 条，绝不漂移到 m4/m5/m6
+    const frozen = await reader.read({
+      projectRoot: projectADir,
+      sessionId: session.conversationId,
+      branchId: 'main',
+      untilRecordId: anchorM3,
+      limit: 2,
+    });
+    expect(frozen.records.map((record) => record.text)).toEqual(['第一条回答', '第二条问题']);
+
+    // untilRecordId 落在其他分支上 -> REFERENCE_RECORD_NOT_FOUND
+    await expect(
+      reader.read({
+        projectRoot: projectADir,
+        sessionId: session.conversationId,
+        branchId: 'main',
+        untilRecordId: sideRecordId,
+      }),
+    ).rejects.toMatchObject({ code: 'REFERENCE_RECORD_NOT_FOUND' });
+
+    // untilRecordId 不存在 -> REFERENCE_RECORD_NOT_FOUND
+    await expect(
+      reader.read({
+        projectRoot: projectADir,
+        sessionId: session.conversationId,
+        untilRecordId: 'non-existent-record-id',
+      }),
+    ).rejects.toMatchObject({ code: 'REFERENCE_RECORD_NOT_FOUND' });
+  });
 });

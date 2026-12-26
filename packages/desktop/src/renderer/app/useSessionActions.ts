@@ -272,6 +272,11 @@ export function useSessionActions(api: DesktopAPI, rt: RuntimeBag) {
     activeStagedLocal,
     activeStagedToExt,
     activeExtStaged,
+    cancelStagedSelection: () => {
+      setStagedExternalNext(undefined);
+      setStagedLocalToExternal(undefined);
+      setStagedLocalConfig(undefined);
+    },
     fullAccessOpen,
     setFullAccessOpen,
     confirmFullAccess: () =>

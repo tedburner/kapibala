@@ -32,7 +32,9 @@ export interface ArchivedUndoToast {
  * 会话生命周期与确认弹窗状态子 Hook（改名、置顶、直接归档与撤销、永久删除确认、分叉摘要、取消运行、外部进程停止）。
  */
 export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
-  const [pendingRename, setPendingRename] = useState<SessionTarget>();
+  const [pendingRename, setPendingRename] = useState<
+    SessionTarget & { readonly kind?: 'native' | 'external' }
+  >();
   const [pendingArchive, setPendingArchive] = useState<
     SessionTarget & { readonly kind?: 'native' | 'external' }
   >();
@@ -213,12 +215,69 @@ export function useSessionLifecycle(api: DesktopAPI, rt: RuntimeBag) {
           .catch((e) => rt.setError(failureMessage(e)));
       }
     },
+    renameActiveSession:
+      rt.opened || rt.activeExternal
+        ? (nextTitle: string) =>
+            rt.act(async () => {
+              if (rt.activeExternal) {
+                const cur = rt.activeExternal;
+                await api.external.rename({
+                  workspaceId: cur.workspaceId,
+                  sessionId: cur.sessionId,
+                  title: nextTitle,
+                });
+                rt.setActiveExternal((prev) =>
+                  prev && prev.sessionId === cur.sessionId
+                    ? {
+                        ...prev,
+                        snapshot: {
+                          ...prev.snapshot,
+                          session: { ...prev.snapshot.session, title: nextTitle },
+                        },
+                      }
+                    : prev,
+                );
+                await rt.refreshExternalList(cur.workspaceId);
+                return;
+              }
+              await api.session.rename({
+                workspaceId: rt.opened!.workspaceId,
+                conversationId: rt.opened!.conversationId,
+                title: nextTitle,
+              });
+              await rt.refreshHistory();
+            })
+        : undefined,
     confirmRename: (title: string) => {
       if (!pendingRename) return;
       const target = pendingRename;
       setPendingRename(undefined);
       void rt.act(async () => {
-        await api.session.rename({ ...target, title });
+        if (target.kind === 'external') {
+          await api.external.rename({
+            workspaceId: target.workspaceId,
+            sessionId: target.conversationId,
+            title,
+          });
+          rt.setActiveExternal((prev) =>
+            prev && prev.sessionId === target.conversationId
+              ? {
+                  ...prev,
+                  snapshot: {
+                    ...prev.snapshot,
+                    session: { ...prev.snapshot.session, title },
+                  },
+                }
+              : prev,
+          );
+          await rt.refreshExternalList(target.workspaceId);
+          return;
+        }
+        await api.session.rename({
+          workspaceId: target.workspaceId,
+          conversationId: target.conversationId,
+          title,
+        });
         const sp = rt.spaces.find((s) => s.id === target.workspaceId);
         if (sp) await rt.refreshHistory(sp);
       });

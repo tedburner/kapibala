@@ -1,10 +1,15 @@
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
-import type { DesktopAPI, Workspace } from '../../shared/contracts.js';
+import type {
+  DesktopAPI,
+  DesktopInlineCollaborationIntent,
+  DesktopReferenceSelection,
+  Workspace,
+} from '../../shared/contracts.js';
 import { buildExternalSessionKey, buildNativeSessionKey } from '../adapters/index.js';
 import { buildSessionHandoffPayload } from '../handoff-context.js';
 import { type ReferenceChip, buildDraftScopeKey, useSessionStore } from '../stores/index.js';
 import type { SelectedExternalHarness } from '../surfaces/composer/index.js';
-import { buildExternalPromptWithReferences, restoreDraftAndChips } from './useComposerSend.js';
+import { restoreDraftAndChips } from './useComposerSend.js';
 import type { OpenedSession, useDesktopRuntime } from './useDesktopRuntime.js';
 
 type RuntimeBag = ReturnType<typeof useDesktopRuntime>;
@@ -29,11 +34,8 @@ export async function executeExternalOrHandoffSend(params: {
   readonly attachments?: readonly ViewImageAttachment[];
   readonly snapshotChips: readonly ReferenceChip[];
   readonly queued?: boolean;
-  readonly references: readonly {
-    readonly sessionId: string;
-    readonly recordId?: string;
-    readonly branchId?: string;
-  }[];
+  readonly references: readonly DesktopReferenceSelection[];
+  readonly collaboration?: DesktopInlineCollaborationIntent;
   readonly activeExtStaged?: StagedExternalNext;
   readonly activeStagedToExt?: SelectedExternalHarness;
   readonly composerHarness?: SelectedExternalHarness;
@@ -57,6 +59,7 @@ export async function executeExternalOrHandoffSend(params: {
     attachments,
     snapshotChips,
     references,
+    collaboration,
     activeExtStaged,
     activeStagedToExt,
     composerHarness,
@@ -108,10 +111,11 @@ export async function executeExternalOrHandoffSend(params: {
           await rt.client.start(
             { workspaceId: created.workspaceId, sessionId: created.sessionId },
             finalInput,
-            handoff || references.length > 0 || hasAttachments
+            handoff || references.length > 0 || collaboration || hasAttachments
               ? {
                   ...(handoff ? { handoff } : {}),
                   ...(references.length > 0 ? { references } : {}),
+                  ...(collaboration ? { collaboration } : {}),
                   ...(hasAttachments ? { attachments } : {}),
                 }
               : undefined,
@@ -142,19 +146,15 @@ export async function executeExternalOrHandoffSend(params: {
       clearScope(extKey);
       await rt.act(async () => {
         try {
-          const promptText = await buildExternalPromptWithReferences({
-            api,
-            workspaceId: space.id,
-            input: finalInput,
-            chips: snapshotChips,
-          });
           const snap = await api.external.open({
             workspaceId: space.id,
             harnessId: choice.id,
             ...(cur.snapshot.session.title.trim() && cur.snapshot.session.title !== '外部任务'
               ? { title: cur.snapshot.session.title.trim() }
               : {}),
-            prompt: promptText,
+            prompt: finalInput,
+            ...(references.length > 0 ? { references: [...references] } : {}),
+            ...(collaboration ? { collaboration } : {}),
             ...(choice.modelId ? { modelId: choice.modelId } : {}),
             ...(choice.thoughtLevel ? { thoughtLevel: choice.thoughtLevel } : {}),
             ...(choice.modeId ? { modeId: choice.modeId } : {}),
@@ -194,16 +194,12 @@ export async function executeExternalOrHandoffSend(params: {
     clearScope(extKey);
     await rt.act(async () => {
       try {
-        const promptText = await buildExternalPromptWithReferences({
-          api,
-          workspaceId: cur.workspaceId,
-          input: finalInput,
-          chips: snapshotChips,
-        });
         const snap = await api.external.prompt({
           workspaceId: cur.workspaceId,
           sessionId: cur.sessionId,
-          text: promptText,
+          text: finalInput,
+          ...(references.length > 0 ? { references: [...references] } : {}),
+          ...(collaboration ? { collaboration } : {}),
           ...(overrides && Object.keys(overrides).length > 0 ? { configOverrides: overrides } : {}),
         });
         sent = true;
@@ -236,17 +232,13 @@ export async function executeExternalOrHandoffSend(params: {
     clearScope(scopeKey);
     await rt.act(async () => {
       try {
-        const promptText = await buildExternalPromptWithReferences({
-          api,
-          workspaceId: targetSpace.id,
-          input: finalInput,
-          chips: snapshotChips,
-        });
         const snap = await api.external.open({
           workspaceId: targetSpace.id,
           harnessId: activeStagedToExt.id,
           ...(currentTitle && currentTitle !== '新对话' ? { title: currentTitle } : {}),
-          prompt: promptText,
+          prompt: finalInput,
+          ...(references.length > 0 ? { references: [...references] } : {}),
+          ...(collaboration ? { collaboration } : {}),
           ...(activeStagedToExt.modelId ? { modelId: activeStagedToExt.modelId } : {}),
           ...(activeStagedToExt.thoughtLevel
             ? { thoughtLevel: activeStagedToExt.thoughtLevel }
@@ -288,16 +280,12 @@ export async function executeExternalOrHandoffSend(params: {
     clearScope(launchScope);
     await rt.act(async () => {
       try {
-        const promptText = await buildExternalPromptWithReferences({
-          api,
-          workspaceId: targetSpace.id,
-          input: finalInput,
-          chips: snapshotChips,
-        });
         const snap = await api.external.open({
           workspaceId: targetSpace.id,
           harnessId: composerHarness.id,
-          prompt: promptText,
+          prompt: finalInput,
+          ...(references.length > 0 ? { references: [...references] } : {}),
+          ...(collaboration ? { collaboration } : {}),
           ...(composerHarness.modelId ? { modelId: composerHarness.modelId } : {}),
           ...(composerHarness.thoughtLevel ? { thoughtLevel: composerHarness.thoughtLevel } : {}),
           ...(composerHarness.modeId ? { modeId: composerHarness.modeId } : {}),

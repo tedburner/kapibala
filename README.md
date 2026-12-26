@@ -101,6 +101,14 @@ Built-in MCP client with both Stdio and Streamable HTTP transports: each server 
 
 See the dedicated guides for [collaboration](docs/collaboration.md), [privacy redaction](docs/privacy-redaction.md), [credential pools and Vision Bridge](docs/credential-pools.md), [IM channels](docs/channels.md), and the [GitHub workbench](docs/github-workbench.md).
 
+### Cross-project references, restricted code review, and main-content extraction
+
+- **Cross-project references**: `@` in the desktop composer opens one merged result list (files, sessions, skills, agents) with keyboard-switchable category tabs; typing a keyword searches sessions in every trusted project (current project first, showing only the title and project name until one is selected) and pins a selected session as a snapshot chip bound to its source project and cut-off record. Drag text or code files from the OS or the file tree into the composer, or select lines in the source view, to attach `@path#L10-L25` chips; cross-project files are read-only, redacted with the secrets known to both projects, and rejected outside trusted roots.
+- **Restricted code review**: `@`-mention an eligible reviewer (an external agent that passed the no-tool isolation gate, currently Claude Code) to schedule a review after the turn, confirmed in a single-line bar with an adjustable scope, a 1–3 round limit, and optional automatic fix hand-back. The reviewer runs without tools, MCP servers, hooks, or skills, and any tool request aborts the round as a sandbox violation; findings appear as round cards in the timeline and as inline cards in the Diff tab, where they can be adopted (with a note) or dismissed and sent back for fixing. The CLI adds `/review`.
+- **Main-content extraction**: `web_fetch` extracts the article body of an HTML page into Markdown or plain text (`extract_mode: auto | full`) through Core's single pinned dependency, `webxtract`.
+
+Known limitations in v0.1.16: in the desktop app, the after-turn review with the default "current turn" scope and reviews scoped to a specific commit do not start (the timeline shows a "Review Failed" card with the reason), and "Delegate immediately" sends a normal prompt without delegating — see the [v0.1.16 release notes](docs/releases/v0.1.16.md).
+
 **Details that work out of the box:**
 
 - **Native multi-protocol, cached billing, and multimodal vision**: Built in **8 vendors / 20 models** (catalog v6 with official pricing and vision capability flags). Native Anthropic Messages (with automatic `cache_control` breakpoints), OpenAI Responses, and Chat Completions compatibility layers, plus role routing, one shared key per vendor, per-currency cached billing, and a `png/jpeg/gif/webp` paste/drag/`@image`/`read_file` vision loop (non-vision models degrade gracefully to a placeholder instead of erroring).
@@ -206,10 +214,10 @@ Inside the interactive terminal you can manage external agents, delegations, per
 
 ## Headless SDK
 
-The core package `@kiturone/kapibala` keeps **0 external runtime dependencies** and is not tied to any terminal or GUI, so it can be embedded in evaluation pipelines, backend services, or custom front ends:
+The core package `@kiturone/kapibala` keeps runtime dependencies to a controlled allowlist (**one pinned dependency**, `webxtract`, used only by `web_fetch` for page content extraction) and is not tied to any terminal or GUI, so it can be embedded in evaluation pipelines, backend services, or custom front ends:
 
 ```bash
-npm install @kiturone/kapibala          # Zero-runtime-dependency Headless Core
+npm install @kiturone/kapibala          # Headless Core (one pinned runtime dependency)
 npm install @kiturone/kapibala-mcp      # Optional: MCP protocol extension (already bundled in CLI and desktop)
 ```
 
@@ -296,7 +304,7 @@ See the **[GitHub Releases changelog](https://github.com/tedburner/kapibala/rele
 | [Desktop development guide](docs/desktop-development.md) | Desktop four-process boundaries, development debugging, and the [desktop release process](docs/desktop-release.md) |
 | [CLI guide](docs/cli.md) | Command-line options, full slash command set, and terminal shortcuts |
 | [Configuration](docs/configuration.md) | Configuration layers, `$schema` completion, built-in model catalog, and automatic migration |
-| [Collaboration and history import](docs/collaboration.md) | `/btw`, `/advisor`, `/handoff`, and read-only Claude Code / Codex history import |
+| [Collaboration and history import](docs/collaboration.md) | `/btw`, `/advisor`, `/handoff`, `/review` isolated code review, cross-project references, and read-only Claude Code / Codex history import |
 | [Privacy redaction](docs/privacy-redaction.md) | Local transparent pre-model redaction, placeholders, custom rules, and fail-closed boundaries |
 | [Credential pools and Vision Bridge](docs/credential-pools.md) | Multi-account pools, `/balance`, `models.dev` suggestions, and Vision Bridge |
 | [IM channels](docs/channels.md) | Feishu long-connection and Slack Socket Mode bots, whitelist and routing safety |

@@ -6,6 +6,11 @@ export {
   ContextTab,
   type ContextTabProps,
 } from './context/ContextTab.js';
+export type {
+  DiffReviewFindingDisposition,
+  DiffReviewFindingItem,
+  DiffReviewFindingSeverity,
+} from './DiffInlineCards.js';
 export {
   type DiffScopeMode,
   DiffTab,
@@ -39,6 +44,7 @@ export type {
   WorkspaceFileSearchResult,
 } from './file-types.js';
 export {
+  type FileLineSelection,
   FileSourceView,
   type FileSourceViewProps,
 } from './FileSourceView.js';

@@ -7,6 +7,7 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 export * from './types-v019.js';
+export * from './types-v0116.js';
 /**
  * 初始化报价；凭证只用于本地认证，不得进入日志或历史。
  * `protocolVersion` 为整数代际，服务端严格相等校验；新增能力通过 `capabilities` 协商。
@@ -410,16 +411,16 @@ export interface WireReferenceSelection {
   branchId?: string;
 }
 
-/** `reference/candidates` 返回的同项目桶候选会话摘要。 */
+/** `reference/candidates` 与 `reference/search` 返回的候选及检索命中项。 */
 export interface WireReferenceCandidateItem {
   sessionId: string;
   title: string;
   lastActivityAt: number;
   messageCount: number;
   isDelegation?: boolean;
+  sourceProjectKey?: string;
+  projectDisplayName?: string;
 }
-
-/** `reference/search` 返回的同项目桶消息级全文检索命中项。 */
 export interface WireReferenceSearchHit {
   sessionId: string;
   title: string;
@@ -428,6 +429,8 @@ export interface WireReferenceSearchHit {
   role: 'user' | 'assistant' | 'branch_summary';
   snippet: string;
   timestamp: number;
+  sourceProjectKey?: string;
+  projectDisplayName?: string;
 }
 
 /** `reference/read` 返回的冻结可见消息快照。 */
@@ -825,15 +828,9 @@ export type RequestParams = {
     resolution: WireQuestionResolution;
   };
   'approval/request': ApprovalPrompt;
-  'reference/candidates': { workspaceRoot: string; limit?: number };
-  'reference/search': { workspaceRoot: string; query: string; limit?: number };
-  'reference/read': {
-    workspaceRoot: string;
-    sessionId: string;
-    recordIds?: string[];
-    branchId?: string;
-    limit?: number;
-  };
+  'reference/candidates': import('./types-v0116.js').WireReferenceCandidatesParams;
+  'reference/search': import('./types-v0116.js').WireReferenceSearchParams;
+  'reference/read': import('./types-v0116.js').WireReferenceReadParams;
   'checkpoint/list': { sessionId: string; external?: boolean };
   'checkpoint/diff': {
     sessionId: string;
@@ -996,7 +993,8 @@ export type RequestParams = {
   'lsp/approve': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'lsp/revoke': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'host/shutdown': Record<string, never>;
-} & import('./types-v019.js').V019RequestParams;
+} & import('./types-v019.js').V019RequestParams &
+  import('./types-v0116.js').V0116RequestParams;
 
 /** 本地协议传输的日志严重度。 */
 export type WireLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
@@ -1250,10 +1248,11 @@ export type WireNotification =
       method: 'session/event';
       params: WireEvent;
     }
+  | { jsonrpc: '2.0'; method: 'external/event'; params: ExternalWireEvent }
   | {
       jsonrpc: '2.0';
-      method: 'external/event';
-      params: ExternalWireEvent;
+      method: 'collaboration/updated';
+      params: import('./types-v0116.js').WireCollaborationUpdateEvent;
     };
 
 /** 分帧器和客户端只消费已经过边界校验的消息。 */

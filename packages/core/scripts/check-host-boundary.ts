@@ -185,23 +185,39 @@ export function scanMcpBoundary(mcpSourceDir: string): McpBoundaryViolation[] {
   return findMcpBoundaryViolations(collectSourceFiles(mcpSourceDir));
 }
 
-/** 检查 Core 运行时依赖，断言 dependencies 必须为空（运行时 0 外部依赖）。 */
-export function checkCoreZeroRuntimeDependencies(corePackageJsonPath: string): {
+/**
+ * Core 允许的受控运行时依赖白名单。
+ * 准入约束：仅限纯 JS、零传递依赖、不耦合宿主 UI/终端的轻量算法包，避免 Core 依赖树失控。
+ */
+export const ALLOWED_CORE_RUNTIME_DEPENDENCIES: ReadonlySet<string> = new Set(['webxtract']);
+
+/**
+ * 检查 Core 运行时依赖，断言 `dependencies` 全部位于受控白名单内。
+ * 缺失 `package.json` 或出现未登记依赖时返回 `valid: false` 与违规包名列表。
+ */
+export function checkCoreRuntimeDependencies(corePackageJsonPath: string): {
   valid: boolean;
   dependencies: string[];
+  disallowed: string[];
 } {
   if (!fs.existsSync(corePackageJsonPath)) {
-    return { valid: false, dependencies: ['package.json missing'] };
+    return {
+      valid: false,
+      dependencies: ['package.json missing'],
+      disallowed: ['package.json missing'],
+    };
   }
   const content = JSON.parse(fs.readFileSync(corePackageJsonPath, 'utf-8'));
   const deps = Object.keys(content.dependencies ?? {});
+  const disallowed = deps.filter((dep) => !ALLOWED_CORE_RUNTIME_DEPENDENCIES.has(dep));
   return {
-    valid: deps.length === 0,
+    valid: disallowed.length === 0,
     dependencies: deps,
+    disallowed,
   };
 }
 
-/** CLI 入口：扫描 Core 与 MCP 源码目录，并检查 Core 运行时依赖，存在违规时把退出码置 1。 */
+/** CLI 入口：扫描 Core 与 MCP 源码目录，并检查 Core 受控运行时依赖，存在违规时把退出码置 1。 */
 export function runCheckCoreBoundaryCli(coreSourceDir = 'packages/core/src'): void {
   const resolvedCoreDir = path.resolve(coreSourceDir);
   const coreViolations = scanCoreHostBoundary(resolvedCoreDir);
@@ -210,7 +226,7 @@ export function runCheckCoreBoundaryCli(coreSourceDir = 'packages/core/src'): vo
   const mcpViolations = fs.existsSync(mcpSourceDir) ? scanMcpBoundary(mcpSourceDir) : [];
 
   const corePkgPath = path.resolve('packages/core/package.json');
-  const depCheck = checkCoreZeroRuntimeDependencies(corePkgPath);
+  const depCheck = checkCoreRuntimeDependencies(corePkgPath);
 
   let hasError = false;
 
@@ -236,7 +252,7 @@ export function runCheckCoreBoundaryCli(coreSourceDir = 'packages/core/src'): vo
 
   if (!depCheck.valid) {
     console.error(
-      `\n⛔ [Architecture] Core 包含运行时依赖: ${depCheck.dependencies.join(', ')}（Core 必须保持运行时零依赖）。\n`,
+      `\n⛔ [Architecture] Core 包含未登记的运行时依赖: ${depCheck.disallowed.join(', ')}（仅允许受控白名单: ${[...ALLOWED_CORE_RUNTIME_DEPENDENCIES].join(', ')}）。\n`,
     );
     hasError = true;
   }
@@ -244,7 +260,7 @@ export function runCheckCoreBoundaryCli(coreSourceDir = 'packages/core/src'): vo
   if (hasError) {
     process.exitCode = 1;
   } else {
-    console.log('✔ [Architecture] Headless Core 与 MCP 架构边界及运行时零依赖校验通过。');
+    console.log('✔ [Architecture] Headless Core 与 MCP 架构边界及受控运行时依赖校验通过。');
   }
 }
 

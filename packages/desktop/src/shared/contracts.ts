@@ -6,6 +6,32 @@ import {
   archivedSessionPreviewSchema as archivedSessionPreview,
 } from './contracts-v0114.js';
 import { type V0115DesktopApiExtension, V0115_PARAMS, V0115_RESULTS } from './contracts-v0115.js';
+import {
+  type DesktopCollaborationAgentRef,
+  type DesktopCollaborationFinding,
+  type DesktopCollaborationReviewReport,
+  type DesktopCollaborationRun,
+  type DesktopCollaborationTarget,
+  type DesktopCollaborationUpdateEvent,
+  type DesktopInlineCollaborationIntent,
+  type DesktopReferenceSelection,
+  type V0116DesktopApiExtension,
+  V0116_PARAMS,
+  V0116_RESULTS,
+  collaborationUpdatedNotificationSchema,
+  inlineCollaborationIntentSchema,
+  v0116ReferenceSelectionSchema,
+} from './contracts-v0116.js';
+export type {
+  DesktopCollaborationAgentRef,
+  DesktopCollaborationFinding,
+  DesktopCollaborationReviewReport,
+  DesktopCollaborationRun,
+  DesktopCollaborationTarget,
+  DesktopCollaborationUpdateEvent,
+  DesktopInlineCollaborationIntent,
+  DesktopReferenceSelection,
+};
 import { type V019DesktopApiExtension, V019_PARAMS, V019_RESULTS } from './contracts-v019.js';
 import {
   type DesktopPreferences,
@@ -520,6 +546,7 @@ const runReceipt = z
     settledAt: z.number().optional(),
     result: result.optional(),
     error: error.optional(),
+    collaborationRunId: id.optional(),
   })
   .strict();
 const subagentOrigin = z
@@ -1358,6 +1385,9 @@ const externalHarness = z
     enabled: z.boolean(),
     /** 是否允许被 `delegate_external` 程序化派发；内置 antigravity 固定 false。 */
     allowProgrammaticDispatch: z.boolean().optional(),
+    /** 是否已通过无工具受限隔离门禁，可作为自动审查者；未验证驱动一律 false。 */
+    restrictedReview: z.boolean().optional(),
+    restrictedReviewReason: text.optional(),
     quotaSupported: z.boolean().optional(),
     probe: externalProbe.optional(),
     cachedConfigOptions: z.array(externalConfigOption).max(16).optional(),
@@ -1427,6 +1457,7 @@ const externalSession = z
     transport: externalTransport,
     workspaceRoot: text,
     title: text,
+    customTitle: z.boolean().optional(),
     status: externalSessionStatus,
     resumable: z.boolean(),
     canContinue: z.boolean(),
@@ -1440,6 +1471,7 @@ const externalSession = z
     lastError: text.optional(),
     worktree: worktreeSummary.optional(),
     diffSummary: diffSummary.optional(),
+    collaborationRunId: id.optional(),
   })
   .strict();
 const externalApproval = z
@@ -1477,45 +1509,7 @@ const externalSnapshot = z
     configOptions: z.array(externalConfigOption).max(16).optional(),
     worktree: worktreeSummary.optional(),
     diffSummary: diffSummary.optional(),
-  })
-  .strict();
-
-const referenceSelection = z
-  .object({
-    sessionId: id,
-    recordId: id.optional(),
-    branchId: id.optional(),
-  })
-  .strict();
-const referenceRole = z.enum(['user', 'assistant', 'branch_summary']);
-const referenceCandidateItem = z
-  .object({
-    sessionId: id,
-    title: text,
-    lastActivityAt: z.number().int().nonnegative(),
-    messageCount: z.number().int().nonnegative(),
-    isDelegation: z.boolean().optional(),
-  })
-  .strict();
-const referenceSearchHit = z
-  .object({
-    sessionId: id,
-    title: text,
-    recordId: id,
-    branchId: id,
-    role: referenceRole,
-    snippet: text,
-    timestamp: z.number().int().nonnegative(),
-  })
-  .strict();
-const referenceRecordSnapshot = z
-  .object({
-    recordId: id,
-    role: referenceRole,
-    branchId: id,
-    timestamp: z.number().int().nonnegative(),
-    text,
-    truncated: z.boolean(),
+    collaborationRunId: id.optional(),
   })
   .strict();
 
@@ -1611,6 +1605,7 @@ export const PARAMS = {
   'app.openExternal': z.object({ url: z.url().max(2048) }).strict(),
   ...V0114_PARAMS,
   ...V0115_PARAMS,
+  ...V0116_PARAMS,
   'preferences.read': empty,
   'preferences.update': preferencesPatch,
   'workspace.openDefault': empty,
@@ -1996,10 +1991,12 @@ export const PARAMS = {
       targetMessageId: id.optional(),
       /** 跨代理接力上下文：以受控 `promptSource` 注入请求，不在用户气泡平铺历史文本。 */
       handoff: handoffPayload.optional(),
-      /** 跨会话引用身份选择（客户端只传身份，宿主在运行锁内读取冻结并脱敏展开）。 */
-      references: z.array(referenceSelection).max(8).optional(),
+      /** 跨会话/跨项目文件引用身份选择（客户端只传身份，宿主在运行锁内读取冻结并脱敏展开）。 */
+      references: z.array(v0116ReferenceSelectionSchema).max(16).optional(),
       /** 已入库的多模态图片附件元数据列表（单条消息上限 5 张）。 */
       attachments: z.array(imageAttachmentSchema).max(5).optional(),
+      /** 随本轮原子绑定的多 Agent 协作审查意图。 */
+      collaboration: inlineCollaborationIntentSchema.optional(),
     })
     .refine((data) => data.input.length > 0 || (data.attachments?.length ?? 0) > 0, {
       message: 'Either text input or image attachments must be provided',
@@ -2058,28 +2055,6 @@ export const PARAMS = {
       'cancel',
     ]),
   }),
-  'reference.candidates': z
-    .object({
-      workspaceId: id,
-      limit: z.number().int().min(1).max(100).optional(),
-    })
-    .strict(),
-  'reference.search': z
-    .object({
-      workspaceId: id,
-      query: z.string().max(4096),
-      limit: z.number().int().min(1).max(200).optional(),
-    })
-    .strict(),
-  'reference.read': z
-    .object({
-      workspaceId: id,
-      sessionId: id,
-      recordIds: z.array(id).max(8).optional(),
-      branchId: id.optional(),
-      limit: z.number().int().min(1).max(12).optional(),
-    })
-    .strict(),
   /** 斜杠命令执行；以 `/` 开头的输入由页面拦截后走命令系统，不再作为普通消息发模型。 */
   'run.command': session.extend({ input: z.string().min(1).max(4096) }).strict(),
   /** 命令目录（补全数据源）：与 CLI 命令目录同源，含交互分级供页面提示可用性。 */
@@ -2260,6 +2235,8 @@ export const PARAMS = {
       thoughtLevel: z.string().min(1).max(256).optional(),
       handoff: handoffPayload.optional(),
       worktree: worktreeCreateOption.optional(),
+      references: z.array(v0116ReferenceSelectionSchema).max(16).optional(),
+      collaboration: inlineCollaborationIntentSchema.optional(),
     })
     .strict(),
   'external.snapshot': session,
@@ -2276,6 +2253,8 @@ export const PARAMS = {
       .strict()
       .optional(),
     handoff: handoffPayload.optional(),
+    references: z.array(v0116ReferenceSelectionSchema).max(16).optional(),
+    collaboration: inlineCollaborationIntentSchema.optional(),
   }),
   'external.setConfig': session.extend({
     configId: z.string().min(1).max(128),
@@ -2630,6 +2609,7 @@ export const RESULTS = {
   'app.openExternal': empty,
   ...V0114_RESULTS,
   ...V0115_RESULTS,
+  ...V0116_RESULTS,
   'preferences.read': DesktopPreferencesSchema,
   'preferences.update': empty,
   'workspace.openDefault': workspace,
@@ -2725,17 +2705,6 @@ export const RESULTS = {
   'run.cancel': runReceipt,
   'run.status': runReceipt.nullable(),
   'approval.reply': empty,
-  'reference.candidates': z.object({ items: z.array(referenceCandidateItem).max(100) }).strict(),
-  'reference.search': z.object({ hits: z.array(referenceSearchHit).max(200) }).strict(),
-  'reference.read': z
-    .object({
-      sessionId: id,
-      title: text.optional(),
-      branchId: id,
-      records: z.array(referenceRecordSnapshot).max(12),
-      partial: text.optional(),
-    })
-    .strict(),
   'run.command': z.object({ handled: z.boolean(), feedback: z.array(text).max(500) }).strict(),
   'run.commandList': z
     .object({
@@ -3083,6 +3052,7 @@ export const NOTIFICATION = z.discriminatedUnion('type', [
       exitCode: z.number().int().nullable(),
     })
     .strict(),
+  collaborationUpdatedNotificationSchema,
   z.object({ type: z.literal('host.unavailable'), error }).strict(),
 ]);
 /** 页面通知 Schema 别名，供测试与状态仓库统一引用校验。 */
@@ -3124,7 +3094,8 @@ export const ReplySchema = z.discriminatedUnion('ok', [
 /** 页面注入的 API 由每个命名方法组成；底层请求、通道和端口不暴露。 */
 export type DesktopAPI = V019DesktopApiExtension &
   V0114DesktopApiExtension &
-  V0115DesktopApiExtension & {
+  V0115DesktopApiExtension &
+  V0116DesktopApiExtension & {
     /** 首帧仅返回 Main 验证来源后的主题枚举，不访问文件或提供同步业务调用。 */
     initialTheme(): 'light' | 'dark';
     ready(): Promise<void>;
@@ -3341,6 +3312,14 @@ export type DesktopAPI = V019DesktopApiExtension &
       candidates(params: Params<'reference.candidates'>): Promise<Output<'reference.candidates'>>;
       search(params: Params<'reference.search'>): Promise<Output<'reference.search'>>;
       read(params: Params<'reference.read'>): Promise<Output<'reference.read'>>;
+      readFile(params: Params<'reference.readFile'>): Promise<Output<'reference.readFile'>>;
+      resolveFiles(
+        params: Params<'reference.resolveFiles'>,
+      ): Promise<Output<'reference.resolveFiles'>>;
+      resolveDroppedFiles(
+        workspaceId: string,
+        files: readonly File[],
+      ): Promise<Output<'reference.resolveFiles'>>;
     };
     checkpoint: {
       list(params: Params<'checkpoint.list'>): Promise<Output<'checkpoint.list'>>;
@@ -3400,6 +3379,7 @@ export type DesktopAPI = V019DesktopApiExtension &
       unarchive(params: Params<'external.unarchive'>): Promise<Output<'external.unarchive'>>;
       archived(workspaceId: string): Promise<Output<'external.archived'>>;
       delete(params: Params<'external.delete'>): Promise<Output<'external.delete'>>;
+      rename(params: Params<'external.rename'>): Promise<Output<'external.rename'>>;
     };
     diagnostics: {
       queryLogs(filter?: Params<'diagnostics.queryLogs'>): Promise<Output<'diagnostics.queryLogs'>>;

@@ -34,6 +34,8 @@ export const SERVER_CAPABILITIES = Object.freeze([
   'automations',
   'ci-watch',
   'mcp-oauth',
+  'cross_project_references',
+  'collaboration_review',
 ] as const);
 
 /** 协商后的能力名只能来自固定集合，避免调用方拼写差异被当作新能力接受。 */

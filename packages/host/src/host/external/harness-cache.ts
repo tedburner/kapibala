@@ -132,6 +132,7 @@ export function buildViewExternalSession(params: {
     transport: record.transport,
     workspaceRoot: record.workspaceRoot,
     title: record.title,
+    ...(record.customTitle ? { customTitle: true } : {}),
     status: record.status,
     resumable: record.resumable,
     canContinue,
