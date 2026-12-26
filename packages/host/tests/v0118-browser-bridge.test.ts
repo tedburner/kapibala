@@ -35,6 +35,10 @@ describe('v0.1.18 HostBrowserService', () => {
     expect(isLoopbackBrowserTarget('http://169.254.169.254:80/latest/meta-data').ok).toBe(false);
     expect(isLoopbackBrowserTarget('file:///etc/passwd').ok).toBe(false);
     expect(isLoopbackBrowserTarget('http://user:pass@localhost:5173').ok).toBe(false);
+    expect(isLoopbackBrowserTarget('http://localhost:22').ok).toBe(false);
+    expect(
+      isLoopbackBrowserTarget('http://localhost:5174', { hostOrigin: 'http://localhost:5174' }).ok,
+    ).toBe(false);
 
     const { logger, audits } = createMemoryLogger();
     const bridge: HostBrowserBridge = {
@@ -96,5 +100,12 @@ describe('v0.1.18 HostBrowserService', () => {
     expect(snapJson).toContain('Dev App');
     const consoleJson = await tools[1]!.execute({ onlyErrors: true }, {} as never);
     expect(consoleJson).toContain('TypeError: boom');
+    const tool = tools[3]!;
+    const raw = await tool.execute({}, {
+      stageImageBlob: async () => ({ type: 'image', mediaType: 'image/png', blobId: 'fixture' }),
+    } as never);
+    const result = tool.toExecutionResult?.(raw);
+    expect(result?.content).not.toContain('base64');
+    expect(result?.attachments).toMatchObject([{ type: 'image', blobId: 'fixture' }]);
   });
 });

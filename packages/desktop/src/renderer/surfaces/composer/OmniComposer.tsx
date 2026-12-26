@@ -69,6 +69,7 @@ export interface OmniComposerProps
   readonly worktreeId?: string | null;
   readonly spaces?: readonly WorkspaceSpace[];
   readonly isOpenedSession?: boolean;
+  readonly steerRunId?: string;
   readonly isRunning?: boolean;
   readonly isCancelling?: boolean;
   readonly queueAutoFlushBlocked?: boolean;
@@ -376,7 +377,7 @@ export function OmniComposer(props: OmniComposerProps) {
           busy={busy}
           blocked={props.queueAutoFlushBlocked}
           harnessKind={props.sessionKey?.startsWith('external:') ? 'external' : 'native'}
-          onSteer={(q) => dispatchQueuedSteer(props.workspaceId, props.sessionKey, q.text)}
+          onSteer={props.steerRunId ? (q) => dispatchQueuedSteer(props, q.text) : undefined}
           onDispatch={(q) => dispatchPayload(q, false)}
           onRestoreToDraft={(q) => {
             restoreQueuedPayloadToDraft(scopeKey, q, updateDraft, draft);

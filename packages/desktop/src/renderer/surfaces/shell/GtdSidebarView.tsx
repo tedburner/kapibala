@@ -31,7 +31,7 @@ export interface GtdSidebarViewProps {
   readonly onPatchLedger: (
     sessionId: string,
     patch: { readonly settledAt?: number | null; readonly snoozeUntil?: number | null },
-  ) => void;
+  ) => Promise<boolean>;
   readonly onOpenSplit?: (sessionId: string) => void;
 }
 
@@ -153,12 +153,14 @@ export function GtdSidebarView({
                               icon="check"
                               size="sm"
                               aria-label={isEn ? 'Settle' : '结清'}
-                              onClick={() => {
+                              onClick={async () => {
                                 const prevSettledAt = ledger[projected.sessionId]?.settledAt;
-                                onPatchLedger(projected.sessionId, {
+                                const saved = await onPatchLedger(projected.sessionId, {
                                   settledAt: Date.now(),
                                   snoozeUntil: null,
                                 });
+                                // 仅持久化成功后开放撤销窗口，避免失败时仍宣告已结清。
+                                if (!saved) return;
                                 recordSettle({
                                   sessionId: projected.sessionId,
                                   title: meta.title,

@@ -34,16 +34,33 @@ const EMPTY_DIAGNOSTICS: BrowserDiagnosticsSnapshot = {
 };
 
 /** 驱动内嵌 CDP 浏览器状态、诊断流与原生 `WebContentsView` 几何同步。 */
-export function useBrowserPanel(anchorRef: RefObject<HTMLDivElement | null>, active: boolean) {
+export function useBrowserPanel(
+  anchorRef: RefObject<HTMLDivElement | null>,
+  active: boolean,
+  sessionKey?: string,
+) {
   const [state, setState] = useState<BrowserStateSnapshot>(INITIAL_STATE);
   const [diagnostics, setDiagnostics] = useState<BrowserDiagnosticsSnapshot>(EMPTY_DIAGNOSTICS);
   const [picking, setPicking] = useState(false);
 
   const activeSurface = useShellStore((s) => s.activeSurface);
   const commandPaletteOpen = useShellStore((s) => s.commandPaletteOpen);
-  const confirmOpen = useConfirmStore((s) => s.pending !== null);
+  const confirmOpen = useConfirmStore((s) => s.pending.length > 0);
+  const [windowFocused, setWindowFocused] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onVisibility = () => setWindowFocused(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   const viewVisible =
-    active && activeSurface === 'workspace' && !commandPaletteOpen && !confirmOpen;
+    active && activeSurface === 'workspace' && !commandPaletteOpen && !confirmOpen && windowFocused;
 
   const measureBounds = useCallback((): BrowserBounds => {
     const el = anchorRef.current;
@@ -63,19 +80,10 @@ export function useBrowserPanel(anchorRef: RefObject<HTMLDivElement | null>, act
   useEffect(() => {
     const api = typeof window !== 'undefined' ? window.kapibala?.browser : undefined;
     if (!api) return;
-    let alive = true;
-    void api
-      .getState()
-      .then((s) => alive && setState(s))
-      .catch(() => {});
-    void api
-      .getDiagnostics()
-      .then((d) => alive && setDiagnostics(d))
-      .catch(() => {});
     const offState = api.onStateChanged((next) => setState(next));
     const offDiag = api.onDiagnosticsChanged((next) => setDiagnostics(next));
     return () => {
-      alive = false;
+      void api.close().catch(() => {});
       offState();
       offDiag();
     };
@@ -91,8 +99,12 @@ export function useBrowserPanel(anchorRef: RefObject<HTMLDivElement | null>, act
     const el = anchorRef.current;
     const ro = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
     if (el && ro) ro.observe(el);
+    const io =
+      el && typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(sync) : null;
+    if (io && el) io.observe(el);
     window.addEventListener('resize', sync);
     return () => {
+      io?.disconnect();
       ro?.disconnect();
       window.removeEventListener('resize', sync);
       void api.setBounds({ x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
@@ -103,10 +115,10 @@ export function useBrowserPanel(anchorRef: RefObject<HTMLDivElement | null>, act
     async (url: string) => {
       const api = window.kapibala?.browser;
       if (!api) return;
-      const next = await api.open({ url, bounds: measureBounds() });
+      const next = await api.open({ url, sessionKey, bounds: measureBounds() });
       setState(next);
     },
-    [measureBounds],
+    [measureBounds, sessionKey],
   );
 
   const navigate = useCallback(async (url: string) => {

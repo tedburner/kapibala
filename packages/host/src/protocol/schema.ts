@@ -25,21 +25,8 @@ const enumeration = <const Values extends readonly string[]>(...values: Values) 
   type: 'string' as const,
   enum: values,
 });
-const object = <
-  const P extends Record<string, WireSchema>,
-  const O extends readonly (keyof P & string)[] = readonly [],
->(
-  properties: P,
-  optional?: O,
-) => ({
-  type: 'object' as const,
-  properties,
-  required: Object.keys(properties).filter((key) => !optional?.includes(key)) as Exclude<
-    keyof P,
-    O[number]
-  >[],
-  additionalProperties: false as const,
-});
+import { object } from './object-schema.js';
+const waterMark = { anyOf: [{ ...integer, minimum: 1 }, { type: 'null' }] } as const;
 const control = { sessionId: id, streamEpoch: id, controlEpoch: id };
 const empty = object({});
 const capabilities = { type: 'array', items: id, maxItems: 64 } as const;
@@ -224,6 +211,17 @@ export const REQUEST_SCHEMAS = {
       limit: { ...integer, minimum: 1, maximum: 524_288 },
     },
     ['offset', 'limit'],
+  ),
+  'run/steer': object({
+    ...control,
+    runId: id,
+    messageId: id,
+    input: { ...string, maxLength: 8192 },
+  }),
+  'gtd/stateGet': empty,
+  'gtd/statePatch': object(
+    { sessionId: id, settledAt: waterMark, viewedAt: waterMark, snoozeUntil: waterMark },
+    ['settledAt', 'viewedAt', 'snoozeUntil'],
   ),
   'run/cancel': object({ ...control, runId: id }),
   'run/answerQuestion': object({

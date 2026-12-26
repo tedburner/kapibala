@@ -126,6 +126,7 @@ export class RunLedger {
       : undefined;
 
     slot.run = receipt;
+    slot.remoteRunId = options?.remote ? receipt.runId : undefined;
     const operationEntry: OperationEntry = {
       remote: Boolean(options?.remote),
       digest,
@@ -294,6 +295,7 @@ export class RunLedger {
       startedAt: Date.now(),
     };
     slot.run = receipt;
+    slot.watchRunId = receipt.runId;
     this.emitRun(slot);
     slot.running = slot.handle
       .run(input, signal)

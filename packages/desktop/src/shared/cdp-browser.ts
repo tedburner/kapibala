@@ -6,7 +6,7 @@
  * - 控制台与网络条目在进入渲染层或回传 Agent 前必须经本模块脱敏并截断。
  */
 
-import { classifyPreviewUrl } from './preview-url.js';
+import { classifyPreviewUrl, isAllowedLoopbackSubframeUrl } from './preview-url.js';
 
 /** 内嵌 CDP 浏览器主进程与预加载共用的 IPC 通道常量（位于 `shared/` 避免跨进程边界导入）。 */
 export const BROWSER_IPC = {
@@ -85,6 +85,7 @@ export interface BrowserStateSnapshot {
   readonly canGoForward: boolean;
   readonly viewport: BrowserViewportPreset;
   readonly blockedReason?: string;
+  readonly externalUrl?: string;
   readonly errorCount: number;
   readonly warningCount: number;
   readonly networkErrorCount: number;
@@ -114,16 +115,18 @@ export const MAX_BROWSER_RING_ENTRIES = 200;
 
 const SENSITIVE_TEXT_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi,
-  /\b(?:Authorization|Cookie|Set-Cookie|X-Api-Key)\s*[:=]\s*[^\r\n;]+/gi,
-  /\b(?:sk|rk|pk|ghp|gho|github_pat|xox[baprs])-[A-Za-z0-9_-]{8,}\b/g,
-  /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*[^\s&;,"']+/gi,
+  /["']?\b(?:Authorization|Cookie|Set-Cookie|X-Api-Key)["']?\s*[:=]\s*[^\r\n]+/gi,
+  /\b(?:sk|rk|pk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/g,
+  /["']?\b(?:password|passwd|secret|(?:access[_-]?|refresh[_-]?|id[_-]?)?token|api[_-]?key|session[_-]?id)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]+)/gi,
 ];
 
 /**
  * 脱敏并裁剪来自页面控制台或网络错误的自由文本，防止 Token/Cookie/密码进入日志或模型上下文。
  */
 export function redactBrowserText(raw: string, maxChars = MAX_BROWSER_CONSOLE_TEXT_CHARS): string {
-  let clean = raw;
+  let clean = raw.replace(/\b(https?|wss?):\/\/[^\s"'<>]+/gi, (url) =>
+    url.split(/[?#]/, 1)[0]!.replace(/\/\/[^/]*@/, '//'),
+  );
   for (const pattern of SENSITIVE_TEXT_PATTERNS) {
     clean = clean.replace(pattern, '[REDACTED]');
   }
@@ -138,12 +141,11 @@ export function redactBrowserText(raw: string, maxChars = MAX_BROWSER_CONSOLE_TE
 export function sanitizeBrowserUrlForDisplay(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    parsed.hash = '';
     parsed.username = '';
     parsed.password = '';
     for (const key of [...parsed.searchParams.keys()]) {
-      if (/(?:token|secret|key|password|auth|session|cookie|code)/i.test(key)) {
-        parsed.searchParams.set(key, 'REDACTED');
-      }
+      parsed.searchParams.set(key, 'REDACTED');
     }
     return parsed.toString().slice(0, 1_024);
   } catch {
@@ -160,9 +162,12 @@ export function sanitizeBrowserUrlForDisplay(rawUrl: string): string {
 export function guardBrowserNavigationUrl(
   rawUrl: string,
   hostOrigin?: string,
+  blockedOrigins?: readonly (string | null | undefined)[],
 ): BrowserNavigationGuardResult {
   const decision = classifyPreviewUrl(rawUrl, hostOrigin ? { hostOrigin } : undefined);
   if (decision.kind === 'embed_loopback') {
+    if (!isAllowedLoopbackSubframeUrl(rawUrl, { hostOrigin, blockedOrigins }))
+      return { allowed: false, scheme: 'http', reason: '禁止访问宿主保留端口' };
     return {
       allowed: true,
       normalizedUrl: decision.normalizedUrl,
@@ -212,5 +217,5 @@ export function formatBrowserIssuesForAgent(diagnostics: BrowserDiagnosticsSnaps
       lines.push(`- ${req.method} ${req.url} -> ${status}`);
     }
   }
-  return lines.join('\n');
+  return redactBrowserText(lines.join('\n'), 16384);
 }

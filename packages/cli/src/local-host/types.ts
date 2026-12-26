@@ -44,6 +44,8 @@ export interface SessionRunOptions {
 export interface SessionResources {
   conversationId: string;
   history(): JsonValue[];
+  /** 仅原生运行支持，由当前控制连接提交并等待真实消费。 */
+  submitSteer?(messageId: string, input: string): Promise<boolean>;
   run(
     input: string,
     signal: AbortSignal,

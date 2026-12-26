@@ -70,6 +70,9 @@ export interface Slot {
   scope: Scope;
   handle: ManagedHostSession;
   run?: RunReceipt;
+  /** 仅当前 Watch 续跑属于无人值守，槽位复用时按运行 ID 隔离。 */
+  watchRunId?: string;
+  remoteRunId?: string;
   running?: Promise<void>;
   cancellation?: Promise<void>;
   closing?: Promise<void>;

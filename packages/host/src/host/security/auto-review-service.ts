@@ -20,6 +20,9 @@ import { redactText } from '../redaction.js';
 export interface HostAutoReviewEvaluateInput extends AutoReviewFloorInput {
   readonly sessionId?: string;
   readonly taskSummary?: string;
+  /** 不可信的调用参数，不得当作用户任务指令。 */
+  readonly invocationDetails?: string;
+  readonly callId?: string;
   readonly knownSecrets?: readonly string[];
 }
 
@@ -117,12 +120,25 @@ export class HostAutoReviewService {
     const redactedSummary = redactText(
       [
         input.command ? `command=${input.command}` : '',
+        input.invocationDetails && !input.command ? input.invocationDetails : '',
         input.targetPath ? `path=${input.targetPath}` : '',
       ]
         .filter(Boolean)
         .join(' '),
       secrets,
     );
+    if (redactedSummary.length > 1200) {
+      const result = {
+        decision: 'ask_user',
+        layer: 'judge',
+        ruleId: 'incomplete_summary',
+        reason: '摘要超出复核预算，需人工审批',
+        durationMs: Date.now() - startedAt,
+        fallbackUsed: false,
+      } as const;
+      this.recordAudit(input, result);
+      return result;
+    }
     const taskSummary = input.taskSummary ? redactText(input.taskSummary, secrets) : undefined;
 
     let fallbackUsed = false;
@@ -171,6 +187,7 @@ export class HostAutoReviewService {
         level: result.decision === 'deny' ? 'warn' : 'info',
         domain: 'host.security',
         event: 'permission.auto_review_decided',
+        toolUseId: input.callId,
         sessionId: input.sessionId ?? 'host',
         fields: {
           layer: result.layer,

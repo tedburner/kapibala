@@ -7,7 +7,7 @@
  * - 所有顶层导航、重定向与子资源请求均受 `installBrowserSecurityGuards` 守卫。
  */
 
-import { type BrowserWindow, WebContentsView, session, shell } from 'electron';
+import { type BrowserWindow, WebContentsView, session } from 'electron';
 import {
   BROWSER_VIEWPORT_DIMENSIONS,
   type BrowserBounds,
@@ -33,6 +33,8 @@ const EPHEMERAL_PARTITION = 'kpbl-browser-ephemeral';
 export interface CdpSessionBridgeOptions {
   readonly window: BrowserWindow;
   readonly hostOrigin?: string;
+  readonly daemon?: () => string | null;
+  readonly documentChanged?: (ready: boolean) => void;
   readonly onStateChanged: (state: BrowserStateSnapshot) => void;
   readonly onDiagnosticsChanged: (diagnostics: BrowserDiagnosticsSnapshot) => void;
   readonly onBlocked?: (info: BlockedNavigationInfo) => void;
@@ -72,6 +74,10 @@ export class CdpSessionBridge {
   private lastBounds: BrowserBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
   private blockedReason: string | undefined;
   private loading = false;
+  private externalUrl?: string;
+  private timer?: ReturnType<typeof setTimeout>;
+  private generation = 0;
+  private disposed = false;
   private cdpAttached = false;
 
   constructor(private readonly options: CdpSessionBridgeOptions) {}
@@ -84,7 +90,10 @@ export class CdpSessionBridge {
 
   /** 导航至受控本机回环 URL；非法或外站 URL 一律拒绝加载并返回拦截原因。 */
   async navigate(rawUrl: string): Promise<BrowserStateSnapshot> {
-    const verdict = guardBrowserNavigationUrl(rawUrl, this.options.hostOrigin);
+    const verdict = guardBrowserNavigationUrl(rawUrl, this.options.hostOrigin, [
+      this.options.daemon?.(),
+    ]);
+    this.externalUrl = verdict.allowed ? undefined : verdict.openExternalUrl;
     if (!verdict.allowed) {
       this.blockedReason = verdict.reason;
       this.options.onBlocked?.({
@@ -93,7 +102,7 @@ export class CdpSessionBridge {
         source: 'navigate',
       });
       const snap = this.getState();
-      this.options.onStateChanged(snap);
+      if (!this.disposed) this.options.onStateChanged(snap);
       return snap;
     }
 
@@ -106,8 +115,20 @@ export class CdpSessionBridge {
       // 导航被后续跳转取消或本地服务尚未监听时，保持安全状态快照不崩主进程。
     }
     const snap = this.getState();
-    this.options.onStateChanged(snap);
+    if (!this.disposed) this.options.onStateChanged(snap);
     return snap;
+  }
+
+  /** 反向工具调用必须来自可见、已完成加载且仍被允许的文档。 */
+  available() {
+    const state = this.getState();
+    return (
+      this.lastBounds.visible &&
+      state.open &&
+      !state.loading &&
+      guardBrowserNavigationUrl(state.url, this.options.hostOrigin, [this.options.daemon?.()])
+        .allowed
+    );
   }
 
   /** 重新加载当前回环页面。 */
@@ -144,8 +165,11 @@ export class CdpSessionBridge {
 
   /** 同步渲染层锚点矩形与显隐状态（任何弹层遮罩激活时立即隐藏防穿透）。 */
   setBounds(bounds: BrowserBounds): void {
+    const reveal = !this.lastBounds.visible && bounds.visible;
     this.lastBounds = bounds;
     this.applyBounds(bounds);
+    if (reveal) this.emitDiagnosticsAndState();
+    if (!bounds.visible) void this.cancelPickElement();
   }
 
   /** 切换响应式视口预设（通过 CDP `Emulation.setDeviceMetricsOverride` 驱动）。 */
@@ -177,6 +201,7 @@ export class CdpSessionBridge {
     readonly width: number;
     readonly height: number;
   } | null> {
+    const generation = this.generation;
     if (!this.view || this.view.webContents.isDestroyed()) return null;
     try {
       if (this.cdpAttached) {
@@ -184,6 +209,7 @@ export class CdpSessionBridge {
           format: 'png',
           fromSurface: true,
         })) as { readonly data?: string };
+        if (generation !== this.generation) return null;
         if (typeof res?.data === 'string' && res.data.length > 0) {
           const dims =
             this.viewport === 'responsive'
@@ -200,6 +226,7 @@ export class CdpSessionBridge {
         }
       }
       const image = await this.view.webContents.capturePage();
+      if (generation !== this.generation) return null;
       const size = image.getSize();
       return {
         dataUrl: image.toDataURL(),
@@ -211,15 +238,59 @@ export class CdpSessionBridge {
     }
   }
 
+  /** 只在当前可见回环文档执行受限交互，选择器与输入为序列化数据，禁止操作敏感输入框。 */
+  async interact(input: { kind: 'click' | 'fill' | 'press'; selector: string; value?: string }) {
+    const contents = this.view?.webContents;
+    if (!contents || contents.isDestroyed() || !this.lastBounds.visible)
+      throw new Error('BROWSER_UNAVAILABLE');
+    const script = `(${(
+      (action: typeof input) => {
+        const el = document.querySelector(action.selector);
+        if (
+          !(el instanceof HTMLElement) ||
+          !el.getClientRects().length ||
+          el.matches(':disabled,input[type=password],input[type=file],input[type=hidden]')
+        )
+          return false;
+        if (action.kind === 'click') {
+          el.click();
+          return true;
+        }
+        if (action.value === undefined) return false;
+        el.focus();
+        if (action.kind === 'press') {
+          if (!['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown'].includes(action.value))
+            return false;
+          for (const type of ['keydown', 'keyup'])
+            el.dispatchEvent(new KeyboardEvent(type, { key: action.value, bubbles: true }));
+          return true;
+        }
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.readOnly)
+          return false;
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set?.call(
+          el,
+          action.value,
+        );
+        for (const type of ['input', 'change'])
+          el.dispatchEvent(new Event(type, { bubbles: true }));
+        return true;
+      }
+    ).toString()})(${JSON.stringify(input)})`;
+    const ok =
+      (await contents.executeJavaScriptInIsolatedWorld(1001, [{ code: script }], false)) === true;
+    return { ok, summary: ok ? '页面交互完成' : '目标不可用或操作不受支持' };
+  }
+
   /** 在当前回环页面启动一次性只读元素拾取，返回脱敏裁剪后的 DOM 摘要。 */
   async pickElement(): Promise<PickedPreviewElement | null> {
+    const generation = this.generation;
     if (!this.view || this.view.webContents.isDestroyed()) return null;
     try {
       const raw = await this.view.webContents.executeJavaScript(
         buildLoopbackOneShotPickerScript(),
         true,
       );
-      return sanitizePickedPreviewElement(raw);
+      return generation === this.generation ? sanitizePickedPreviewElement(raw) : null;
     } catch {
       return null;
     }
@@ -248,6 +319,7 @@ export class CdpSessionBridge {
       canGoForward: alive ? this.view!.webContents.navigationHistory.canGoForward() : false,
       viewport: this.viewport,
       ...(this.blockedReason ? { blockedReason: this.blockedReason } : {}),
+      externalUrl: this.externalUrl,
       ...counts,
     };
   }
@@ -266,6 +338,12 @@ export class CdpSessionBridge {
 
   /** 关闭并彻底销毁 `WebContentsView`、卸载 CDP 调试器与安全守卫。 */
   close(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.generation++;
+    clearTimeout(this.timer);
+    this.buffer.clear();
+    this.options.documentChanged?.(false);
     this.disposeGuards?.();
     this.disposeGuards = null;
     if (this.view) {
@@ -298,7 +376,15 @@ export class CdpSessionBridge {
   private ensureView(): WebContentsView {
     if (this.view && !this.view.webContents.isDestroyed()) return this.view;
 
-    const ephemeralSession = session.fromPartition(EPHEMERAL_PARTITION, { cache: false });
+    // 按窗口 ID 分配独立非持久化分区，避免多窗口共享同一 Electron Session 导致
+    // `webRequest.onBeforeRequest` 互相覆盖或关窗卸载时清空其他窗口的 SSRF 守卫。
+    const partition = `${EPHEMERAL_PARTITION}-${this.options.window.id}`;
+    const ephemeralSession = session.fromPartition(`${partition}-${crypto.randomUUID()}`, {
+      cache: false,
+    });
+    ephemeralSession.setPermissionCheckHandler(() => false);
+    ephemeralSession.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+    ephemeralSession.on('will-download', (e) => e.preventDefault());
     const view = new WebContentsView({
       webPreferences: {
         session: ephemeralSession,
@@ -314,6 +400,7 @@ export class CdpSessionBridge {
 
     this.disposeGuards = installBrowserSecurityGuards(view.webContents, {
       hostOrigin: this.options.hostOrigin,
+      daemon: this.options.daemon,
       onBlocked: (info) => {
         this.blockedReason = info.reason;
         this.options.onBlocked?.(info);
@@ -323,11 +410,34 @@ export class CdpSessionBridge {
         void this.navigate(normalizedUrl);
       },
       onOpenExternal: (externalUrl) => {
-        void shell.openExternal(externalUrl).catch(() => {});
+        this.externalUrl = externalUrl;
+        this.options.onBlocked?.({
+          reason: '外站需手动打开',
+          scheme: 'https',
+          source: 'window_open',
+        });
+        this.emitState();
       },
     });
 
     const contents = view.webContents;
+    contents.on('did-start-navigation', (_event, _url, inPlace, main) => {
+      if (!main || inPlace || this.disposed) return;
+      this.generation++;
+      this.options.documentChanged?.(false);
+      this.externalUrl = undefined;
+      this.blockedReason = undefined;
+      this.clearDiagnostics();
+    });
+    contents.on('did-finish-load', () => {
+      if (
+        !this.disposed &&
+        guardBrowserNavigationUrl(contents.getURL(), this.options.hostOrigin, [
+          this.options.daemon?.(),
+        ]).allowed
+      )
+        this.options.documentChanged?.(true);
+    });
     contents.on('did-start-loading', () => {
       this.loading = true;
       this.emitState();
@@ -458,12 +568,18 @@ export class CdpSessionBridge {
 
   private emitState(): BrowserStateSnapshot {
     const snap = this.getState();
-    this.options.onStateChanged(snap);
+    if (!this.disposed) this.options.onStateChanged(snap);
     return snap;
   }
 
   private emitDiagnosticsAndState(): void {
-    this.options.onDiagnosticsChanged(this.buffer.snapshot());
-    this.emitState();
+    if (this.timer || this.disposed || !this.lastBounds.visible) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (!this.disposed && this.lastBounds.visible) {
+        this.options.onDiagnosticsChanged(this.buffer.snapshot());
+        this.emitState();
+      }
+    }, 60);
   }
 }

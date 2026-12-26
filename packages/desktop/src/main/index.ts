@@ -555,6 +555,8 @@ async function handle(method: Method, params: unknown, source: RpcEndpoint): Pro
       return {};
     }
     case 'diagnostics.buildBundle':
+    case 'browser.bind':
+    case 'browser.execute':
     case 'diagnostics.recordMainEvent':
       throw new Error('FORBIDDEN');
     case 'diagnostics.openLogsDir': {
@@ -1085,7 +1087,13 @@ else {
     }
     installAppProtocol(path.resolve(directory, '../renderer'));
     installPreviewProtocol(previews);
-    installCdpBrowser(recordMainEvent, process.env.ELECTRON_RENDERER_URL);
+    installCdpBrowser(recordMainEvent, process.env.ELECTRON_RENDERER_URL, {
+      daemon: () => daemonManager?.loopbackEndpoint() ?? null,
+      trusted: () => window,
+      bind: (p) => {
+        void backend?.call('browser.bind', p).catch(() => {});
+      },
+    });
     createMainWindow();
     if (backgroundTest) {
       recordMainEvent({

@@ -60,12 +60,33 @@ export class SlotAssembler {
     const approvalChannel: ApprovalChannel = {
       requestApproval: async (request, signal) => {
         if (!slotRef.current) return 'deny_once';
+        const slot = slotRef.current;
+        if (!request.autoReview?.eligible) return this.interactions.approve(slot, request, signal);
         const autoDecision = await evaluateNativeApprovalWithAutoReview({
           request,
           homeDir: this.host.workspaces.home,
           sessionId: scope.sessionId,
           logger: this.host.observability.logger,
-          unattended: args.origin === 'remote',
+          unattended: !slot.run || slot.run.runId === slot.watchRunId || !!request.subagentOrigin,
+          redact: slot.redact,
+          onDecision: (decision, layer, rule) => {
+            if (request.callId && !request.subagentOrigin)
+              void this.host
+                .notify(
+                  {
+                    type: 'approval.reviewed',
+                    ...scope,
+                    conversationId: slot.handle.conversationId,
+                    callId: request.callId,
+                    decision,
+                    layer,
+                    rule,
+                  },
+                  'control',
+                )
+                .catch(() => {});
+          },
+          signal,
         });
         if (autoDecision) return autoDecision;
         return this.interactions.approve(slotRef.current, request, signal);

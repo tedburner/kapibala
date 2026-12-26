@@ -8,14 +8,14 @@
  *   且导航仅限显式端口的本机回环开发地址。
  */
 
-import { type Tool, defineTool } from '@kiturone/kapibala';
+import { type ImageBlock, type Tool, defineTool } from '@kiturone/kapibala';
 import type { HostBrowserService } from './browser-bridge.js';
 
 /** 构造由 `HostBrowserService` 驱动的 6 个受控内嵌浏览器工具。 */
 export function createHostBrowserTools(
   service: HostBrowserService,
   sessionId?: string,
-): readonly Tool<Record<string, unknown>, string>[] {
+): readonly Tool[] {
   const sid = sessionId ?? 'host';
 
   const snapshot = defineTool<Record<string, unknown>, string>({
@@ -64,21 +64,29 @@ export function createHostBrowserTools(
     },
   });
 
-  const screenshotTool = defineTool<Record<string, unknown>, string>({
+  const screenshotTool = defineTool<
+    Record<string, unknown>,
+    { content: string; attachments: ImageBlock[] }
+  >({
     name: 'browser_screenshot',
     description: '截取当前内嵌 CDP 浏览器可视区域 PNG 截图并返回尺寸与可用状态（只读）。',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     metadata: { source: 'builtin', permissions: ['fs:read'], readOnlyHint: true },
-    execute: async () => {
+    execute: async (_, ctx) => {
       const shot = await service.captureScreenshot(sid);
-      if (!shot) return '当前内嵌浏览器视图未打开或不可截图。';
-      return JSON.stringify({
-        captured: true,
-        width: shot.width,
-        height: shot.height,
-        bytesApprox: Math.round((shot.dataUrl.length * 3) / 4),
-      });
+      if (!shot || !ctx.stageImageBlob || !shot.dataUrl.startsWith('data:image/png;base64,'))
+        throw new Error('BROWSER_SCREENSHOT_UNAVAILABLE');
+      const bytes = Buffer.from(shot.dataUrl.slice('data:image/png;base64,'.length), 'base64');
+      const image = await ctx.stageImageBlob(bytes, { name: 'browser.png' });
+      return {
+        content: JSON.stringify({ width: shot.width, height: shot.height, captured: true }),
+        attachments: [image],
+      };
     },
+    toExecutionResult: (raw) => ({
+      ...raw,
+      execution: { version: 1, dispatchOutcome: 'succeeded' },
+    }),
   });
 
   const navigateTool = defineTool<Record<string, unknown>, string>({

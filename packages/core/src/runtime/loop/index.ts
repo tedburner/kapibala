@@ -952,7 +952,13 @@ export class AgentLoop {
 
       yield { type: 'tool_messages', messages: toolMessages };
 
-      const steerTexts = this.consumeSteerMessages?.() ?? [];
+      const steerTexts =
+        step >= this.maxSteps ||
+        (hasError && consecutiveErrors + 1 >= this.maxConsecutiveErrors) ||
+        this.signal?.aborted ||
+        toolResults.some((result) => result.retryPolicy === 'after_user_action')
+          ? []
+          : (this.consumeSteerMessages?.() ?? []);
       const steerMessage =
         steerTexts.length > 0 ? buildSteerCanonicalMessage(steerTexts, this.interactionId) : null;
       if (steerMessage) {

@@ -158,7 +158,10 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'currency',
     'throughputTokPerSec',
   ],
+  'host.security': ['layer', 'runMode', 'fallbackUsed', 'ruleId', 'decision'],
   'core.tool': [
+    'layer',
+    'decisionSource',
     'toolName',
     'shell',
     'executableDigest',
@@ -345,6 +348,9 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   'host.github': ['repoDigest', 'ghAction', 'itemNumber', 'confirmed', 'itemCount'],
   'host.browser': [
     'browserAction',
+    'ok',
+    'reason',
+    'status',
     'originDigest',
     'approvedBy',
     'scheme',
@@ -355,6 +361,9 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   ],
   'desktop.browser': [
     'browserAction',
+    'ok',
+    'reason',
+    'status',
     'originDigest',
     'approvedBy',
     'scheme',

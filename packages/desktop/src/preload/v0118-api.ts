@@ -30,6 +30,10 @@ export function createV0118PreloadApi(call: RpcCaller): V0118DesktopApiExtension
       getState: () => call('gtd.getState', {}),
       patch: (params) => call('gtd.patch', params),
     },
+    split: {
+      read: (p) => call('split.read', p),
+      release: (subscriptionId) => call('split.release', { subscriptionId }),
+    },
     steer: {
       send: (params) => call('run.steer', params),
     },

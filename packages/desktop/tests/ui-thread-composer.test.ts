@@ -835,6 +835,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'composer-completion.ts',
       'image-compress.ts',
       'index.ts',
+      'queue-payload.ts',
       'quota-selection.ts',
       'steer-dispatch.ts',
       'useComposerDropAndRefs.ts',

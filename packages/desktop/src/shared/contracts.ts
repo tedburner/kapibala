@@ -43,6 +43,7 @@ import {
 import type { PickedPreviewElement } from './preview-picker.js';
 import {
   type V0118DesktopApiExtension,
+  V0118_NOTIFICATIONS,
   V0118_PARAM_SCHEMAS,
   V0118_RESULT_SCHEMAS,
 } from './v0118-contracts.js';
@@ -2896,6 +2897,7 @@ export type Approval = z.infer<typeof approval>;
 export type RunReceipt = z.infer<typeof runReceipt>;
 /** 页面通知在接收前校验；分块接收与完整安装是两种不同确认。 */
 export const NOTIFICATION = z.discriminatedUnion('type', [
+  ...V0118_NOTIFICATIONS,
   z
     .object({
       type: z.literal('session.runtimeChanged'),

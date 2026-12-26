@@ -83,7 +83,9 @@ export function prepareToolApproval(input: {
     policy,
   } = input;
   const capabilities = tool.metadata?.permissions ?? [];
-  const singleApproval = isExternalDelegation(capabilities);
+  const singleApproval =
+    isExternalDelegation(capabilities) ||
+    ['browser_navigate', 'browser_interact'].includes(call.name);
   const fileWriteCheck =
     !shell && capabilities.includes('fs:write')
       ? inspectFileWriteTargets(call.name, finalInput, rootDir, sandbox)
@@ -125,6 +127,16 @@ export function prepareToolApproval(input: {
   };
 
   const request: ApprovalRequest = {
+    autoReview: {
+      eligible:
+        tool.metadata?.source === 'builtin' &&
+        !singleApproval &&
+        !executionIdentity &&
+        !['cron_create', 'cron_delete', 'browser_navigate', 'browser_interact'].includes(
+          call.name,
+        ) &&
+        (!shell?.sandboxEscalation || shell.sandboxEscalation === 'none'),
+    },
     callId: call.id,
     toolName: call.name,
     capabilities,
@@ -185,6 +197,8 @@ export function prepareToolApproval(input: {
       : {}),
   });
 
+  if (decision.source === 'explicit_rule' && request.autoReview)
+    request.autoReview.eligible = false;
   const inputFingerprint = createHash('sha256')
     .update(stableJsonStringify([call.name, finalInput, shell ?? null, executionIdentity ?? null]))
     .digest('hex');
@@ -387,7 +401,11 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
         (choice === 'allow_session' && request.sessionAllowed) ||
         (choice === 'allow_project' && Boolean(request.projectRuleAllowed)) ||
         (choice === 'allow_global' && !isExternalDelegation(request.capabilities));
-      source = approvalChannel || usePreApproved ? 'human' : 'non_interactive';
+      source = request.autoReview?.layer
+        ? 'auto_review'
+        : approvalChannel || usePreApproved
+          ? 'human'
+          : 'non_interactive';
     }
     auditFields = shell
       ? {
@@ -409,6 +427,7 @@ export async function resolveToolApproval(deps: ToolApprovalDeps): Promise<ToolA
       await audit('tool.decided', {
         decision: permitted ? 'allow' : 'deny',
         decisionSource: source,
+        ...(request.autoReview?.layer ? { layer: request.autoReview.layer } : {}),
         ...(decision.ruleId ? { ruleId: decision.ruleId } : {}),
         ...(decision.ruleScope ? { ruleScope: decision.ruleScope } : {}),
         ...(request.riskClass ? { maxClass: request.riskClass } : {}),

@@ -38,8 +38,6 @@ export const SERVER_CAPABILITIES = Object.freeze([
   'collaboration_review',
   'gtd_inbox',
   'queue_steer',
-  'auto_review_guard',
-  'embedded_cdp_browser',
 ] as const);
 
 /** 协商后的能力名只能来自固定集合，避免调用方拼写差异被当作新能力接受。 */

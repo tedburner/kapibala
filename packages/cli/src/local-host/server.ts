@@ -32,6 +32,7 @@ import {
   isProjectTrusted,
   loadSettings,
   scanImportableAgents,
+  v0117HostApi,
 } from '@kiturone/kapibala-host/internal';
 import {
   DEFAULT_LIMITS,
@@ -941,6 +942,27 @@ export class LocalHostServer {
             totalLength: dataUrl.length,
             nextOffset: slice.length < dataUrl.length ? slice.length : null,
           } as unknown as JsonValue;
+        }
+        case 'run/steer': {
+          requireCapability('queue_steer');
+          const p = request.params;
+          const entry = this.registry.control(p.sessionId, clientId, p);
+          return {
+            accepted:
+              entry.active?.id === p.runId &&
+              !!(await entry.resources.submitSteer?.(p.messageId, p.input)),
+          };
+        }
+        case 'gtd/stateGet':
+        case 'gtd/statePatch': {
+          requireCapability('gtd_inbox');
+          const ledger = new v0117HostApi.GtdLedgerService({
+            homeDir: this.options.homeDir,
+            logger: this.observability.logger,
+          });
+          if (request.method === 'gtd/stateGet') return ledger.getState() as unknown as JsonValue;
+          const { sessionId, ...patch } = request.params;
+          return { entry: ledger.patchSession(sessionId, patch) ?? null } as unknown as JsonValue;
         }
         case 'run/cancel':
           await this.registry.cancel(request.params, clientId, request.params.runId);

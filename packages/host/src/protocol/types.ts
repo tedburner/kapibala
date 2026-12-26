@@ -994,7 +994,8 @@ export type RequestParams = {
   'lsp/revoke': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'host/shutdown': Record<string, never>;
 } & import('./types-v019.js').V019RequestParams &
-  import('./types-v0116.js').V0116RequestParams;
+  import('./types-v0116.js').V0116RequestParams &
+  import('./v0118.js').QueueRequests;
 
 /** 本地协议传输的日志严重度。 */
 export type WireLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';

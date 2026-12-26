@@ -250,6 +250,8 @@ export class PermissionPolicy {
     // 禁止被会话缓存、Auto 或 FullAccess 静默放行；上方 deny 规则（如定时轮次防自繁殖）仍优先生效。
     if (
       isExternalDelegation(request.capabilities) ||
+      request.toolName === 'browser_navigate' ||
+      request.toolName === 'browser_interact' ||
       request.toolName === 'cron_create' ||
       request.toolName === 'cron_delete'
     ) {

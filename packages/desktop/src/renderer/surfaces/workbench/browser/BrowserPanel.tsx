@@ -36,6 +36,7 @@ export function LoopbackPreviewFrame(props: {
   if (cdpMode && hasCdpBridge) {
     return (
       <BrowserPanel
+        key={props.draftScope}
         active
         initialUrl={props.url}
         draftScope={props.draftScope}
@@ -85,7 +86,7 @@ export function BrowserPanel({
 }: BrowserPanelProps) {
   const anchorRef = useRef<HTMLDivElement>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const browser = useBrowserPanel(anchorRef, active);
+  const browser = useBrowserPanel(anchorRef, active, draftScope);
 
   useEffect(() => {
     if (active && initialUrl && !browser.state.open) {
@@ -136,6 +137,14 @@ export function BrowserPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cdp-browser-panel">
+      {browser.state.externalUrl ? (
+        <button
+          type="button"
+          onClick={() => void window.kapibala.app.openExternal(browser.state.externalUrl!)}
+        >
+          在系统浏览器打开 {new URL(browser.state.externalUrl).host}
+        </button>
+      ) : null}
       <BrowserToolbar
         state={browser.state}
         picking={browser.picking}

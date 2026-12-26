@@ -45,9 +45,58 @@ export const browserBoundsSchema = z
   })
   .strict();
 
+/**
+ * 将渲染层 `sessionKey`（`native:<workspaceId>:<conversationId>` 或裸 `sessionId`）
+ * 规范化为宿主 `run.steer` 所需的 `{ workspaceId, sessionId }`；外部代理会话返回 `null`。
+ */
+export function resolveSteerTarget(
+  workspaceId: string | null | undefined,
+  sessionKey: string | null | undefined,
+): { readonly workspaceId: string; readonly sessionId: string } | null {
+  if (!sessionKey || sessionKey.startsWith('external:')) return null;
+  if (sessionKey.startsWith('native:')) {
+    const rest = sessionKey.slice('native:'.length);
+    const sep = rest.indexOf(':');
+    if (sep <= 0 || sep >= rest.length - 1) return null;
+    return { workspaceId: rest.slice(0, sep), sessionId: rest.slice(sep + 1) };
+  }
+  if (!workspaceId) return null;
+  return { workspaceId, sessionId: sessionKey };
+}
+
 /** v0.1.18 新增宿主 RPC 参数 Schema 集合。 */
 export const V0118_PARAM_SCHEMAS = {
-  'run.steer': session.extend({ input: z.string().min(1).max(8_192) }).strict(),
+  'split.read': z.object({ workspaceId: id, conversationId: id, subscriptionId: id }).strict(),
+  'split.release': z.object({ subscriptionId: id }).strict(),
+  'browser.bind': z
+    .object({ owner: id, sessionKey: z.string().max(512), active: z.boolean() })
+    .strict(),
+  'browser.execute': z
+    .object({
+      owner: id,
+      action: z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('snapshot') }).strict(),
+        z.object({ kind: z.literal('diagnostics') }).strict(),
+        z.object({ kind: z.literal('screenshot') }).strict(),
+        z.object({ kind: z.literal('navigate'), url: z.string().min(1).max(2048) }).strict(),
+        z
+          .object({
+            kind: z.literal('interact'),
+            input: z
+              .object({
+                kind: z.enum(['click', 'fill', 'press']),
+                selector: z.string().min(1).max(512),
+                value: z.string().max(4096).optional(),
+              })
+              .strict(),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
+  'run.steer': session
+    .extend({ runId: id, messageId: id, input: z.string().min(1).max(8_192) })
+    .strict(),
   'gtd.getState': z.object({}).strict(),
   'gtd.patch': z
     .object({
@@ -68,6 +117,49 @@ export const V0118_PARAM_SCHEMAS = {
 
 /** v0.1.18 新增宿主 RPC 结果 Schema 集合。 */
 export const V0118_RESULT_SCHEMAS = {
+  'split.read': z.object({ rows: z.array(z.string()).nullable() }).strict(),
+  'split.release': z.object({}).strict(),
+  'browser.bind': z.object({}).strict(),
+  'browser.execute': z
+    .object({
+      state: z
+        .object({
+          open: z.boolean(),
+          url: z.string(),
+          title: z.string(),
+          errorCount: z.number(),
+          warningCount: z.number(),
+          networkErrorCount: z.number(),
+        })
+        .optional(),
+      diagnostics: z
+        .object({
+          console: z.array(
+            z.object({
+              level: z.enum(['log', 'info', 'warn', 'error', 'debug']),
+              text: z.string(),
+              timestamp: z.number(),
+            }),
+          ),
+          network: z.array(
+            z.object({
+              method: z.string(),
+              url: z.string(),
+              status: z.number().optional(),
+              ok: z.boolean(),
+              durationMs: z.number().optional(),
+              errorText: z.string().optional(),
+            }),
+          ),
+        })
+        .optional(),
+      shot: z
+        .object({ dataUrl: z.string().max(960000), width: z.number(), height: z.number() })
+        .nullable()
+        .optional(),
+      interaction: z.object({ ok: z.boolean(), summary: z.string() }).optional(),
+    })
+    .strict(),
   'run.steer': z.object({ accepted: z.boolean() }).strict(),
   'gtd.getState': gtdLedgerSnapshotSchema,
   'gtd.patch': z.object({ entry: gtdLedgerEntrySchema.nullable() }).strict(),
@@ -93,6 +185,12 @@ export interface V0118DesktopApiExtension {
       params: z.infer<(typeof V0118_PARAM_SCHEMAS)['gtd.patch']>,
     ): Promise<z.infer<(typeof V0118_RESULT_SCHEMAS)['gtd.patch']>>;
   };
+  readonly split?: {
+    read(
+      params: z.infer<(typeof V0118_PARAM_SCHEMAS)['split.read']>,
+    ): Promise<{ rows: string[] | null }>;
+    release(subscriptionId: string): Promise<unknown>;
+  };
   readonly steer?: {
     send(
       params: z.infer<(typeof V0118_PARAM_SCHEMAS)['run.steer']>,
@@ -108,6 +206,7 @@ export interface V0118DesktopApiExtension {
     open(params: {
       readonly url: string;
       readonly bounds?: BrowserBounds;
+      readonly sessionKey?: string;
     }): Promise<BrowserStateSnapshot>;
     navigate(params: { readonly url: string }): Promise<BrowserStateSnapshot>;
     reload(): Promise<BrowserStateSnapshot>;
@@ -130,3 +229,20 @@ export interface V0118DesktopApiExtension {
     onDiagnosticsChanged(listener: (diagnostics: BrowserDiagnosticsSnapshot) => void): () => void;
   };
 }
+
+/** 分屏与审批旁路通知只携带受控摘要，独立于主会话订阅。 */
+export const V0118_NOTIFICATIONS = [
+  z.object({ type: z.literal('split.changed'), subscriptionId: id }).strict(),
+  z
+    .object({
+      type: z.literal('approval.reviewed'),
+      workspaceId: id,
+      sessionId: id,
+      conversationId: id,
+      callId: z.string().max(512),
+      decision: z.enum(['allow', 'deny']),
+      layer: z.enum(['floor', 'judge']),
+      rule: id,
+    })
+    .strict(),
+] as const;

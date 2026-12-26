@@ -17,6 +17,8 @@ export { resolveSendKey };
 
 /** 桌面会话状态账本与流式合流控制器（按 `sessionId` 隔离）。 */
 export class DesktopLedgerBridge {
+  private latest?: StreamCoalescer<() => void>;
+  private subscription?: string;
   private readonly ledgers = new Map<string, ThreadStateLedger>();
   private readonly coalescers = new Map<string, StreamCoalescer<string>>();
   private readonly onVanishGuard?: (info: {
@@ -84,8 +86,21 @@ export class DesktopLedgerBridge {
     coalescer.push(delta);
   }
 
+  /** 全量推送已包含之前文本，只发布窗口内最后一次更新，切换订阅时丢弃旧回调。 */
+  pushSnapshot(id: string, commit: () => void) {
+    if (!this.latest || this.subscription !== id) {
+      this.latest?.dispose();
+      this.subscription = id;
+      this.latest = new StreamCoalescer({
+        windowMs: this.coalesceWindowMs,
+        onFlush: (batch) => batch.at(-1)?.(),
+      });
+    }
+    this.latest.push(commit);
+  }
   /** 在回合结束或切换会话前同步刷空待提交增量并释放计时器。 */
   flushStream(sessionId: string): void {
+    if (this.subscription === sessionId) this.latest?.flushNow();
     this.coalescers.get(sessionId)?.flushNow();
   }
 
@@ -94,6 +109,9 @@ export class DesktopLedgerBridge {
     for (const coalescer of this.coalescers.values()) {
       coalescer.dispose();
     }
+    this.latest?.dispose();
+    this.latest = undefined;
+    this.ledgers.clear();
     this.coalescers.clear();
   }
 }

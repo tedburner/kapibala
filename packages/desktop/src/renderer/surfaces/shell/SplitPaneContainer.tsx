@@ -40,6 +40,7 @@ export function SplitPaneContainer({
   ratio = 0.5,
   focusedPane = 'primary',
   onFocusPane,
+  onRatioChange,
   onDropSessionToSplit,
   onCloseSplit,
 }: SplitPaneContainerProps) {
@@ -88,6 +89,8 @@ export function SplitPaneContainer({
     <div
       className="flex min-h-0 flex-1 divide-x divide-[var(--border-subtle)]"
       data-testid="split-pane-dual"
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
     >
       <div
         className={`flex min-h-0 min-w-0 flex-col ${
@@ -98,11 +101,28 @@ export function SplitPaneContainer({
       >
         {primary}
       </div>
+      <button
+        type="button"
+        aria-label="调整分屏宽度"
+        className="w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]"
+        onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={(e) => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+          onRatioChange?.(clampSplitRatio((e.clientX - rect.left) / rect.width));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+            onRatioChange?.(clampSplitRatio(clamped + (e.key === 'ArrowLeft' ? -0.05 : 0.05)));
+        }}
+      />
       <div
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${
           focusedPane === 'secondary' ? 'ring-1 ring-inset ring-[var(--accent-primary)]/35' : ''
         }`}
-        onMouseDown={() => onFocusPane?.('secondary')}
+        onMouseDown={(e) => {
+          if (!(e.target as HTMLElement).closest('button')) onFocusPane?.('secondary');
+        }}
       >
         {onCloseSplit ? (
           <div className="absolute" style={{ right: 8, top: 8, zIndex: 10 }}>

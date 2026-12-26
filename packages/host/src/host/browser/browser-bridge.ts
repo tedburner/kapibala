@@ -62,8 +62,33 @@ export interface HostBrowserBridge {
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-/** 校验目标 URL 是否为允许的本机回环 HTTP 地址。 */
-export function isLoopbackBrowserTarget(rawUrl: string): {
+/** Chromium / Fetch 禁止访问的高危传统服务端口子集（与 desktop `preview-url.ts` 口径一致）。 */
+const RESTRICTED_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
+  103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465,
+  512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993,
+  995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6697, 10080,
+]);
+
+function matchesHostOriginPort(port: number, hostOrigin?: string): boolean {
+  if (!hostOrigin) return false;
+  try {
+    const u = new URL(hostOrigin);
+    const h = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!LOOPBACK_HOSTS.has(h)) return false;
+    const p = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    return p === port;
+  } catch {
+    return false;
+  }
+}
+
+/** 校验目标 URL 是否为允许的本机回环 HTTP 地址（排除受限端口与宿主自身端口）。 */
+export function isLoopbackBrowserTarget(
+  rawUrl: string,
+  options?: { readonly hostOrigin?: string },
+): {
   readonly ok: boolean;
   readonly scheme: string;
   readonly originDigest: string;
@@ -72,12 +97,19 @@ export function isLoopbackBrowserTarget(rawUrl: string): {
     const parsed = new URL(rawUrl.trim());
     const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
     const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const port = parsed.port ? Number(parsed.port) : Number.NaN;
+    const portValid =
+      Number.isInteger(port) &&
+      port >= 1 &&
+      port <= 65535 &&
+      !RESTRICTED_PORTS.has(port) &&
+      !matchesHostOriginPort(port, options?.hostOrigin);
     const ok =
       (scheme === 'http' || scheme === 'https') &&
       LOOPBACK_HOSTS.has(host) &&
       !parsed.username &&
       !parsed.password &&
-      Boolean(parsed.port);
+      portValid;
     return {
       ok,
       scheme,
@@ -98,13 +130,16 @@ export function isLoopbackBrowserTarget(rawUrl: string): {
 export class HostBrowserService {
   private readonly bridge?: HostBrowserBridge;
   private readonly logger?: EventLogger;
+  private readonly hostOrigin?: string;
 
   constructor(options?: {
     readonly bridge?: HostBrowserBridge;
     readonly logger?: EventLogger;
+    readonly hostOrigin?: string;
   }) {
     this.bridge = options?.bridge;
     this.logger = options?.logger;
+    this.hostOrigin = options?.hostOrigin;
   }
 
   /** 是否存在可用的桌面内嵌 CDP 浏览器桥接。 */
@@ -141,7 +176,7 @@ export class HostBrowserService {
 
   /** 在当前内嵌浏览器导航至指定本机回环 URL；非回环目标一律硬拦截并落审计。 */
   async navigate(url: string, sessionId = 'host'): Promise<HostBrowserState> {
-    const check = isLoopbackBrowserTarget(url);
+    const check = isLoopbackBrowserTarget(url, { hostOrigin: this.hostOrigin });
     if (!check.ok) {
       void this.logger
         ?.recordAudit({

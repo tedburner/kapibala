@@ -251,3 +251,58 @@ describe('LocalHostServer authorization and trust gates', () => {
     }
   });
 });
+
+it('只有持有当前控制权且 runId 一致的连接能向活动运行纠偏', async () => {
+  const homeDir = makeTempDir('kpbl-steer-home-');
+  const workspaceRoot = makeTempDir('kpbl-steer-ws-');
+  trustProject(loadSettings({ homeDir }).settings, workspaceRoot, { homeDir });
+  const received: string[][] = [];
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const server = new LocalHostServer({
+    homeDir,
+    create: async (): Promise<SessionResources> => ({
+      conversationId: 'steer-conv',
+      history: () => [],
+      async *run() {
+        yield { type: 'text_delta', text: 'started' };
+        await pending;
+      },
+      async submitSteer(id, text) {
+        received.push([id, text]);
+        return true;
+      },
+      dispose: async () => {},
+    }),
+  });
+  const controller = await connectClient(server, SERVER_CAPABILITIES);
+  const observer = await connectClient(server, SERVER_CAPABILITIES);
+  try {
+    const { sessionId } = await controller.client.call('session/create', { workspaceRoot });
+    const { streamEpoch, controlEpoch } = await controller.client.call('session/attach', {
+      sessionId,
+      mode: 'control',
+    });
+    await observer.client.call('session/attach', { sessionId, mode: 'observe' });
+    const control = { sessionId, streamEpoch, controlEpoch };
+    const { runId } = await controller.client.call('run/start', {
+      ...control,
+      clientOperationId: 'op',
+      input: 'hello',
+    });
+    const request = { ...control, runId, messageId: 'm1', input: 'change direction' };
+    await expect(observer.client.call('run/steer', request)).rejects.toThrow(/CONTROL_REQUIRED/);
+    expect(await controller.client.call('run/steer', { ...request, runId: 'old' })).toEqual({
+      accepted: false,
+    });
+    expect(await controller.client.call('run/steer', request)).toEqual({ accepted: true });
+    expect(received).toEqual([['m1', 'change direction']]);
+  } finally {
+    finish();
+    await observer.close();
+    await controller.close();
+    await server.shutdown();
+  }
+});

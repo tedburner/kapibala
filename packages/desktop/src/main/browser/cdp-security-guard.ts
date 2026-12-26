@@ -11,7 +11,7 @@ import {
   type BrowserNavigationGuardResult,
   guardBrowserNavigationUrl,
 } from '../../shared/cdp-browser.js';
-import { classifyPreviewUrl } from '../../shared/preview-url.js';
+import { classifyPreviewUrl, isAllowedLoopbackSubframeUrl } from '../../shared/preview-url.js';
 
 /** 被拦截导航事件载荷（严禁包含 query/cookie 原文）。 */
 export interface BlockedNavigationInfo {
@@ -24,13 +24,19 @@ export interface BlockedNavigationInfo {
  * 校验浏览器子资源请求是否命中危险协议、私网段或云元数据 SSRF 地址。
  * 允许本机回环服务与常规公网静态资源（如开发态字体/CDN），硬拦截 `file:`、私网与元数据 IP。
  */
-export function isBlockedBrowserSubresourceUrl(rawUrl: string, hostOrigin?: string): boolean {
+export function isBlockedBrowserSubresourceUrl(
+  rawUrl: string,
+  hostOrigin?: string,
+  blockedOrigins?: readonly (string | null | undefined)[],
+): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return true;
   if (/^(?:data|blob):/i.test(trimmed)) return false;
   const decision = classifyPreviewUrl(trimmed, hostOrigin ? { hostOrigin } : undefined);
   // embed_loopback（本机开发服务）与 open_external（公网非私网 https）允许作为子资源加载；
   // 其余（file:、javascript:、RFC1918、169.254.169.254、宿主自身端口等）一律硬拦截。
+  if (/^wss?:/i.test(trimmed) || decision.kind === 'embed_loopback')
+    return !isAllowedLoopbackSubframeUrl(trimmed, { hostOrigin, blockedOrigins });
   return decision.kind === 'blocked';
 }
 
@@ -41,6 +47,7 @@ export function installBrowserSecurityGuards(
   contents: WebContents,
   options: {
     readonly hostOrigin?: string;
+    readonly daemon?: () => string | null;
     readonly onBlocked: (info: BlockedNavigationInfo) => void;
     readonly onNavigateLoopback?: (normalizedUrl: string) => void;
     readonly onOpenExternal?: (url: string) => void;
@@ -50,7 +57,7 @@ export function installBrowserSecurityGuards(
     rawUrl: string,
     source: 'navigate' | 'redirect',
   ): BrowserNavigationGuardResult => {
-    const verdict = guardBrowserNavigationUrl(rawUrl, options.hostOrigin);
+    const verdict = guardBrowserNavigationUrl(rawUrl, options.hostOrigin, [options.daemon?.()]);
     if (!verdict.allowed) {
       options.onBlocked({
         reason: verdict.reason,
@@ -79,7 +86,7 @@ export function installBrowserSecurityGuards(
   contents.on('will-redirect', onWillRedirect);
 
   contents.setWindowOpenHandler(({ url }) => {
-    const verdict = guardBrowserNavigationUrl(url, options.hostOrigin);
+    const verdict = guardBrowserNavigationUrl(url, options.hostOrigin, [options.daemon?.()]);
     if (verdict.allowed) {
       options.onNavigateLoopback?.(verdict.normalizedUrl);
       return { action: 'deny' };
@@ -97,7 +104,11 @@ export function installBrowserSecurityGuards(
   });
 
   contents.session.webRequest.onBeforeRequest((details, callback) => {
-    if (isBlockedBrowserSubresourceUrl(details.url, options.hostOrigin)) {
+    if (
+      details.resourceType === 'mainFrame'
+        ? !guardBrowserNavigationUrl(details.url, options.hostOrigin, [options.daemon?.()]).allowed
+        : isBlockedBrowserSubresourceUrl(details.url, options.hostOrigin, [options.daemon?.()])
+    ) {
       let scheme = 'unknown';
       try {
         scheme = new URL(details.url).protocol.replace(/:$/, '').toLowerCase() || 'unknown';

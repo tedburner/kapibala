@@ -12,7 +12,7 @@ import type { Output, Params } from '../shared/contracts.js';
 export interface V0118HostContext {
   readonly homeDir: string;
   readonly logger: EventLogger;
-  enqueueSteer(params: Params<'run.steer'>): boolean;
+  enqueueSteer(params: Params<'run.steer'>): Promise<boolean>;
 }
 
 /**
@@ -29,8 +29,8 @@ export class V0118HostController {
   }
 
   /** 将中途纠偏指令注入指定原生会话的 `AgentLoop` 工具边界队列。 */
-  handleRunSteer(params: Params<'run.steer'>): Output<'run.steer'> {
-    return { accepted: this.ctx.enqueueSteer(params) };
+  async handleRunSteer(params: Params<'run.steer'>): Promise<Output<'run.steer'>> {
+    return { accepted: await this.ctx.enqueueSteer(params) };
   }
 
   /** 读取当前 GTD 稀疏账本完整快照。 */
