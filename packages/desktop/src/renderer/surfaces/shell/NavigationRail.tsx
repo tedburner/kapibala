@@ -13,6 +13,7 @@ import { type GtdSidebarItem, GtdSidebarView } from './GtdSidebarView.js';
 import { HostMenu } from './HostMenu.js';
 import { InboxSection } from './InboxSection.js';
 import { WorkspaceTree } from './WorkspaceTree.js';
+import { useLiveGtdSidebar } from './useLiveGtdSidebar.js';
 
 /**
  * `NavigationRail` 入参契约（017 §6.1 & §7）：
@@ -115,6 +116,21 @@ export function NavigationRail({
 }: NavigationRailProps) {
   const { locale, t } = useI18n();
   const [railViewMode, setRailViewMode] = useState<'tree' | 'gtd'>('tree');
+  const liveGtd = useLiveGtdSidebar({ hierarchies, inboxItems });
+  const resolvedGtdItems = gtdItems ?? liveGtd.items;
+  const resolvedGtdLedger = gtdLedger ?? liveGtd.ledger;
+  const handleSelectGtdSession = (sessionId: string) => {
+    if (onSelectGtdSession) {
+      onSelectGtdSession(sessionId);
+      return;
+    }
+    const node = liveGtd.nodeBySessionKey.get(sessionId);
+    if (node) {
+      liveGtd.patchLedger(sessionId, { viewedAt: Date.now() });
+      onSelectTreeSession(node);
+    }
+  };
+  const handlePatchGtdLedger = onPatchGtdLedger ?? liveGtd.patchLedger;
   const isCollapsed = collapsed && !drawerMode;
   const isMac = platform === 'darwin';
   const modSymbol = isMac ? '⌘' : 'Ctrl+';
@@ -321,7 +337,7 @@ export function NavigationRail({
       ) : null}
 
       <div className="kpbl-rail-scroll">
-        {gtdItems && onSelectGtdSession && onPatchGtdLedger ? (
+        {resolvedGtdItems.length > 0 ? (
           <div className="px-2 pb-1.5">
             <Segmented<'tree' | 'gtd'>
               aria-label={locale === 'en' ? 'Sidebar view mode' : '侧栏视图模式'}
@@ -334,14 +350,14 @@ export function NavigationRail({
             />
           </div>
         ) : null}
-        {railViewMode === 'gtd' && gtdItems && onSelectGtdSession && onPatchGtdLedger ? (
+        {railViewMode === 'gtd' && resolvedGtdItems.length > 0 ? (
           <GtdSidebarView
-            items={gtdItems}
-            ledger={gtdLedger ?? {}}
+            items={resolvedGtdItems}
+            ledger={resolvedGtdLedger}
             activeSessionId={activeSessionKey}
             isEn={locale === 'en'}
-            onSelectSession={onSelectGtdSession}
-            onPatchLedger={onPatchGtdLedger}
+            onSelectSession={handleSelectGtdSession}
+            onPatchLedger={handlePatchGtdLedger}
             onOpenSplit={onOpenSplitSession}
           />
         ) : (
