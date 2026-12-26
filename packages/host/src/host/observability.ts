@@ -17,11 +17,7 @@ import {
 } from '@kiturone/kapibala';
 
 /**
- * 宿主子系统与内置工具的可观测性注册表项。
- *
- * 设计取舍：
- * - 非纯展示子系统（`pure !== true`）必须在其实现源码中显式接入 `EventLogger` / `observability`，由 `scripts/check-observability.ts` 静态扫描拦截；
- * - 纯无状态格式化目录（如 `ui/`）必须同时声明 `pure: true` 与非空 `pureJustification`，杜绝以「纯函数」为借口静默漏接真正的状态机模块。
+ * 宿主子系统与内置工具的可观测性注册表项（`pure !== true` 须接入 `EventLogger`，纯目录须声明 `pureJustification`）。
  */
 export interface HostSubsystemLogEntry {
   readonly domain: LogDomain;
@@ -258,6 +254,18 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
       'channel.message_rejected',
     ],
     description: '飞书长连接与 Slack Socket Mode 出站机器人桥接、白名单隔离与 5 条机器人熔断',
+  },
+  gtd: {
+    kind: 'subsystem',
+    domain: 'host.gtd',
+    auditEvents: ['gtd.session_updated'],
+    description: 'GTD 多代理分诊独立稀疏账本原子读写与水位消毒',
+  },
+  security: {
+    kind: 'subsystem',
+    domain: 'host.security',
+    auditEvents: ['permission.auto_review_decided'],
+    description: '两层式 AI 审批风险守卫（确定性底线 + 只读副模型灰区裁决）',
   },
   github: {
     kind: 'subsystem',

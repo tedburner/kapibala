@@ -197,6 +197,7 @@ export const ZH_CN_MESSAGES = {
   'composer.cancelStagedSwitchBtn': '取消切换',
   'composer.attachImageAria': '添加图片附件',
   'composer.attachImageExternalUnsupported': '外部代理暂不支持图片附件',
+  'composer.modeExternalUnsupported': '外部代理会话由其自身管理权限档位，无法在此切换',
   'composer.attachedImagesAria': '已挂载的图片附件',
   'composer.removeImageAria': '移除图片 {name}',
   'composer.previewImageAria': '预览图片 {name}',

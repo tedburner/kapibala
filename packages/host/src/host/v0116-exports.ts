@@ -18,11 +18,13 @@ import {
   buildReviewPackage,
   cleanupCollaborationSnapshotRefs,
   computeFindingFingerprint,
+  extractLastAssistantReplyText,
   isTerminalCollaborationStatus,
   parseReviewReport,
   prepareInitialCollaborationSnapshots,
   reconcileFindingsAcrossRounds,
   renderReviewPackagePrompt,
+  resolveCollaborationSideGitDir,
 } from './collaboration/index.js';
 import {
   buildClaudeRestrictedReviewArgs,
@@ -164,4 +166,6 @@ export const v0116HostApi = {
   applyUserFindingDispositions,
   reconcileFindingsAcrossRounds,
   aggregateMultiReviewReports,
+  resolveCollaborationSideGitDir,
+  extractLastAssistantReplyText,
 } as const;

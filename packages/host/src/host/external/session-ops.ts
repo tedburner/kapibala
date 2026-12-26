@@ -61,6 +61,7 @@ export interface ExternalTurnSettledOutcome {
   readonly baselineTree?: string;
   readonly snapshotTree?: string;
   readonly skippedUntrackedFiles?: readonly string[];
+  readonly assistantReply?: string;
 }
 
 /** 外部代理发送轮次输入（支持可选结构化引用、接力上下文与结算回调）。 */

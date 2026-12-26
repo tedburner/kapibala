@@ -2789,7 +2789,15 @@ export class DesktopHost {
       const intent = p.collaboration;
       void slot.running.then(async () => {
         if (slot.run?.result !== 'completed') return;
-        const targetKind = intent.targetKind ?? 'uncommitted_changes';
+        const targetKind = intent.targetKind ?? 'turn_delta';
+        const latestCp =
+          targetKind === 'turn_delta'
+            ? (await slot.handle.checkpoints().catch(() => []))[0]
+            : undefined;
+        const assistantReply =
+          targetKind === 'reply_advisory'
+            ? this.collaboration.extractLastAssistantReply(slot.handle.snapshot().messages)
+            : undefined;
         await this.collaboration
           .startReviewOrRecordFailure({
             workspaceId: p.workspaceId,
@@ -2801,9 +2809,18 @@ export class DesktopHost {
               targetKind === 'commit' && intent.commitSha
                 ? { kind: 'commit', commitSha: intent.commitSha }
                 : targetKind === 'reply_advisory'
-                  ? { kind: 'reply_advisory', turnId: receipt.runId, replyText: p.input }
+                  ? {
+                      kind: 'reply_advisory',
+                      turnId: receipt.runId,
+                      replyText: assistantReply ?? '',
+                    }
                   : targetKind === 'turn_delta'
-                    ? { kind: 'turn_delta', turnId: receipt.runId }
+                    ? {
+                        kind: 'turn_delta',
+                        turnId: receipt.runId,
+                        ...(latestCp?.startTree ? { baselineTree: latestCp.startTree } : {}),
+                        ...(latestCp?.endTree ? { snapshotTree: latestCp.endTree } : {}),
+                      }
                     : { kind: 'uncommitted_changes' },
             taskSummary: p.input.slice(0, 2000),
             mode:

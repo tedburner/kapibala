@@ -804,10 +804,12 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'SessionHeader.tsx',
       'SessionStage.tsx',
       'SideAskPopover.tsx',
+      'StreamingMarkdownBlocks.tsx',
       'TurnItem.tsx',
       'TurnModifiedBar.tsx',
       'VirtualTurnList.tsx',
       'index.ts',
+      'user-provenance.ts',
     ]);
 
     const composerFiles = fs
@@ -836,6 +838,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       'quota-selection.ts',
       'useComposerDropAndRefs.ts',
       'useModelPickerNavigation.ts',
+      'useQueueSteer.ts',
     ]);
 
     const allCodeFiles = [

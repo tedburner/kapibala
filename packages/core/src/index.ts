@@ -46,6 +46,8 @@ export * from './capabilities/security/sandbox.js';
 export * from './capabilities/security/permissions.js';
 export * from './capabilities/security/rules.js';
 export * from './capabilities/security/approval.js';
+export * from './capabilities/security/auto-review-floor.js';
+export * from './capabilities/security/auto-review-judge.js';
 export * from './capabilities/security/subagent-policy.js';
 export * from './capabilities/net/ip-security.js';
 export * from './capabilities/net/pinned-http.js';

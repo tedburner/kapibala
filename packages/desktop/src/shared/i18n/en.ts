@@ -207,6 +207,7 @@ export const EN_MESSAGES = {
   'composer.cancelStagedSwitchBtn': 'Cancel Switch',
   'composer.attachImageAria': 'Attach images',
   'composer.attachImageExternalUnsupported': 'External agents do not support image attachments yet',
+  'composer.modeExternalUnsupported': 'External agent sessions manage permissions on their own',
   'composer.attachedImagesAria': 'Attached images',
   'composer.removeImageAria': 'Remove image {name}',
   'composer.previewImageAria': 'Preview image {name}',

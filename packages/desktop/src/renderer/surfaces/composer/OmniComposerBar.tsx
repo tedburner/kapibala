@@ -195,15 +195,34 @@ export function OmniComposerBar(props: OmniComposerBarProps) {
       </div>
 
       <div className="inline-flex shrink-0 items-center gap-1.5">
-        {(props.canSwitchPermissionMode ?? true) && !props.selectedHarness ? (
-          <BarMenu
-            label={t('composer.modeMenuLabel')}
-            aria={t('composer.modeAria', { mode: currentModeName })}
-            text={currentModeName}
-            icon={permissionMode === 'Approval' ? 'hand' : 'shield-check'}
-            disabled={busy || isRunning}
-            items={modeItems}
-          />
+        {(props.canSwitchPermissionMode ?? true) ? (
+          props.selectedHarness ? (
+            <span
+              className="kpbl-tip inline-flex"
+              title={t('composer.modeExternalUnsupported')}
+              data-tooltip={t('composer.modeExternalUnsupported')}
+              data-tip-side="top"
+              data-tip-align="end"
+            >
+              <BarMenu
+                label={t('composer.modeMenuLabel')}
+                aria={t('composer.modeAria', { mode: currentModeName })}
+                text={currentModeName}
+                icon={permissionMode === 'Approval' ? 'hand' : 'shield-check'}
+                disabled={true}
+                items={modeItems}
+              />
+            </span>
+          ) : (
+            <BarMenu
+              label={t('composer.modeMenuLabel')}
+              aria={t('composer.modeAria', { mode: currentModeName })}
+              text={currentModeName}
+              icon={permissionMode === 'Approval' ? 'hand' : 'shield-check'}
+              disabled={busy || isRunning}
+              items={modeItems}
+            />
+          )
         ) : null}
         {props.selectedHarness ? (
           <span
