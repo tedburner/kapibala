@@ -82,7 +82,9 @@ export class RpcPeer {
           ? this.limits.approvalTimeoutMs
           : method === 'initialize'
             ? this.limits.initializationTimeoutMs
-            : method === 'external/prompt'
+            : method === 'external/prompt' ||
+                method === 'collaboration/start' ||
+                method === 'collaboration/resume'
               ? 610_000
               : method === 'external/open'
                 ? 65_000

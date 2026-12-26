@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DesktopAPI,
   DesktopCollaborationFinding,
@@ -65,6 +65,7 @@ export function toDiffReviewFindingItem(
     body: finding.body,
     ...(finding.evidence ? { evidence: finding.evidence } : {}),
     ...(finding.suggestion ? { suggestion: finding.suggestion } : {}),
+    ...(finding.userNote ? { userNote: finding.userNote } : {}),
     path: finding.path,
     side: finding.side === 'old' ? 'old' : 'new',
     startLine: finding.lineRange?.start ?? 0,
@@ -155,7 +156,12 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
     };
   }, [api, activeWorkspaceId, activeSessionId]);
 
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const inFlightRunIdsRef = useRef(new Set<string>());
+
   useEffect(() => {
+    let cancelled = false;
     const off = api.onEvent((event) => {
       if (event.type !== 'collaboration.updated') return;
       if (event.sessionId !== activeSessionId) return;
@@ -170,14 +176,22 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
         void api.collaboration
           .get({ workspaceId: activeWorkspaceId, runId: event.event.runId })
           .then((res) => {
-            if (!res.run) return;
+            if (cancelled || !res.run) return;
             const fetched = res.run;
-            setRunsById((prev) => ({ ...prev, [fetched.runId]: fetched }));
+            if (fetched.sessionId !== activeSessionId) return;
+            setRunsById((prev) => {
+              const existing = prev[fetched.runId];
+              if (existing && existing.seq > fetched.seq) return prev;
+              return { ...prev, [fetched.runId]: fetched };
+            });
           })
           .catch(() => {});
       }
     });
-    return off;
+    return () => {
+      cancelled = true;
+      off();
+    };
   }, [api, activeSessionId, activeWorkspaceId]);
 
   const rawRuns = useMemo(
@@ -201,14 +215,21 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
       fn: (run: DesktopCollaborationRun) => Promise<{ run: DesktopCollaborationRun }>,
     ) => {
       const target = runsById[runId];
-      if (!target || !activeWorkspaceId) return;
+      if (!target || !activeWorkspaceId || inFlightRunIdsRef.current.has(runId)) return;
+      inFlightRunIdsRef.current.add(runId);
       setBusyRunId(runId);
       try {
         const res = await fn(target);
-        setRunsById((prev) => ({ ...prev, [res.run.runId]: res.run }));
+        if (activeSessionIdRef.current !== res.run.sessionId) return;
+        setRunsById((prev) => {
+          const existing = prev[res.run.runId];
+          if (existing && existing.seq > res.run.seq) return prev;
+          return { ...prev, [res.run.runId]: res.run };
+        });
       } catch (err) {
         rt.setError(failureMessage(err));
       } finally {
+        inFlightRunIdsRef.current.delete(runId);
         setBusyRunId((cur) => (cur === runId ? null : cur));
       }
     },
@@ -232,7 +253,12 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
   );
 
   const handleDispositionFinding = useCallback(
-    (runId: string, findingId: string, disposition: DiffReviewFindingDisposition) => {
+    (
+      runId: string,
+      findingId: string,
+      disposition: DiffReviewFindingDisposition,
+      userNote?: string,
+    ) => {
       if (!activeWorkspaceId || !api.collaboration?.resume) return;
       const action =
         disposition === 'accepted'
@@ -246,7 +272,9 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
           runId: run.runId,
           expectedVersion: run.version,
           action: 'update_finding_dispositions',
-          findingDispositions: [{ findingId, action }],
+          findingDispositions: [
+            { findingId, action, ...(userNote !== undefined ? { userNote } : {}) },
+          ],
         }),
       );
     },
@@ -254,9 +282,9 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
   );
 
   const handleDiffDispositionFinding = useCallback(
-    (findingId: string, disposition: DiffReviewFindingDisposition) => {
+    (findingId: string, disposition: DiffReviewFindingDisposition, userNote?: string) => {
       if (!latestRawRun) return;
-      handleDispositionFinding(latestRawRun.runId, findingId, disposition);
+      handleDispositionFinding(latestRawRun.runId, findingId, disposition, userNote);
     },
     [handleDispositionFinding, latestRawRun],
   );
@@ -360,8 +388,13 @@ export function useCollaborationRuns(api: DesktopAPI, rt: ReturnType<typeof useD
     diffReviewFindings,
     loadReferenceCandidates,
     searchReferences,
-    openReferenceFile: (chip: { readonly target: string }) => {
+    openReferenceFile: (chip: {
+      readonly target: string;
+      readonly isCrossProject?: boolean;
+      readonly sourceProjectKey?: string;
+    }) => {
       if (!activeSessionKey) return;
+      if (chip.isCrossProject) return;
       useShellStore.getState().openWorkbenchDocument(activeSessionKey, {
         kind: 'file',
         path: chip.target.replace(/#L\d+(?:-L\d+)?$/, ''),

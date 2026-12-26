@@ -412,20 +412,13 @@ async function loadAuthorizedSessionReferences(
       ...(selection.untilRecordId !== undefined ? { untilRecordId: selection.untilRecordId } : {}),
     });
 
-    const redactor = isCrossProject
-      ? createDualProjectRedactor({
-          currentProjectRoot: canonicalCurrentRoot,
-          sourceProjectRoot: authorized.physicalRoot,
-          homeDir: options.homeDir,
-          extraSecrets: options.extraSecrets,
-          extraRedact: options.redact,
-        })
-      : (text: string) => {
-          const step1 = options.extraSecrets?.length
-            ? redactText(text, options.extraSecrets)
-            : text;
-          return options.redact ? options.redact(step1) : step1;
-        };
+    const redactor = createDualProjectRedactor({
+      currentProjectRoot: canonicalCurrentRoot,
+      sourceProjectRoot: authorized.physicalRoot,
+      homeDir: options.homeDir,
+      extraSecrets: options.extraSecrets,
+      extraRedact: options.redact,
+    });
 
     const redactedTitle = rawResult.title ? redactor(rawResult.title) : undefined;
     loaded.push({

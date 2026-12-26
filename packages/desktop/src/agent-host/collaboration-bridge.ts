@@ -62,7 +62,12 @@ export class DesktopCollaborationBridge {
       onUpdate: (event) => {
         const meta = this.runWorkspaceMap.get(event.runId);
         if (!meta) return;
-        const ws = deps.workspaces.get(meta.workspaceId);
+        let ws: ReturnType<DesktopCollaborationBridgeDeps['workspaces']['get']>;
+        try {
+          ws = deps.workspaces.get(meta.workspaceId);
+        } catch {
+          return;
+        }
         const projectKey = computeProjectKey(ws.root);
         const run = this.service.getRun(projectKey, event.runId);
         void deps
@@ -364,17 +369,19 @@ export class DesktopCollaborationBridge {
         target:
           targetKind === 'commit' && input.intent.commitSha
             ? { kind: 'commit', commitSha: input.intent.commitSha }
-            : targetKind === 'uncommitted_changes'
-              ? { kind: 'uncommitted_changes' }
-              : {
-                  kind: 'turn_delta',
-                  turnId: outcome.turnId,
-                  baselineTree: outcome.baselineTree,
-                  ...(outcome.snapshotTree ? { snapshotTree: outcome.snapshotTree } : {}),
-                  ...(outcome.skippedUntrackedFiles
-                    ? { skippedUntrackedFiles: [...outcome.skippedUntrackedFiles] }
-                    : {}),
-                },
+            : targetKind === 'reply_advisory'
+              ? { kind: 'reply_advisory', turnId: outcome.turnId, replyText: input.promptText }
+              : targetKind === 'uncommitted_changes'
+                ? { kind: 'uncommitted_changes' }
+                : {
+                    kind: 'turn_delta',
+                    turnId: outcome.turnId,
+                    baselineTree: outcome.baselineTree,
+                    ...(outcome.snapshotTree ? { snapshotTree: outcome.snapshotTree } : {}),
+                    ...(outcome.skippedUntrackedFiles
+                      ? { skippedUntrackedFiles: [...outcome.skippedUntrackedFiles] }
+                      : {}),
+                  },
         taskSummary: input.promptText.slice(0, 2000),
         mode:
           input.intent.action === 'multi_review'
@@ -388,7 +395,20 @@ export class DesktopCollaborationBridge {
         ...(input.intent.requireChecksPassed !== undefined
           ? { requireChecksPassed: input.intent.requireChecksPassed }
           : {}),
-      }).catch(() => {});
+      }).catch((err) => {
+        this.deps.observability.logger
+          ?.record({
+            level: 'warn',
+            domain: 'host.collaboration',
+            event: 'collaboration.review_started',
+            sessionId: input.sessionId,
+            fields: {
+              status: 'failed',
+              reason: err instanceof Error ? err.message.slice(0, 160) : 'auto_start_failed',
+            },
+          })
+          .catch(() => {});
+      });
     };
   }
 }

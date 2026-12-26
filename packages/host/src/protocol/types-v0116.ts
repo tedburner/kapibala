@@ -56,6 +56,7 @@ export interface WireCollaborationFinding {
   fingerprint: string;
   disposition:
     | 'open'
+    | 'accepted'
     | 'fixed_claimed'
     | 'verified'
     | 'rejected'

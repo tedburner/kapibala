@@ -1,10 +1,4 @@
-/**
- * @fileoverview 双端统一跨项目授权解析器、两阶段会话检索与跨项目文件只读片段读取器。
- *
- * 约束：全局 `settings.json` 的 `trustedProjects` 为唯一跨项目授权真源，每次读取前经
- * `fs.lstatSync` + `fs.realpathSync.native` 实时复核；wire 严禁暴露裸绝对路径；跨项目检索不泄
- * snippet；文件读取拒绝 `..`、越界软链、`.git/**`、二进制与超限体积，并联合双项目凭据脱敏。
- */
+/** @fileoverview 双端统一跨项目授权解析器、两阶段会话检索与跨项目文件只读片段读取器。 */
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -31,7 +25,6 @@ export const MAX_FILE_REFERENCE_FILE_BYTES = 1024 * 1024;
 export const DEFAULT_FILE_REFERENCE_MAX_LINES = 200;
 export const DEFAULT_FILE_REFERENCE_MAX_CHARS = MAX_REFERENCE_CHARS_PER_RECORD;
 export const DEFAULT_FILE_REFERENCE_MAX_BYTES = MAX_REFERENCE_BYTES_PER_RECORD;
-
 /** 面向协议、日志与 UI 的安全项目摘要（彻底剥离物理绝对路径）。 */
 export interface PublicTrustedProjectInfo {
   readonly projectKey: string;
@@ -457,17 +450,30 @@ export function readTrustedProjectFileSnippet(
     if (e instanceof KapibalaError) throw e;
     throw err('REFERENCE_FILE_NOT_FOUND', rel);
   }
-  const stat = fs.statSync(realPath);
-  if (
-    !isPathInside(project.physicalRoot, realPath) ||
-    hasGit(path.relative(project.physicalRoot, realPath)) ||
-    !stat.isFile()
-  )
-    throw err('REFERENCE_FILE_FORBIDDEN', 'Symlink escape, .git, or non-regular file');
   const maxFileBytes = posInt(req.maxFileBytes, MAX_FILE_REFERENCE_FILE_BYTES);
-  if (stat.size > maxFileBytes) throw err('REFERENCE_FILE_TOO_LARGE', 'File exceeds size limit');
-  const rawBuf = fs.readFileSync(realPath);
-  if (rawBuf.length > maxFileBytes) throw err('REFERENCE_FILE_TOO_LARGE', 'File grew beyond limit');
+  let rawBuf: Buffer;
+  const fd = fs.openSync(realPath, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    if (
+      !isPathInside(project.physicalRoot, realPath) ||
+      hasGit(path.relative(project.physicalRoot, realPath)) ||
+      !stat.isFile()
+    )
+      throw err('REFERENCE_FILE_FORBIDDEN', 'Symlink escape, .git, or non-regular file');
+    if (stat.size > maxFileBytes) throw err('REFERENCE_FILE_TOO_LARGE', 'File exceeds size limit');
+    const buf = Buffer.allocUnsafe(maxFileBytes + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const n = fs.readSync(fd, buf, offset, buf.length - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    if (offset > maxFileBytes) throw err('REFERENCE_FILE_TOO_LARGE', 'File grew beyond limit');
+    rawBuf = buf.subarray(0, offset);
+  } finally {
+    fs.closeSync(fd);
+  }
 
   const lines = decodeUtf8Text(rawBuf).replace(/\r\n?/g, '\n').split('\n');
   if (lines.at(-1) === '') lines.pop();
@@ -493,17 +499,15 @@ export function readTrustedProjectFileSnippet(
     extraRedact: req.redact,
   });
   const clean = redactor(selected).replace(/\p{Cc}/gu, (c) => (c === '\n' || c === '\t' ? c : ' '));
-  const clipped = clipText(
-    clean,
-    Math.min(
-      posInt(req.maxChars, DEFAULT_FILE_REFERENCE_MAX_CHARS),
-      DEFAULT_FILE_REFERENCE_MAX_CHARS,
-    ),
-    Math.min(
-      posInt(req.maxBytes, DEFAULT_FILE_REFERENCE_MAX_BYTES),
-      DEFAULT_FILE_REFERENCE_MAX_BYTES,
-    ),
+  const maxC = Math.min(
+    posInt(req.maxChars, DEFAULT_FILE_REFERENCE_MAX_CHARS),
+    DEFAULT_FILE_REFERENCE_MAX_CHARS,
   );
+  const maxB = Math.min(
+    posInt(req.maxBytes, DEFAULT_FILE_REFERENCE_MAX_BYTES),
+    DEFAULT_FILE_REFERENCE_MAX_BYTES,
+  );
+  const clipped = clipText(clean, maxC, maxB);
   return {
     sourceProjectKey: project.projectKey,
     projectDisplayName: project.displayName,

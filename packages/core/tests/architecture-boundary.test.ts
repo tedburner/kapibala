@@ -157,6 +157,24 @@ describe('Headless Core architecture boundary', () => {
     for (const dep of result.dependencies) {
       expect(ALLOWED_CORE_RUNTIME_DEPENDENCIES.has(dep)).toBe(true);
     }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-core-deps-'));
+    try {
+      const badPkgPath = path.join(tmpDir, 'package.json');
+      fs.writeFileSync(
+        badPkgPath,
+        JSON.stringify({ dependencies: { webxtract: '0.0.7', lodash: '4.17.21' } }),
+        'utf8',
+      );
+      const bad = checkCoreRuntimeDependencies(badPkgPath);
+      expect(bad.valid).toBe(false);
+      expect(bad.disallowed).toEqual(['lodash']);
+
+      const missing = checkCoreRuntimeDependencies(path.join(tmpDir, 'missing.json'));
+      expect(missing.valid).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('keeps current MCP source independent from CLI and internal Core imports', async () => {

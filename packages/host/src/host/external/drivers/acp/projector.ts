@@ -102,34 +102,34 @@ export class ExternalTranscriptProjector {
     return this.truncated;
   }
 
-  /**
-   * 在发起实时 `prompt(text)` 前写入用户消息，并开启对部分 ACP 代理回显 `user_message_chunk` 的前缀去重窗口。
-   * 若上一轮计划已全部完结（无进行中或待办项），同步清出旧计划看板，避免长期滞留在后续对话轮次。
-   */
-  beginUserTurn(rawText: string, handoffFromTitle?: string): ViewMessage {
+  /** 在发起实时 `prompt(text)` 前写入用户消息并开启 ACP 回显前缀去重窗口，同时清理已完结计划。 */
+  beginUserTurn(
+    rawText: string,
+    handoffFromTitle?: string,
+    options?: { readonly expectedEchoText?: string; readonly referenceLabels?: readonly string[] },
+  ): ViewMessage {
     this.sealStreamingMessages('completed');
     this.clearSettledPlan();
     const clamped = clampBlockText(this.cleanText(rawText));
     if (clamped.truncated) this.truncated = true;
-    this.pendingEchoRemainder = rawText.replace(/\r\n?/g, '\n');
+    this.pendingEchoRemainder = (options?.expectedEchoText ?? rawText).replace(/\r\n?/g, '\n');
 
     const msgId = this.nextMessageId('user');
     const blocks: MutableBlock[] = [
-      {
-        id: `${msgId}:b0`,
-        kind: 'text',
-        text: clamped.text,
-        state: 'completed',
-        revision: 0,
-      },
+      { id: `${msgId}:b0`, kind: 'text', text: clamped.text, state: 'completed', revision: 0 },
     ];
-    if (handoffFromTitle?.trim()) {
-      const cleanFrom = this.cleanText(handoffFromTitle.trim()).slice(0, 80) || '历史会话';
+    const tags = [
+      ...(handoffFromTitle?.trim()
+        ? [`承接 · ${this.cleanText(handoffFromTitle.trim()).slice(0, 80) || '历史会话'}`]
+        : []),
+      ...(options?.referenceLabels ?? []).map((l) => this.cleanText(l.trim()).slice(0, 120)),
+    ].filter(Boolean);
+    for (const [idx, skillName] of tags.entries()) {
       blocks.push({
-        id: `${msgId}:b1`,
+        id: `${msgId}:t${idx}`,
         kind: 'text',
         text: '',
-        skillName: `承接 · ${cleanFrom}`,
+        skillName,
         state: 'completed',
         revision: 0,
       });

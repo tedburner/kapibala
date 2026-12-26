@@ -348,9 +348,36 @@ export function handleDesktopReferenceResolveFiles(
       const targetAbs = entry.isRelative
         ? path.resolve(ws.root, entry.raw)
         : path.resolve(entry.raw);
-      const lstat = fs.lstatSync(targetAbs);
-      const realFile = fs.realpathSync.native(targetAbs);
-      const stat = lstat.isSymbolicLink() ? fs.statSync(realFile) : lstat;
+      let realFile: string;
+      try {
+        realFile = fs.realpathSync.native(targetAbs);
+      } catch {
+        rejected.push({
+          name: baseName,
+          code: 'REFERENCE_FILE_FORBIDDEN',
+          message: '文件位于当前工作区及已信任项目之外或无法访问，已拒绝引用',
+        });
+        continue;
+      }
+      const owner = trusted.find((proj) => isPathInside(realFile, proj.physicalRoot));
+      if (!owner) {
+        rejected.push({
+          name: baseName,
+          code: 'REFERENCE_FILE_FORBIDDEN',
+          message: '文件位于当前工作区及已信任项目之外或无法访问，已拒绝引用',
+        });
+        continue;
+      }
+      const rel = path.relative(owner.physicalRoot, realFile).replaceAll('\\', '/');
+      if (!rel || rel.startsWith('..') || hasGitSegment(rel)) {
+        rejected.push({
+          name: baseName,
+          code: 'REFERENCE_FILE_FORBIDDEN',
+          message: '禁止引用越界路径或 .git 目录内文件',
+        });
+        continue;
+      }
+      const stat = fs.statSync(realFile);
       if (!stat.isFile()) {
         rejected.push({
           name: baseName,
@@ -364,24 +391,6 @@ export function handleDesktopReferenceResolveFiles(
           name: baseName,
           code: 'REFERENCE_FILE_TOO_LARGE',
           message: '文件体积超过 1 MiB 文本引用上限',
-        });
-        continue;
-      }
-      const owner = trusted.find((proj) => isPathInside(realFile, proj.physicalRoot));
-      if (!owner) {
-        rejected.push({
-          name: baseName,
-          code: 'REFERENCE_FILE_FORBIDDEN',
-          message: '文件位于当前工作区及已信任项目之外，已拒绝引用',
-        });
-        continue;
-      }
-      const rel = path.relative(owner.physicalRoot, realFile).replaceAll('\\', '/');
-      if (!rel || rel.startsWith('..') || hasGitSegment(rel)) {
-        rejected.push({
-          name: baseName,
-          code: 'REFERENCE_FILE_FORBIDDEN',
-          message: '禁止引用越界路径或 .git 目录内文件',
         });
         continue;
       }
@@ -404,8 +413,8 @@ export function handleDesktopReferenceResolveFiles(
     } catch {
       rejected.push({
         name: baseName,
-        code: 'REFERENCE_FILE_NOT_FOUND',
-        message: '文件不存在或无法访问',
+        code: 'REFERENCE_FILE_FORBIDDEN',
+        message: '文件位于当前工作区及已信任项目之外或无法访问，已拒绝引用',
       });
     }
   }

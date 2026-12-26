@@ -106,7 +106,7 @@ export interface ExternalSessionOpsContext {
     readonly projectRoot: string;
     readonly executionRoot: string;
   };
-  readonly collectSecrets: (projectRoot: string) => readonly string[];
+  readonly collectSecrets: (projectRoot: string, harnessId?: string) => readonly string[];
   readonly updateSlotRecord: (
     slot: ExternalLiveSlotView,
     patch: Partial<ExternalSessionRecord>,
@@ -177,8 +177,10 @@ export async function executeExternalSessionRename(
     );
   }
   ctx.verifyWorkspace(existingRecord, input.expectedWorkspaceRoot);
-  const { projectRoot } = ctx.requireTrustedRecord(existingRecord);
-  const secrets = liveSlot?.secrets ?? ctx.collectSecrets(projectRoot);
+  const { projectRoot } = ctx.requireTrustedRecord(existingRecord, {
+    allowRemovedWorktreeForReadOnly: true,
+  });
+  const secrets = liveSlot?.secrets ?? ctx.collectSecrets(projectRoot, existingRecord.harnessId);
   const cleanTitle = sanitizeDisplayText(redactText(rawTitle, secrets), 200);
   if (!cleanTitle) {
     throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', '会话标题包含非法控制字符或为空');
@@ -333,19 +335,22 @@ export async function resolveExternalPromptReferences(
     },
   });
   if (formatted.crossProjectSources.length > 0 && ctx.logger) {
-    try {
-      await ctx.logger.recordAudit({
-        level: 'info',
-        domain: 'host.collaboration',
-        event: 'reference.cross_project_read',
-        sessionId: input.sessionId,
-        fields: {
-          sourceProjectKey: formatted.crossProjectSources[0]?.projectKey ?? '',
-          count: formatted.displayReferences.length,
-        },
-      });
-    } catch {
-      /* 审计写盘异常不阻断主路径 */
+    for (const src of formatted.crossProjectSources) {
+      try {
+        await ctx.logger.recordAudit({
+          level: 'info',
+          domain: 'host.external',
+          event: 'reference.cross_project_read',
+          sessionId: input.sessionId,
+          fields: {
+            sourceProjectKey: src.projectKey,
+            count: formatted.displayReferences.filter((r) => r.sourceProjectKey === src.projectKey)
+              .length,
+          },
+        });
+      } catch {
+        /* 审计写盘异常不阻断主路径 */
+      }
     }
   }
   const wirePromptText = input.handoffContext

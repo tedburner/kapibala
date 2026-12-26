@@ -15,6 +15,7 @@ import {
   type CollaborationUpdateEvent,
   anchorCollaborationSnapshotRef,
   applyMainAgentFindingUpdates,
+  applyUserFindingDispositions,
   buildReviewPackage,
   captureCollaborationSnapshot,
   cleanupCollaborationSnapshotRefs,
@@ -150,7 +151,7 @@ describe('review-package: real Git repo net-delta snapshot, coverageGaps, redact
     });
 
     // Agent makes turn changes in src/feature.ts (including a secret to verify redaction).
-    const fakeSecret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const fakeSecret = ['sk', 'ant', 'api03', 'A'.repeat(52)].join('-');
     fs.writeFileSync(
       path.join(repo, 'src', 'feature.ts'),
       `export const token = "${fakeSecret}";\nexport const feature = 1;\n`,
@@ -497,7 +498,7 @@ describe('review-parser: anti-fake-green parsing, cross-round fingerprinting & d
   });
 
   it('rejects truncated or schema-invalid output without ever degrading to empty-finding approval', () => {
-    const secret = 'sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+    const secret = ['sk', 'ant', 'api03', 'B'.repeat(52)].join('-');
     const unclosed = `\`\`\`json\n{"verdict":"approved","summary":"leaked ${secret}`;
     const r1 = parseReviewReport(unclosed, { knownSecrets: [secret] });
     expect(r1.ok).toBe(false);
@@ -1033,5 +1034,98 @@ describe('review-runner (CollaborationReviewService): full state machine branche
     });
     expect(advisory.status).toBe('approved');
     expect(advisory.validRoundsCompleted).toBe(1);
+  });
+
+  it('handles escaped quotes in fenced JSON, adopt->accepted disposition, sessionId on update events, and restart context recovery', async () => {
+    const fencedWithEscapedQuotes = [
+      'Review output:',
+      '```json',
+      JSON.stringify({
+        verdict: 'changes_requested',
+        coverage: 'complete',
+        summary: 'Found issue with "quotes" and ```code``` block',
+        findings: [
+          {
+            id: 'f-esc',
+            severity: 'high',
+            confidenceScore: 0.9,
+            path: 'src/a.ts',
+            side: 'new',
+            lineRange: { start: 1, end: 2 },
+            title: 'Quote handling',
+            body: 'Contains escaped "quotes" and {braces}',
+            evidence: 'const x = "{a}"; // ```ts',
+          },
+        ],
+        checks: [],
+      }),
+      '```',
+    ].join('\n');
+    const parsed = parseReviewReport(fencedWithEscapedQuotes, { round: 1 });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.report.findings).toHaveLength(1);
+      const adopted = applyUserFindingDispositions(parsed.report.findings, [
+        { findingId: 'f-esc', action: 'adopt', userNote: 'Fix in next pass' },
+      ]);
+      expect(adopted[0]?.disposition).toBe('accepted');
+      expect(adopted[0]?.userNote).toBe('Fix in next pass');
+    }
+
+    const repo = initGitRepo();
+    const { homeDir, sideGitDir } = createHarness();
+    fs.writeFileSync(path.join(repo, 'src', 'a.ts'), 'export const a = 2;\n', 'utf8');
+    const seenSessionIds: string[] = [];
+    const svc1 = new CollaborationReviewService({
+      homeDir,
+      onUpdate: (ev) => {
+        seenSessionIds.push(ev.sessionId);
+      },
+      runReviewer: async () => ({
+        status: 'completed',
+        rawOutput: fencedWithEscapedQuotes,
+      }),
+    });
+    const r1 = await svc1.startRun({
+      projectKey: 'p-restart',
+      sessionId: 'sess-restart',
+      projectRoot: repo,
+      executionRoot: repo,
+      sideGitDir,
+      executor: EXECUTOR,
+      reviewer: REVIEWER,
+      autoFix: false,
+      target: { kind: 'uncommitted_changes' },
+      taskSummary: 'Restart recovery',
+    });
+    expect(seenSessionIds.length).toBeGreaterThan(0);
+    expect(seenSessionIds.every((id) => id === 'sess-restart')).toBe(true);
+    expect(r1.status).toBe('awaiting_fix_confirmation');
+
+    // Simulate process restart with fresh service instance + resolveProjectContext
+    const svc2 = new CollaborationReviewService({
+      homeDir,
+      resolveProjectContext: (pk) =>
+        pk === 'p-restart'
+          ? { projectRoot: repo, executionRoot: repo, sideGitDir, knownSecrets: [] }
+          : undefined,
+      runReviewer: async () => ({
+        status: 'completed',
+        rawOutput: JSON.stringify({
+          verdict: 'approved',
+          coverage: 'complete',
+          summary: 'Verified after restart',
+          findings: [],
+          checks: [],
+        }),
+      }),
+    });
+    const r2 = await svc2.resumeRun({
+      projectKey: 'p-restart',
+      runId: r1.runId,
+      expectedVersion: r1.version,
+      action: 're_review_latest_tree',
+    });
+    expect(r2.status).toBe('approved');
   });
 });

@@ -333,7 +333,7 @@ export class DesktopHost {
       external: this.external,
       observability: this.observability,
       captureRedactor: (workspaceId) => this.settings.captureRedactor(workspaceId),
-      notify: (event, lane) => this.notify(event, lane),
+      notify: (event, lane) => this.handleNotify(event, lane),
       dispatchNativeFix: async ({ workspaceId, sessionId, prompt }) => {
         const slot = this.kernel.slot({ workspaceId, sessionId });
         await this.kernel.runs.start({
@@ -501,19 +501,27 @@ export class DesktopHost {
   async dispatch(method: Method, params: unknown, selection?: string): Promise<unknown> {
     if (this.kernel.dead) throw new Error('HOST_UNAVAILABLE');
     switch (method) {
-      case 'workspace.openDefault':
-        return this.workspaces.openDefault();
+      case 'workspace.openDefault': {
+        const res = this.workspaces.openDefault();
+        if (res.trusted) this.collaboration.reconcileStartupForWorkspace(res.root);
+        return res;
+      }
       case 'workspace.pick':
-      case 'workspace.openRecent':
+      case 'workspace.openRecent': {
         if (!selection) throw new Error('FORBIDDEN');
-        return this.workspaces.registerProject(selection, method === 'workspace.pick');
+        const res = this.workspaces.registerProject(selection, method === 'workspace.pick');
+        if (res.trusted) this.collaboration.reconcileStartupForWorkspace(res.root);
+        return res;
+      }
       case 'workspace.addProject': {
         const p = this.validatedParams(method, params);
         return this.workspaces.addProject(p.workspaceId, p.name, p.trustToken, p.acceptTrust);
       }
       case 'workspace.confirmTrust': {
         const p = this.validatedParams(method, params);
-        return this.workspaces.confirm(p.workspaceId, p.trustToken, p.accept);
+        const res = this.workspaces.confirm(p.workspaceId, p.trustToken, p.accept);
+        if (res.trusted) this.collaboration.reconcileStartupForWorkspace(res.root);
+        return res;
       }
       case 'workspace.listFiles': {
         const p = this.validatedParams(method, params);
@@ -2792,7 +2800,11 @@ export class DesktopHost {
             target:
               targetKind === 'commit' && intent.commitSha
                 ? { kind: 'commit', commitSha: intent.commitSha }
-                : { kind: 'uncommitted_changes' },
+                : targetKind === 'reply_advisory'
+                  ? { kind: 'reply_advisory', turnId: receipt.runId, replyText: p.input }
+                  : targetKind === 'turn_delta'
+                    ? { kind: 'turn_delta', turnId: receipt.runId }
+                    : { kind: 'uncommitted_changes' },
             taskSummary: p.input.slice(0, 2000),
             mode:
               intent.action === 'multi_review' ? 'fixed_snapshot_multi_review' : 'iterative_review',
@@ -2805,7 +2817,20 @@ export class DesktopHost {
               ? { requireChecksPassed: intent.requireChecksPassed }
               : {}),
           })
-          .catch(() => {});
+          .catch((err) => {
+            this.observability.logger
+              ?.record({
+                level: 'warn',
+                domain: 'host.collaboration',
+                event: 'collaboration.review_started',
+                sessionId: p.sessionId,
+                fields: {
+                  status: 'failed',
+                  reason: err instanceof Error ? err.message.slice(0, 160) : 'auto_start_failed',
+                },
+              })
+              .catch(() => {});
+          });
       });
     }
     return receipt;

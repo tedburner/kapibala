@@ -1,7 +1,7 @@
 import { htmlToMarkdown, htmlToPlainText } from './html-markdown.js';
 
 const SECRET_OUTPUT_PATTERNS: readonly RegExp[] = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\bBearer\s+(?:\\?_|[A-Za-z0-9.~+/=-]){8,}/gi,
   /\b(?:sk|rk|pk|ghp|gho|ghu|ghs|ghr|github\\?_pat|xox[baprs])-(?:\\?_|[A-Za-z0-9-]){10,}/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)\\?_[A-Za-z0-9]{20,}/g,
   /\bgithub\\?_pat\\?_(?:\\?_|[A-Za-z0-9]){16,}/g,

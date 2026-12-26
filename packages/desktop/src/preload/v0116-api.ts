@@ -13,7 +13,11 @@ export function createV0116ReferencePreloadApi(call: RpcCaller): DesktopAPI['ref
     search: (params) => call('reference.search', params),
     read: (params) => call('reference.read', params),
     readFile: (params) => call('reference.readFile', params),
-    resolveFiles: (params) => call('reference.resolveFiles', params),
+    resolveFiles: (params) =>
+      call('reference.resolveFiles', {
+        workspaceId: params.workspaceId,
+        ...(params.relativePaths ? { relativePaths: params.relativePaths } : {}),
+      }),
     resolveDroppedFiles: (workspaceId, files) =>
       resolveDroppedFilesViaPreload(call, workspaceId, files),
   };

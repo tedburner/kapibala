@@ -6,8 +6,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { redactText } from '../redaction.js';
 import {
-  auditFixDispatched,
   auditReviewCancelled,
   auditReviewStarted,
   auditRoundCompleted,
@@ -20,6 +20,16 @@ import {
 } from './review-ledger.js';
 import * as pkgMod from './review-package.js';
 import * as parser from './review-parser.js';
+import {
+  type CollaborationRuntimeCtx,
+  badCollaborationState as badState,
+  buildRunReviewPackage,
+  captureAndAnchorSnapshot,
+  cleanupRunRefsAndMemory,
+  executeFixCycleWorkflow,
+  executeMultiReviewWorkflow,
+  resolveOrRebuildRuntimeCtx,
+} from './review-runner-helpers.js';
 import type * as T from './review-types.js';
 import {
   CollaborationError,
@@ -33,18 +43,7 @@ export interface CollaborationReviewServiceOptions extends T.CollaborationReview
   readonly ledger?: CollaborationReviewLedger;
 }
 
-interface RunCtx {
-  readonly input: T.StartCollaborationRunInput;
-  skipped: readonly string[];
-}
-
 const CLEAR = { pendingAction: undefined, pendingReason: undefined } as const;
-const badState = (m: string) => new CollaborationError('COLLABORATION_INVALID_STATE', m);
-const canFix = (s: T.CollaborationRunStatus) =>
-  s === 'awaiting_fix_confirmation' ||
-  s === 'awaiting_confirmation' ||
-  s === 'awaiting_user_decision' ||
-  s === 'snapshot_stale';
 const canRereview = (s: T.CollaborationRunStatus) =>
   s === 'snapshot_stale' || s === 'awaiting_fix_confirmation' || s === 'awaiting_confirmation';
 
@@ -55,7 +54,7 @@ export class CollaborationReviewService {
   private readonly now: () => number;
   private readonly createRunId: () => string;
   private readonly captureTree: T.LiveTreeCapturer;
-  private readonly contexts = new Map<string, RunCtx>();
+  private readonly contexts = new Map<string, CollaborationRuntimeCtx>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly cancelGens = new Map<string, number>();
 
@@ -89,7 +88,7 @@ export class CollaborationReviewService {
   async startRun(input: T.StartCollaborationRunInput): Promise<T.CollaborationRun> {
     const runId = this.createRunId();
     const snap = await pkgMod.prepareInitialCollaborationSnapshots(runId, input, this.captureTree);
-    this.contexts.set(runId, { input, skipped: snap.skipped });
+    this.contexts.set(runId, { input, skipped: snap.skipped, checks: input.checks });
     const run = createInitialCollaborationRun({
       runId,
       input,
@@ -123,15 +122,31 @@ export class CollaborationReviewService {
     const { projectKey: p, runId: id, expectedVersion: v, updates } = input;
     return this.lock(id, async () => {
       const run = this.ledger.requireActiveVersion(p, id, v);
-      const findings = parser.applyUserFindingDispositions(run.findings, updates, this.secrets(id));
-      const ok = run.status === 'awaiting_user_decision' && !findings.some((f) => f.disputed);
-      const status = ok ? 'awaiting_fix_confirmation' : run.status;
-      const pendingAction = ok ? 'confirm_fix' : run.pendingAction;
-      return this.commit(run, { findings, status, pendingAction });
+      const findings = parser.applyUserFindingDispositions(
+        run.findings,
+        updates,
+        this.secrets(run),
+      );
+      if (run.status === 'awaiting_user_decision' && !findings.some((f) => f.disputed)) {
+        if (run.validRoundsCompleted >= run.maxRounds) {
+          const blockers = parser.countOpenBlockingFindings(findings);
+          const finalStatus = blockers === 0 ? 'approved' : 'completed_with_findings';
+          const done = this.commit(run, { ...this.endPatch(finalStatus), findings });
+          await this.cleanupRefs(done, true);
+          return done;
+        }
+        return this.commit(run, {
+          findings,
+          status: 'awaiting_fix_confirmation',
+          pendingAction: 'confirm_fix',
+          pendingReason: undefined,
+        });
+      }
+      return this.commit(run, { findings });
     });
   }
 
-  /** 带乐观锁 `expectedVersion` 的恢复、重试、快照过期双出口与回传修复入口。 */
+  /** 带乐观锁 `expectedVersion` 的恢复、重试、快照过期双出口与回传修复入口（原子防重入）。 */
   async resumeRun(input: T.ResumeCollaborationRunInput): Promise<T.CollaborationRun> {
     const {
       projectKey: p,
@@ -141,49 +156,83 @@ export class CollaborationReviewService {
       findingDispositions,
       selectedFindingIds,
     } = input;
-    const run = await this.lock(id, async () => {
-      const cur = this.ledger.requireActiveVersion(p, id, v);
-      if (!findingDispositions?.length) return cur;
-      const findings = parser.applyUserFindingDispositions(
-        cur.findings,
-        findingDispositions,
-        this.secrets(id),
-      );
-      return this.commit(cur, { findings });
-    });
+
     if (action === 'accept_and_finish') {
       return this.lock(id, async () => {
-        const done = this.commit(
-          this.ledger.readRun(p, id)!,
-          this.endPatch('completed_with_findings'),
-        );
-        await this.cleanupRefs(id);
+        const cur = this.ledger.requireActiveVersion(p, id, v);
+        const findings = findingDispositions?.length
+          ? parser.applyUserFindingDispositions(
+              cur.findings,
+              findingDispositions,
+              this.secrets(cur),
+            )
+          : cur.findings;
+        const done = this.commit(cur, { ...this.endPatch('completed_with_findings'), findings });
+        await this.cleanupRefs(done, true);
         return done;
       });
     }
-    if (action === 'retry_invalid_round') {
-      if (run.status !== 'report_invalid' && run.status !== 'review_failed')
-        throw badState(`Retry invalid: ${run.status}`);
-      return this.runIterativeLoop(p, id, run.currentRound, run.currentAttempt + 1);
-    }
-    if (action === 're_review_latest_tree') {
-      if (!canRereview(run.status)) throw badState(`Re-review invalid: ${run.status}`);
-      const nextRound = Math.min(run.maxRounds, run.validRoundsCompleted + 1);
-      await this.lock(id, async () => {
-        const latest = this.ledger.readRun(p, id);
-        const next = latest ? await this.captureAndAnchor(latest, nextRound) : undefined;
-        if (latest && next?.tree)
-          this.commit(latest, { latestSnapshotTree: next.tree, snapshotRefs: next.refs });
+
+    if (action === 'retry_invalid_round' || action === 're_review_latest_tree') {
+      const prep = await this.lock(id, async () => {
+        let cur = this.ledger.requireActiveVersion(p, id, v);
+        if (cur.mode === 'fixed_snapshot_multi_review') {
+          throw badState(`${action} not allowed for fixed_snapshot_multi_review`);
+        }
+        const ctx = resolveOrRebuildRuntimeCtx(this.contexts, cur, this.opts.resolveProjectContext);
+        if (!ctx) throw badState('Missing run runtime context');
+        if (findingDispositions?.length) {
+          cur = {
+            ...cur,
+            findings: parser.applyUserFindingDispositions(
+              cur.findings,
+              findingDispositions,
+              this.secrets(cur),
+            ),
+          };
+        }
+        let round: number;
+        let attempt: number;
+        let nextTreePatch: Partial<T.CollaborationRun> = {};
+        if (action === 'retry_invalid_round') {
+          if (cur.status !== 'report_invalid' && cur.status !== 'review_failed') {
+            throw badState(`Retry invalid: ${cur.status}`);
+          }
+          round = cur.currentRound;
+          attempt = cur.currentAttempt + 1;
+        } else {
+          if (!canRereview(cur.status)) throw badState(`Re-review invalid: ${cur.status}`);
+          round = Math.min(cur.maxRounds, cur.validRoundsCompleted + 1);
+          attempt = 1;
+          const next = await this.captureAndAnchor(cur, round);
+          if (next.tree) {
+            nextTreePatch = { latestSnapshotTree: next.tree, snapshotRefs: next.refs };
+          }
+        }
+        const gen = Math.max(cur.cancelGeneration, this.cancelGens.get(id) ?? 0);
+        const updated = this.commit(cur, {
+          ...nextTreePatch,
+          findings: cur.findings,
+          status: 'reviewing',
+          phase: 'review',
+          currentRound: round,
+          currentAttempt: attempt,
+          ...CLEAR,
+        });
+        return { run: updated, gen, round, attempt };
       });
-      return this.runIterativeLoop(p, id, nextRound, 1);
+      return this.runIterativeLoop(p, id, prep.round, prep.attempt, {
+        run: prep.run,
+        gen: prep.gen,
+      });
     }
-    if (!canFix(run.status) || run.validRoundsCompleted >= run.maxRounds)
-      throw badState(`${action} not allowed`);
+
     const fix = await this.executeFixCycle(
       p,
       id,
       action === 'send_fix_on_latest_tree',
       selectedFindingIds,
+      { expectedVersion: v, findingDispositions },
     );
     return fix.proceed
       ? this.runIterativeLoop(p, id, fix.run.validRoundsCompleted + 1, 1)
@@ -202,15 +251,21 @@ export class CollaborationReviewService {
       const cancelGen = Math.max(run.cancelGeneration + 1, gen);
       this.cancelGens.set(id, cancelGen);
       const updated = this.commit(run, this.endPatch('cancelled', cancelGen), 'cancelled');
-      await this.cleanupRefs(id);
+      await this.cleanupRefs(updated, true);
       await auditReviewCancelled(this.opts.eventLogger, updated);
       return updated;
     });
   }
 
-  private async runIterativeLoop(p: string, id: string, round: number, attempt: number) {
-    for (let r = round, a = attempt; ; ) {
-      const res = await this.executeReviewRound(p, id, r, a);
+  private async runIterativeLoop(
+    p: string,
+    id: string,
+    round: number,
+    attempt: number,
+    preTransitioned?: { readonly run: T.CollaborationRun; readonly gen: number },
+  ) {
+    for (let r = round, a = attempt, pre = preTransitioned; ; pre = undefined) {
+      const res = await this.executeReviewRound(p, id, r, a, pre);
       const auto =
         res.status === 'awaiting_fix_confirmation' &&
         res.autoFix &&
@@ -244,13 +299,21 @@ export class CollaborationReviewService {
   ) {
     const start = this.now();
     const { projectKey: p, runId: id } = run;
+    const preCheck = this.ledger.readRun(p, id);
+    if (!preCheck || this.isStaleCancel(preCheck, gen)) {
+      return { cancelled: true as const, run: preCheck ?? run };
+    }
     const step = this.makeStep(run, round, phase);
     this.ledger.recordIntent(step);
     let out: T.CollaborationReviewerOutcome;
     try {
       const prompt = pkgMod.renderReviewPackagePrompt(pkg, round);
       const req = { run, round, attempt, reviewPackage: pkg, prompt };
-      out = await this.runWithAbort(id, (signal) => this.opts.runReviewer({ ...req, signal }));
+      out = await this.runWithAbort(id, (signal) =>
+        (this.cancelGens.get(id) ?? 0) > gen
+          ? Promise.resolve({ status: 'failed' as const, reason: 'cancelled' })
+          : this.opts.runReviewer({ ...req, signal }),
+      );
     } catch (err) {
       out = { status: 'failed', reason: err instanceof Error ? err.message : 'Reviewer threw' };
     }
@@ -261,6 +324,7 @@ export class CollaborationReviewService {
     }
     const end = this.now();
     const tree = latest.latestSnapshotTree;
+    const secrets = this.secrets(latest);
     const fail = (
       status: 'report_invalid' | 'review_failed',
       reason: T.CollaborationRoundFailureReason,
@@ -282,9 +346,9 @@ export class CollaborationReviewService {
       const reason: T.CollaborationRoundFailureReason =
         out.status === 'failed' ? 'executor_error' : out.status;
       const raw = out.rawOutput ?? ('reason' in out ? out.reason : undefined);
-      return fail('review_failed', reason, raw?.slice(0, 4000));
+      const safeRaw = raw ? redactText(raw, secrets).slice(0, 4000) : undefined;
+      return fail('review_failed', reason, safeRaw);
     }
-    const secrets = this.secrets(id);
     const parseOpts = {
       knownSecrets: secrets,
       defaultCoverageGaps: pkg.coverageGaps,
@@ -300,22 +364,72 @@ export class CollaborationReviewService {
     return { cancelled: false as const, ok: true as const, report: parsed.report, record };
   }
 
-  private async executeReviewRound(p: string, id: string, round: number, attempt: number) {
-    const prep = await this.lock(id, async () => {
-      const run = this.ledger.readRun(p, id);
-      if (!run || isTerminalCollaborationStatus(run.status)) return undefined;
-      const gen = Math.max(run.cancelGeneration, this.cancelGens.get(id) ?? 0);
-      const patch: Partial<T.CollaborationRun> = {
-        status: 'reviewing',
-        phase: 'review',
-        currentRound: round,
-        currentAttempt: attempt,
-        ...CLEAR,
-      };
-      return { run: this.commit(run, patch), gen };
-    });
+  private async executeReviewRound(
+    p: string,
+    id: string,
+    round: number,
+    attempt: number,
+    preTransitioned?: { readonly run: T.CollaborationRun; readonly gen: number },
+  ) {
+    const prep =
+      preTransitioned ??
+      (await this.lock(id, async () => {
+        const run = this.ledger.readRun(p, id);
+        if (!run || isTerminalCollaborationStatus(run.status)) return undefined;
+        if (run.status === 'reviewing' || run.status === 'fixing') return undefined;
+        const ctx = resolveOrRebuildRuntimeCtx(this.contexts, run, this.opts.resolveProjectContext);
+        if (!ctx) throw badState('Missing run runtime context');
+        const gen = Math.max(run.cancelGeneration, this.cancelGens.get(id) ?? 0);
+        const patch: Partial<T.CollaborationRun> = {
+          status: 'reviewing',
+          phase: 'review',
+          currentRound: round,
+          currentAttempt: attempt,
+          ...CLEAR,
+        };
+        return { run: this.commit(run, patch), gen };
+      }));
     if (!prep) return this.ledger.readRun(p, id)!;
-    const pkg = await this.buildPkg(prep.run);
+
+    let pkg: T.CollaborationReviewPackage;
+    try {
+      pkg = await buildRunReviewPackage(this.contexts, prep.run, this.opts.resolveProjectContext);
+    } catch (err) {
+      const msg = redactText(
+        err instanceof Error ? err.message : 'Package build failed',
+        this.secrets(prep.run),
+      ).slice(0, 400);
+      return this.lock(id, async () => {
+        const latest = this.ledger.readRun(p, id);
+        if (!latest || this.isStaleCancel(latest, prep.gen)) return latest ?? prep.run;
+        const rec = parser.buildRoundRecord(
+          round,
+          attempt,
+          latest.latestSnapshotTree,
+          this.now(),
+          this.now(),
+          {
+            ok: false,
+            status: 'review_failed',
+            reason: 'executor_error',
+            openBlockingCount: parser.countOpenBlockingFindings(latest.findings),
+            rawRedactedExcerpt: msg,
+          },
+        );
+        return this.commit(
+          latest,
+          {
+            status: 'review_failed',
+            phase: 'review',
+            rounds: [...latest.rounds, rec],
+            pendingAction: 'retry_or_abort_round',
+            pendingReason: 'executor_error',
+          },
+          'executor_error',
+        );
+      });
+    }
+
     const res = await this.runReviewerAttempt(prep.run, round, attempt, 'review', pkg, prep.gen);
     if (res.cancelled) return res.run;
     return this.lock(id, async () => {
@@ -343,9 +457,10 @@ export class CollaborationReviewService {
         }
         return failed;
       }
-      const next = parser.computeCompletedRoundPatch(latest, res.report, res.record);
+      const authChecks = this.contexts.get(id)?.checks;
+      const next = parser.computeCompletedRoundPatch(latest, res.report, res.record, authChecks);
       const updated = this.commit(latest, next.patch, res.report.summary);
-      if (next.terminal) await this.cleanupRefs(id);
+      if (next.terminal) await this.cleanupRefs(updated, true);
       const af = {
         step: round,
         attempt,
@@ -358,193 +473,79 @@ export class CollaborationReviewService {
     });
   }
 
-  private async executeFixCycle(
+  private executeFixCycle(
     p: string,
     id: string,
     refresh: boolean,
     selectedIds?: readonly string[],
+    resumeGuard?: {
+      readonly expectedVersion: number;
+      readonly findingDispositions?: readonly T.UserFindingDispositionUpdate[];
+    },
   ) {
-    const dispatchFix = this.opts.dispatchFix;
-    if (!dispatchFix) throw badState('Fix dispatcher not configured');
-    const prep = await this.lock(id, async () => {
-      let run = this.ledger.readRun(p, id);
-      if (!run || isTerminalCollaborationStatus(run.status))
-        return { stop: true as const, run: run! };
-      const gctx = this.gitCtx(run);
-      if (gctx && run.latestSnapshotTree) {
-        const live = await this.captureTree({ ...gctx, persistIndex: false });
-        if (live.treeOid !== run.latestSnapshotTree) {
-          if (!refresh) {
-            const stale = {
-              status: 'snapshot_stale' as const,
-              pendingAction: 'resolve_stale_snapshot' as const,
-              pendingReason: 'workspace_modified_after_review',
-            };
-            return { stop: true as const, run: this.commit(run, stale, 'snapshot_stale') };
-          }
-          gctx.ctx.skipped = live.skippedUntrackedFiles;
-          run = { ...run, latestSnapshotTree: live.treeOid };
-        }
-      }
-      const allow = selectedIds ? new Set(selectedIds) : undefined;
-      const selected = run.findings.filter(
-        (f) =>
-          f.disposition !== 'dismissed_by_user' &&
-          f.disposition !== 'verified' &&
-          (!allow || allow.has(f.id)),
-      );
-      const gen = Math.max(run.cancelGeneration, this.cancelGens.get(id) ?? 0);
-      const step = this.makeStep(run, run.validRoundsCompleted, 'dispatch_fix');
-      this.ledger.recordIntent(step);
-      const fixing = this.commit(run, { status: 'fixing', phase: 'dispatch_fix', ...CLEAR });
-      return { stop: false as const, run: fixing, selected, gen, step };
-    });
-    if (prep.stop) return { run: prep.run, proceed: false };
-    const { run } = prep;
-    await auditFixDispatched(this.opts.eventLogger, run, prep.selected.length);
-    let out: T.CollaborationFixOutcome;
-    try {
-      const req = {
-        run,
-        round: run.validRoundsCompleted,
-        selectedFindings: prep.selected,
-        baselineTree: run.baselineTree,
-        snapshotTree: run.latestSnapshotTree,
-        refreshedToLatestTree: refresh,
-      };
-      out = await this.runWithAbort(id, (signal) => dispatchFix({ ...req, signal }));
-    } catch (err) {
-      out = { status: 'failed', reason: err instanceof Error ? err.message : 'Fix threw' };
-    }
-    return this.lock(id, async () => {
-      const latest = this.ledger.readRun(p, id);
-      if (!latest || this.isStaleCancel(latest, prep.gen)) {
-        this.outcome(prep.step, 'cancelled', 'late_fix_dropped');
-        return { run: latest ?? run, proceed: false };
-      }
-      if (out.status !== 'completed' || out.userInterrupted) {
-        const reason = out.status === 'completed' ? 'user_interrupted' : (out.reason ?? out.status);
-        this.outcome(prep.step, 'failed', reason);
-        const paused = {
-          status: 'awaiting_fix_confirmation' as const,
-          pendingAction: 'confirm_fix' as const,
-          pendingReason: reason,
-        };
-        return { run: this.commit(latest, paused, reason), proceed: false };
-      }
-      const next = await this.captureAndAnchor(
-        latest,
-        latest.validRoundsCompleted + 1,
-        out.newSnapshotTree,
-        out.skippedUntrackedFiles,
-      );
-      const findings = parser.applyMainAgentFindingUpdates(
-        latest.findings,
-        out.findingUpdates ?? [],
-      );
-      this.outcome(prep.step, 'succeeded');
-      const patch = {
-        findings,
-        ...(next.tree ? { latestSnapshotTree: next.tree } : {}),
-        snapshotRefs: next.refs,
-      };
-      return { run: this.commit(latest, patch), proceed: true };
+    return executeFixCycleWorkflow({
+      projectKey: p,
+      runId: id,
+      refresh,
+      selectedIds,
+      resumeGuard,
+      ledger: this.ledger,
+      contexts: this.contexts,
+      cancelGens: this.cancelGens,
+      opts: this.opts,
+      captureTree: this.captureTree,
+      secrets: (run) => this.secrets(run),
+      makeStep: (run, round, phase) => this.makeStep(run, round, phase),
+      commit: (run, patch, summary) => this.commit(run, patch, summary),
+      outcome: (step, status, reason) => this.outcome(step, status, reason),
+      isStaleCancel: (run, gen) => this.isStaleCancel(run, gen),
+      runWithAbort: (runId, fn) => this.runWithAbort(runId, fn),
     });
   }
 
-  private async runMultiReview(p: string, id: string, count: number) {
-    const initial = this.ledger.readRun(p, id)!;
-    const gen = initial.cancelGeneration;
-    const pkg = await this.buildPkg(initial);
-    const reports: Array<{ readonly index: number; readonly report: T.CollaborationReviewReport }> =
-      [];
-    const records: T.CollaborationRoundRecord[] = [];
-    let failedCount = 0;
-    for (let i = 1; i <= count; i++) {
-      const cur = this.ledger.readRun(p, id);
-      if (!cur || this.isStaleCancel(cur, gen)) return cur ?? initial;
-      const res = await this.runReviewerAttempt(cur, i, 1, 'multi_review', pkg, gen);
-      if (res.cancelled) return res.run;
-      records.push(res.record);
-      if (res.ok) reports.push({ index: i, report: res.report });
-      else failedCount += 1;
-    }
-    return this.lock(id, async () => {
-      const latest = this.ledger.readRun(p, id);
-      if (!latest || this.isStaleCancel(latest, gen)) return latest ?? initial;
-      const patch = parser.computeMultiReviewSettlementPatch(
-        latest,
-        count,
-        reports,
-        records,
-        failedCount,
-        this.now(),
-      );
-      const done = this.commit(latest, patch);
-      await this.cleanupRefs(id);
-      return done;
+  private runMultiReview(p: string, id: string, count: number) {
+    return executeMultiReviewWorkflow({
+      projectKey: p,
+      runId: id,
+      count,
+      ledger: this.ledger,
+      contexts: this.contexts,
+      resolveProjectContext: this.opts.resolveProjectContext,
+      now: this.now,
+      secrets: (run) => this.secrets(run),
+      isStaleCancel: (run, gen) => this.isStaleCancel(run, gen),
+      commit: (run, patch, summary) => this.commit(run, patch, summary),
+      cleanupRefs: (run, release) => this.cleanupRefs(run, release),
+      runAttempt: (run, round, attempt, phase, pkg, gen) =>
+        this.runReviewerAttempt(run, round, attempt, phase, pkg, gen),
     });
   }
 
-  private async captureAndAnchor(
+  private captureAndAnchor(
     run: T.CollaborationRun,
     round: number,
     treeOverride?: string,
     skipOverride?: readonly string[],
   ) {
-    const gctx = this.gitCtx(run);
-    let tree = treeOverride ?? run.latestSnapshotTree;
-    if (!treeOverride && gctx) {
-      const cap = await this.captureTree({ ...gctx, persistIndex: true });
-      tree = cap.treeOid;
-      gctx.ctx.skipped = cap.skippedUntrackedFiles;
-    } else if (skipOverride && gctx) gctx.ctx.skipped = skipOverride;
-    const refs = [...run.snapshotRefs];
-    const sideGitDir = this.contexts.get(run.runId)?.input.sideGitDir;
-    if (sideGitDir && tree) {
-      const anc = await pkgMod.anchorCollaborationSnapshotRef({
-        sideGitDir,
-        runId: run.runId,
-        round,
-        treeOid: tree,
-      });
-      if (!refs.includes(anc.refName)) refs.push(anc.refName);
-    }
-    return { tree, refs };
-  }
-
-  private async buildPkg(run: T.CollaborationRun): Promise<T.CollaborationReviewPackage> {
-    const ctx = this.contexts.get(run.runId);
-    if (!ctx) throw badState('Missing run runtime context');
-    const { sideGitDir, taskSummary, checks, knownSecrets } = ctx.input;
-    const base = { taskSummary, checks, openFindings: run.findings, knownSecrets };
-    if (run.target.kind === 'reply_advisory') {
-      return pkgMod.buildAdvisoryReviewPackage({ ...base, replyText: run.target.replyText });
-    }
-    if (!sideGitDir || !run.baselineTree || !run.latestSnapshotTree)
-      throw badState('Missing sideGitDir or snapshot OIDs');
-    const prev = [...run.rounds].reverse().find((r) => r.status === 'completed');
-    return pkgMod.buildReviewPackage({
-      ...base,
-      sideGitDir,
-      baselineTree: run.baselineTree,
-      snapshotTree: run.latestSnapshotTree,
-      previousSnapshotTree: prev?.snapshotTree,
-      skippedUntrackedFiles: ctx.skipped,
+    return captureAndAnchorSnapshot({
+      contexts: this.contexts,
+      run,
+      round,
+      captureTree: this.captureTree,
+      resolveProjectContext: this.opts.resolveProjectContext,
+      treeOverride,
+      skipOverride,
     });
   }
 
-  private gitCtx(run: T.CollaborationRun) {
-    const ctx = this.contexts.get(run.runId);
-    if (!ctx || run.target.kind === 'reply_advisory') return undefined;
-    const { sideGitDir, projectRoot, executionRoot } = ctx.input;
-    return sideGitDir && projectRoot && executionRoot
-      ? { ctx, projectRoot, executionRoot, sideGitDir }
-      : undefined;
-  }
-
   private lock = <R>(id: string, fn: () => Promise<R>) => this.ledger.withRunLock(id, fn);
-  private secrets = (id: string) => this.contexts.get(id)?.input.knownSecrets ?? [];
+  private secrets(run: T.CollaborationRun): readonly string[] {
+    return (
+      this.contexts.get(run.runId)?.input.knownSecrets ??
+      this.opts.resolveProjectContext?.(run.projectKey)?.knownSecrets ??
+      []
+    );
+  }
   private makeStep(
     run: T.CollaborationRun,
     round: number,
@@ -554,7 +555,7 @@ export class CollaborationReviewService {
     return { projectKey: run.projectKey, runId: run.runId, round, phase, snapshotId };
   }
   private endPatch(
-    status: 'cancelled' | 'completed_with_findings',
+    status: 'approved' | 'cancelled' | 'completed_with_findings',
     cancelGen?: number,
   ): Partial<T.CollaborationRun> {
     const base: Partial<T.CollaborationRun> = {
@@ -577,14 +578,15 @@ export class CollaborationReviewService {
   ) {
     this.ledger.recordOutcome({ ...step, outcomeStatus, ...(reason ? { reason } : {}) });
   }
-  private async cleanupRefs(id: string) {
-    const sideGitDir = this.contexts.get(id)?.input.sideGitDir;
-    if (!sideGitDir) return;
-    try {
-      await pkgMod.cleanupCollaborationSnapshotRefs({ sideGitDir, runId: id });
-    } catch {
-      /* 忽略清理异常。 */
-    }
+  private cleanupRefs(run: T.CollaborationRun | undefined, releaseMemory: boolean) {
+    return cleanupRunRefsAndMemory({
+      contexts: this.contexts,
+      cancelGens: this.cancelGens,
+      run,
+      runId: run?.runId ?? '',
+      resolveProjectContext: this.opts.resolveProjectContext,
+      releaseMemory,
+    });
   }
   private isStaleCancel(run: T.CollaborationRun, gen: number) {
     return (

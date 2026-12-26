@@ -88,6 +88,7 @@ const findingSchema = object(
     fingerprint: id,
     disposition: enumeration(
       'open',
+      'accepted',
       'fixed_claimed',
       'verified',
       'rejected',

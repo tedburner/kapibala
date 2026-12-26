@@ -493,15 +493,14 @@ export class CollaborationReviewLedger {
     const next = new Promise<void>((r) => {
       release = r;
     });
-    this.locks.set(
-      runId,
-      prev.then(() => next),
-    );
+    const tail = prev.then(() => next);
+    this.locks.set(runId, tail);
     await prev;
     try {
       return await fn();
     } finally {
       release();
+      if (this.locks.get(runId) === tail) this.locks.delete(runId);
     }
   }
 
@@ -509,6 +508,7 @@ export class CollaborationReviewLedger {
   toUpdateEvent(run: CollaborationRun, summary?: string) {
     return {
       runId: run.runId,
+      sessionId: run.sessionId,
       seq: run.seq,
       version: run.version,
       phase: run.phase,

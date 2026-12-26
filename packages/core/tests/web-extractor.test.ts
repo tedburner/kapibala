@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractWebContent } from '../src/capabilities/net/web-extractor.js';
+import { extractWebContent, redactFetchedContent } from '../src/capabilities/net/web-extractor.js';
 import { createWebFetchTool } from '../src/capabilities/tools/builtin/web-fetch.js';
 
 interface OfflineWebFixture {
@@ -313,5 +313,27 @@ describe('webxtract offline fixture regression & fallback boundary', () => {
       { rootDir: '/workspace', sessionId: 'sess-extract' },
     );
     expect(fullOutput).toContain('Subscribe to our weekly newsletter now');
+  });
+
+  it('redacts Bearer tokens containing underscores after webxtract markdown escaping', async () => {
+    const html = [
+      '<html><head><title>Auth</title></head><body><article>',
+      '<h1>Auth Troubleshooting</h1>',
+      '<p>Short prefix: Authorization: Bearer tok_abc_1234567890 in the request log.</p>',
+      '<p>Long prefix: Authorization: Bearer abcdefgh_secret_999999 should never leak.</p>',
+      '<p>Additional paragraph text so webxtract recognizes this page as a complete article body without falling back.</p>',
+      '</article></body></html>',
+    ].join('');
+    const result = await extractWebContent(html, {
+      format: 'markdown',
+      url: 'https://docs.example.org/auth',
+    });
+    expect(result.engine).toBe('webxtract');
+    const redacted = redactFetchedContent(result.content);
+    expect(redacted).not.toContain('tok_abc_1234567890');
+    expect(redacted).not.toContain('tok\\_abc');
+    expect(redacted).not.toContain('secret_999999');
+    expect(redacted).not.toContain('secret\\_999999');
+    expect(redacted).toContain('[REDACTED]');
   });
 });

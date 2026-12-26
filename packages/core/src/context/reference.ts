@@ -573,30 +573,27 @@ export class SessionReferenceReader {
 
   /** 沿目标分支叶子回溯因果链并裁掉最近一次 reset 之前的内容，返回根到叶的顺序。 */
   private buildCausalChain(scanned: ScannedSession, branchId: string): SessionRecord[] {
-    const recordById = new Map<string, SessionRecord>();
-    recordById.set(scanned.headerRecord.recordId, scanned.headerRecord);
+    const recordById = new Map<string, SessionRecord>([
+      [scanned.headerRecord.recordId, scanned.headerRecord],
+    ]);
     for (const record of scanned.records) recordById.set(record.recordId, record);
-
     const chain: SessionRecord[] = [];
-    for (let cursor: string | null = scanned.branchLeaves.get(branchId) ?? null; cursor; ) {
-      const record = recordById.get(cursor);
+    const visited = new Set<string>();
+    for (
+      let c: string | null = scanned.branchLeaves.get(branchId) ?? null;
+      c && !visited.has(c);
+    ) {
+      visited.add(c);
+      const record = recordById.get(c);
       if (!record) break;
       chain.push(record);
-      cursor = record.parentId;
+      c = record.parentId;
     }
     chain.reverse();
     return chain.slice(Math.max(1, chain.map((r) => r.type).lastIndexOf('reset') + 1));
   }
 
-  /**
-   * 按因果顺序提取可见记录，并标注每条记录上仍未闭合的工具调用。
-   *
-   * 保证：
-   * - 只保留 user / assistant 的 text 块与 branch_summary 摘要；
-   * - `history_repair` 视为闭合对应工具调用（与 fork 的闭合语义同源）；
-   * - 「半事务」指到分支叶为止都没有 tool_result 闭合的调用：assistant 自己发起但随后闭合的
-   *   工具调用不算半事务，只有最终仍未闭合的记录在选取阶段被丢弃。
-   */
+  /** 按因果顺序提取可见记录，并标注每条记录上仍未闭合的工具调用（只保留 user/assistant text 与 branch_summary）。 */
   private collectVisibleRows(chain: readonly SessionRecord[]): VisibleRow[] {
     const pendingToolCalls = new Set<string>();
     const drafts: Array<Omit<VisibleRow, 'unclosedToolCalls'> & { pendingAfter: string[] }> = [];

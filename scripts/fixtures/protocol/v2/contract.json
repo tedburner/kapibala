@@ -4258,6 +4258,7 @@
                   "disposition": {
                     "enum": [
                       "open",
+                      "accepted",
                       "fixed_claimed",
                       "verified",
                       "rejected",
@@ -4809,6 +4810,7 @@
                       "disposition": {
                         "enum": [
                           "open",
+                          "accepted",
                           "fixed_claimed",
                           "verified",
                           "rejected",
@@ -5357,6 +5359,7 @@
                     "disposition": {
                       "enum": [
                         "open",
+                        "accepted",
                         "fixed_claimed",
                         "verified",
                         "rejected",
@@ -5913,6 +5916,7 @@
                   "disposition": {
                     "enum": [
                       "open",
+                      "accepted",
                       "fixed_claimed",
                       "verified",
                       "rejected",
@@ -6116,6 +6120,7 @@
                   "disposition": {
                     "enum": [
                       "open",
+                      "accepted",
                       "fixed_claimed",
                       "verified",
                       "rejected",
@@ -6665,6 +6670,7 @@
                   "disposition": {
                     "enum": [
                       "open",
+                      "accepted",
                       "fixed_claimed",
                       "verified",
                       "rejected",
@@ -10985,7 +10991,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "projectDisplayName": {
+                "type": "string"
+              },
               "sessionId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sourceProjectKey": {
                 "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
@@ -11131,6 +11145,9 @@
                 "minLength": 1,
                 "type": "string"
               },
+              "projectDisplayName": {
+                "type": "string"
+              },
               "recordId": {
                 "maxLength": 256,
                 "minLength": 1,
@@ -11146,6 +11163,11 @@
                 "type": "string"
               },
               "snippet": {
+                "type": "string"
+              },
+              "sourceProjectKey": {
+                "maxLength": 256,
+                "minLength": 1,
                 "type": "string"
               },
               "timestamp": {

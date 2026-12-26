@@ -958,11 +958,20 @@ export class LocalHostServer {
           return { resolved: true };
         }
         case 'reference/candidates':
-          return handleReferenceCandidates(this.v0116Ctx(requireCapability), request.params);
+          return handleReferenceCandidates(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.params,
+          );
         case 'reference/search':
-          return handleReferenceSearch(this.v0116Ctx(requireCapability), request.params);
+          return handleReferenceSearch(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.params,
+          );
         case 'reference/read':
-          return handleReferenceRead(this.v0116Ctx(requireCapability), request.params);
+          return handleReferenceRead(
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
+            request.params,
+          );
         case 'reference/readFile':
         case 'external/rename':
         case 'collaboration/start':
@@ -971,7 +980,7 @@ export class LocalHostServer {
         case 'collaboration/resume':
         case 'collaboration/cancel':
           return handleV0116Method(
-            this.v0116Ctx(requireCapability),
+            this.v0116Ctx(requireCapability, clientId, subscriptions),
             request.method,
             request.params as never,
           );
@@ -2114,11 +2123,37 @@ export class LocalHostServer {
     this.options.onShutdown?.();
   }
 
-  private v0116Ctx(requireCapability: (cap: string) => void) {
+  private v0116Ctx(
+    requireCapability: (cap: string) => void,
+    clientId: string,
+    subscriptions: ReadonlyMap<string, () => void>,
+  ) {
     return {
       external: this.external,
       resolveTrustedWorkspace: this.resolveTrustedWorkspace.bind(this),
       requireCapability,
+      verifyExternalControl: (sessionId: string) => {
+        const isLive = this.external
+          .listSessions()
+          .some(
+            (s) =>
+              s.id === sessionId &&
+              (s.status === 'running' || s.status === 'idle' || s.status === 'waiting_approval'),
+          );
+        if (isLive) this.attachOrVerifyExternalController(sessionId, clientId);
+      },
+      verifySessionControl: (sessionId: string, isExternal?: boolean) => {
+        if (isExternal) {
+          this.attachOrVerifyExternalController(sessionId, clientId);
+          return;
+        }
+        try {
+          this.registry.get(sessionId);
+        } catch {
+          return;
+        }
+        if (!subscriptions.has(sessionId)) throw new Error('CONTROL_REQUIRED');
+      },
       broadcastCollaborationUpdate: (event: Parameters<RpcPeer['notifyCollaboration']>[0]) => {
         for (const [id, peer] of this.peers) {
           if (this.peerCapabilities.get(id)?.has('collaboration_review')) {

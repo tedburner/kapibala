@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from '../packages/core/scripts/check-host-boundary.js';
 import { checkHostArtifact } from './check-host.js';
 import { resolvePnpmCommand, toolchainEnv } from './process-env.mjs';
 
@@ -417,7 +418,8 @@ async function executeArtifactChecks(tempRoot: string): Promise<Record<string, u
   const cli = installedPackageJson(installDir, '@kiturone/kapibala-cli');
   const dependencies = (manifest: Record<string, unknown>) =>
     (manifest.dependencies as Record<string, string> | undefined) ?? {};
-  const disallowedCoreDeps = Object.keys(dependencies(core)).filter((dep) => dep !== 'webxtract');
+  const coreDeps = Object.keys(dependencies(core));
+  const disallowedCoreDeps = coreDeps.filter((dep) => !ALLOWED_CORE_RUNTIME_DEPENDENCIES.has(dep));
   ok(
     disallowedCoreDeps.length === 0,
     `Core has disallowed runtime dependencies: ${disallowedCoreDeps.join(', ')}`,
@@ -461,11 +463,11 @@ async function executeArtifactChecks(tempRoot: string): Promise<Record<string, u
 
   await importIn(
     installDir,
-    'import assert from "node:assert/strict"; import * as core from "@kiturone/kapibala"; assert.equal(typeof core.AgentSession, "function"); assert.equal(typeof core.SessionManager, "function");',
+    'import assert from "node:assert/strict"; import * as core from "@kiturone/kapibala"; assert.equal(typeof core.AgentSession, "function"); assert.equal(typeof core.SessionManager, "function"); const extracted = await core.extractWebContent("<article><h1>Smoke</h1><p>Long enough body paragraph for isolated package smoke verification of webxtract lazy import.</p></article>", { format: "markdown", url: "https://example.org" }); assert.equal(extracted.engine, "webxtract");',
   );
   await requireIn(
     installDir,
-    'const assert = require("node:assert/strict"); const core = require("@kiturone/kapibala"); assert.equal(typeof core.AgentSession, "function"); assert.equal(typeof core.SessionManager, "function");',
+    'const assert = require("node:assert/strict"); const core = require("@kiturone/kapibala"); assert.equal(typeof core.AgentSession, "function"); assert.equal(typeof core.SessionManager, "function"); core.extractWebContent("<article><h1>Smoke</h1><p>Long enough body paragraph for isolated package smoke verification of webxtract lazy import.</p></article>", { format: "markdown", url: "https://example.org" }).then((r) => { assert.equal(r.engine, "webxtract"); }).catch((err) => { console.error(err); process.exit(1); });',
   );
   await importIn(
     installDir,
@@ -518,7 +520,7 @@ async function executeArtifactChecks(tempRoot: string): Promise<Record<string, u
       files: entry.entries.length,
     })),
     isolatedInstall: true,
-    coreRuntimeDependencies: 0,
+    coreRuntimeDependencies: coreDeps.length,
     browserBoundaries,
     cliVersion: versionOutput.trim(),
   };

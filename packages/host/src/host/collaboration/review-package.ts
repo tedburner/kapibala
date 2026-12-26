@@ -23,11 +23,7 @@ import {
 } from '../checkpoint/repo.js';
 import { redactText } from '../redaction.js';
 import type * as T from './review-types.js';
-import {
-  COLLABORATION_REF_PREFIX,
-  CollaborationError,
-  REVIEW_DATA_HEADER,
-} from './review-types.js';
+import { COLLABORATION_REF_PREFIX, CollaborationError } from './review-types.js';
 
 /** Git 标准空树对象 OID。 */
 export const GIT_EMPTY_TREE_OID = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -208,17 +204,21 @@ export async function resolveCommitTrees(
   },
 ): Promise<{ readonly baselineTree: string; readonly snapshotTree: string }> {
   const { sideGitDir, commitSha, parentSha } = options;
+  const safeRef = (v: string) => /^[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,255}$/.test(v);
+  if (!safeRef(commitSha) || (parentSha !== undefined && !safeRef(parentSha))) {
+    throw new CollaborationError('COLLABORATION_INVALID_INPUT', 'Invalid commit ref');
+  }
   const gd = ['--git-dir', sideGitDir];
   const snap = await runReadOnlyCollaborationGit({
     ...options,
     cwd: sideGitDir,
-    args: [...gd, 'rev-parse', '--verify', `${commitSha}^{tree}`],
+    args: [...gd, 'rev-parse', '--verify', '--end-of-options', `${commitSha}^{tree}`],
   });
   const parentExpr = parentSha ? `${parentSha}^{tree}` : `${commitSha}^^{tree}`;
   const parent = await runReadOnlyCollaborationGit({
     ...options,
     cwd: sideGitDir,
-    args: [...gd, 'rev-parse', '--verify', parentExpr],
+    args: [...gd, 'rev-parse', '--verify', '--end-of-options', parentExpr],
     allowedExitCodes: [0, 128],
   });
   return {
@@ -291,14 +291,19 @@ export async function prepareInitialCollaborationSnapshots(
       round: 0,
       treeOid: baselineTree,
     });
-    const s = await anchorCollaborationSnapshotRef({
-      sideGitDir,
-      runId,
-      round: 1,
-      treeOid: snapshotTree,
-      parentCommitOid: b.commitOid,
-    });
-    refs.push(b.refName, s.refName);
+    try {
+      const s = await anchorCollaborationSnapshotRef({
+        sideGitDir,
+        runId,
+        round: 1,
+        treeOid: snapshotTree,
+        parentCommitOid: b.commitOid,
+      });
+      refs.push(b.refName, s.refName);
+    } catch (err) {
+      await cleanupCollaborationSnapshotRefs({ sideGitDir, runId }).catch(() => {});
+      throw err;
+    }
   }
   return { baselineTree, snapshotTree, skipped, refs };
 }
@@ -504,11 +509,23 @@ export async function buildReviewPackage(
     previousSnapshotTree !== baselineTree &&
     previousSnapshotTree !== snapshotTree
   ) {
+    const incMeta = await readDiffEntries(sideGitDir, previousSnapshotTree, snapshotTree, ctx);
+    const incSafe = incMeta.entries
+      .filter((e) => {
+        const n = e.path.replaceAll('\\', '/').replace(/^\.\//, '');
+        return (
+          e.oldMode !== '160000' &&
+          e.newMode !== '160000' &&
+          !SENSITIVE_RE.test(n) &&
+          !incMeta.binaryPaths.has(e.path)
+        );
+      })
+      .map((e) => e.path);
     const inc = await generateBoundedDiff(
       sideGitDir,
       previousSnapshotTree,
       snapshotTree,
-      safePaths,
+      incSafe,
       maxInc,
       ctx,
     );
@@ -568,31 +585,4 @@ export function buildAdvisoryReviewPackage(
   };
 }
 
-/** 将脱敏审查包渲染为供独立受限审查者消费的只读提示词，强约束仅输出单个合法 JSON 报告对象。 */
-export function renderReviewPackagePrompt(
-  pkg: T.CollaborationReviewPackage,
-  round: number,
-): string {
-  const out = [
-    REVIEW_DATA_HEADER,
-    `Independent restricted review #${round}. Output ONLY one JSON object: {"verdict","coverage","coverageGaps","summary","findings","checks"}.`,
-    `## Task\n${pkg.taskSummary}`,
-    pkg.kind === 'reply_advisory'
-      ? `## Advisory Reply\n${pkg.advisoryReplyText ?? ''}`
-      : `## Cumulative Diff (B -> Si)\n${pkg.cumulativePatch || '(empty)'}`,
-  ];
-  if (pkg.incrementalPatch !== undefined)
-    out.push(`## Incremental Diff (Si-1 -> Si)\n${pkg.incrementalPatch || '(empty)'}`);
-  if (pkg.sourceContexts.length > 0) {
-    const body = pkg.sourceContexts
-      .map((c) => `### ${c.path}${c.truncated ? ' (truncated)' : ''}\n${c.content}`)
-      .join('\n\n');
-    out.push(`## Snapshot Source Context\n${body}`);
-  }
-  if (pkg.coverageGaps.length > 0)
-    out.push(`## Coverage Gaps\n${JSON.stringify(pkg.coverageGaps)}`);
-  if (pkg.checks.length > 0) out.push(`## Check Evidence\n${JSON.stringify(pkg.checks)}`);
-  if (pkg.openFindings.length > 0)
-    out.push(`## Prior Findings\n${JSON.stringify(pkg.openFindings)}`);
-  return out.join('\n\n');
-}
+export { renderReviewPackagePrompt } from './review-runner-helpers.js';

@@ -25,15 +25,16 @@ const MCP_MSG = '检测到企业托管 MCP 配置与 --strict-mcp-config 冲突�
 const NO_CRED = '受限隔离模式下未检测到有效登录凭据，请先完成登录授权';
 const TOOL_TYPES = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use']);
 const STRIP_VAL = new Set(
-  '--tools --mcp-config --setting-sources --settings --permission-mode --permission-prompt-tool --permission-prompts --allowedTools --allowed-tools --disallowedTools --disallowed-tools --resume --max-turns --add-dir --plugin-dir --agent --agents --model --input-format --output-format'.split(
+  '--tools --mcp-config --setting-sources --settings --permission-mode --permission-prompt-tool --permission-prompts --allowedTools --allowed-tools --disallowedTools --disallowed-tools --resume -r --session-id --max-turns --add-dir --plugin-dir --agent --agents --model --fallback-model --input-format --output-format --system-prompt --append-system-prompt --system-prompt-file --append-system-prompt-file --betas --json-schema'.split(
     ' ',
   ),
 );
 const STRIP_BOOL = new Set(
-  '--bare --dangerously-skip-permissions --allow-dangerously-skip-permissions --continue -c --strict-mcp-config --disable-slash-commands --no-session-persistence -p --print --verbose --include-partial-messages'.split(
+  '--bare --dangerously-skip-permissions --allow-dangerously-skip-permissions --continue -c --fork-session --ide --chrome --mcp-debug --replay-user-messages --strict-mcp-config --disable-slash-commands --no-session-persistence -p --print --verbose --include-partial-messages'.split(
     ' ',
   ),
 );
+const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
 const STREAM_BASE =
   '-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --tools'.split(
     ' ',
@@ -197,10 +198,7 @@ const rmIsolatedCwd = (dir: string): void => {
   }
 };
 
-/**
- * 构造 Claude Code 无工具受限审查（`review-isolated`）精确 CLI 参数列表。
- * 严禁 `--bare`（禁 OAuth/Keychain 并保留读写执行工具），强制剥离冲突/高危参数并注入全部隔离标志。
- */
+/** 构造 Claude Code 无工具受限审查（`review-isolated`）精确 CLI 参数列表，严禁 `--bare`。 */
 export function buildClaudeRestrictedReviewArgs(
   baseArgs: readonly string[],
   options: {
@@ -228,7 +226,10 @@ export function buildClaudeRestrictedReviewArgs(
   const out = [...kept, ...STREAM_BASE, '', '--strict-mcp-config', '--setting-sources'];
   out.push(options.settingSources ?? '', '--settings', CLAUDE_REVIEW_ISOLATED_SETTINGS_JSON);
   out.push('--disable-slash-commands', '--no-session-persistence', '--max-turns', String(t));
-  if (str(options.model)) out.push('--model', str(options.model));
+  const model = str(options.model);
+  if (model && !SAFE_MODEL_RE.test(model))
+    throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', '受限审查模型名称包含非法字符');
+  if (model) out.push('--model', model);
   return out;
 }
 
@@ -282,6 +283,7 @@ async function runSession(
   const cwd = mkIsolatedCwd(opts.tempRootDir);
   let proc: ExternalProcessSupervisor | undefined;
   let ch: NdjsonChannel | undefined;
+  let violated = false;
   try {
     const args = buildClaudeRestrictedReviewArgs(ctx.args, {
       settingSources: sources,
@@ -299,6 +301,7 @@ async function runSession(
       let settled = false;
       let hsDone = false;
       const send = (f: Record<string, unknown>) => {
+        const violated = false;
         try {
           ch?.send(f);
         } catch {
@@ -319,6 +322,7 @@ async function runSession(
         toolName?: string,
         sendInt = true,
       ) => {
+        violated = true;
         if (sendInt) send(ctrlReq(uid('i'), 'interrupt'));
         done({
           status: 'sandbox_violation',
@@ -473,9 +477,9 @@ async function runSession(
       send(ctrlReq(initId, 'initialize'));
     });
   } finally {
-    // 严格先关闭子进程释放句柄再销毁独占临时目录（防 Windows EPERM）。
+    // 严格先关闭子进程释放句柄再销毁独占临时目录（防 Windows EPERM）；违例路径零宽限立即强杀。
     ch?.close();
-    await proc?.close();
+    await proc?.close(violated ? 0 : undefined);
     rmIsolatedCwd(cwd);
   }
 }

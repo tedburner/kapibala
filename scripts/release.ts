@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ALLOWED_CORE_RUNTIME_DEPENDENCIES } from '../packages/core/scripts/check-host-boundary.js';
 
 export interface Manifest {
   name: string;
@@ -330,7 +331,9 @@ async function publish(root: string, tag: string, directory: string): Promise<vo
       throw new Error(`Invalid packed manifest: ${filename}`);
     if (
       name === packageNames[0] &&
-      Object.keys(manifest.dependencies ?? {}).some((dep) => dep !== 'webxtract')
+      Object.keys(manifest.dependencies ?? {}).some(
+        (dep) => !ALLOWED_CORE_RUNTIME_DEPENDENCIES.has(dep),
+      )
     )
       throw new Error('Core contains disallowed runtime dependencies');
     if (name === packageNames[1] && manifest.dependencies?.[packageNames[0]] !== version)
@@ -489,7 +492,7 @@ async function smokeInstall(root: string, tag: string, directory: string): Promi
     [
       '--input-type=module',
       '-e',
-      'import assert from "node:assert/strict"; import * as sdk from "@kiturone/kapibala"; assert.equal(typeof sdk.AgentSession, "function"); assert.equal(typeof sdk.SessionManager, "function")',
+      'import assert from "node:assert/strict"; import * as sdk from "@kiturone/kapibala"; assert.equal(typeof sdk.AgentSession, "function"); assert.equal(typeof sdk.SessionManager, "function"); const extracted = await sdk.extractWebContent("<article><h1>Smoke</h1><p>Long enough body paragraph for registry smoke verification of webxtract lazy import.</p></article>", { format: "markdown", url: "https://example.org" }); assert.equal(extracted.engine, "webxtract");',
     ],
     true,
     directory,
@@ -498,7 +501,7 @@ async function smokeInstall(root: string, tag: string, directory: string): Promi
     'node',
     [
       '-e',
-      'const assert = require("node:assert/strict"); assert.equal(typeof require("@kiturone/kapibala").AgentSession, "function")',
+      'const assert = require("node:assert/strict"); const sdk = require("@kiturone/kapibala"); assert.equal(typeof sdk.AgentSession, "function"); sdk.extractWebContent("<article><h1>Smoke</h1><p>Long enough body paragraph for registry smoke verification of webxtract lazy import.</p></article>", { format: "markdown", url: "https://example.org" }).then((r) => { assert.equal(r.engine, "webxtract"); }).catch((err) => { console.error(err); process.exit(1); });',
     ],
     true,
     directory,

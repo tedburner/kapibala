@@ -411,16 +411,16 @@ export interface WireReferenceSelection {
   branchId?: string;
 }
 
-/** `reference/candidates` 返回的同项目桶候选会话摘要。 */
+/** `reference/candidates` 与 `reference/search` 返回的候选及检索命中项。 */
 export interface WireReferenceCandidateItem {
   sessionId: string;
   title: string;
   lastActivityAt: number;
   messageCount: number;
   isDelegation?: boolean;
+  sourceProjectKey?: string;
+  projectDisplayName?: string;
 }
-
-/** `reference/search` 返回的同项目桶消息级全文检索命中项。 */
 export interface WireReferenceSearchHit {
   sessionId: string;
   title: string;
@@ -429,6 +429,8 @@ export interface WireReferenceSearchHit {
   role: 'user' | 'assistant' | 'branch_summary';
   snippet: string;
   timestamp: number;
+  sourceProjectKey?: string;
+  projectDisplayName?: string;
 }
 
 /** `reference/read` 返回的冻结可见消息快照。 */

@@ -118,7 +118,7 @@ function extractBalancedJson(
   let target = source;
   if (fence) {
     const rest = source.slice(fence.index + fence[0].length);
-    const closeIdx = rest.indexOf('```');
+    const closeIdx = rest.lastIndexOf('```');
     if (closeIdx < 0) return { kind: 'truncated' };
     target = rest.slice(0, closeIdx);
   }
@@ -130,8 +130,15 @@ function extractBalancedJson(
   for (let i = 0; i < target.length; i++) {
     const ch = target[i]!;
     if (inStr) {
-      esc = !esc && ch === '\\';
-      if (!esc && ch === '"') inStr = false;
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (ch === '\\') {
+        esc = true;
+        continue;
+      }
+      if (ch === '"') inStr = false;
       continue;
     }
     if (ch === '"') inStr = true;
@@ -351,7 +358,8 @@ export function applyUserFindingDispositions(
     const u = byId.get(f.id);
     if (!u) return f;
     const userNote = u.userNote !== undefined ? redactText(u.userNote.trim(), secrets) : f.userNote;
-    const disposition = u.action === 'dismiss' ? 'dismissed_by_user' : 'open';
+    const disposition: T.CollaborationFindingDisposition =
+      u.action === 'dismiss' ? 'dismissed_by_user' : u.action === 'adopt' ? 'accepted' : 'open';
     return { ...f, disposition, disputed: false, ...(userNote ? { userNote } : {}) };
   });
 }
@@ -470,6 +478,7 @@ export function computeCompletedRoundPatch(
   run: T.CollaborationRun,
   report: T.CollaborationReviewReport,
   record: T.CollaborationRoundRecord,
+  authoritativeChecks?: readonly T.CollaborationCheckResult[],
 ) {
   const recon =
     run.validRoundsCompleted === 0
@@ -477,11 +486,12 @@ export function computeCompletedRoundPatch(
       : reconcileFindingsAcrossRounds(run.findings, report.findings, record.round);
   const blockers = countOpenBlockingFindings(recon.mergedFindings);
   const validRounds = run.validRoundsCompleted + 1;
+  const effectiveChecks = authoritativeChecks?.length ? authoritativeChecks : report.checks;
   const ok =
     report.verdict === 'approved' &&
     blockers === 0 &&
     report.coverage === 'complete' &&
-    areCollaborationChecksPassing(report.checks, run.requireChecksPassed) &&
+    areCollaborationChecksPassing(effectiveChecks, run.requireChecksPassed) &&
     !recon.hasBlockingDisagreement;
   const status: T.CollaborationRunStatus = ok
     ? 'approved'

@@ -592,18 +592,25 @@ const referenceCandidateItem = object(
     lastActivityAt: integer,
     messageCount: integer,
     isDelegation: bool,
+    sourceProjectKey: id,
+    projectDisplayName: text,
   },
-  ['isDelegation'],
+  ['isDelegation', 'sourceProjectKey', 'projectDisplayName'],
 );
-const referenceSearchHit = object({
-  sessionId: id,
-  title: text,
-  recordId: id,
-  branchId: id,
-  role: referenceRole,
-  snippet: text,
-  timestamp: integer,
-});
+const referenceSearchHit = object(
+  {
+    sessionId: id,
+    title: text,
+    recordId: id,
+    branchId: id,
+    role: referenceRole,
+    snippet: text,
+    timestamp: integer,
+    sourceProjectKey: id,
+    projectDisplayName: text,
+  },
+  ['sourceProjectKey', 'projectDisplayName'],
+);
 const referenceRecordItem = object({
   recordId: id,
   role: referenceRole,

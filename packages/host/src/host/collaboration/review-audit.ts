@@ -3,6 +3,7 @@
  */
 
 import type { EventLogger } from '@kiturone/kapibala';
+import { redactCommonSecrets, sanitizeDisplayText } from '../redaction.js';
 import type { CollaborationRun } from './review-types.js';
 
 /** 记录审查启动审计事件。 */
@@ -72,6 +73,7 @@ export async function auditSandboxViolation(
   status: string,
 ): Promise<void> {
   if (!logger) return;
+  const safeReason = sanitizeDisplayText(redactCommonSecrets(reason), 240) ?? 'sandbox_violation';
   await logger
     .recordAudit({
       level: 'warn',
@@ -79,7 +81,7 @@ export async function auditSandboxViolation(
       event: 'collaboration.sandbox_violation',
       sessionId: run.sessionId,
       runId: run.runId,
-      fields: { step: round, attempt, reason, status },
+      fields: { step: round, attempt, reason: safeReason, status },
     })
     .catch(() => {});
 }

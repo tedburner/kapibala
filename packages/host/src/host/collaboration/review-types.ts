@@ -72,6 +72,7 @@ export type CollaborationFindingSeverity = 'blocker' | 'high' | 'medium' | 'low'
  */
 export type CollaborationFindingDisposition =
   | 'open'
+  | 'accepted'
   | 'fixed_claimed'
   | 'verified'
   | 'rejected'
@@ -311,6 +312,7 @@ export interface CollaborationRun {
 /** 面向客户端/时间线广播的轻量级状态增量事件（绝不携带原始大补丁或未脱敏正文）。 */
 export interface CollaborationUpdateEvent {
   readonly runId: string;
+  readonly sessionId: string;
   readonly seq: number;
   readonly version: number;
   readonly phase: CollaborationPhase;
@@ -483,12 +485,21 @@ export interface CollaborationReviewServiceBaseOptions {
   readonly runReviewer: CollaborationReviewerExecutor;
   readonly dispatchFix?: CollaborationFixDispatcher;
   readonly captureLiveTree?: LiveTreeCapturer;
+  readonly resolveProjectContext?: (projectKey: string) =>
+    | {
+        readonly sideGitDir?: string;
+        readonly projectRoot?: string;
+        readonly executionRoot?: string;
+        readonly knownSecrets?: readonly string[];
+      }
+    | undefined;
   readonly onUpdate?: (event: CollaborationUpdateEvent) => void;
 }
 
 /** 协作审查领域受控错误码。 */
 export type CollaborationErrorCode =
   | 'COLLABORATION_RUN_NOT_FOUND'
+  | 'COLLABORATION_REPORT_NOT_FOUND'
   | 'COLLABORATION_VERSION_CONFLICT'
   | 'COLLABORATION_INVALID_STATE'
   | 'COLLABORATION_SNAPSHOT_STALE'
@@ -500,6 +511,7 @@ export type CollaborationErrorCode =
 
 const COLLABORATION_SAFE_MESSAGES: Readonly<Record<CollaborationErrorCode, string>> = {
   COLLABORATION_RUN_NOT_FOUND: '未找到对应的协作审查记录',
+  COLLABORATION_REPORT_NOT_FOUND: '未找到对应轮次的审查报告',
   COLLABORATION_VERSION_CONFLICT: '协作审查状态已更新，请刷新后重试',
   COLLABORATION_INVALID_STATE: '当前协作审查状态不允许执行该操作',
   COLLABORATION_SNAPSHOT_STALE: '工作区在审查后存在新改动，请选择基于最新文件回传或重新审查',

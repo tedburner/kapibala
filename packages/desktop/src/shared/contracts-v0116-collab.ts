@@ -92,6 +92,7 @@ export const collaborationFindingSchema = z
     fingerprint: id,
     disposition: z.enum([
       'open',
+      'accepted',
       'fixed_claimed',
       'verified',
       'rejected',

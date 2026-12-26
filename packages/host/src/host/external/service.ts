@@ -1133,7 +1133,15 @@ export class ExternalSessionService {
       });
       const displayText = resolvedRefs.displayPrompt;
       const wirePromptText = resolvedRefs.wirePromptText;
-      activeSlot.projector.beginUserTurn(displayText, input.handoff?.fromTitle);
+      const referenceLabels = resolvedRefs.displayReferences.map((item) =>
+        item.kind === 'file'
+          ? `@${item.label}${item.projectDisplayName ? ` (${item.projectDisplayName})` : ''}`
+          : `@${item.label}${item.projectDisplayName ? ` (${item.projectDisplayName})` : ''}`,
+      );
+      activeSlot.projector.beginUserTurn(displayText, input.handoff?.fromTitle, {
+        expectedEchoText: wirePromptText,
+        ...(referenceLabels.length > 0 ? { referenceLabels } : {}),
+      });
       const frozenTurnMeta = this.buildSlotTurnMeta(activeSlot);
       const opId = `extop_${randomUUID().slice(0, 8)}`;
       activeSlot.operation = { id: opId, phase: 'running' };
@@ -1520,7 +1528,11 @@ export class ExternalSessionService {
       verifyWorkspace: (rec, r) => this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), r),
       checkpoints: this.checkpoints,
       requireTrustedRecord: (rec, opts) => this.requireTrustedRecord(rec, opts),
-      collectSecrets: (root) => this.collectSecrets(root),
+      collectSecrets: (root, harnessId) =>
+        this.collectSecrets(
+          root,
+          harnessId ? this.buildResolvedHarnessMap().get(harnessId) : undefined,
+        ),
       updateSlotRecord: (slot, patch) => this.updateSlotRecord(slot as LiveSessionSlot, patch),
       flushSlotImmediate: (slot) => this.flushSlotImmediate(slot as LiveSessionSlot),
       closeSession: this.closeSession.bind(this),

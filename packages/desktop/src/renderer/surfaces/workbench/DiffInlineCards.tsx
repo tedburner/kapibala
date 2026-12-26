@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { DiffLineAnnotation } from '../../stores/index.js';
 import { Badge, type BadgeTone, Button, IconButton } from '../../ui/index.js';
 import type { DiffViewMode } from './DiffTab.js';
@@ -25,6 +26,7 @@ export interface DiffReviewFindingItem {
   readonly body: string;
   readonly evidence?: string;
   readonly suggestion?: string;
+  readonly userNote?: string;
   readonly path: string;
   readonly side: 'old' | 'new';
   readonly startLine: number;
@@ -226,17 +228,21 @@ export function DiffAnnotationCard(props: {
 export function DiffReviewFindingCard(props: {
   readonly finding: DiffReviewFindingItem;
   readonly isEn: boolean;
+  readonly busy?: boolean;
   readonly onDispositionFinding?: (
     findingId: string,
     disposition: DiffReviewFindingDisposition,
+    userNote?: string,
   ) => void;
   readonly onPromoteFindingToAnnotation?: (finding: DiffReviewFindingItem) => void;
 }) {
-  const { finding, isEn, onDispositionFinding, onPromoteFindingToAnnotation } = props;
+  const { finding, isEn, busy, onDispositionFinding, onPromoteFindingToAnnotation } = props;
   const sev = severityMeta(finding.severity, isEn);
   const dispText = dispositionLabel(finding.disposition, isEn);
   const isAccepted = finding.disposition === 'accepted';
   const isDismissed = finding.disposition === 'dismissed_by_user';
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState(finding.userNote ?? '');
 
   return (
     <article
@@ -262,9 +268,23 @@ export function DiffReviewFindingCard(props: {
               size="xs"
               variant={isAccepted ? 'solid' : 'outline'}
               aria-pressed={isAccepted}
+              disabled={busy}
               onClick={() => onDispositionFinding(finding.id, isAccepted ? 'open' : 'accepted')}
             >
               {isEn ? 'Accept' : '采纳回传'}
+            </Button>
+          ) : null}
+          {onDispositionFinding ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setNoteDraft(finding.userNote ?? '');
+                setEditingNote((v) => !v);
+              }}
+            >
+              {isEn ? 'Note' : '补充说明'}
             </Button>
           ) : null}
           {onPromoteFindingToAnnotation ? (
@@ -277,6 +297,7 @@ export function DiffReviewFindingCard(props: {
               size="xs"
               variant="ghost"
               aria-pressed={isDismissed}
+              disabled={busy}
               onClick={() =>
                 onDispositionFinding(finding.id, isDismissed ? 'open' : 'dismissed_by_user')
               }
@@ -298,6 +319,35 @@ export function DiffReviewFindingCard(props: {
         <div className="kpbl-review-finding-suggestion">
           <span className="font-medium">{isEn ? 'Suggestion: ' : '修复建议：'}</span>
           <span>{finding.suggestion}</span>
+        </div>
+      ) : null}
+      {finding.userNote && !editingNote ? (
+        <div className="kpbl-review-finding-suggestion">
+          <span className="font-medium">{isEn ? 'Note: ' : '补充说明：'}</span>
+          <span>{finding.userNote}</span>
+        </div>
+      ) : null}
+      {editingNote && onDispositionFinding ? (
+        <div className="kpbl-diff-note-edit-row">
+          <input
+            type="text"
+            className="kpbl-diff-note-input"
+            value={noteDraft}
+            maxLength={400}
+            placeholder={isEn ? 'Add note for fix prompt...' : '补充给修复代理的说明...'}
+            onChange={(e) => setNoteDraft(e.target.value)}
+          />
+          <Button
+            size="xs"
+            variant="solid"
+            disabled={busy}
+            onClick={() => {
+              onDispositionFinding(finding.id, isDismissed ? 'open' : 'accepted', noteDraft.trim());
+              setEditingNote(false);
+            }}
+          >
+            {isEn ? 'Save' : '保存'}
+          </Button>
         </div>
       ) : null}
     </article>
@@ -323,13 +373,15 @@ export function buildPromotedFindingComment(finding: DiffReviewFindingItem, isEn
 export function DiffUnmatchedFindingsSummary(props: {
   readonly findings: readonly DiffReviewFindingItem[];
   readonly isEn: boolean;
+  readonly busy?: boolean;
   readonly onDispositionFinding?: (
     findingId: string,
     disposition: DiffReviewFindingDisposition,
+    userNote?: string,
   ) => void;
   readonly onPromoteFindingToAnnotation?: (finding: DiffReviewFindingItem) => void;
 }) {
-  const { findings, isEn, onDispositionFinding, onPromoteFindingToAnnotation } = props;
+  const { findings, isEn, busy, onDispositionFinding, onPromoteFindingToAnnotation } = props;
   if (findings.length === 0) return null;
   return (
     <section
@@ -353,6 +405,7 @@ export function DiffUnmatchedFindingsSummary(props: {
             key={finding.id}
             finding={finding}
             isEn={isEn}
+            busy={busy}
             onDispositionFinding={onDispositionFinding}
             onPromoteFindingToAnnotation={onPromoteFindingToAnnotation}
           />

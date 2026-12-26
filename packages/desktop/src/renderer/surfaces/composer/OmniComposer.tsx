@@ -385,7 +385,7 @@ export function OmniComposer(props: OmniComposerProps) {
           blocked={props.queueAutoFlushBlocked}
           onDispatch={(q) => dispatchPayload(q, false)}
           onRestoreToDraft={(q) => {
-            restoreQueuedPayloadToDraft(scopeKey, q, updateDraft);
+            restoreQueuedPayloadToDraft(scopeKey, q, updateDraft, draft);
             textareaRef.current?.focus();
           }}
         />

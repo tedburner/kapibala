@@ -4,6 +4,7 @@
  * 独立拆出以维持 `local-host/server.ts` 存量行数防线（≤2279 行）。
  */
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   CrossProjectSessionCatalog,
@@ -26,12 +27,24 @@ import type {
 } from '@kiturone/kapibala-host/protocol';
 
 const {
+  CollaborationError: CollaborationErrorCtor,
   CollaborationReviewService: CollaborationReviewServiceCtor,
+  collectDualProjectSecrets,
+  listVerifiedTrustedProjects,
   readTrustedProjectFileSnippet,
   resolveAuthorizedProjectForReference,
   runClaudeRestrictedReview,
   searchTrustedProjectSessions,
 } = v0116HostApi;
+
+const requestIdToRunId = new Map<string, string>();
+const MAX_COLLAB_LIST_RUNS = 200;
+
+function computeCheckpointSideGitDir(homeDir: string, canonicalRoot: string): string {
+  const projectKey = computeProjectKey(canonicalRoot);
+  const execHash = createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 16);
+  return path.join(homeDir, '.kapibala', 'checkpoints', projectKey, execHash, 'git');
+}
 
 /** `LocalHostServer` 注入给 v0.1.16 处理器的最小上下文。 */
 export interface LocalHostV0116Context {
@@ -42,6 +55,8 @@ export interface LocalHostV0116Context {
     readonly secrets: readonly string[];
   };
   readonly requireCapability: (capability: string) => void;
+  readonly verifyExternalControl?: (sessionId: string) => void;
+  readonly verifySessionControl?: (sessionId: string, isExternal?: boolean) => void;
   readonly broadcastCollaborationUpdate: (event: WireCollaborationUpdateEvent) => void;
   readonly getCollaborationService: (homeDir: string) => CollaborationReviewService;
 }
@@ -54,10 +69,25 @@ export function createLocalHostCollaborationService(params: {
 }): CollaborationReviewService {
   return new CollaborationReviewServiceCtor({
     homeDir: params.homeDir,
+    resolveProjectContext: (projectKey) => {
+      const hit = listVerifiedTrustedProjects({ homeDir: params.homeDir }).find(
+        (p) => p.projectKey === projectKey,
+      );
+      if (!hit) return undefined;
+      return {
+        projectRoot: hit.physicalRoot,
+        executionRoot: hit.physicalRoot,
+        sideGitDir: computeCheckpointSideGitDir(params.homeDir, hit.physicalRoot),
+        knownSecrets: collectDualProjectSecrets({
+          currentProjectRoot: hit.physicalRoot,
+          homeDir: params.homeDir,
+        }),
+      };
+    },
     onUpdate: (event) => {
       params.onUpdate({
         runId: event.runId,
-        sessionId: '',
+        sessionId: event.sessionId,
         seq: event.seq,
         version: event.version,
         phase: event.phase,
@@ -137,6 +167,12 @@ export async function handleReferenceCandidates(
         title: sanitizeDisplayText(redactText(item.title, secrets), 200) ?? '',
         lastActivityAt: item.lastActivityAt,
         messageCount: item.messageCount,
+        ...(params.scope === 'trusted'
+          ? {
+              sourceProjectKey: item.sourceProjectKey,
+              projectDisplayName: item.projectDisplayName,
+            }
+          : {}),
       })),
     };
   }
@@ -181,8 +217,12 @@ export async function handleReferenceSearch(
         recordId: item.latestRecordId ?? item.sessionId,
         branchId: item.branchId,
         role: 'user' as const,
-        snippet: item.isCurrentProject ? (item.snippet ?? '') : '',
+        snippet: item.isCurrentProject
+          ? (sanitizeDisplayText(redactText(item.snippet ?? '', secrets), 400) ?? '')
+          : '',
         timestamp: item.lastActivityAt,
+        sourceProjectKey: item.sourceProjectKey,
+        projectDisplayName: item.projectDisplayName,
       })),
     };
   }
@@ -304,6 +344,7 @@ export async function handleV0116Method(
   if (method === 'external/rename') {
     ctx.requireCapability('external-session');
     const p = params as RequestParams['external/rename'];
+    ctx.verifyExternalControl?.(p.sessionId);
     return (await ctx.external.renameSession({
       sessionId: p.sessionId,
       title: p.title,
@@ -312,12 +353,26 @@ export async function handleV0116Method(
 
   ctx.requireCapability('collaboration_review');
   const workspaceRoot = (params as { workspaceRoot: string }).workspaceRoot;
-  const { root, home } = ctx.resolveTrustedWorkspace(workspaceRoot);
+  const { root, home, secrets } = ctx.resolveTrustedWorkspace(workspaceRoot);
   const projectKey = computeProjectKey(root);
   const service = ctx.getCollaborationService(home);
 
   if (method === 'collaboration/start') {
     const p = params as RequestParams['collaboration/start'];
+    ctx.verifySessionControl?.(p.sessionId, p.isExternal);
+    if (p.autoFix === true) {
+      throw new CollaborationErrorCtor(
+        'COLLABORATION_INVALID_STATE',
+        'LocalHost collaboration/start does not support autoFix without a bound fix dispatcher',
+      );
+    }
+    if (p.requestId) {
+      const existingId = requestIdToRunId.get(`${projectKey}:${p.requestId}`);
+      if (existingId) {
+        const existingRun = service.getRun(projectKey, existingId);
+        if (existingRun) return { run: existingRun } as unknown as JsonValue;
+      }
+    }
     const target: CollaborationTarget =
       p.target.kind === 'commit'
         ? {
@@ -338,11 +393,17 @@ export async function handleV0116Method(
                 turnId: p.target.turnId ?? 'current',
                 baselineTree: p.target.baselineTree ?? '',
                 ...(p.target.snapshotTree ? { snapshotTree: p.target.snapshotTree } : {}),
+                ...(p.target.skippedUntrackedFiles
+                  ? { skippedUntrackedFiles: p.target.skippedUntrackedFiles }
+                  : {}),
               }
             : {
                 kind: 'uncommitted_changes',
                 ...(p.target.baselineTree ? { baselineTree: p.target.baselineTree } : {}),
                 ...(p.target.snapshotTree ? { snapshotTree: p.target.snapshotTree } : {}),
+                ...(p.target.skippedUntrackedFiles
+                  ? { skippedUntrackedFiles: p.target.skippedUntrackedFiles }
+                  : {}),
               };
     const run = await service.startRun({
       projectKey,
@@ -350,7 +411,7 @@ export async function handleV0116Method(
       ...(p.anchorTurnId ? { anchorTurnId: p.anchorTurnId } : {}),
       projectRoot: root,
       executionRoot: root,
-      sideGitDir: path.join(root, '.kapibala', 'checkpoints', 'repo.git'),
+      sideGitDir: computeCheckpointSideGitDir(home, root),
       executor: { kind: p.isExternal ? 'external' : 'native', id: p.sessionId },
       reviewer: p.reviewer,
       target,
@@ -358,9 +419,17 @@ export async function handleV0116Method(
       ...(p.mode ? { mode: p.mode } : {}),
       ...(p.maxRounds !== undefined ? { maxRounds: p.maxRounds } : {}),
       ...(p.multiReviewCount !== undefined ? { multiReviewCount: p.multiReviewCount } : {}),
-      autoFix: p.autoFix === true,
+      autoFix: false,
       requireChecksPassed: p.requireChecksPassed !== false,
+      knownSecrets: secrets,
     });
+    if (p.requestId) {
+      requestIdToRunId.set(`${projectKey}:${p.requestId}`, run.runId);
+      if (requestIdToRunId.size > 500) {
+        const firstKey = requestIdToRunId.keys().next().value;
+        if (firstKey) requestIdToRunId.delete(firstKey);
+      }
+    }
     return { run } as unknown as JsonValue;
   }
 
@@ -368,11 +437,19 @@ export async function handleV0116Method(
     const p = params as RequestParams['collaboration/get'];
     if (p.runId) {
       const run = service.getRun(projectKey, p.runId) ?? null;
+      if (run && p.afterSeq !== undefined && run.seq <= p.afterSeq) {
+        return { run: null } as unknown as JsonValue;
+      }
       return { run } as unknown as JsonValue;
     }
     const runs = service.ledger
       .listRuns(projectKey)
-      .filter((r) => !p.sessionId || r.sessionId === p.sessionId);
+      .filter(
+        (r) =>
+          (!p.sessionId || r.sessionId === p.sessionId) &&
+          (p.afterSeq === undefined || r.seq > p.afterSeq),
+      )
+      .slice(0, MAX_COLLAB_LIST_RUNS);
     return { run: runs[0] ?? null, runs } as unknown as JsonValue;
   }
 
@@ -382,11 +459,16 @@ export async function handleV0116Method(
       ...(p.cursor !== undefined ? { cursor: p.cursor } : {}),
       ...(p.limit !== undefined ? { limit: p.limit } : {}),
     });
-    if (!res) throw new Error('COLLABORATION_REPORT_NOT_FOUND');
+    if (!res) {
+      throw new CollaborationErrorCtor(
+        'COLLABORATION_REPORT_NOT_FOUND',
+        `Collaboration report not found for ${p.runId} round ${p.round}`,
+      );
+    }
     return {
       runId: p.runId,
       round: p.round,
-      report: res.report,
+      report: { ...res.report, findings: [...res.findingsPage] },
       ...(res.nextCursor !== undefined ? { nextCursor: res.nextCursor } : {}),
       totalFindings: res.totalFindings,
     } as unknown as JsonValue;
@@ -394,6 +476,10 @@ export async function handleV0116Method(
 
   if (method === 'collaboration/resume') {
     const p = params as RequestParams['collaboration/resume'];
+    const existing = service.getRun(projectKey, p.runId);
+    if (existing) {
+      ctx.verifySessionControl?.(existing.sessionId, existing.executor.kind === 'external');
+    }
     const run =
       p.action === 'update_finding_dispositions'
         ? await service.updateFindingDispositions({
@@ -414,6 +500,10 @@ export async function handleV0116Method(
   }
 
   const p = params as RequestParams['collaboration/cancel'];
+  const existing = service.getRun(projectKey, p.runId);
+  if (existing) {
+    ctx.verifySessionControl?.(existing.sessionId, existing.executor.kind === 'external');
+  }
   const run = await service.cancelRun(projectKey, p.runId);
   return { run } as unknown as JsonValue;
 }

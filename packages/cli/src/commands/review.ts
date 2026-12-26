@@ -6,6 +6,9 @@
  * - 审查者仅限已通过 M0 无工具隔离门禁的 `claude-cli` 预设，不静默降级为同名原生模型。
  */
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { computeProjectKey } from '@kiturone/kapibala';
 import { type CollaborationTarget, v0116HostApi } from '@kiturone/kapibala-host';
@@ -34,7 +37,7 @@ export function parseReviewCommandArgs(rawTail: string): ParsedReviewCommandArgs
   let targetKind: 'uncommitted_changes' | 'commit' | 'reply_advisory' = 'uncommitted_changes';
   let commitSha: string | undefined;
   let maxRounds = 1;
-  let autoFix = false;
+  const autoFix = false;
   const rest: string[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
@@ -105,8 +108,24 @@ export function parseReviewCommandArgs(rawTail: string): ParsedReviewCommandArgs
       continue;
     }
     if (token === '--auto-fix') {
-      autoFix = true;
-      continue;
+      return {
+        reviewerId,
+        targetKind,
+        maxRounds,
+        autoFix: false,
+        taskSummary: '',
+        flagError: 'CLI /review 暂不支持 --auto-fix 自动回传修复，请在桌面端发起或人工回传修复。',
+      };
+    }
+    if (token.startsWith('--')) {
+      return {
+        reviewerId,
+        targetKind,
+        maxRounds,
+        autoFix,
+        taskSummary: '',
+        flagError: `未知选项 ${token}；支持 --reviewer、--scope、--rounds`,
+      };
     }
     rest.push(token);
   }
@@ -173,8 +192,22 @@ export const reviewCommand: CommandHandler = async (args, ctx) => {
   }
 
   const projectRoot = ctx.projectRoot ?? process.cwd();
-  const projectKey = computeProjectKey(projectRoot);
+  const homeDir = os.homedir();
+  const physicalRoot = (() => {
+    try {
+      return fs.realpathSync.native(path.resolve(projectRoot));
+    } catch {
+      return path.resolve(projectRoot);
+    }
+  })();
+  const projectKey = computeProjectKey(physicalRoot);
+  const execHash = createHash('sha256').update(physicalRoot).digest('hex').slice(0, 16);
+  const sideGitDir = path.join(homeDir, '.kapibala', 'checkpoints', projectKey, execHash, 'git');
   const sessionId = ctx.controller?.handle.conversationId ?? 'cli-session';
+  const knownSecrets = v0116HostApi.collectDualProjectSecrets({
+    currentProjectRoot: physicalRoot,
+    homeDir,
+  });
 
   let target: CollaborationTarget;
   if (parsed.targetKind === 'commit' && parsed.commitSha) {
@@ -200,7 +233,12 @@ export const reviewCommand: CommandHandler = async (args, ctx) => {
   }
 
   await ctx.external.reclaimIdleSlotForReview().catch(() => {});
+  let activeRunId: string | undefined;
   const service = new CollaborationReviewService({
+    homeDir,
+    onUpdate: (ev) => {
+      activeRunId = ev.runId;
+    },
     runReviewer: async (req) => {
       const res = await runClaudeRestrictedReview({
         def: reviewDef,
@@ -229,19 +267,24 @@ export const reviewCommand: CommandHandler = async (args, ctx) => {
   });
 
   out.log(`正在由 ${targetHarness.name}（受限无工具隔离）发起代码审查...`);
+  const onSigint = () => {
+    if (activeRunId) void service.cancelRun(projectKey, activeRunId).catch(() => {});
+  };
+  process.once('SIGINT', onSigint);
   try {
     const run = await service.startRun({
       projectKey,
       sessionId,
-      projectRoot,
-      executionRoot: projectRoot,
-      sideGitDir: path.join(projectRoot, '.kapibala', 'checkpoints', 'repo.git'),
+      projectRoot: physicalRoot,
+      executionRoot: physicalRoot,
+      sideGitDir,
       executor: { kind: 'native', id: 'cli', label: 'CLI' },
       reviewer: { kind: 'external', id: targetHarness.id, label: targetHarness.name },
       target,
       taskSummary: parsed.taskSummary,
       maxRounds: parsed.maxRounds,
       autoFix: false,
+      knownSecrets,
     });
     const latestRound = run.rounds[run.rounds.length - 1];
     out.log(
@@ -255,5 +298,7 @@ export const reviewCommand: CommandHandler = async (args, ctx) => {
     }
   } catch (error) {
     out.error(error instanceof Error ? error.message : String(error));
+  } finally {
+    process.off('SIGINT', onSigint);
   }
 };
