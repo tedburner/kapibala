@@ -884,6 +884,7 @@
       "core:SpawnAgentParams",
       "core:SpawnAgentReceipt",
       "core:SpawnContext",
+      "core:StepLogStage",
       "core:StructuredLogger",
       "core:SubagentSessionRunner",
       "core:TextBlock",

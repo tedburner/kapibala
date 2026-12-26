@@ -38,6 +38,7 @@ import {
   currentDisplayMode,
   syncWindowTheme,
 } from './app-window.js';
+import { installCdpBrowser } from './browser/cdp-browser-manager.js';
 import { readBuildInfo, testPaths } from './build-info.js';
 import {
   LocalDaemonManager,
@@ -1084,6 +1085,7 @@ else {
     }
     installAppProtocol(path.resolve(directory, '../renderer'));
     installPreviewProtocol(previews);
+    installCdpBrowser(recordMainEvent, process.env.ELECTRON_RENDERER_URL);
     createMainWindow();
     if (backgroundTest) {
       recordMainEvent({

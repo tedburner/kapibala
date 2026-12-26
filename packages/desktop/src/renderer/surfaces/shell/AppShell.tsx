@@ -18,6 +18,7 @@ import { IconButton, SplitPane, type ToastItem, ToastViewport } from '../../ui/i
 import { toggleSessionWorkbenchPreservingTab } from '../thread/SessionHeader.js';
 import { CommandPalette } from './CommandPalette.js';
 import { NavigationRail } from './NavigationRail.js';
+import { WorkspaceStageHost } from './WorkspaceStageHost.js';
 import {
   type ShellViewportTier,
   type ShortcutDispatchContext,
@@ -402,7 +403,11 @@ export function AppShell({
                 {leftStage}
               </>
             ) : (
-              leftStage
+              <WorkspaceStageHost
+                activeSessionKey={activeSessionKey}
+                isWorkspace={isWorkspace}
+                primary={leftStage}
+              />
             )
           }
           right={rightOpen ? (workbenchStage ?? null) : null}

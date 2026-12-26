@@ -173,6 +173,7 @@ import {
 import { RemoteService } from './remote/service.js';
 import { DesktopSessionKernel } from './session-kernel/session-kernel.js';
 import type { Slot } from './session-kernel/types.js';
+import { V0118HostController } from './v0118-host-handlers.js';
 
 /** 单 utility Host 的资源所有者；所有父子会话显式共享同一个工作区租约协调器。 */
 export class DesktopHost {
@@ -184,6 +185,7 @@ export class DesktopHost {
   readonly worktrees: WorktreeService;
   readonly external: ExternalSessionService;
   readonly collaboration: DesktopCollaborationBridge;
+  readonly v0118: V0118HostController;
   readonly terminals: TerminalService;
   readonly blobStore: BlobStore;
   private readonly pendingBlobUploads = new Map<
@@ -258,6 +260,11 @@ export class DesktopHost {
       coordinator: this.executionCoordinator,
       hostEnv: externalHostEnv,
       eventLogger: this.observability.forDomain('host.worktree', 'desktop-worktree'),
+    });
+    this.v0118 = new V0118HostController({
+      homeDir: this.workspaces.home,
+      logger: this.observability.logger,
+      enqueueSteer: (p) => this.kernel.slot(p).handle.session.enqueueSteer(p.input),
     });
     this.terminals = new TerminalService({
       hostEnv: externalHostEnv,
@@ -918,6 +925,14 @@ export class DesktopHost {
         const slot = this.kernel.slot(p);
         return this.kernel.runs.cancel(slot, p.runId);
       }
+      case 'run.steer':
+        return this.v0118.handleRunSteer(this.validatedParams(method, params));
+      case 'gtd.getState':
+        return this.v0118.handleGtdGetState();
+      case 'gtd.patch':
+        return this.v0118.handleGtdPatch(this.validatedParams(method, params));
+      case 'settings.setAutoReview':
+        return this.v0118.handleSetAutoReview(this.validatedParams(method, params));
       case 'run.status': {
         const slot = this.kernel.slot(this.validatedParams(method, params));
         this.kernel.runs.settleIfDone(slot);

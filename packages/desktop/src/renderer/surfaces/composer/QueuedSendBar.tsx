@@ -8,6 +8,7 @@ import {
 } from '../../stores/index.js';
 import { Badge, Button, Icon, IconButton } from '../../ui/index.js';
 import { reorderQueuedItems, resolveQueueSteerCapability } from './useQueueSteer.js';
+export { dispatchQueuedSteer } from './steer-dispatch.js';
 
 /** 排队状态机跟踪快照：绑定 `scopeKey` 与瞬态 `busy` 挂起标志，防止跨会话误发或卡死。 */
 export interface QueueFlushTracker {

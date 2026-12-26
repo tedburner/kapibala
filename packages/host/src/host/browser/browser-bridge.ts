@@ -1,0 +1,185 @@
+/**
+ * @fileoverview 宿主层受控内嵌 CDP 浏览器验证桥接服务（`HostBrowserService`）。
+ *
+ * 前置约束：
+ * - 仅允许对本机回环开发服务（`localhost` / `127.0.0.1` / `[::1]`）发起导航与验证；
+ * - 无活跃桌面浏览器桥接时返回明确错误 `BROWSER_UNAVAILABLE`，不静默拉起无头浏览器。
+ * 失败边界：
+ * - 非法导航目标直接拦截并记录永久审计事件 `browser.navigation_blocked`；
+ * - 所有观测与交互动作均记录 `browser.action_executed` 审计日志（不含 Cookie/Token/裸路径）。
+ */
+
+import { type EventLogger, digestLogPath } from '@kiturone/kapibala';
+
+/** 宿主层看到的浏览器诊断摘要。 */
+export interface HostBrowserDiagnostics {
+  readonly console: ReadonlyArray<{
+    readonly level: 'log' | 'info' | 'warn' | 'error' | 'debug';
+    readonly text: string;
+    readonly timestamp: number;
+  }>;
+  readonly network: ReadonlyArray<{
+    readonly method: string;
+    readonly url: string;
+    readonly status?: number;
+    readonly ok: boolean;
+    readonly durationMs?: number;
+    readonly errorText?: string;
+  }>;
+}
+
+/** 宿主层看到的浏览器状态摘要。 */
+export interface HostBrowserState {
+  readonly open: boolean;
+  readonly url: string;
+  readonly title: string;
+  readonly errorCount: number;
+  readonly warningCount: number;
+  readonly networkErrorCount: number;
+}
+
+/** 由桌面端注入的可选底层浏览器桥接接口。 */
+export interface HostBrowserBridge {
+  getState(): Promise<HostBrowserState>;
+  getDiagnostics(): Promise<HostBrowserDiagnostics>;
+  captureScreenshot(): Promise<{
+    readonly dataUrl: string;
+    readonly width: number;
+    readonly height: number;
+  } | null>;
+  navigate(url: string): Promise<HostBrowserState>;
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** 校验目标 URL 是否为允许的本机回环 HTTP 地址。 */
+export function isLoopbackBrowserTarget(rawUrl: string): {
+  readonly ok: boolean;
+  readonly scheme: string;
+  readonly originDigest: string;
+} {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const ok =
+      (scheme === 'http' || scheme === 'https') &&
+      LOOPBACK_HOSTS.has(host) &&
+      !parsed.username &&
+      !parsed.password &&
+      Boolean(parsed.port);
+    return {
+      ok,
+      scheme,
+      originDigest: digestLogPath(parsed.origin),
+    };
+  } catch {
+    return {
+      ok: false,
+      scheme: 'invalid',
+      originDigest: digestLogPath('invalid'),
+    };
+  }
+}
+
+/**
+ * 宿主层受控内嵌浏览器服务：统一鉴权回环目标、桥接只读观测与交互，并写入脱敏审计日志。
+ */
+export class HostBrowserService {
+  private readonly bridge?: HostBrowserBridge;
+  private readonly logger?: EventLogger;
+
+  constructor(options?: {
+    readonly bridge?: HostBrowserBridge;
+    readonly logger?: EventLogger;
+  }) {
+    this.bridge = options?.bridge;
+    this.logger = options?.logger;
+  }
+
+  /** 是否存在可用的桌面内嵌 CDP 浏览器桥接。 */
+  isAvailable(): boolean {
+    return Boolean(this.bridge);
+  }
+
+  /** 读取当前页面状态（只读）。 */
+  async getState(sessionId = 'host'): Promise<HostBrowserState> {
+    const bridge = this.requireBridge();
+    const state = await bridge.getState();
+    this.recordAction(sessionId, 'snapshot', state.url, true);
+    return state;
+  }
+
+  /** 读取当前脱敏 Console 与 Network 诊断摘要（只读）。 */
+  async getDiagnostics(sessionId = 'host'): Promise<HostBrowserDiagnostics> {
+    const bridge = this.requireBridge();
+    const diag = await bridge.getDiagnostics();
+    this.recordAction(sessionId, 'diagnostics', 'loopback', true, {
+      consoleCount: diag.console.length,
+      networkCount: diag.network.length,
+    });
+    return diag;
+  }
+
+  /** 截取当前回环页面 PNG 截图（只读）。 */
+  async captureScreenshot(sessionId = 'host') {
+    const bridge = this.requireBridge();
+    const shot = await bridge.captureScreenshot();
+    this.recordAction(sessionId, 'screenshot', 'loopback', Boolean(shot));
+    return shot;
+  }
+
+  /** 在当前内嵌浏览器导航至指定本机回环 URL；非回环目标一律硬拦截并落审计。 */
+  async navigate(url: string, sessionId = 'host'): Promise<HostBrowserState> {
+    const check = isLoopbackBrowserTarget(url);
+    if (!check.ok) {
+      void this.logger
+        ?.recordAudit({
+          level: 'warn',
+          domain: 'host.browser',
+          event: 'browser.navigation_blocked',
+          sessionId,
+          fields: {
+            scheme: check.scheme,
+            originDigest: check.originDigest,
+          },
+        })
+        .catch(() => {});
+      throw new Error('BROWSER_NAVIGATION_BLOCKED: 仅允许导航至显式端口的本机回环开发地址');
+    }
+    const bridge = this.requireBridge();
+    const state = await bridge.navigate(url.trim());
+    this.recordAction(sessionId, 'navigate', url.trim(), true);
+    return state;
+  }
+
+  private requireBridge(): HostBrowserBridge {
+    if (!this.bridge) {
+      throw new Error('BROWSER_UNAVAILABLE: 当前无活跃的桌面内嵌 CDP 浏览器实例');
+    }
+    return this.bridge;
+  }
+
+  private recordAction(
+    sessionId: string,
+    browserAction: string,
+    urlOrOrigin: string,
+    ok: boolean,
+    extra?: Record<string, number>,
+  ): void {
+    void this.logger
+      ?.recordAudit({
+        level: 'info',
+        domain: 'host.browser',
+        event: 'browser.action_executed',
+        sessionId,
+        fields: {
+          browserAction,
+          originDigest: digestLogPath(urlOrOrigin || 'empty'),
+          ok,
+          ...extra,
+        },
+      })
+      .catch(() => {});
+  }
+}

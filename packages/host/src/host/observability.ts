@@ -267,6 +267,12 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['permission.auto_review_decided'],
     description: '两层式 AI 审批风险守卫（确定性底线 + 只读副模型灰区裁决）',
   },
+  browser: {
+    kind: 'subsystem',
+    domain: 'host.browser',
+    auditEvents: ['browser.navigation_blocked', 'browser.action_executed'],
+    description: '受控内嵌 CDP 回环浏览器验证桥接与安全审计',
+  },
   github: {
     kind: 'subsystem',
     domain: 'host.github',
@@ -546,20 +552,15 @@ export class HostObservabilityHub {
     };
   }
 
-  /** 按多维过滤条件倒序查询当前 `.kapibala` 目录下的运行与审计日志（最新在前，上限 200）。 */
+  /** 按多维过滤条件倒序查询运行与审计日志（最新在前，上限 200）。 */
   async query(filter?: LogQueryFilter): Promise<LogEvent[]> {
     return queryLogEvents(this.kapibalaDir, filter);
   }
-
-  /** 获取当前 `.kapibala` 日志与审计分片字节用量及今日告警/错误计数。 */
+  /** 获取日志与审计分片字节用量及今日告警/错误计数。 */
   async stats(): Promise<LogStorageStats> {
     return getLogStats(this.kapibalaDir);
   }
-
-  /**
-   * 生成可安全外发的脱敏诊断包：聚合应用版本、平台架构、存储统计、最近 200 条告警/错误与最近 200 条审计记录。
-   * 对历史分片读取出的所有 `fields` 再次执行 `projectSafeFields` 净化，确保旧版本遗留字段也不可能带出路径或密钥。
-   */
+  /** 生成可安全外发的脱敏诊断包（全部字段再经 `projectSafeFields` 净化）。 */
   async buildDiagnosticBundle(meta?: {
     readonly appVersion?: string;
     readonly platform?: string;
@@ -570,12 +571,7 @@ export class HostObservabilityHub {
       this.query({ channel: 'operation', minLevel: 'warn', limit: 200 }),
       this.query({ channel: 'audit', limit: 200 }),
     ]);
-
-    const sanitizeEvent = (event: LogEvent): LogEvent => ({
-      ...event,
-      fields: projectSafeFields(event.fields),
-    });
-
+    const sanitize = (e: LogEvent): LogEvent => ({ ...e, fields: projectSafeFields(e.fields) });
     return {
       schemaVersion: 1,
       generatedAt: new Date().toISOString(),
@@ -584,14 +580,8 @@ export class HostObservabilityHub {
       arch: meta?.arch ?? process.arch,
       nodeVersion: process.version,
       stats,
-      recentIssues: trimEventsToByteBudget(
-        rawIssues.map(sanitizeEvent),
-        MAX_DIAGNOSTIC_CHANNEL_BYTES,
-      ),
-      recentAudit: trimEventsToByteBudget(
-        rawAudit.map(sanitizeEvent),
-        MAX_DIAGNOSTIC_CHANNEL_BYTES,
-      ),
+      recentIssues: trimEventsToByteBudget(rawIssues.map(sanitize), MAX_DIAGNOSTIC_CHANNEL_BYTES),
+      recentAudit: trimEventsToByteBudget(rawAudit.map(sanitize), MAX_DIAGNOSTIC_CHANNEL_BYTES),
     };
   }
 }

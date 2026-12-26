@@ -263,6 +263,8 @@ export class AgentSession {
   private summaryUsage: Usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   private readonly summaryAttempts = new Set<string>();
   private readonly accountedAttempts = new Set<string>();
+  /** 运行中排队的中途纠偏指令（Steer），在下一批工具结果闭合后注入模型上下文。 */
+  private readonly pendingSteerMessages: string[] = [];
   /** 文件访问与沙箱隔离的物理根绝对路径，经 native realpath 规范化。 */
   readonly workspaceRoot: string;
   /** 默认命令执行目录绝对路径，必须位于 workspaceRoot 内部。 */
@@ -277,6 +279,18 @@ export class AgentSession {
   readonly processRegistry: ChildProcessRegistry;
   /** 会话持有的独占路径沙箱实例。 */
   readonly sandbox: PathSandbox;
+  /**
+   * 排队一条中途纠偏指令（Steer），供当前进行中的 `AgentLoop` 在下一个工具结果回填边界注入。
+   * 前置约束：非空字符串且队列未达 16 条上限；单条超 8,192 字符将被截断以保护上下文预算。
+   * 失败边界：空白文本或队列已满时返回 `false`，不抛错也不打断在途工具执行。
+   */
+  enqueueSteer(text: string): boolean {
+    const trimmed = text.trim();
+    if (!trimmed || this.pendingSteerMessages.length >= 16) return false;
+    this.pendingSteerMessages.push(trimmed.slice(0, 8_192));
+    return true;
+  }
+
   private readonly leaseCoordinator: WorkspaceLeaseCoordinator;
   private readonly router: SimpleModelRouter;
   private readonly store?: MessageStore;
@@ -2072,6 +2086,8 @@ export class AgentSession {
       });
 
       const loop = new AgentLoop({
+        consumeSteerMessages: () =>
+          this.pendingSteerMessages.length > 0 ? this.pendingSteerMessages.splice(0) : [],
         onFeedbackMessage: async (message) => {
           if (this.store) {
             await this.store.append(message);

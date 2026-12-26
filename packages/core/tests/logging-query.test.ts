@@ -64,9 +64,11 @@ describe('M1.1 Core logging domains, SAFE_FIELDS & query engine', () => {
       'host.github',
       'host.gtd',
       'host.security',
+      'host.browser',
       'desktop.main',
       'desktop.host',
       'desktop.renderer',
+      'desktop.browser',
     ]);
   });
 

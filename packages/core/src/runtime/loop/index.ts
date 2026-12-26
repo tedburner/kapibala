@@ -48,28 +48,12 @@ import {
   assertHookToolDefinitionsIntact,
   snapshotAssistantIntegrity,
 } from './hook-integrity.js';
+import { buildSteerCanonicalMessage, sleepWithAbort } from './steer-helper.js';
 import { assertToolCallsExecutable } from './tool-call-validation.js';
 import type { AgentLoopOptions } from './types.js';
 
 // 循环宿主配置在 ./types.js 定义；此处在包根保持原导出面不变。
 export type { AgentLoopOptions, ModelRetryOptions } from './types.js';
-
-/** 绑定 AbortSignal 的退避休眠：取消触发时立即唤醒并移除监听器，防止长退避残留闭包或定时器。 */
-async function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw new AbortError();
-  if (delayMs <= 0) return;
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new AbortError());
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, delayMs);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
 
 /**
  * 主执行循环：按 turn 推进「模型请求 → 整批校验 → 工具调度 → 历史闭合」。
@@ -92,6 +76,7 @@ export class AgentLoop {
   private readonly onUsage?: AgentLoopOptions['onUsage'];
   private readonly onToolBatchUpdate?: AgentLoopOptions['onToolBatchUpdate'];
   private readonly onFeedbackMessage?: AgentLoopOptions['onFeedbackMessage'];
+  private readonly consumeSteerMessages?: AgentLoopOptions['consumeSteerMessages'];
   private readonly provider: ModelProvider;
   private readonly executor: ToolExecutor;
   private readonly tools: ToolRegistry | ToolRegistrySnapshot;
@@ -122,6 +107,7 @@ export class AgentLoop {
     this.onUsage = options.onUsage;
     this.onToolBatchUpdate = options.onToolBatchUpdate;
     this.onFeedbackMessage = options.onFeedbackMessage;
+    this.consumeSteerMessages = options.consumeSteerMessages;
     this.provider = options.provider;
     this.executor = options.executor;
     this.tools = options.tools;
@@ -965,6 +951,23 @@ export class AgentLoop {
       };
 
       yield { type: 'tool_messages', messages: toolMessages };
+
+      const steerTexts = this.consumeSteerMessages?.() ?? [];
+      const steerMessage =
+        steerTexts.length > 0 ? buildSteerCanonicalMessage(steerTexts, this.interactionId) : null;
+      if (steerMessage) {
+        history.push(steerMessage);
+        await this.onFeedbackMessage?.(steerMessage);
+        yield {
+          type: 'step_log',
+          log: {
+            timestamp: Date.now(),
+            turn: step,
+            stage: 'steer_injected',
+            message: `Injected ${steerTexts.length} mid-run steer instruction(s) at tool boundary`,
+          },
+        };
+      }
 
       if (toolResults.some((result) => result.retryPolicy === 'after_user_action')) {
         if (this.signal?.aborted) {

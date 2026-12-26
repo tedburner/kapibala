@@ -10,6 +10,7 @@ import { MessageMarkdown } from '../../message-markdown.js';
 import { type PreviewFile, classifyPreviewFile } from '../../preview-files.js';
 import { Badge, Button, EmptyState, IconButton, TextField } from '../../ui/index.js';
 import { PreviewImageControls, PreviewToolbar } from './PreviewToolbar.js';
+import { LoopbackPreviewFrame } from './browser/BrowserPanel.js';
 import type { WorkspaceFileReadResult } from './file-types.js';
 import { PreviewExternalUrlCard, usePreviewElementPicker } from './usePreviewElementPicker.js';
 
@@ -423,13 +424,12 @@ export function PreviewTab(props: PreviewTabProps) {
             description={t('preview.emptyUrlDesc')}
           />
         ) : urlDecision.kind === 'embed_loopback' ? (
-          <iframe
-            key={`${urlDecision.normalizedUrl}:${reloadNonce}`}
+          <LoopbackPreviewFrame
+            url={urlDecision.normalizedUrl}
+            reloadNonce={reloadNonce}
             title={t('preview.loopbackIframeTitle')}
-            src={urlDecision.normalizedUrl}
-            sandbox="allow-scripts allow-forms allow-same-origin"
-            referrerPolicy="no-referrer"
-            className="kpbl-preview-iframe"
+            draftScope={props.draftScope}
+            onReport={props.onReport}
           />
         ) : urlDecision.kind === 'open_external' ? (
           <PreviewExternalUrlCard

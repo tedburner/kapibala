@@ -41,6 +41,11 @@ import {
   workspaceSortSchema,
 } from './observations.js';
 import type { PickedPreviewElement } from './preview-picker.js';
+import {
+  type V0118DesktopApiExtension,
+  V0118_PARAM_SCHEMAS,
+  V0118_RESULT_SCHEMAS,
+} from './v0118-contracts.js';
 export { DesktopPreferencesSchema, type DesktopPreferences };
 /** 桌面固定编码预算；不接受页面或环境变量扩大上限。 */
 export const LIMITS = Object.freeze({
@@ -1606,6 +1611,7 @@ export const PARAMS = {
   ...V0114_PARAMS,
   ...V0115_PARAMS,
   ...V0116_PARAMS,
+  ...V0118_PARAM_SCHEMAS,
   'preferences.read': empty,
   'preferences.update': preferencesPatch,
   'workspace.openDefault': empty,
@@ -2610,6 +2616,7 @@ export const RESULTS = {
   ...V0114_RESULTS,
   ...V0115_RESULTS,
   ...V0116_RESULTS,
+  ...V0118_RESULT_SCHEMAS,
   'preferences.read': DesktopPreferencesSchema,
   'preferences.update': empty,
   'workspace.openDefault': workspace,
@@ -3095,7 +3102,8 @@ export const ReplySchema = z.discriminatedUnion('ok', [
 export type DesktopAPI = V019DesktopApiExtension &
   V0114DesktopApiExtension &
   V0115DesktopApiExtension &
-  V0116DesktopApiExtension & {
+  V0116DesktopApiExtension &
+  V0118DesktopApiExtension & {
     /** 首帧仅返回 Main 验证来源后的主题枚举，不访问文件或提供同步业务调用。 */
     initialTheme(): 'light' | 'dark';
     ready(): Promise<void>;

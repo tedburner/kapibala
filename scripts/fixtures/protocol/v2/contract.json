@@ -24,7 +24,11 @@
     "ci-watch",
     "mcp-oauth",
     "cross_project_references",
-    "collaboration_review"
+    "collaboration_review",
+    "gtd_inbox",
+    "queue_steer",
+    "auto_review_guard",
+    "embedded_cdp_browser"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",

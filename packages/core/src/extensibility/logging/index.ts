@@ -48,9 +48,11 @@ export const LOG_DOMAINS = [
   'host.github',
   'host.gtd',
   'host.security',
+  'host.browser',
   'desktop.main',
   'desktop.host',
   'desktop.renderer',
+  'desktop.browser',
 ] as const;
 
 /** 全栈子系统域联合类型；按 `core.*` / `host.*` / `desktop.*` 三层命名前缀组织。 */
@@ -341,6 +343,26 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'botStreak',
   ],
   'host.github': ['repoDigest', 'ghAction', 'itemNumber', 'confirmed', 'itemCount'],
+  'host.browser': [
+    'browserAction',
+    'originDigest',
+    'approvedBy',
+    'scheme',
+    'port',
+    'consoleCount',
+    'networkCount',
+    'viewport',
+  ],
+  'desktop.browser': [
+    'browserAction',
+    'originDigest',
+    'approvedBy',
+    'scheme',
+    'port',
+    'consoleCount',
+    'networkCount',
+    'viewport',
+  ],
   desktop: [
     'errorName',
     'componentStackDigest',
