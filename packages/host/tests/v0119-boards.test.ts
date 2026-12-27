@@ -148,5 +148,18 @@ describe('v0.1.19 M2: Boards 四列看板自动调度、护栏与 Agent 工具',
       ctx,
     )) as { column: string };
     expect(subRes.column).toBe('review');
+
+    // P1 回归：检测间接循环依赖 (A -> B -> A) 并拒绝保存
+    const cardB = reloaded.createCard({
+      boardId,
+      title: '任务B',
+      dependsOn: [added.cardId],
+    });
+    expect(cardB.ok).toBe(true);
+    if (cardB.ok) {
+      const cycle = reloaded.updateCard(added.cardId, { dependsOn: [cardB.value.id] });
+      expect(cycle.ok).toBe(false);
+      if (!cycle.ok) expect(cycle.code).toBe('blocked_by_dependency');
+    }
   });
 });

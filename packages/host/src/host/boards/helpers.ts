@@ -36,6 +36,31 @@ export function appendHistory(
   return next.length > MAX_HISTORY_PER_CARD ? next.slice(next.length - MAX_HISTORY_PER_CARD) : next;
 }
 
+/** 检测将 `cardId` 的依赖更新为 `nextDeps` 是否会形成直接或间接环路（DFS）。 */
+export function hasDependencyCycle(
+  cards: readonly BoardCard[],
+  cardId: string,
+  nextDeps: readonly string[],
+): boolean {
+  const depMap = new Map<string, readonly string[]>();
+  for (const c of cards) depMap.set(c.id, c.dependsOn);
+  depMap.set(cardId, nextDeps);
+  const visiting = new Set<string>([cardId]);
+  const visited = new Set<string>();
+  const dfs = (current: string): boolean => {
+    for (const dep of depMap.get(current) ?? []) {
+      if (visiting.has(dep)) return true;
+      if (visited.has(dep)) continue;
+      visiting.add(dep);
+      if (dfs(dep)) return true;
+      visiting.delete(dep);
+      visited.add(dep);
+    }
+    return false;
+  };
+  return dfs(cardId);
+}
+
 /** 构建发送给卡片会话的首轮任务文本（末尾附折叠 `[Board context]` 块）。 */
 export function buildBoardTaskPrompt(
   board: Board,

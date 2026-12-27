@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeTextFileAtomic } from '../resource/file-lock.js';
+import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
 import type { Board, BoardCard, BoardsLedgerFile } from './types.js';
 
 /** 构造参数。 */
@@ -104,10 +104,12 @@ export class BoardsStore {
     }
   }
 
-  /** 原子持久化账本，并在看板开启 `syncToProject` 时同步写入 `<workspaceRoot>/.kapibala/boards.json`。 */
+  /** 原子持久化账本（带跨进程文件锁），并在看板开启 `syncToProject` 时同步写入 `<workspaceRoot>/.kapibala/boards.json`。 */
   save(ledger: BoardsLedgerFile): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
+    withFileLockSync(this.filePath, () => {
+      writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
+    });
 
     const syncedRoots = new Set<string>();
     for (const board of ledger.boards) {

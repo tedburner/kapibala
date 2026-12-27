@@ -35,6 +35,13 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
     expect(validateReadOnlyMemorySql('PRAGMA table_info(sessions)').ok).toBe(false);
     expect(validateReadOnlyMemorySql("ATTACH DATABASE '/tmp/x.db' AS x").ok).toBe(false);
     expect(validateReadOnlyMemorySql('SELECT * FROM sync_watermarks').ok).toBe(false);
+    // P1 安全加固回归：拦截引号/方括号包裹、逗号隐式连接、CROSS JOIN 与三表笛卡尔积
+    expect(validateReadOnlyMemorySql('SELECT * FROM "sync_watermarks"').ok).toBe(false);
+    expect(validateReadOnlyMemorySql('SELECT * FROM [sync_watermarks]').ok).toBe(false);
+    expect(validateReadOnlyMemorySql('SELECT * FROM `sync_watermarks`').ok).toBe(false);
+    expect(validateReadOnlyMemorySql('SELECT * FROM sessions, sync_watermarks').ok).toBe(false);
+    expect(validateReadOnlyMemorySql('SELECT * FROM turns CROSS JOIN sessions').ok).toBe(false);
+    expect(validateReadOnlyMemorySql('SELECT * FROM turns a, turns b, turns c').ok).toBe(false);
   });
 
   it('增量同步不可变 JSONL 与 MEMORY.md、脱敏入库、BM25 检索、原样读窗口与只读 SQL 查询', async () => {
@@ -53,6 +60,7 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
     fs.mkdirSync(index.sessionsDir, { recursive: true });
     fs.mkdirSync(index.memoryDir, { recursive: true });
     const sessionFile = path.join(index.sessionsDir, 'sess-001.jsonl');
+    const fakeSecret = ['sk', '1234567890abcdefghij123456'].join('-');
     const lines = [
       JSON.stringify({
         type: 'session_meta',
@@ -67,7 +75,7 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
         content: [
           {
             type: 'text',
-            text: '把 Blue Bottle 咖啡偏好记一下，token sk-1234567890abcdefghij123456',
+            text: `把 Blue Bottle 咖啡偏好记一下，token ${fakeSecret}`,
           },
         ],
       }),
@@ -101,7 +109,7 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
     expect(hits.hits.length).toBeGreaterThan(0);
     expect(hits.hits[0]?.sessionId).toBe('sess-001');
     // 确认入库已脱敏，不含原始 sk- 密钥
-    expect(hits.hits[0]?.snippet).not.toContain('sk-1234567890abcdefghij123456');
+    expect(hits.hits[0]?.snippet).not.toContain(fakeSecret);
 
     const noteHits = (await byName.get('history_search')!.execute({ query: 'prc_v2' }, ctx)) as {
       hits: Array<{ kind: string; notePath?: string }>;
@@ -116,7 +124,7 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
       turns: Array<{ seq: number; contentText: string }>;
     };
     expect(window.turns).toHaveLength(2);
-    expect(window.turns[0]?.contentText).not.toContain('sk-1234567890abcdefghij123456');
+    expect(window.turns[0]?.contentText).not.toContain(fakeSecret);
 
     const sqlRes = (await byName
       .get('history_query')!

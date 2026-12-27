@@ -213,36 +213,41 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
           let totalDiags = 0;
 
           for (const target of uniqueTargets) {
-            const { absolute, relative, content } = await readRegularWorkspaceFile(
-              sandbox,
-              root,
-              target,
-              context.signal,
-            );
-            if (!supportsLanguageServer(relative)) {
-              sections.push(`${relative}: no language server registered for this file type.`);
-              continue;
-            }
-            const outcome = await retryOnContentModified(
-              () =>
-                options.service.diagnose(absolute, content, {
-                  executionRoot: root,
-                  signal: context.signal,
-                }),
-              context.signal,
-            );
-            if (outcome.skipped) {
-              const incomplete = options.service.renderIncomplete(relative, outcome.skipped);
-              sections.push(incomplete ?? `${relative}: skipped (${outcome.skipped})`);
-              continue;
-            }
-            totalDiags += outcome.diagnostics.length;
-            options.diagnosticsStore?.updateFile(relative, outcome.diagnostics);
-            if (outcome.diagnostics.length === 0) {
-              sections.push(`${relative}: OK (0 diagnostics)`);
-            } else {
-              const rendered = options.service.renderForModel(relative, outcome.diagnostics);
-              if (rendered) sections.push(rendered);
+            try {
+              const { absolute, relative, content } = await readRegularWorkspaceFile(
+                sandbox,
+                root,
+                target,
+                context.signal,
+              );
+              if (!supportsLanguageServer(relative)) {
+                sections.push(`${relative}: no language server registered for this file type.`);
+                continue;
+              }
+              const outcome = await retryOnContentModified(
+                () =>
+                  options.service.diagnose(absolute, content, {
+                    executionRoot: root,
+                    signal: context.signal,
+                  }),
+                context.signal,
+              );
+              if (outcome.skipped) {
+                const incomplete = options.service.renderIncomplete(relative, outcome.skipped);
+                sections.push(incomplete ?? `${relative}: skipped (${outcome.skipped})`);
+                continue;
+              }
+              totalDiags += outcome.diagnostics.length;
+              options.diagnosticsStore?.updateFile(relative, outcome.diagnostics);
+              if (outcome.diagnostics.length === 0) {
+                sections.push(`${relative}: OK (0 diagnostics)`);
+              } else {
+                const rendered = options.service.renderForModel(relative, outcome.diagnostics);
+                if (rendered) sections.push(rendered);
+              }
+            } catch (fileErr) {
+              const reason = fileErr instanceof Error ? fileErr.message : String(fileErr);
+              sections.push(`${target}: error (${reason})`);
             }
           }
           recordAudit(true, totalDiags);

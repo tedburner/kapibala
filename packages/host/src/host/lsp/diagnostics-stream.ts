@@ -26,6 +26,7 @@ type Listener = (view: WorkspaceDiagnosticsView) => void;
 
 /** 按 `executionRoot` 隔离的实时诊断存储；最多保留 200 个活跃文件，超出淘汰最旧项。 */
 export class LspDiagnosticsStore {
+  private static readonly stores = new Map<string, LspDiagnosticsStore>();
   private readonly executionRoot: string;
   private readonly entries = new Map<string, FileDiagnosticsEntry>();
   private readonly listeners = new Set<Listener>();
@@ -33,6 +34,16 @@ export class LspDiagnosticsStore {
 
   constructor(executionRoot: string) {
     this.executionRoot = fs.realpathSync.native(executionRoot);
+  }
+
+  /** 按工作树物理根复用同一诊断存储，让写后钩子、主动 `lsp_query` 与桌面工作台共享实时视图。 */
+  static forRoot(executionRoot: string): LspDiagnosticsStore {
+    const physical = fs.realpathSync.native(executionRoot);
+    const existing = LspDiagnosticsStore.stores.get(physical);
+    if (existing) return existing;
+    const created = new LspDiagnosticsStore(physical);
+    LspDiagnosticsStore.stores.set(physical, created);
+    return created;
   }
 
   /** 更新单个文件的诊断结果；若新版本不高于旧版本则跳过，避免乱序覆盖。 */

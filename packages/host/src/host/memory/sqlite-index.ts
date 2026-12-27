@@ -171,6 +171,9 @@ export class SqliteMemoryIndex {
     const setWm = db.prepare(
       'INSERT OR REPLACE INTO sync_watermarks(source_path, mtime_ms, byte_size) VALUES (?, ?, ?)',
     );
+    const delTurnsFts = db.prepare(
+      'DELETE FROM turns_fts WHERE rowid IN (SELECT id FROM turns WHERE session_id = ?)',
+    );
     const delTurns = db.prepare('DELETE FROM turns WHERE session_id = ?');
     const insSession = db.prepare(
       'INSERT OR REPLACE INTO sessions(session_id, title, branch, source, created_at, updated_at, turn_count, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -178,8 +181,10 @@ export class SqliteMemoryIndex {
     const insTurn = db.prepare(
       'INSERT INTO turns(session_id, seq, record_id, role, created_at, tool_names, content_text) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
+    const insTurnFts = db.prepare(
+      'INSERT INTO turns_fts(rowid, content_text, tool_names) VALUES (?, ?, ?)',
+    );
 
-    let changed = false;
     for (const file of entries) {
       const fullPath = path.join(this.sessionsDir, file);
       let stat: fs.Stats;
@@ -263,9 +268,10 @@ export class SqliteMemoryIndex {
         });
       }
 
+      delTurnsFts.run(sessionId);
       delTurns.run(sessionId);
       for (const turn of turns) {
-        insTurn.run(
+        const res = insTurn.run(
           sessionId,
           turn.seq,
           turn.recordId,
@@ -273,7 +279,10 @@ export class SqliteMemoryIndex {
           turn.createdAt,
           turn.toolNames,
           turn.contentText,
-        );
+        ) as { lastInsertRowid?: number | bigint } | undefined;
+        if (res?.lastInsertRowid !== undefined) {
+          insTurnFts.run(Number(res.lastInsertRowid), turn.contentText, turn.toolNames);
+        }
       }
       insSession.run(
         sessionId,
@@ -286,11 +295,6 @@ export class SqliteMemoryIndex {
         archived,
       );
       setWm.run(file, mtimeMs, stat.size);
-      changed = true;
-    }
-
-    if (changed) {
-      db.exec("INSERT INTO turns_fts(turns_fts) VALUES('rebuild');");
     }
   }
 
@@ -497,8 +501,8 @@ export class SqliteMemoryIndex {
       throw new Error('SQLITE_UNAVAILABLE: current Node runtime does not expose node:sqlite');
     const ro = new mod.DatabaseSync(this.dbPath, { readOnly: true });
     try {
-      ro.exec('PRAGMA query_only = ON;');
-      const rawRows = ro.prepare(verdict.normalizedSql).all();
+      ro.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 500; PRAGMA temp_store = MEMORY;');
+      const rawRows = ro.prepare(verdict.boundedSql).all();
       return clampSqlRows(rawRows);
     } finally {
       ro.close();

@@ -9,7 +9,13 @@
 
 import { randomUUID } from 'node:crypto';
 import type { EventLogger } from '@kiturone/kapibala';
-import { PRIORITY_WEIGHT, appendHistory, buildBoardTaskPrompt, clampParallel } from './helpers.js';
+import {
+  PRIORITY_WEIGHT,
+  appendHistory,
+  buildBoardTaskPrompt,
+  clampParallel,
+  hasDependencyCycle,
+} from './helpers.js';
 import { type BoardsStore, isProjectBoardSyncAllowed } from './store.js';
 import {
   type Board,
@@ -288,6 +294,17 @@ export class BoardScheduler {
     const idx = this.cards.findIndex((c) => c.id === cardId);
     if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
     const current = this.cards[idx]!;
+    const filteredDeps =
+      patch.dependsOn !== undefined
+        ? [...new Set(patch.dependsOn.filter((dep) => dep !== cardId))]
+        : undefined;
+    if (filteredDeps && hasDependencyCycle(this.cards, cardId, filteredDeps)) {
+      return {
+        ok: false,
+        code: 'blocked_by_dependency',
+        message: '检测到循环依赖（A → B → A），已拒绝保存',
+      };
+    }
     const updated: BoardCard = {
       ...current,
       ...(patch.title !== undefined ? { title: patch.title.trim() || current.title } : {}),
@@ -295,9 +312,7 @@ export class BoardScheduler {
       ...(patch.readiness !== undefined ? { readiness: patch.readiness } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
       ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
-      ...(patch.dependsOn !== undefined
-        ? { dependsOn: patch.dependsOn.filter((dep) => dep !== cardId) }
-        : {}),
+      ...(filteredDeps !== undefined ? { dependsOn: filteredDeps } : {}),
       ...(patch.agent !== undefined ? { agent: patch.agent } : {}),
       ...(patch.useWorktree !== undefined ? { useWorktree: patch.useWorktree } : {}),
       ...(patch.order !== undefined ? { order: patch.order } : {}),
@@ -470,19 +485,36 @@ export class BoardScheduler {
     return { ok: true, value: updated };
   }
 
-  /** 打回待验收卡片：将用户反馈发往原会话并退回 `doing` 列继续修正。 */
+  /**
+   * 打回待验收卡片：将用户反馈发往原会话并退回 `doing` 列继续修正。
+   * 设计取舍：人工打回允许临时超 WIP 以免阻塞返工闭环；若原会话投递失败则保留在原列并记录错误。
+   */
   async rejectReviewCard(cardId: string, feedback: string): Promise<BoardActionResult<BoardCard>> {
     const idx = this.cards.findIndex((c) => c.id === cardId);
     if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
     const card = this.cards[idx]!;
     const text = feedback.trim();
-    if (card.sessionId && this.dispatcher) {
-      await this.dispatcher.sendToCardSession({
-        sessionId: card.sessionId,
-        text: text || '请根据验收反馈继续修正并重新提交。',
-      });
-    }
     const ts = this.now();
+    if (card.sessionId && this.dispatcher) {
+      try {
+        await this.dispatcher.sendToCardSession({
+          sessionId: card.sessionId,
+          text: text || '请根据验收反馈继续修正并重新提交。',
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const failed: BoardCard = {
+          ...card,
+          needsYou: true,
+          error: message,
+          updatedAt: ts,
+          history: appendHistory(card.history, { at: ts, event: 'error', note: message }),
+        };
+        this.cards[idx] = failed;
+        this.persist();
+        return { ok: false, code: 'invalid_column', message };
+      }
+    }
     const next: BoardCard = {
       ...card,
       column: 'doing',

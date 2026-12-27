@@ -1,18 +1,27 @@
-import type {
-  AgentRuntime,
-  AgentSession,
-  MemoryFileStore,
-  PermissionRule,
+import {
+  type AgentRuntime,
+  type AgentSession,
+  type MemoryFileStore,
+  type PermissionRule,
+  resolveSessionProject,
 } from '@kiturone/kapibala';
+import { BoardScheduler, BoardsStore, createBoardTools } from './boards/index.js';
 import { startSharedCronService } from './cron/index.js';
 import { createDelegateExternalTool } from './external/delegate-tool.js';
 import { HooksConfigService, attachHooksToSession } from './hooks/index.js';
-import { LspService, attachPostEditDiagnostics } from './lsp/index.js';
+import {
+  LspDiagnosticsStore,
+  LspService,
+  attachPostEditDiagnostics,
+  createLspQueryTool,
+} from './lsp/index.js';
+import { createHistoryMemoryTools } from './memory/history-tools.js';
+import { SqliteMemoryIndex } from './memory/sqlite-index.js';
 import type { HostObservabilityHub } from './observability.js';
 import { registerBuiltinTools } from './tool-registration.js';
 import type { WorktreeService } from './worktree/service.js';
 
-/** 为托管会话挂载内置工具（含 `cron_*`）、外部委派工具、生命周期钩子与受信任项目的 LSP 诊断。 */
+/** 为托管会话挂载内置工具（含 `cron_*`、`history_*`、`board_*`、`lsp_query`）、外部委派工具、生命周期钩子与受信任项目的 LSP 诊断。 */
 export function attachManagedSessionCapabilities(params: {
   readonly session: AgentSession;
   readonly root: string;
@@ -28,6 +37,7 @@ export function attachManagedSessionCapabilities(params: {
   readonly worktrees?: WorktreeService;
   readonly getExternal?: Parameters<typeof createDelegateExternalTool>[0]['getExternal'];
   readonly rootApproval: Parameters<typeof createDelegateExternalTool>[0]['approvalChannel'];
+  readonly boardScheduler?: BoardScheduler;
 }): void {
   const cron = startSharedCronService({
     homeDirectory: params.homeDirectory,
@@ -42,6 +52,34 @@ export function attachManagedSessionCapabilities(params: {
     memory: params.memoryStore,
     cron,
   });
+
+  // 挂载 SQLite + FTS5 闭环记忆检索工具（Node 20 运行时优雅降级跳过注册）。
+  const memoryIndex = new SqliteMemoryIndex({
+    homeDirectory: params.homeDirectory,
+    workspaceRoot: params.projectRoot,
+    eventLogger: params.observability.forDomain('host.memory.index', params.conversationId),
+  });
+  if (memoryIndex.isAvailable()) {
+    for (const tool of createHistoryMemoryTools(memoryIndex)) {
+      params.session.tools.register(tool);
+    }
+  }
+
+  // 挂载 Boards 四列看板受控工具（优先复用宿主传入的共享调度器，否则按项目键懒初始化只读/写存储）。
+  const project = resolveSessionProject(params.projectRoot);
+  const scheduler =
+    params.boardScheduler ??
+    new BoardScheduler({
+      store: new BoardsStore({
+        homeDirectory: params.homeDirectory,
+        projectKey: project.projectKey,
+      }),
+      eventLogger: params.observability.forDomain('host.boards', params.conversationId),
+    });
+  for (const tool of createBoardTools(scheduler)) {
+    params.session.tools.register(tool);
+  }
+
   if (params.getExternal && params.worktrees) {
     params.session.tools.register(
       createDelegateExternalTool({
@@ -64,14 +102,24 @@ export function attachManagedSessionCapabilities(params: {
     shellPreference: params.preference,
     eventLogger: hookLogger,
   });
-  // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码。
+  // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码，并同步实时诊断存储与主动查询工具。
   if (params.trusted) {
+    const lspLogger = params.observability.forDomain('host.lsp', params.conversationId);
     const lsp = LspService.forProject({
       homeDirectory: params.homeDirectory,
       projectRoot: params.projectRoot,
-      eventLogger: params.observability.forDomain('host.lsp'),
+      eventLogger: lspLogger,
     });
-    attachPostEditDiagnostics(params.session, lsp, params.root);
+    const diagnosticsStore = LspDiagnosticsStore.forRoot(params.root);
+    attachPostEditDiagnostics(params.session, lsp, params.root, diagnosticsStore);
+    params.session.tools.register(
+      createLspQueryTool({
+        service: lsp,
+        executionRoot: params.root,
+        diagnosticsStore,
+        eventLogger: lspLogger,
+      }),
+    );
   }
 }
 

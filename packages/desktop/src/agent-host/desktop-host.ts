@@ -177,6 +177,7 @@ import { RemoteService } from './remote/service.js';
 import { DesktopSessionKernel } from './session-kernel/session-kernel.js';
 import type { Slot } from './session-kernel/types.js';
 import { V0118HostController } from './v0118-host-handlers.js';
+import { DesktopV0119Service } from './v0119-service.js';
 
 /** 单 utility Host 的资源所有者；所有父子会话显式共享同一个工作区租约协调器。 */
 export class DesktopHost {
@@ -189,6 +190,7 @@ export class DesktopHost {
   readonly external: ExternalSessionService;
   readonly collaboration: DesktopCollaborationBridge;
   readonly v0118: V0118HostController;
+  readonly v0119: DesktopV0119Service;
   readonly terminals: TerminalService;
   readonly blobStore: BlobStore;
   private readonly pendingBlobUploads = new Map<
@@ -277,6 +279,10 @@ export class DesktopHost {
           return false;
         return slot.handle.session.submitSteer(p.messageId, p.input);
       },
+    });
+    this.v0119 = new DesktopV0119Service({
+      homeDirectory: this.workspaces.home,
+      observability: this.observability,
     });
     this.terminals = new TerminalService({
       hostEnv: externalHostEnv,

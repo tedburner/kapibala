@@ -60,10 +60,10 @@ export function LspDiagnosticsPanel({
       <header className="flex items-center justify-between gap-2 px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="font-medium text-[var(--text-primary)]">LSP 诊断</span>
-          <span className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[11px] text-red-500">
+          <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-danger)]">
             {errorCount} 错误
           </span>
-          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-500">
+          <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--status-warning)]">
             {warningCount} 警告
           </span>
         </div>
@@ -111,7 +111,9 @@ export function LspDiagnosticsPanel({
                 >
                   <span
                     className={`mt-0.5 shrink-0 font-mono text-[10px] uppercase ${
-                      item.severity === 'error' ? 'text-red-500' : 'text-amber-500'
+                      item.severity === 'error'
+                        ? 'text-[var(--status-danger)]'
+                        : 'text-[var(--status-warning)]'
                     }`}
                   >
                     {item.severity === 'error' ? 'ERR' : 'WRN'}

@@ -558,7 +558,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
   {
     name: 'permissions',
     interactionLevel: 'none',
-    aliases: ['mode'],
+    aliases: ['mode', 'plan'],
     rawTail: true,
     usage:
       '/permissions [approval|plan|auto|full-access | list | allow <tool> <pattern> [--project|--global|--session] [--max-class <class>] | deny <tool> <pattern> [--project|--global|--session] | remove <id> | approve-project [sha256前缀]]',

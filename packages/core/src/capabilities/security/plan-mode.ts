@@ -272,9 +272,11 @@ export function createExitPlanModeTool(options: CreateExitPlanModeToolOptions): 
           message: `Plan returned for revision (still in Plan Mode). User feedback:\n${result.feedback?.trim() || 'Please refine the plan.'}`,
         };
       }
-      throw new ToolError(
-        'Plan approval cancelled by user (still in Plan Mode). Wait for further user instructions.',
-      );
+      return {
+        status: 'cancelled',
+        message:
+          'Plan approval cancelled by user (still in Plan Mode). Wait for further user instructions.',
+      };
     },
   });
 }

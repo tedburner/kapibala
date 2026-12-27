@@ -24,6 +24,11 @@ import {
   validatePermissionRules,
   visibleTools,
 } from '../../capabilities/security/permissions.js';
+import {
+  type PlanPermissionMode,
+  type PlanReviewHandler,
+  createExitPlanModeTool,
+} from '../../capabilities/security/plan-mode.js';
 import type {
   PermissionRuleEntry,
   ScopedPermissionRuleEntry,
@@ -300,6 +305,8 @@ export class AgentSession {
   private readonly eventLogger: EventLogger;
   private readonly sessionId = createLogId();
   private mode: SessionMode;
+  private permissionMode: PlanPermissionMode = 'default';
+  private planReviewHandler?: PlanReviewHandler;
   private readonly permissionRules: readonly PermissionRule[];
   private readonly resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
   private readonly onPersistApprovalRule?: (
@@ -759,6 +766,32 @@ export class AgentSession {
 
   getMode(): SessionMode {
     return this.mode;
+  }
+
+  /** 读取或切换与 `SessionMode` 正交的 Plan 权限轴（`default` | `plan`）。 */
+  getPermissionMode(): PlanPermissionMode {
+    return this.permissionMode;
+  }
+  setPermissionMode(mode: PlanPermissionMode): void {
+    this.assertIdle('switch plan permission mode');
+    this.permissionMode = mode;
+    this.context.invalidate();
+  }
+  /** 注册宿主计划审批处理器；注册后在 Plan 模式下暴露 `exit_plan_mode` 并在批准时本 Turn 即刻放宽。 */
+  setPlanReviewHandler(handler?: PlanReviewHandler): void {
+    this.planReviewHandler = handler;
+    if (!handler) return;
+    this.tools.register(
+      createExitPlanModeTool({
+        reviewHandler: handler,
+        onApproved: () => {
+          this.permissionMode = 'default';
+          if (this.mode === 'Plan') this.mode = 'Auto';
+          this.context.invalidate();
+        },
+        eventLogger: this.eventLogger,
+      }),
+    );
   }
 
   /** 空闲时更新模型请求自动退避重试与断流恢复策略；运行中调用抛 SessionBusyError。 */
@@ -2222,6 +2255,8 @@ export class AgentSession {
         ...(this.managedResultsDir ? { managedResultsDir: this.managedResultsDir } : {}),
         runId,
         getMode: () => this.mode,
+        getPermissionMode: () => this.permissionMode,
+        hasPlanReviewHandler: this.planReviewHandler !== undefined,
         permissionRules: this.permissionRules,
         retry:
           this.retryOptions || options?.retry

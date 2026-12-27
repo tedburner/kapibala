@@ -200,4 +200,16 @@ describe('v0.1.19 M1: Plan Mode 正交权限硬闸与 exit_plan_mode 闭环', ()
     expect(permissionMode).toBe('default');
     expect(audit).toHaveBeenCalledWith('approve', 4);
   });
+
+  it('用户取消 exit_plan_mode 返回 cancelled 而非抛错，避免误触发连续错误熔断', async () => {
+    const tool = createExitPlanModeTool({
+      reviewHandler: async () => ({ decision: 'cancel' }),
+      onApproved: vi.fn(),
+    });
+    const res = (await tool.execute(
+      { title: 'T', summary: 'S', planMarkdown: '1. step' },
+      { signal: new AbortController().signal, rootDir: process.cwd() },
+    )) as { status: string };
+    expect(res.status).toBe('cancelled');
+  });
 });

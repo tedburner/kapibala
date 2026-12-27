@@ -148,13 +148,13 @@ export function BoardsStage({
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="font-medium text-[var(--text-primary)]">{card.title}</h3>
                       {card.needsYou ? (
-                        <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-500">
+                        <span className="shrink-0 rounded bg-[var(--surface-panel)] px-1.5 py-0.5 text-[10px] text-[var(--status-warning)]">
                           需介入
                         </span>
                       ) : null}
                     </div>
                     {card.error ? (
-                      <p className="mt-1 text-[11px] text-red-500">{card.error}</p>
+                      <p className="mt-1 text-[11px] text-[var(--status-danger)]">{card.error}</p>
                     ) : null}
                     {card.lastReply ? (
                       <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
@@ -162,7 +162,7 @@ export function BoardsStage({
                       </p>
                     ) : null}
                     {card.blockedByCount > 0 ? (
-                      <p className="mt-1 text-[11px] text-amber-500">
+                      <p className="mt-1 text-[11px] text-[var(--status-warning)]">
                         等待 {card.blockedByCount} 项前置依赖
                       </p>
                     ) : null}
@@ -217,7 +217,7 @@ export function BoardsStage({
                           <div className="flex gap-1.5">
                             <button
                               type="button"
-                              className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] text-white"
+                              className="rounded bg-[var(--status-success)] px-2 py-0.5 text-[11px] text-white"
                               onClick={() => onAcceptCard(card.id)}
                             >
                               验收通过

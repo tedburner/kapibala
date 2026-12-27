@@ -102,6 +102,14 @@ describe('v0.1.19 M3: LSP 主动只读查询工具与实时诊断聚合流', () 
     )) as { text: string };
     expect(defRes.text).toBe('definition@1:14');
 
+    // P1 回归：批量诊断中单文件缺失不影响其他文件的诊断输出
+    const batchRes = (await tool.execute(
+      { action: 'diagnostics', files: ['src.ts', 'nonexistent.ts'] },
+      ctx,
+    )) as { text: string; diagnosticCount: number };
+    expect(batchRes.diagnosticCount).toBe(1);
+    expect(batchRes.text).toContain('nonexistent.ts: error');
+
     unsub();
   });
 });
