@@ -7,6 +7,7 @@ import {
 import type { Notification } from '../shared/contracts.js';
 import { RpcEndpoint } from '../shared/rpc.js';
 import type { ControlIdentity } from '../shared/wire-peer.js';
+import { executeBrowserRequest } from './browser/cdp-browser-manager.js';
 import { withShutdownDeadline } from './deadline.js';
 import type { HostGuard } from './guard.js';
 import { appendMainFallbackLog, digestMainValue } from './main-logger.js';
@@ -158,7 +159,7 @@ export class HostSupervisor {
       this.control,
       (frame) => port1.postMessage(frame),
       onEvent,
-      undefined,
+      executeBrowserRequest,
       (reason) => {
         port1.close();
         if (

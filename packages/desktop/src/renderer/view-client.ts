@@ -1,32 +1,16 @@
-import { type PresentationState, reducePresentation } from '@kiturone/kapibala-host/view-model';
-import type {
-  Approval,
-  DesktopAPI,
-  InteractionRequest,
-  Notification,
-  PendingQuestion,
-  RunReceipt,
-} from '../shared/contracts.js';
-import type { Inspection, RuntimeSnapshot } from '../shared/observations.js';
+import { reducePresentation } from '@kiturone/kapibala-host/view-model';
+import type { DesktopAPI, Notification } from '../shared/contracts.js';
+import type { RuntimeSnapshot } from '../shared/observations.js';
+import type { ClientFacts } from './client-facts.js';
+export type { ClientFacts } from './client-facts.js';
 import { SnapshotAssembler } from '../shared/snapshots.js';
+import { DesktopLedgerBridge } from './app/desktop-ledger-bridge.js';
 import { createDesktopLocalRuntime, followTimeline } from './daemon-client.js';
 
 type Scope = { workspaceId: string; sessionId: string; subscriptionId: string };
-/** 外部事实快照只由 Host 通知更新，React 订阅它，不在 Zustand 复制会话状态。 */
-export interface ClientFacts {
-  state?: PresentationState;
-  valid: boolean;
-  runs: Readonly<Record<string, RunReceipt>>;
-  approvals: readonly Approval[];
-  questions: readonly PendingQuestion[];
-  interactions: readonly InteractionRequest[];
-  error?: string;
-  runtime?: RuntimeSnapshot;
-  runtimeValid?: boolean;
-  inspection?: Inspection;
-}
 /** Renderer 展示安装器；暂存块不污染当前状态，真正缺口冻结发送，不重试 run.start。 */
 export class ViewClient {
+  private readonly stream = new DesktopLedgerBridge();
   private facts: ClientFacts = {
     valid: false,
     runs: {},
@@ -236,6 +220,7 @@ export class ViewClient {
       this.runtimeSubscription = undefined;
       void this.api.session.runtimeUnsubscribe(prev).catch(() => {});
     }
+    this.stream.dispose();
     this.listeners.clear();
     this.assembler.reset();
   }
@@ -348,6 +333,7 @@ export class ViewClient {
       return;
     }
     // 监视通知只用于系统级提醒，不改变当前视图的展示事实。
+    if (event.type === 'approval.reviewed' || event.type === 'split.changed') return;
     if (event.type === 'watch.triggered') return;
     // 更新下载进度只服务设置页的独立订阅，不进入会话展示投影。
     if (event.type === 'update.downloadProgress') return;
@@ -420,7 +406,10 @@ export class ViewClient {
           throw new Error('Presentation sequence gap');
         const next = reducePresentation(state, event.event);
         if (next === state) throw new Error('Rejected presentation event');
-        this.update({ ...this.facts, state: next });
+        if (event.event.change.type === 'append') {
+          this.facts = { ...this.facts, state: next };
+          this.stream.pushStreamDelta('native', event.event.change.text, this.publish);
+        } else this.update({ ...this.facts, state: next });
       }
     } catch {
       // 异步安装确认的失败只属于发起它的视图，不能冻结已切换或重新安装的新视图。
@@ -437,6 +426,10 @@ export class ViewClient {
   }
   private update(facts: ClientFacts): void {
     this.facts = facts;
-    for (const listener of this.listeners) listener();
+    this.stream.flushStream('native');
+    this.publish();
   }
+  private publish = () => {
+    for (const listener of this.listeners) listener();
+  };
 }

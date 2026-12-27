@@ -212,6 +212,8 @@ export function App() {
         },
       }}
       composerProps={{
+        steerRunId:
+          rt.opened && !rt.activeExternal ? rt.facts.runs[rt.opened.sessionId]?.runId : undefined,
         sessionKey: rt.activeThread?.sessionKey ?? null,
         workspaceId: rt.workspace?.id ?? null,
         worktreeId: rt.activeWorktreeId ?? null,

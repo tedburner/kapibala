@@ -126,6 +126,7 @@ import {
 } from './persistence.js';
 import { assertSignedContinuationStable, verifyPrivateBlockIntegrity } from './request-prepare.js';
 import { authorizeExplicitSkill, commitSkillEvents, createSkillResourceAuditor } from './skills.js';
+import { SteerQueue } from './steer-queue.js';
 import type {
   CreateBranchWithSummaryOptions,
   PreparedTaskContext,
@@ -263,6 +264,8 @@ export class AgentSession {
   private summaryUsage: Usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   private readonly summaryAttempts = new Set<string>();
   private readonly accountedAttempts = new Set<string>();
+  /** 运行中排队的中途纠偏指令（Steer），在下一批工具结果闭合后注入模型上下文。 */
+  private steering?: SteerQueue;
   /** 文件访问与沙箱隔离的物理根绝对路径，经 native realpath 规范化。 */
   readonly workspaceRoot: string;
   /** 默认命令执行目录绝对路径，必须位于 workspaceRoot 内部。 */
@@ -277,6 +280,17 @@ export class AgentSession {
   readonly processRegistry: ChildProcessRegistry;
   /** 会话持有的独占路径沙箱实例。 */
   readonly sandbox: PathSandbox;
+  /**
+   * 排队一条中途纠偏指令（Steer），供当前进行中的 `AgentLoop` 在下一个工具结果回填边界注入。
+   * 仅当前回合可预留；超长、超时或未消费时归还给发送端，不截断用户输入。
+   */
+  enqueueSteer(text: string, onSettled?: (consumed: boolean) => void): boolean {
+    return this.steering?.enqueueSteer(text, onSettled) ?? false;
+  }
+  /** 宿主先验证当前运行身份，重复投递同一消息时复用消费回执。 */
+  submitSteer(messageId: string, text: string): Promise<boolean> {
+    return this.steering?.submitSteer(messageId, text) ?? Promise.resolve(false);
+  }
   private readonly leaseCoordinator: WorkspaceLeaseCoordinator;
   private readonly router: SimpleModelRouter;
   private readonly store?: MessageStore;
@@ -1646,6 +1660,7 @@ export class AgentSession {
     if (!lockHeld) {
       this.activeRun = true;
     }
+    const steering = new SteerQueue();
     const runId = createLogId();
     const runStartTime = Date.now();
     const aggregate = {
@@ -2071,12 +2086,15 @@ export class AgentSession {
         processRegistry: this.processRegistry,
       });
 
+      this.steering = steering;
       const loop = new AgentLoop({
+        consumeSteerMessages: () => steering.consume(),
         onFeedbackMessage: async (message) => {
           if (this.store) {
             await this.store.append(message);
           }
           persistedHistoryLength = this.history.length;
+          steering.commit();
         },
         onToolBatchUpdate: (messages) => {
           forkAssistant = messages[0];
@@ -2415,6 +2433,9 @@ export class AgentSession {
       yield { type: 'run_finish', metrics };
       throw error;
     } finally {
+      // 回合结束或中止时清空未消费的运行中 Steer，防止无工具回合的纠偏残留到后续无关对话。
+      this.steering = undefined;
+      steering.close();
       try {
         if (!runFinalized) this.lastRunMetrics = finalizeRun('aborted');
       } finally {

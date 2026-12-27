@@ -15,7 +15,11 @@ import { clearTerminalReplayTail } from '../surfaces/workbench/index.js';
 import { ViewClient } from '../view-client.js';
 import { buildActiveThreadModel, buildLiveStatusMap, failureMessage } from './desktop-helpers.js';
 import { useDesktopCatalogs } from './useDesktopCatalogs.js';
-import { type ExternalToastNotice, useDesktopEventStream } from './useDesktopEventStream.js';
+import {
+  type ExternalToastNotice,
+  latestExternal,
+  useDesktopEventStream,
+} from './useDesktopEventStream.js';
 import { usePromptHistorySeeding } from './usePromptHistorySeeding.js';
 
 export type OpenedSession = Output<'session.open'>;
@@ -83,7 +87,7 @@ export function useDesktopRuntime(api: DesktopAPI) {
   >({});
   const [activeExternal, setActiveExternal] = useState<ActiveExternalState>();
   const activeExternalRef = useRef<ActiveExternalState | undefined>(undefined);
-  activeExternalRef.current = activeExternal;
+  activeExternalRef.current = latestExternal(activeExternalRef.current, activeExternal);
   const externalNavGen = useRef(0);
 
   const [error, setError] = useState('');

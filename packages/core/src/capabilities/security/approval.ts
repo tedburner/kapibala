@@ -42,6 +42,8 @@ export interface SubagentApprovalOrigin {
 
 /** 宿主展示实际执行目标并取得人工选择；无通道视为非交互拒绝。 */
 export interface ApprovalRequest {
+  /** 仅执行器创建的内置审批可自动裁决。共享回执跨子代理包装保留，供执行器记录真实来源。 */
+  readonly autoReview?: { eligible: boolean; layer?: 'floor' | 'judge' };
   /** 触发本次审批的工具调用 ID；结构化为流式事件时用于关联 `tool_call` 与 `approval_blocked`。 */
   readonly callId?: string;
   toolName: string;

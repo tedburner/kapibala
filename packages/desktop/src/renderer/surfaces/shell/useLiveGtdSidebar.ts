@@ -7,7 +7,7 @@
  */
 
 import type { GtdLedgerEntry } from '@kiturone/kapibala-client';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   InboxItem,
   WorkspaceHierarchyNode,
@@ -15,13 +15,37 @@ import type {
 } from '../../stores/index.js';
 import type { GtdSidebarItem } from './GtdSidebarView.js';
 
-/** 从工作区会话树与活跃收件箱构建 GTD 投影数据源及节点回查表。 */
+/** 从工作区会话树与活跃收件箱构建 GTD 投影数据源及节点回查表（接入宿主 `gtd-ledger.json` 持久化）。 */
 export function useLiveGtdSidebar(params: {
+  readonly active: boolean;
   readonly hierarchies: Readonly<Record<string, WorkspaceHierarchyView>>;
   readonly inboxItems: readonly InboxItem[];
 }) {
   const [ledger, setLedger] = useState<Record<string, GtdLedgerEntry>>({});
 
+  const [error, setError] = useState('');
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => {
+    // 恢复页只展示宿主故障。用户进入收件箱时再加载，重连后重新进入也可刷新。
+    if (!params.active) return;
+    const api = window.kapibala?.gtd;
+    if (!api) return;
+    let alive = true;
+    writes.current = writes.current.then(async () => {
+      try {
+        const snap = await api.getState();
+        if (alive) {
+          setLedger({ ...snap.sessions });
+          setError('');
+        }
+      } catch {
+        if (alive) setError('读取收件箱状态失败');
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [params.active]);
   const { items, nodeBySessionKey } = useMemo(() => {
     const inboxByKey = new Map(params.inboxItems.map((i) => [i.sessionKey, i]));
     const collected: GtdSidebarItem[] = [];
@@ -60,27 +84,30 @@ export function useLiveGtdSidebar(params: {
         readonly snoozeUntil?: number | null;
       },
     ) => {
-      setLedger((prev) => {
-        const cur = prev[sessionId] ?? {};
-        const settledAt = patch.settledAt === null ? undefined : (patch.settledAt ?? cur.settledAt);
-        const viewedAt = patch.viewedAt === null ? undefined : (patch.viewedAt ?? cur.viewedAt);
-        const snoozeUntil =
-          patch.snoozeUntil === null ? undefined : (patch.snoozeUntil ?? cur.snoozeUntil);
-        const next = { ...prev };
-        if (settledAt || viewedAt || snoozeUntil) {
-          next[sessionId] = {
-            ...(settledAt ? { settledAt } : {}),
-            ...(viewedAt ? { viewedAt } : {}),
-            ...(snoozeUntil ? { snoozeUntil } : {}),
-          };
-        } else {
-          delete next[sessionId];
+      // 初始快照与写入串行，以宿主回执作为唯一已提交水位。失败时保留上次确认的状态。
+      const result = writes.current.then(async () => {
+        try {
+          const api = window.kapibala?.gtd;
+          if (!api) throw new Error('GTD_UNAVAILABLE');
+          const { entry } = await api.patch({ sessionId, ...patch });
+          setLedger((prev) => {
+            const next = { ...prev };
+            if (entry) next[sessionId] = entry;
+            else delete next[sessionId];
+            return next;
+          });
+          setError('');
+          return true;
+        } catch {
+          setError('收件箱更改未保存，请重试');
+          return false;
         }
-        return next;
       });
+      writes.current = result;
+      return result;
     },
     [],
   );
 
-  return { items, nodeBySessionKey, ledger, patchLedger };
+  return { items, nodeBySessionKey, ledger, error, patchLedger };
 }

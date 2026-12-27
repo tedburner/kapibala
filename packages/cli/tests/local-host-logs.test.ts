@@ -111,3 +111,32 @@ describe('Wire v2 logs capability & RPC endpoints', () => {
     expect(stats.auditBytes).toBeGreaterThan(0);
   });
 });
+
+it('仅协商真实可调用的分诊与纠偏能力，执行前校验控制权', async () => {
+  const homeDir = makeTempDir('kpbl-queue-wire-');
+  expect(SERVER_CAPABILITIES).not.toContain('embedded_cdp_browser');
+  expect(SERVER_CAPABILITIES).not.toContain('auto_review_guard');
+  const { client } = await createPair({
+    homeDir,
+    capabilities: ['sessions', 'gtd_inbox', 'queue_steer'],
+  });
+  expect(await client.call('gtd/statePatch', { sessionId: 's', viewedAt: 123 })).toEqual({
+    entry: { viewedAt: 123 },
+  });
+  expect(await client.call('gtd/stateGet', {})).toEqual({
+    version: 1,
+    sessions: { s: { viewedAt: 123 } },
+  });
+  await expect(
+    client.call('run/steer', {
+      sessionId: 'missing',
+      runId: 'r',
+      messageId: 'm',
+      streamEpoch: 'a',
+      controlEpoch: 'b',
+      input: 'hello',
+    }),
+  ).rejects.toThrow(/SESSION|NOT_FOUND/);
+  const other = await createPair({ homeDir, capabilities: ['sessions'] });
+  await expect(other.client.call('gtd/stateGet', {})).rejects.toThrow(/PROTOCOL_MISMATCH/);
+});

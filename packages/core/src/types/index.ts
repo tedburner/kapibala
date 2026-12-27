@@ -415,15 +415,15 @@ export interface ContextUsage {
   estimatedLimit: boolean;
 }
 
-/** 单 turn 内关键阶段的进度标记；顺序与 AgentLoop 的实际派发时序一致，供展示与诊断。 */
+/** 单 turn 内关键阶段的进度标记；顺序与 AgentLoop 实际派发时序一致。 */
 export type StepLogStage =
   | 'model_request_start'
   | 'first_token'
   | 'model_stream_finish'
   | 'tool_execution_start'
   | 'tool_execution_finish'
+  | 'steer_injected'
   | 'turn_finish';
-
 /** 面向宿主的步骤日志；message 可直接展示，结构化数值放在 metadata 中。 */
 export interface StepLogEntry {
   timestamp: number;

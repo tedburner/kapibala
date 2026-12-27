@@ -10,6 +10,8 @@ import {
   IconButton,
   StatusDot,
 } from '../../ui/index.js';
+import { KPBL_SESSION_DRAG_MIME } from './SplitPaneContainer.js';
+import { dispatchOpenSplitSession } from './useSplitPaneState.js';
 
 /** `WorkspaceSessionRow` 入参契约：单条会话树节点（含 hover 快捷归档按钮与 `···` 更多菜单）。 */
 export interface WorkspaceSessionRowProps {
@@ -53,7 +55,14 @@ export function WorkspaceSessionRow({
   const tailText =
     localizedStatus ?? formatActivityTimestamp(node.lastActivityAt, timeFormat, locale);
 
-  const menuEntries: ActionMenuEntry[] = [];
+  const menuEntries: ActionMenuEntry[] = [
+    {
+      id: 'split-right',
+      label: '在右侧分屏打开',
+      icon: 'split-horizontal',
+      onSelect: () => dispatchOpenSplitSession(node.sessionKey),
+    },
+  ];
   if (node.canRename && onRenameSession) {
     menuEntries.push({
       id: 'rename',
@@ -115,6 +124,11 @@ export function WorkspaceSessionRow({
   return (
     <div className="kpbl-tree-node">
       <div
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer?.setData(KPBL_SESSION_DRAG_MIME, node.sessionKey);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
         data-active={active ? 'true' : undefined}
         data-child={isChild ? 'true' : undefined}
         data-menu-open={menuOpen ? 'true' : undefined}

@@ -29,3 +29,10 @@
 | I-03 | 2026-12-26 | 桌面端轮后自动审查启动失败（如默认范围缺轮前基线）时被静默跳过，用户得不到任何反馈 | `b1707f1` | `1317a66` | unit | `packages/desktop/tests/v0116-ux-fixes.test.ts`, `审查自动启动失败不再静默：落盘 review_failed 运行、广播可通过校验的通知，并且可以被终止` |
 | I-04 | 2026-12-26 | 发布工作流用原生 Node 直接执行 `scripts/release.ts` 时，相对导入 `.ts` 模块的 `.js` 说明符导致 `ERR_MODULE_NOT_FOUND` 并在 `prepare` 阶段失败 | `ec976ed` | `03d8e99` | unit | `scripts/tests/release.test.ts`, `release.ts 不经 tsx 也能被原生 Node 加载并完成 check（发布工作流的调用方式）` |
 | I-05 | 2026-12-26 | 桌面端协作审查桥接层写死项目内侧挂仓路径且未透传原生轮前基线与助手回复，导致默认本轮/提交审查失败、未提交审查污染项目目录及立即委派退化为普通提问（027 §8 D1–D7） | `ec976ed` | `f305c85` | unit | `packages/desktop/tests/v0116-ux-fixes.test.ts`, `v0.1.17 M0 回归：侧挂仓路径不污染项目目录、立即委派命令映射、文件引用气泡剥离、跨项目标志与助手回复提取` |
+| I-06 | 2026-12-26 | 外部委派、提权、定时任务和不完整的请求可进入自动审批，摘要可能泄漏凭据 | `1ea149d` | `a017b51` | unit | `packages/desktop/tests/v0118-cdp-browser-and-m0.test.ts`, `审批守卫保留人工边界、完整目标和凭据隔离` |
+| I-07 | 2026-12-26 | 空闲及纯文本回合可误报纠偏成功，导致消息遗漏或跨回合投递 | `1ea149d` | `a017b51` | unit | `packages/core/tests/v0118-steer-loop.test.ts`, `空闲不受理，纯文本回合归还未消费的 Steer，不带入后续回合` |
+| I-08 | 2026-12-26 | 浏览器诊断保留 Cookie 和 JSON 凭据，阻断合法本机 WebSocket | `1ea149d` | `a017b51` | unit | `packages/desktop/tests/v0118-cdp-browser-and-m0.test.ts`, `诊断摘要不含多段 Cookie、JSON 密码或令牌，并仅允许安全开发端口 WebSocket` |
+| I-09 | 2026-12-26 | 同 ID 的旧快照可覆盖实时消息 | `1ea149d` | `a017b51` | unit | `packages/desktop/tests/v0118-cdp-browser-and-m0.test.ts`, `较早发起的重连快照不能覆盖同 ID 的新文本` |
+| I-10 | 2026-12-26 | CLI 握手声明桌面专属能力，纠偏与收件箱缺少分发 | `1ea149d` | `a017b51` | unit | `packages/cli/tests/local-host-logs.test.ts`, `仅协商真实可调用的分诊与纠偏能力，执行前校验控制权` |
+| I-11 | 2026-12-26 | 确认队列为空时原生浏览器仍隐藏，工作台无法截图或执行页面交互 | `1ea149d` | `a017b51` | desktop-e2e | `packages/desktop/e2e/v0118-features.spec.ts`, `v0.1.18：守卫与分诊持久化、CDP 遮挡与导航隔离、模型截图与人工交互、Steer 及分屏切换` |
+| I-12 | 2026-12-27 | GTD 账本写入失败仍展示已结清与撤销提示 | `1ea149d` | `a017b51` | desktop-e2e | `packages/desktop/e2e/v0118-features.spec.ts`, `v0.1.18：守卫与分诊持久化、CDP 遮挡与导航隔离、模型截图与人工交互、Steer 及分屏切换` |

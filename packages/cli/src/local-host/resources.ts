@@ -67,6 +67,7 @@ export function createResourceFactory(options: ResourceFactoryOptions = {}): Res
       });
       return {
         ...created,
+        submitSteer: (id, input) => created.managed.session.submitSteer(id, input),
         run: (input, signal, references, runOptions) =>
           (created.run as SessionResources['run'])(input, signal, references, runOptions),
       };

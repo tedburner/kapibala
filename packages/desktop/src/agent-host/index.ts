@@ -157,6 +157,7 @@ export function installHost(
           },
           close: () => remotePort.close(),
         };
+        service.browser.execute = (p) => rpc.call('browser.execute', p);
         current = { epoch: identity.controlEpoch, service, rpc, remote };
         remote.attach(remoteTransport);
         remotePort.on('close', () => remote.detach('REMOTE_PORT_CLOSED'));

@@ -67,7 +67,7 @@ export interface NavigationRailProps {
   readonly onPatchGtdLedger?: (
     sessionId: string,
     patch: { readonly settledAt?: number | null; readonly snoozeUntil?: number | null },
-  ) => void;
+  ) => Promise<boolean>;
   readonly onOpenSplitSession?: (sessionId: string) => void;
 }
 
@@ -116,7 +116,7 @@ export function NavigationRail({
 }: NavigationRailProps) {
   const { locale, t } = useI18n();
   const [railViewMode, setRailViewMode] = useState<'tree' | 'gtd'>('tree');
-  const liveGtd = useLiveGtdSidebar({ hierarchies, inboxItems });
+  const liveGtd = useLiveGtdSidebar({ hierarchies, inboxItems, active: railViewMode === 'gtd' });
   const resolvedGtdItems = gtdItems ?? liveGtd.items;
   const resolvedGtdLedger = gtdLedger ?? liveGtd.ledger;
   const handleSelectGtdSession = (sessionId: string) => {
@@ -350,6 +350,7 @@ export function NavigationRail({
             />
           </div>
         ) : null}
+        {railViewMode === 'gtd' && liveGtd.error ? <span role="alert">{liveGtd.error}</span> : null}
         {railViewMode === 'gtd' && resolvedGtdItems.length > 0 ? (
           <GtdSidebarView
             items={resolvedGtdItems}

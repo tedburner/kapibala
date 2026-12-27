@@ -4,7 +4,9 @@ import type {
   UnifiedToolItem,
   UnifiedWorkbenchTarget,
 } from '../../adapters/index.js';
+import { useReviewDecisions } from '../../app/review-decisions.js';
 import { useI18n } from '../../i18n.js';
+import { useSessionStore } from '../../stores/session-store.js';
 import {
   AgentActivityGlyph,
   Button,
@@ -76,6 +78,8 @@ function ToolExecutionRow({
   readonly onOpenTarget?: (target: UnifiedWorkbenchTarget) => void;
 }) {
   const { t } = useI18n();
+  const sessionKey = useSessionStore((s) => s.activeSessionKey);
+  const review = useReviewDecisions((s) => s.get(`${sessionKey}#${tool.callId}`));
   const durationLabel = formatProcessDuration(tool.durationMs);
   const diffAdd = tool.diffStat?.additions ?? null;
   const diffDel = tool.diffStat?.deletions ?? null;
@@ -111,6 +115,14 @@ function ToolExecutionRow({
           />
         </button>
 
+        {review ? (
+          <span
+            className="text-xs"
+            title={`Layer ${review.layer === 'floor' ? 1 : 2} · ${review.rule}`}
+          >
+            {review.decision === 'allow' ? '守卫放行' : '守卫拦截'}
+          </span>
+        ) : null}
         {hasDiff ? (
           <span className="inline-flex items-center gap-1 font-mono text-xs kpbl-tabular">
             {diffAdd !== null ? <span className="kpbl-diff-add">+{diffAdd}</span> : null}

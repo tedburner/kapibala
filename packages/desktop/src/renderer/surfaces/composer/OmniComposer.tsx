@@ -36,6 +36,7 @@ import {
   QueuedSendBar,
   canEditQueued,
   dispatchComposerPayload,
+  dispatchQueuedSteer,
   enqueueFollowUpPayload,
   restoreQueuedPayloadToDraft,
 } from './QueuedSendBar.js';
@@ -57,17 +58,8 @@ import {
 } from './useComposerDropAndRefs.js';
 
 export type { ComposerPermissionMode };
-export interface CommandFeedbackItem {
-  readonly id: string;
-  readonly lines: readonly string[];
-}
-export interface ComposerSendPayload {
-  readonly queued?: boolean;
-  readonly text: string;
-  readonly references: readonly ReferenceChip[];
-  readonly attachments?: readonly ViewImageAttachment[];
-  readonly collaboration?: CollaborationIntentDraft;
-}
+import type { CommandFeedbackItem, ComposerSendPayload } from './steer-dispatch.js';
+export type { CommandFeedbackItem, ComposerSendPayload };
 export interface OmniComposerProps
   extends Partial<Omit<ModelHarnessPickerProps, 'contextMode' | 'disabled'>>,
     OmniComposerBranchProps,
@@ -77,6 +69,7 @@ export interface OmniComposerProps
   readonly worktreeId?: string | null;
   readonly spaces?: readonly WorkspaceSpace[];
   readonly isOpenedSession?: boolean;
+  readonly steerRunId?: string;
   readonly isRunning?: boolean;
   readonly isCancelling?: boolean;
   readonly queueAutoFlushBlocked?: boolean;
@@ -383,6 +376,8 @@ export function OmniComposer(props: OmniComposerProps) {
           isRunning={isRunning}
           busy={busy}
           blocked={props.queueAutoFlushBlocked}
+          harnessKind={props.sessionKey?.startsWith('external:') ? 'external' : 'native'}
+          onSteer={props.steerRunId ? (q) => dispatchQueuedSteer(props, q.text) : undefined}
           onDispatch={(q) => dispatchPayload(q, false)}
           onRestoreToDraft={(q) => {
             restoreQueuedPayloadToDraft(scopeKey, q, updateDraft, draft);

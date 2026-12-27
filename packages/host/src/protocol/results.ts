@@ -1,3 +1,4 @@
+import { object } from './object-schema.js';
 import type {
   ClientSnapshot,
   ProtocolLimits,
@@ -32,6 +33,7 @@ import type {
   WireEvent,
   WireMethod,
 } from './types.js';
+import { type QueueResults, queueResults, queueSelectors } from './v0118.js';
 import { isJsonData, matchesSchema, validateEvent } from './validate.js';
 import { DEFAULT_LIMITS } from './version.js';
 
@@ -41,7 +43,7 @@ export { COLLABORATION_EVENT_SCHEMA, V0116_RESULT_SCHEMAS, V0116_RESULT_SELECTOR
 export type { V0116RequestResults };
 
 /** 每个方法的成功结果；snapshot 的参数相关变体由 WireResult 进一步收窄。 */
-export interface RequestResults extends V019RequestResults, V0116RequestResults {
+export interface RequestResults extends V019RequestResults, V0116RequestResults, QueueResults {
   initialize: NegotiatedProtocol & {
     serverInstanceId: string;
     clientId: string;
@@ -210,21 +212,6 @@ const array = <const S extends WireSchema>(items: S) => ({
   type: 'array' as const,
   items,
   maxItems: 100_000,
-});
-const object = <
-  const P extends Record<string, WireSchema>,
-  const O extends readonly (keyof P & string)[] = readonly [],
->(
-  properties: P,
-  optional?: O,
-) => ({
-  type: 'object' as const,
-  properties,
-  required: Object.keys(properties).filter((key) => !optional?.includes(key)) as Exclude<
-    keyof P,
-    O[number]
-  >[],
-  additionalProperties: false as const,
 });
 const yes = { type: 'boolean', enum: [true] } as const;
 const pending = object({ approvalId: id, toolName: id, target: text, expiresAt: integer });
@@ -645,6 +632,7 @@ const lspSnapshotSchema = object({
 export const RESULT_SCHEMAS = {
   ...V019_RESULT_SCHEMAS,
   ...V0116_RESULT_SCHEMAS,
+  ...queueResults,
   initialize: object({
     protocolVersion: integer,
     capabilities: array(id),
@@ -1329,6 +1317,7 @@ export const RESULT_SELECTORS = {
   'lsp/revoke': fixed('lsp/revoke'),
   ...V019_RESULT_SELECTORS,
   ...V0116_RESULT_SELECTORS,
+  ...queueSelectors,
   'host/shutdown': fixed('host/shutdown'),
 } satisfies { [M in WireMethod]: (params: RequestParams[M]) => keyof typeof RESULT_SCHEMAS };
 

@@ -44,6 +44,11 @@ export interface AgentLoopOptions {
   onToolBatchUpdate?: (messages: readonly CanonicalMessage[]) => void;
   /** `turn:stop`（`Stop`）钩子阻断结束并向历史注入系统反馈消息后的持久化回调；缺省仅写内存历史。 */
   onFeedbackMessage?: (message: CanonicalMessage) => Promise<void> | void;
+  /**
+   * 消费当前回合运行期间排队的中途纠偏指令（Steer）。
+   * 仅在整批工具结果回填闭合后的安全事务边界调用，绝不打断已在途的工具执行。
+   */
+  consumeSteerMessages?: () => readonly string[];
   provider: ModelProvider;
   executor: ToolExecutor;
   tools: ToolRegistry | ToolRegistrySnapshot;

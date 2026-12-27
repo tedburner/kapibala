@@ -15,6 +15,7 @@ import type {
 import { RpcEndpoint } from '../shared/rpc.js';
 import { createV0115PreloadApi } from './v0115-api.js';
 import { createV0116CollaborationPreloadApi, createV0116ReferencePreloadApi } from './v0116-api.js';
+import { createV0118PreloadApi } from './v0118-api.js';
 
 const bootstrapTheme: unknown = ipcRenderer.sendSync('kpbl:bootstrap-theme');
 const initialMode = bootstrapTheme === 'dark' ? 'dark' : 'light';
@@ -376,6 +377,7 @@ const api: DesktopAPI = {
   approval: { reply: (params) => done('approval.reply', params) },
   reference: createV0116ReferencePreloadApi(call),
   collaboration: createV0116CollaborationPreloadApi(call),
+  ...createV0118PreloadApi(call),
   checkpoint: {
     list: (params) => call('checkpoint.list', params),
     diff: (params) => call('checkpoint.diff', params),

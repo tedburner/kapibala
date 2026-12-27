@@ -18,6 +18,7 @@ import { IconButton, SplitPane, type ToastItem, ToastViewport } from '../../ui/i
 import { toggleSessionWorkbenchPreservingTab } from '../thread/SessionHeader.js';
 import { CommandPalette } from './CommandPalette.js';
 import { NavigationRail } from './NavigationRail.js';
+import { WorkspaceStageHost, flattenSplitSessions } from './WorkspaceStageHost.js';
 import {
   type ShellViewportTier,
   type ShortcutDispatchContext,
@@ -247,7 +248,7 @@ export function AppShell({
   const recentSessions = useMemo(
     () =>
       spaces
-        .flatMap((sp) => hierarchies[sp.id]?.rootNodes ?? [])
+        .flatMap((sp) => flattenSplitSessions(hierarchies[sp.id]))
         .sort((a, b) => b.lastActivityAt - a.lastActivityAt),
     [hierarchies, spaces],
   );
@@ -402,7 +403,13 @@ export function AppShell({
                 {leftStage}
               </>
             ) : (
-              leftStage
+              <WorkspaceStageHost
+                activeSessionKey={activeSessionKey}
+                isWorkspace={isWorkspace}
+                primary={leftStage}
+                sessions={recentSessions}
+                onSelectTreeSession={onSelectTreeSession}
+              />
             )
           }
           right={rightOpen ? (workbenchStage ?? null) : null}

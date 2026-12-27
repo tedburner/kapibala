@@ -59,6 +59,11 @@ export interface UserSettings {
   privacy?: PrivacyRedactionConfig;
   /** 纯文本模型前置视觉桥配置（关闭状态允许 modelId 为空）。 */
   visionBridge?: VisionBridgeConfig;
+  /** 两层式 AI 审批风险守卫（Auto-Review）配置（仅全局层生效，默认关闭）。 */
+  autoReview?: {
+    readonly enabled?: boolean;
+    readonly advisorModelId?: string;
+  };
   /**
    * 该配置所依据的内置模型清单版本。
    * 缺失或落后于 BUILTIN_CATALOG_VERSION 时，启动阶段会执行一次目录升级（见 migrateBuiltinCatalog）。
@@ -1358,6 +1363,7 @@ function mergeSettings(
     visionBridge: allowTrustedProjects
       ? (incoming.visionBridge ?? base.visionBridge)
       : base.visionBridge,
+    autoReview: allowTrustedProjects ? (incoming.autoReview ?? base.autoReview) : base.autoReview,
   };
 }
 

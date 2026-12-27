@@ -13,6 +13,9 @@ const MAIN_SAFE_KEYS: ReadonlySet<string> = new Set([
   'exitCode',
   'signal',
   'status',
+  'browserAction',
+  'ok',
+  'scheme',
   'reason',
   'reasonCode',
   'errorCode',
@@ -174,7 +177,8 @@ function resolveWritableShard(
  */
 export function appendMainFallbackLog(homeDir: string, entry: MainFallbackLogInput): void {
   try {
-    const audit = isRemoteAudit(entry.event);
+    const browser = entry.event.startsWith('browser.');
+    const audit = browser || isRemoteAudit(entry.event);
     const logsDir = path.join(homeDir, '.kapibala', audit ? 'audit' : 'logs');
     fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
     const record: MainDiskLogEvent = {
@@ -182,7 +186,11 @@ export function appendMainFallbackLog(homeDir: string, entry: MainFallbackLogInp
       timestamp: new Date().toISOString(),
       level: entry.level,
       channel: audit ? 'audit' : 'operation',
-      domain: audit ? 'host.remote' : (entry.domain ?? 'desktop.main'),
+      domain: browser
+        ? 'desktop.browser'
+        : audit
+          ? 'host.remote'
+          : (entry.domain ?? 'desktop.main'),
       process: entry.process ?? 'main',
       event: entry.event.replace(/[\r\n]+/g, ' ').slice(0, 120),
       sessionId: (entry.sessionId || 'desktop-main').slice(0, 128),

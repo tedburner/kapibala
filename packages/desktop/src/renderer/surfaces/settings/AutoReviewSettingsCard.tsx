@@ -6,9 +6,10 @@
  * - 明确声明外部代理审批请求绝不跨信任域由本地守卫自动放行。
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n.js';
-import { Badge, Segmented, SettingRow, SettingSection, TextField } from '../../ui/index.js';
+import { useSettingsStore } from '../../stores/index.js';
+import { Badge, Segmented, SettingRow, SettingSection, Switch, TextField } from '../../ui/index.js';
 
 type PreviewMode = 'attended' | 'unattended';
 type PreviewVerdict = 'allow' | 'deny' | 'judge';
@@ -68,12 +69,63 @@ export function previewAutoReviewFloorCommand(
   };
 }
 
-/** 权限设置页内嵌的两层式 Auto-Review 守卫离线试测区块。 */
-export function AutoReviewSettingsCard() {
+/** 权限设置页内嵌的两层式 Auto-Review 守卫开关与离线底线试测区块。 */
+export function AutoReviewSettingsCard(props?: { readonly initialEnabled?: boolean }) {
   const { locale } = useI18n();
   const isEn = locale === 'en';
+  const profiles = useSettingsStore((s) => s.profiles);
+  const [enabled, setEnabled] = useState(Boolean(props?.initialEnabled));
+  const [advisorModelId, setAdvisorModelId] = useState<string>('');
+  const [saving, setSaving] = useState(false);
   const [sampleCommand, setSampleCommand] = useState('pnpm test');
   const [runMode, setRunMode] = useState<PreviewMode>('attended');
+
+  useEffect(() => {
+    if (props?.initialEnabled !== undefined) setEnabled(props.initialEnabled);
+  }, [props?.initialEnabled]);
+
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.kapibala?.autoReview : undefined;
+    if (!api) return;
+    let alive = true;
+    void api
+      .getConfig()
+      .then((cfg) => {
+        if (!alive) return;
+        setEnabled(cfg.enabled);
+        setAdvisorModelId(cfg.advisorModelId ?? '');
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const persistConfig = (nextEnabled: boolean, nextAdvisor: string) => {
+    const api = typeof window !== 'undefined' ? window.kapibala?.autoReview : undefined;
+    if (!api) return;
+    setSaving(true);
+    void api
+      .setConfig({
+        enabled: nextEnabled,
+        advisorModelId: nextAdvisor || null,
+      })
+      .catch(() => {
+        setEnabled(enabled);
+        setAdvisorModelId(advisorModelId);
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const handleToggleEnabled = (next: boolean) => {
+    setEnabled(next);
+    persistConfig(next, advisorModelId);
+  };
+
+  const handleAdvisorChange = (nextAdvisor: string) => {
+    setAdvisorModelId(nextAdvisor);
+    persistConfig(enabled, nextAdvisor);
+  };
 
   const preview = useMemo(
     () => previewAutoReviewFloorCommand(sampleCommand, runMode),
@@ -92,6 +144,48 @@ export function AutoReviewSettingsCard() {
           : '仅作用于内置引擎：Layer 1 确定性底线处理安全放行与高危硬拦截，灰区脱敏交 Layer 2 只读副模型单次裁决；外部代理请求绝不跨信任域放行。'
       }
     >
+      <SettingRow
+        title={isEn ? 'Enable Auto-Review Guard' : '启用两层式 AI 审批风险守卫'}
+        description={
+          isEn
+            ? 'Automatically evaluate native engine tool approvals with deterministic safety floor before prompting.'
+            : '开启后，内置引擎工具审批前自动执行确定性安全底线与只读副模型裁决；异常或外部代理一律回落人工审批。'
+        }
+        control={
+          <Switch
+            aria-label={isEn ? 'Enable Auto-Review Guard' : '启用两层式 AI 审批风险守卫'}
+            checked={enabled}
+            disabled={saving}
+            onCheckedChange={handleToggleEnabled}
+          />
+        }
+      />
+      <SettingRow
+        title={isEn ? 'Layer 2 Read-Only Advisor Model' : 'Layer 2 只读副模型'}
+        description={
+          isEn
+            ? 'Optional model for gray-zone commands. Leave empty to fall back to manual approval (Fail-Closed).'
+            : '可选：灰区命令脱敏后交由该只读模型单次裁决；留空则严格 Fail-Closed 回落人工审批。'
+        }
+        control={
+          <select
+            aria-label={isEn ? 'Layer 2 Advisor Model' : 'Layer 2 只读副模型'}
+            className="rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2 py-1 text-xs text-[var(--text-primary)]"
+            value={advisorModelId}
+            disabled={saving}
+            onChange={(e) => handleAdvisorChange(e.target.value)}
+          >
+            <option value="">
+              {isEn ? 'None (Fail-Closed to human)' : '不配置（灰区回落人工审批）'}
+            </option>
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name || p.id}
+              </option>
+            ))}
+          </select>
+        }
+      />
       <SettingRow
         title={isEn ? 'Offline Floor Sandbox' : '离线底线试测沙盒'}
         description={preview.reason}

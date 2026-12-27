@@ -24,7 +24,9 @@
     "ci-watch",
     "mcp-oauth",
     "cross_project_references",
-    "collaboration_review"
+    "collaboration_review",
+    "gtd_inbox",
+    "queue_steer"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",
@@ -441,6 +443,8 @@
     "external/prompt",
     "external/rename",
     "external/snapshot",
+    "gtd/stateGet",
+    "gtd/statePatch",
     "hooks/approveProject",
     "hooks/list",
     "hooks/toggle",
@@ -475,6 +479,7 @@
     "run/answerQuestion",
     "run/cancel",
     "run/start",
+    "run/steer",
     "sandbox/status",
     "session/attach",
     "session/close",
@@ -1778,6 +1783,60 @@
       "required": ["sessionId"],
       "type": "object"
     },
+    "gtd/stateGet": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "gtd/statePatch": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "settledAt": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snoozeUntil": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "viewedAt": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["sessionId"],
+      "type": "object"
+    },
     "hooks/approveProject": {
       "additionalProperties": false,
       "properties": {
@@ -2816,6 +2875,43 @@
       "required": ["sessionId", "streamEpoch", "controlEpoch", "clientOperationId", "input"],
       "type": "object"
     },
+    "run/steer": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "input": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "type": "string"
+        },
+        "messageId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "streamEpoch", "controlEpoch", "runId", "messageId", "input"],
+      "type": "object"
+    },
     "sandbox/status": {
       "additionalProperties": false,
       "properties": {},
@@ -3181,6 +3277,8 @@
     "external/prompt": ["external/snapshot"],
     "external/rename": ["external/rename"],
     "external/snapshot": ["external/snapshot"],
+    "gtd/stateGet": ["gtd/stateGet"],
+    "gtd/statePatch": ["gtd/statePatch"],
     "hooks/approveProject": ["hooks/snapshot"],
     "hooks/list": ["hooks/snapshot"],
     "hooks/toggle": ["hooks/snapshot"],
@@ -3215,6 +3313,7 @@
     "run/answerQuestion": ["run/answerQuestion"],
     "run/cancel": ["run/cancel"],
     "run/start": ["run/start"],
+    "run/steer": ["run/steer"],
     "sandbox/status": ["sandbox/status"],
     "session/attach": ["snapshot:first"],
     "session/close": ["session/close"],
@@ -9334,6 +9433,78 @@
       ],
       "type": "object"
     },
+    "gtd/stateGet": {
+      "additionalProperties": false,
+      "properties": {
+        "sessions": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "settledAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "snoozeUntil": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "viewedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "version": {
+          "enum": [1],
+          "type": "integer"
+        }
+      },
+      "required": ["version", "sessions"],
+      "type": "object"
+    },
+    "gtd/statePatch": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "settledAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "snoozeUntil": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "viewedAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["entry"],
+      "type": "object"
+    },
     "hooks/snapshot": {
       "additionalProperties": false,
       "properties": {
@@ -11233,6 +11404,16 @@
         }
       },
       "required": ["runId", "accepted"],
+      "type": "object"
+    },
+    "run/steer": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        }
+      },
+      "required": ["accepted"],
       "type": "object"
     },
     "sandbox/status": {

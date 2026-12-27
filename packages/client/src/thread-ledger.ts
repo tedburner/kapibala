@@ -148,7 +148,15 @@ export class ThreadStateLedger {
     options: ReconcileSnapshotOptions,
   ): ReconcileSnapshotResult<T> {
     const now = Date.now();
-    const filteredSnapshot = snapshot.filter((msg) => !this.isTombstoned(msg.id));
+    const local = new Map(prev.map((msg) => [msg.id, msg]));
+    const filteredSnapshot = snapshot
+      .filter((msg) => !this.isTombstoned(msg.id))
+      .map((msg) =>
+        (this.liveWrites.get(msg.id) ?? -1) >= options.requestedAt &&
+        !this.isPendingReplacement(msg.id, now)
+          ? (local.get(msg.id) ?? msg)
+          : msg,
+      );
     const snapshotById = new Set(filteredSnapshot.map((msg) => msg.id));
     const snapshotBySendKey = new Set(filteredSnapshot.map((msg) => resolveSendKey(msg)));
 

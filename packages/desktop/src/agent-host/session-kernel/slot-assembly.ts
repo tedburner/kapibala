@@ -7,6 +7,7 @@ import type {
 import type { ManagedHostSession, createManagedSession } from '@kiturone/kapibala-host/host';
 import type { WorktreeService } from '@kiturone/kapibala-host/internal';
 import { LIMITS } from '../../shared/contracts.js';
+import { evaluateNativeApprovalWithAutoReview } from '../auto-review-wire.js';
 import { LatestSnapshot } from '../latest-snapshot.js';
 import type { InteractionGate } from './interaction-gate.js';
 import type { SessionKernelHost, SessionOrigin, SessionWorktreeRequest, Slot } from './types.js';
@@ -57,10 +58,39 @@ export class SlotAssembler {
     const scope = { workspaceId: args.workspaceId, sessionId: randomUUID() };
     const slotRef: { current?: Slot } = {};
     const approvalChannel: ApprovalChannel = {
-      requestApproval: (request, signal) =>
-        slotRef.current
-          ? this.interactions.approve(slotRef.current, request, signal)
-          : Promise.resolve('deny_once'),
+      requestApproval: async (request, signal) => {
+        if (!slotRef.current) return 'deny_once';
+        const slot = slotRef.current;
+        if (!request.autoReview?.eligible) return this.interactions.approve(slot, request, signal);
+        const autoDecision = await evaluateNativeApprovalWithAutoReview({
+          request,
+          homeDir: this.host.workspaces.home,
+          sessionId: scope.sessionId,
+          logger: this.host.observability.logger,
+          unattended: !slot.run || slot.run.runId === slot.watchRunId || !!request.subagentOrigin,
+          redact: slot.redact,
+          onDecision: (decision, layer, rule) => {
+            if (request.callId && !request.subagentOrigin)
+              void this.host
+                .notify(
+                  {
+                    type: 'approval.reviewed',
+                    ...scope,
+                    conversationId: slot.handle.conversationId,
+                    callId: request.callId,
+                    decision,
+                    layer,
+                    rule,
+                  },
+                  'control',
+                )
+                .catch(() => {});
+          },
+          signal,
+        });
+        if (autoDecision) return autoDecision;
+        return this.interactions.approve(slotRef.current, request, signal);
+      },
     };
     const questionHandler: QuestionHandler = (request, signal) =>
       slotRef.current

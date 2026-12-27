@@ -54,7 +54,9 @@ import {
   type RunReceipt,
 } from '../shared/contracts.js';
 import { isRemoteAudit } from '../shared/remote-audit.js';
+import { splitRows } from '../shared/split-rows.js';
 import type { Lane } from '../shared/wire-peer.js';
+import { BrowserBinding } from './browser-binding.js';
 import { DesktopCollaborationBridge } from './collaboration-bridge.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
 import { handleGitWorkbenchRpc } from './git-handlers.js';
@@ -173,6 +175,7 @@ import {
 import { RemoteService } from './remote/service.js';
 import { DesktopSessionKernel } from './session-kernel/session-kernel.js';
 import type { Slot } from './session-kernel/types.js';
+import { V0118HostController } from './v0118-host-handlers.js';
 
 /** 单 utility Host 的资源所有者；所有父子会话显式共享同一个工作区租约协调器。 */
 export class DesktopHost {
@@ -184,6 +187,7 @@ export class DesktopHost {
   readonly worktrees: WorktreeService;
   readonly external: ExternalSessionService;
   readonly collaboration: DesktopCollaborationBridge;
+  readonly v0118: V0118HostController;
   readonly terminals: TerminalService;
   readonly blobStore: BlobStore;
   private readonly pendingBlobUploads = new Map<
@@ -258,6 +262,20 @@ export class DesktopHost {
       coordinator: this.executionCoordinator,
       hostEnv: externalHostEnv,
       eventLogger: this.observability.forDomain('host.worktree', 'desktop-worktree'),
+    });
+    this.v0118 = new V0118HostController({
+      homeDir: this.workspaces.home,
+      logger: this.observability.logger,
+      enqueueSteer: async (p) => {
+        const byId = this.kernel.session(p.sessionId);
+        const slot =
+          byId && byId.scope.workspaceId === p.workspaceId
+            ? byId
+            : this.kernel.findSlot(p.workspaceId, p.sessionId);
+        if (!slot || slot.closing || slot.run?.phase !== 'running' || slot.run.runId !== p.runId)
+          return false;
+        return slot.handle.session.submitSteer(p.messageId, p.input);
+      },
     });
     this.terminals = new TerminalService({
       hostEnv: externalHostEnv,
@@ -444,6 +462,8 @@ export class DesktopHost {
   /** 斜杠命令分发器（与 CLI 同一装配源）；首次使用时装配，进程内单例。 */
   private commandDispatcher?: ReturnType<typeof createDefaultCommandDispatcher>;
   /** 会话内核：统一持有已打开会话、在途打开、运行回执与待结算交互。 */
+  private splitView?: { id: string; release: () => void };
+  readonly browser = new BrowserBinding();
   private readonly kernel: DesktopSessionKernel;
   /** 远程业务方法白名单；本地与远程处理器共用同一内核，方法只能在装配阶段登记。 */
   readonly remoteMethods = new RemoteMethodTable();
@@ -918,6 +938,58 @@ export class DesktopHost {
         const slot = this.kernel.slot(p);
         return this.kernel.runs.cancel(slot, p.runId);
       }
+      case 'split.release': {
+        if (this.splitView?.id === this.validatedParams(method, params).subscriptionId) {
+          this.splitView?.release();
+          this.splitView = undefined;
+        }
+        return {};
+      }
+      case 'split.read': {
+        const { workspaceId, conversationId, subscriptionId } = this.validatedParams(
+          method,
+          params,
+        );
+        this.splitView?.release();
+        this.splitView = undefined;
+        const slot = this.kernel.findSlot(workspaceId, conversationId);
+        if (!slot || slot.closing) return { rows: null };
+        // 独立只读监听，不能调用会替换主栏视图的 presentation.subscribe。
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const off = slot.handle.subscribeEvents(() => {
+          if (!timer)
+            timer = setTimeout(() => {
+              timer = undefined;
+              void this.notify({ type: 'split.changed', subscriptionId }).catch(() => {});
+            }, 100);
+        });
+        this.splitView = {
+          id: subscriptionId,
+          release: () => {
+            clearTimeout(timer);
+            off();
+          },
+        };
+        return { rows: splitRows(slot.handle.snapshot().messages) };
+      }
+      case 'browser.bind':
+        return this.browser.bind(
+          this.validatedParams(method, params),
+          (ws, id) => this.kernel.findSlot(ws, id),
+          this.observability.logger,
+        );
+      case 'browser.execute':
+        throw new Error('FORBIDDEN');
+      case 'run.steer':
+        return this.v0118.handleRunSteer(this.validatedParams(method, params));
+      case 'gtd.getState':
+        return this.v0118.handleGtdGetState();
+      case 'gtd.patch':
+        return this.v0118.handleGtdPatch(this.validatedParams(method, params));
+      case 'settings.getAutoReview':
+        return this.v0118.handleGetAutoReview();
+      case 'settings.setAutoReview':
+        return this.v0118.handleSetAutoReview(this.validatedParams(method, params));
       case 'run.status': {
         const slot = this.kernel.slot(this.validatedParams(method, params));
         this.kernel.runs.settleIfDone(slot);
@@ -1530,7 +1602,9 @@ export class DesktopHost {
           sessionId: p.sessionId ?? 'desktop-main',
           fields: p.fields ?? {},
         };
-        if (isRemoteAudit(p.event))
+        if (p.event.startsWith('browser.'))
+          await this.observability.logger.recordAudit({ ...input, domain: 'desktop.browser' });
+        else if (isRemoteAudit(p.event))
           await this.observability.logger.recordAudit({ ...input, domain: 'host.remote' });
         else await this.observability.logger.record({ ...input, domain: 'desktop.main' });
         return {};
@@ -1615,6 +1689,7 @@ export class DesktopHost {
 
   /** 控制失联先撤销审批再清理全部句柄；任何失败均阻断新控制连接。 */
   async disconnect(): Promise<void> {
+    this.splitView?.release();
     this.kernel.beginDisconnect();
     // 远程入口先于句柄清理关闭：旧代连接不得在清理期间继续提交请求。
     this.remoteService.invalidate('SERVICE_INVALIDATED');

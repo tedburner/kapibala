@@ -3,6 +3,8 @@ import type { DesktopAPI } from '../../shared/contracts.js';
 import { applyDesktopPreferencesToDom, useSettingsStore } from '../stores/index.js';
 import type { PreferredShellId } from '../surfaces/settings/index.js';
 import { emitTerminalStreamData } from '../surfaces/workbench/index.js';
+import { DesktopLedgerBridge } from './desktop-ledger-bridge.js';
+import { rememberDecision } from './review-decisions.js';
 import type { ActiveExternalState, SessionTerminalSnapshotMap } from './useDesktopRuntime.js';
 
 export interface ExternalToastNotice {
@@ -38,7 +40,9 @@ export function useDesktopEventStream(params: {
   } = params;
 
   useEffect(() => {
+    const ledger = new DesktopLedgerBridge();
     const off = api.onEvent((event) => {
+      if (event.type === 'approval.reviewed') return rememberDecision(event);
       if (event.type === 'preferences.changed') {
         useSettingsStore.getState().hydratePreferences(event.preferences);
         setPreferredShell?.(event.preferences.general.preferredShell);
@@ -60,20 +64,37 @@ export function useDesktopEventStream(params: {
         return;
       }
       if (event.type === 'external.snapshotChanged') {
-        setActiveExternal((prev) => {
-          if (!prev || prev.subscriptionId !== event.subscriptionId) return prev;
-          if (event.snapshot.sequence !== 0 && event.snapshot.sequence < prev.snapshot.sequence) {
-            return prev;
-          }
-          const next = { ...prev, snapshot: event.snapshot };
-          activeExternalRef.current = next;
-          return next;
+        const prev = activeExternalRef.current;
+        if (
+          !prev ||
+          prev.subscriptionId !== event.subscriptionId ||
+          event.snapshot.sequence < prev.snapshot.sequence
+        )
+          return;
+        const now = Date.now();
+        for (const msg of event.snapshot.messages)
+          ledger.markLiveWrite(event.sessionId, msg.id, now);
+        const next = { ...prev, snapshot: event.snapshot };
+        activeExternalRef.current = next;
+        // 推送为累积快照。立即推进水位，流式文本仅提交窗口内最新投影，审批和终态同步显示。
+        ledger.pushSnapshot(event.subscriptionId, () => {
+          const latest = activeExternalRef.current;
+          if (latest?.subscriptionId === event.subscriptionId) setActiveExternal(latest);
         });
+        if (
+          !next.snapshot.messages.some((m) => m.state === 'streaming') ||
+          next.snapshot.approvals.length ||
+          prev.snapshot.approvals.length ||
+          next.snapshot.session.status !== prev.snapshot.session.status
+        )
+          ledger.flushStream(event.subscriptionId);
         return;
       }
       if (event.type === 'external.snapshotInvalidated') {
+        ledger.flushStream(event.subscriptionId);
         const cur = activeExternalRef.current;
         if (!cur || cur.subscriptionId !== event.subscriptionId) return;
+        const requestedAt = Date.now();
         const nextSubId = crypto.randomUUID();
         void api.external
           .subscribe({
@@ -82,13 +103,29 @@ export function useDesktopEventStream(params: {
             subscriptionId: nextSubId,
           })
           .then((snapshot) => {
-            if (activeExternalRef.current?.subscriptionId !== event.subscriptionId) {
+            ledger.flushStream(event.subscriptionId);
+            const latest = activeExternalRef.current;
+            if (!latest || latest.subscriptionId !== event.subscriptionId) {
               void api.external.unsubscribe(nextSubId).catch(() => {});
               return;
             }
-            const updated = { ...cur, subscriptionId: nextSubId, snapshot };
+            const reconciledMessages = ledger.reconcileSnapshot(
+              cur.sessionId,
+              latest.snapshot.messages,
+              snapshot.messages,
+              requestedAt,
+            );
+            const updated = {
+              ...latest,
+              subscriptionId: nextSubId,
+              snapshot:
+                latest.snapshot.sequence > snapshot.sequence
+                  ? latest.snapshot
+                  : { ...snapshot, messages: [...reconciledMessages] },
+            };
             activeExternalRef.current = updated;
             setActiveExternal(updated);
+            void api.external.unsubscribe(event.subscriptionId).catch(() => {});
           })
           .catch(() => {});
         return;
@@ -152,6 +189,7 @@ export function useDesktopEventStream(params: {
     });
     return () => {
       off();
+      ledger.dispose();
       void detachActiveExternal();
     };
   }, [
@@ -164,4 +202,14 @@ export function useDesktopEventStream(params: {
     setPreferredShell,
     setTerminalBySession,
   ]);
+}
+
+/** 渲染可能落后于待刷的流式快照；仅同一订阅可沿用更新的序号。 */
+export function latestExternal(newest?: ActiveExternalState, rendered?: ActiveExternalState) {
+  return newest &&
+    rendered &&
+    newest.subscriptionId === rendered.subscriptionId &&
+    newest.snapshot.sequence > rendered.snapshot.sequence
+    ? newest
+    : rendered;
 }
