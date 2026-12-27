@@ -342,6 +342,7 @@ export class ViewClient {
       event.type === 'preferences.changed' ||
       event.type === 'external.listChanged' ||
       event.type === 'external.delta' ||
+      event.type === 'project.changed' ||
       event.type === 'external.snapshotInvalidated' ||
       event.type === 'external.attention' ||
       event.type === 'collaboration.updated' ||

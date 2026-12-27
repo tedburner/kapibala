@@ -7,7 +7,11 @@ import type { BoardScheduler } from './scheduler.js';
 import type { BoardCardPriority } from './types.js';
 
 /** 为指定看板调度器创建 4 个受控工具。 */
-export function createBoardTools(scheduler: BoardScheduler, defaultBoardId?: string): Tool[] {
+export function createBoardTools(
+  scheduler: BoardScheduler,
+  defaultBoardId?: string,
+  ownerSessionId?: string,
+): Tool[] {
   const resolveBoardId = (raw?: unknown): string => {
     if (typeof raw === 'string' && raw.trim()) return raw.trim();
     if (defaultBoardId) return defaultBoardId;
@@ -132,7 +136,8 @@ export function createBoardTools(scheduler: BoardScheduler, defaultBoardId?: str
     async execute(input) {
       const cardId = typeof input.cardId === 'string' ? input.cardId.trim() : '';
       const summary = typeof input.summary === 'string' ? input.summary : '';
-      const res = scheduler.submitCardForReview(cardId, summary);
+      if (!ownerSessionId) throw new ToolError('board_submit requires the owning session');
+      const res = scheduler.submitCardForReview(cardId, summary, ownerSessionId);
       if (!res.ok) throw new ToolError(`${res.code}: ${res.message}`);
       return { cardId: res.value.id, column: res.value.column };
     },

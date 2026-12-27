@@ -54,7 +54,7 @@ function anthropic(tool: boolean) {
             content_block: {
               type: 'tool_use',
               id: 'anth_call',
-              name: 'echo',
+              name: 'read_file',
               input: { value: 'read' },
             },
           },
@@ -104,7 +104,7 @@ function responses(tool: boolean) {
                 type: 'function_call',
                 id: 'fc',
                 call_id: 'resp_call',
-                name: 'echo',
+                name: 'read_file',
                 arguments: '{"value":"run"}',
                 status: 'completed',
               },
@@ -240,7 +240,12 @@ describe('one canonical session across all native adapters', () => {
         new OpenAIResponsesProvider({ ...options, modelName: 'openai', supportsThinking: true }),
       );
       session.switchModel({ ...base, id: 'fast' }, 'fast', chat);
-      for (const tool of makeEchoToolRegistry().list()) session.tools.register(tool);
+      for (const tool of makeEchoToolRegistry().list())
+        session.tools.register({
+          ...tool,
+          name: 'read_file',
+          metadata: { ...tool.metadata, source: 'builtin' },
+        });
       for (const role of ['planning', 'execution', 'fast'] as const) {
         for await (const _ of session.run(role, { role })) {
           /* consume */

@@ -217,3 +217,75 @@ describe('ManagedHostSession 单轮模型绑定', () => {
     }
   });
 });
+
+it('真实受管会话持久化规划权限，跨工作区不共享历史，看板认领无派发器时不占用名额', async () => {
+  const home = makeTempDir('kpbl-modes-');
+  const repo = makeTempDir('kpbl-children-');
+  const a = path.join(repo, 'a');
+  const b = path.join(repo, 'b');
+  for (const dir of [a, b, path.join(repo, '.git')]) fs.mkdirSync(dir);
+  saveGlobalSettings(
+    {
+      ...createUserSettingsSkeleton(),
+      permissionMode: 'Auto',
+      defaultModel: 'local',
+      profiles: [profile('local', 'Local', 23456, 32000)],
+    },
+    { homeDir: home },
+  );
+  const { BoardScheduler, BoardsStore, SqliteMemoryIndex } = await import('../src/host/index.js');
+  const index = new SqliteMemoryIndex({ homeDirectory: home, workspaceRoot: a });
+  const scheduler = new BoardScheduler({
+    store: new BoardsStore({ homeDirectory: home, projectKey: index.projectKey }),
+  });
+  const board = scheduler.createBoard({
+    name: 'A',
+    projectKey: index.projectKey,
+    workspaceRoot: a,
+  });
+  if (!board.ok) throw new Error(board.message);
+  const card = scheduler.createCard({
+    boardId: board.value.board.id,
+    title: 'check',
+    readiness: 'ready',
+  });
+  if (!card.ok) throw new Error(card.message);
+  const options = sessionOptions(home, a);
+  const first = await createManagedSession(options);
+  const sibling = await createManagedSession(sessionOptions(home, b));
+  const second = await createManagedSession(options);
+  const ctx = { signal: AbortSignal.timeout(10000), rootDir: a };
+  try {
+    await first.configure({ mode: 'Plan' });
+    expect(first.session.getPermissionMode()).toBe('plan');
+    expect(first.session.getMode()).toBe('Auto');
+    const run = (target: typeof first, tool: string, input: Record<string, unknown> = {}) =>
+      target.session.tools.get(tool)!.execute(input, ctx);
+    await run(first, 'board_add', { title: 'A' });
+    await run(second, 'board_add', { title: 'B' });
+    expect(scheduler.listBoards()[0]?.cards.map((c) => c.title)).toEqual(['check', 'A', 'B']);
+    await expect(run(second, 'board_claim', { cardId: card.value.id })).rejects.toThrow(
+      'dispatch_unavailable',
+    );
+    expect(scheduler.listBoards()[0]?.counts.doing).toBe(0);
+    await expect(run(sibling, 'board_list')).rejects.toThrow();
+    expect(JSON.stringify(await run(first, 'history_list'))).toContain(second.conversationId);
+    expect(JSON.stringify(await run(sibling, 'history_list'))).not.toContain(first.conversationId);
+  } finally {
+    await Promise.all([first.dispose(), second.dispose(), sibling.dispose()]);
+  }
+  const reopen = () => createManagedSession({ ...options, conversationId: first.conversationId });
+  const current = await reopen();
+  try {
+    expect(current.configuration().mode).toBe('Plan');
+    await current.configure({ mode: 'Auto' });
+  } finally {
+    await current.dispose();
+  }
+  const final = await reopen();
+  try {
+    expect(final.configuration().mode).toBe('Auto');
+  } finally {
+    await final.dispose();
+  }
+});

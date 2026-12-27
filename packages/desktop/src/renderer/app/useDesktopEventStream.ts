@@ -5,6 +5,7 @@ import { applyDesktopPreferencesToDom, useSettingsStore } from '../stores/index.
 import type { PreferredShellId } from '../surfaces/settings/index.js';
 import { emitTerminalStreamData } from '../surfaces/workbench/index.js';
 import { DesktopLedgerBridge } from './desktop-ledger-bridge.js';
+import { subscribeExternal } from './external-subscription.js';
 import { rememberDecision } from './review-decisions.js';
 import type { ActiveExternalState, SessionTerminalSnapshotMap } from './useDesktopRuntime.js';
 
@@ -64,7 +65,10 @@ export function useDesktopEventStream(params: {
         void refreshExternalList(event.workspaceId);
         return;
       }
-      if (event.type === 'external.delta') {
+      if (
+        event.type === 'external.delta' &&
+        event.baseSequence === activeExternalRef.current?.snapshot.sequence
+      ) {
         const prev = activeExternalRef.current;
         if (
           !prev ||
@@ -92,18 +96,22 @@ export function useDesktopEventStream(params: {
           ledger.flushStream(event.subscriptionId);
         return;
       }
-      if (event.type === 'external.snapshotInvalidated') {
+      if (event.type === 'external.snapshotInvalidated' || event.type === 'external.delta') {
+        if (
+          event.type === 'external.delta' &&
+          event.sequence <= (activeExternalRef.current?.snapshot.sequence ?? -1)
+        )
+          return;
         ledger.flushStream(event.subscriptionId);
         const cur = activeExternalRef.current;
         if (!cur || cur.subscriptionId !== event.subscriptionId) return;
         const requestedAt = Date.now();
         const nextSubId = crypto.randomUUID();
-        void api.external
-          .subscribe({
-            workspaceId: cur.workspaceId,
-            sessionId: cur.sessionId,
-            subscriptionId: nextSubId,
-          })
+        void subscribeExternal(api, {
+          workspaceId: cur.workspaceId,
+          sessionId: cur.sessionId,
+          subscriptionId: nextSubId,
+        })
           .then((snapshot) => {
             ledger.flushStream(event.subscriptionId);
             const latest = activeExternalRef.current;

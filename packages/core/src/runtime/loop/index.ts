@@ -1,4 +1,3 @@
-import type { PermissionRule, SessionMode } from '../../capabilities/security/permissions.js';
 import { buildLoopToolDefinitions } from '../../capabilities/security/plan-mode.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import {
@@ -41,6 +40,7 @@ import type { ToolExecutor } from '../executor/index.js';
 import {
   assertAssistantMessageUntampered,
   assertHookToolDefinitionsIntact,
+  restrictPlanRequest,
   snapshotAssistantIntegrity,
 } from './hook-integrity.js';
 import { buildSteerCanonicalMessage, sleepWithAbort } from './steer-helper.js';
@@ -84,6 +84,7 @@ export class AgentLoop {
   private readonly eventLogger?: EventLogger;
   private readonly sessionId?: string;
   private readonly runId?: string;
+  private readonly planning: () => boolean;
   private readonly resolveRequestTools: (
     tools: readonly import('../../capabilities/tools/index.js').Tool[],
   ) => ToolDefinition[];
@@ -117,14 +118,12 @@ export class AgentLoop {
     this.sessionId = options.sessionId;
     this.runId = options.runId;
     const getMode = options.getMode ?? (() => 'Approval');
-    const permissionRules = options.permissionRules ?? [];
+    this.planning = () => getMode() === 'Plan' || options.getPermissionMode?.() === 'plan';
     this.resolveRequestTools = (tools) =>
       buildLoopToolDefinitions(tools, {
+        ...options,
         getMode,
-        permissionRules,
-        getPermissionMode: options.getPermissionMode,
-        hasPlanReviewHandler: options.hasPlanReviewHandler === true,
-        modelProfile: options.modelProfile,
+        permissionRules: options.permissionRules ?? [],
       });
     this.retry = options.retry;
   }
@@ -190,7 +189,8 @@ export class AgentLoop {
         assertHookToolDefinitionsIntact(request, toolSnapshot);
       }
       if (this.prepareRequest) request = yield* this.prepareRequest(request, history);
-
+      if (this.planning())
+        request = restrictPlanRequest(request, toolSnapshot, this.resolveRequestTools);
       yield {
         type: 'step_log',
         log: {

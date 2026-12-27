@@ -30,7 +30,7 @@ describe('explicit scenario routing', () => {
     const fallback = new CaptureProvider([]);
     const planning = new CaptureProvider([
       [
-        { type: 'tool_call_finish', id: 'call', name: 'echo', input: { value: 'read' } },
+        { type: 'tool_call_finish', id: 'call', name: 'read_file', input: { value: 'read' } },
         { type: 'message_stop' },
       ],
       [
@@ -49,7 +49,12 @@ describe('explicit scenario routing', () => {
       'planning',
       planning,
     );
-    for (const tool of makeEchoToolRegistry().list()) session.tools.register(tool);
+    for (const tool of makeEchoToolRegistry().list())
+      session.tools.register({
+        ...tool,
+        name: 'read_file',
+        metadata: { source: 'builtin', permissions: ['fs:read'] },
+      });
     await drain(session, 'planning');
     expect(fallback.captured).toHaveLength(0);
     expect(planning.captured).toHaveLength(2);

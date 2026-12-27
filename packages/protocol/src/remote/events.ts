@@ -25,6 +25,9 @@ export const REMOTE_EVENTS = Object.freeze({
   routesUpdated: 'routes.updated',
   /** 统一增量 Timeline 推送；订阅级，覆盖 `(prevSeq, seq]`。 */
   timelineDelta: 'timeline.delta',
+  /** v2 默认完整快照，协商 external_delta 后才使用差分。 */
+  externalSnapshotChanged: 'external.snapshotChanged',
+  externalDelta: 'external.delta',
   /** 背压恢复后的追页通知；订阅级，单次暂停只发送一次。 */
   timelineResyncRequired: 'timeline.resyncRequired',
   /** 换代或投影失效通知；订阅级，收到后重建基线。 */

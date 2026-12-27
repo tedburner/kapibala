@@ -54,7 +54,6 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
       workspaceRoot: ws,
       eventLogger: { record: async () => {}, recordAudit: audit },
     });
-    expect(index.isAvailable()).toBe(true);
 
     // 写入模拟不可变会话 JSONL（含故意混入的敏感密钥）与 MEMORY.md
     fs.mkdirSync(index.sessionsDir, { recursive: true });
@@ -126,6 +125,10 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
     expect(window.turns).toHaveLength(2);
     expect(window.turns[0]?.contentText).not.toContain(fakeSecret);
 
+    if (!index.isAvailable()) {
+      expect(byName.has('history_query')).toBe(false);
+      return;
+    }
     const sqlRes = (await byName
       .get('history_query')!
       .execute(
@@ -149,4 +152,83 @@ describe('v0.1.19 M4: SQLite + FTS5 闭环记忆检索与四重只读安全锁',
     expect(rebuilt.noteCount).toBe(1);
     index.close();
   });
+});
+
+it('真实 SessionManager 信封、归档、中文子串、重建与物理删除保持一致', async () => {
+  const { SessionManager } = await import('@kiturone/kapibala');
+  const opts = { homeDirectory: makeTempDir('mem-home-'), workspaceRoot: makeTempDir('mem-ws-') };
+  const manager = new SessionManager(opts);
+  const h = await manager.create({ gitBranch: 'feature' });
+  const index = new SqliteMemoryIndex(opts);
+  const other = new SqliteMemoryIndex(opts);
+  try {
+    await h.store.append({ role: 'user', content: [{ type: 'text', text: '用户喜欢蓝瓶咖啡' }] });
+    const rec = (await h.store.loadState()).records.find((r) => r.type === 'message')!;
+    expect(index.listSessions()[0]).toMatchObject({
+      sessionId: h.conversationId,
+      branch: 'feature',
+      turnCount: 1,
+    });
+    expect(index.search('咖啡')[0]?.recordId).toBe(rec.recordId);
+    await h.store.setArchiveState(true);
+    expect(index.listSessions()).toEqual([]);
+    if (other.isAvailable()) expect(other.rebuild().turnCount).toBe(1);
+    expect(index.readTurns(h.conversationId).turns[0]?.recordId).toBe(rec.recordId);
+    await h.release();
+    await manager.deleteSession(h.conversationId);
+    expect(index.listSessions({ includeArchived: true })).toEqual([]);
+    expect(other.search('咖啡')).toEqual([]);
+    expect(index.readTurns(h.conversationId).turns).toEqual([]);
+  } finally {
+    index.close();
+    other.close();
+    await manager.close();
+  }
+});
+
+it('缺少 SQLite 时保留文本查阅，停止注册 SQL 工具', async () => {
+  const index = new SqliteMemoryIndex({
+    homeDirectory: makeTempDir('kp-home-'),
+    workspaceRoot: makeTempDir('kp-root-'),
+  });
+  vi.spyOn(index, 'isAvailable').mockReturnValue(false);
+  fs.mkdirSync(index.sessionsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(index.sessionsDir, '123_id.jsonl'),
+    JSON.stringify({
+      type: 'message',
+      payload: { role: 'user', content: '喜欢咖啡' },
+      recordId: 'r',
+    }),
+  );
+  const tools = createHistoryMemoryTools(index);
+  expect(tools.map((t) => t.name)).toEqual(['history_list', 'history_search', 'history_read']);
+  expect(
+    await tools[1]!.execute(
+      { query: '咖啡' },
+      { rootDir: index.sessionsDir, signal: new AbortController().signal },
+    ),
+  ).toMatchObject({ hits: [{ recordId: 'r', sessionId: 'id' }] });
+});
+it('隔离执行 SQL，聚合超过预算时中断进程，宿主仍可查询', async () => {
+  const index = new SqliteMemoryIndex({
+    homeDirectory: makeTempDir('kp-home-'),
+    workspaceRoot: makeTempDir('kp-root-'),
+  });
+  if (!index.isAvailable()) return;
+  try {
+    const { runSql } = await import('../src/host/memory/sql-runner.js');
+    index.sync();
+    await expect(
+      runSql(
+        index.dbPath,
+        'WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<100000000) SELECT sum(n) FROM numbers',
+      ),
+    ).rejects.toThrow('MEMORY_SQL_TIMEOUT');
+    expect(await index.queryReadOnlySql('SELECT count(*) AS n FROM sessions')).toMatchObject({
+      rows: [{ n: 0 }],
+    });
+  } finally {
+    index.close();
+  }
 });

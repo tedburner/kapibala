@@ -65,6 +65,17 @@ describe('Wire v2 logs capability & RPC endpoints', () => {
       capabilities: ['sessions'],
     });
 
+    const scope = { sessionId: 's', streamEpoch: 's', controlEpoch: 's' };
+    for (const method of [
+      'boards/list',
+      'lsp/diagnosticsGet',
+      'memory/indexStats',
+      'memory/indexRebuild',
+    ] as const)
+      await expect(client.call(method, scope)).rejects.toThrow(/PROTOCOL_MISMATCH/);
+    await expect(
+      client.call('session/setPermissionMode', { ...scope, permissionMode: 'plan' }),
+    ).rejects.toThrow(/PROTOCOL_MISMATCH/);
     await expect(client.queryLogs({})).rejects.toThrow(/PROTOCOL_MISMATCH/);
     await expect(client.getLogStats()).rejects.toThrow(/PROTOCOL_MISMATCH/);
   });

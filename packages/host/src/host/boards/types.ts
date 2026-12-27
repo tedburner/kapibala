@@ -1,3 +1,5 @@
+import type { EventLogger } from '@kiturone/kapibala';
+import type { BoardsStore } from './store.js';
 /**
  * @fileoverview Boards 四列看板自动调度的数据契约、状态枚举与可执行拒绝码。
  */
@@ -44,6 +46,9 @@ export interface BoardCard {
   /** 关联的真实会话 ID（仅派发后存在）。 */
   readonly sessionId?: string;
   readonly runStatus: BoardCardRunStatus;
+  /** 标识异步派发批次，跨进程仅在确认原进程退出后恢复等待。 */
+  readonly dispatchId?: string;
+  readonly ownerPid?: number;
   /** 等待审批或运行出错时置 true，与 GTD `needs-you` 联动。 */
   readonly needsYou: boolean;
   /** 最近一次提交验收或回合结束的脱敏摘要。 */
@@ -101,6 +106,7 @@ export type BoardRejectCode =
   | 'wip_full'
   | 'blocked_by_dependency'
   | 'draft_locked'
+  | 'dispatch_unavailable'
   | 'invalid_column'
   | 'project_sync_forbidden';
 
@@ -119,3 +125,31 @@ export const MAX_HISTORY_PER_CARD = 40;
 export const MIN_BOARD_PARALLEL = 1;
 export const MAX_BOARD_PARALLEL = 10;
 export const DEFAULT_BOARD_PARALLEL = 3;
+/** 宿主注入的会话启动与追问桥接（解耦原生会话与外部代理实现）。 */
+export interface BoardSessionDispatcher {
+  /** 持久化确认后才挂接运行结果。认领失效时通知派发方撤销刚启动的运行。 */
+  committed?(sessionId: string, cardId: string, accepted: boolean): void;
+  /** 为卡片启动新会话并发送含 `[Board context]` 的首轮任务，返回会话 ID。 */
+  startCardSession(input: {
+    readonly board: Board;
+    readonly card: BoardCard;
+    readonly taskPrompt: string;
+    readonly useWorktree: boolean;
+    readonly agent: string;
+  }): Promise<{ readonly sessionId: string }>;
+  /** 向卡片已有会话发送打回反馈或追问。 */
+  sendToCardSession(input: {
+    readonly board: Board;
+    readonly sessionId: string;
+    readonly text: string;
+  }): Promise<void>;
+}
+
+/** 构造选项。 */
+export interface BoardSchedulerOptions {
+  readonly store: BoardsStore;
+  readonly dispatcher?: BoardSessionDispatcher;
+  readonly eventLogger?: EventLogger;
+  readonly now?: () => number;
+  readonly onChange?: () => void;
+}

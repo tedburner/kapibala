@@ -53,33 +53,7 @@ export function attachManagedSessionCapabilities(params: {
     cron,
   });
 
-  // 挂载 SQLite + FTS5 闭环记忆检索工具（Node 20 运行时优雅降级跳过注册）。
-  const memoryIndex = new SqliteMemoryIndex({
-    homeDirectory: params.homeDirectory,
-    workspaceRoot: params.projectRoot,
-    eventLogger: params.observability.forDomain('host.memory.index', params.conversationId),
-  });
-  if (memoryIndex.isAvailable()) {
-    for (const tool of createHistoryMemoryTools(memoryIndex)) {
-      params.session.tools.register(tool);
-    }
-  }
-
-  // 挂载 Boards 四列看板受控工具（优先复用宿主传入的共享调度器，否则按项目键懒初始化只读/写存储）。
-  const project = resolveSessionProject(params.projectRoot);
-  const scheduler =
-    params.boardScheduler ??
-    new BoardScheduler({
-      store: new BoardsStore({
-        homeDirectory: params.homeDirectory,
-        projectKey: project.projectKey,
-      }),
-      eventLogger: params.observability.forDomain('host.boards', params.conversationId),
-    });
-  for (const tool of createBoardTools(scheduler)) {
-    params.session.tools.register(tool);
-  }
-
+  attachProjectTools(params);
   if (params.getExternal && params.worktrees) {
     params.session.tools.register(
       createDelegateExternalTool({
@@ -102,6 +76,62 @@ export function attachManagedSessionCapabilities(params: {
     shellPreference: params.preference,
     eventLogger: hookLogger,
   });
+}
+const projects = new Map<
+  string,
+  { scheduler: BoardScheduler; index: SqliteMemoryIndex; refs: number }
+>();
+/** 同一物理项目的工具复用派发器和索引，最后一个会话销毁时释放。工作树只影响语言服务的执行目录。 */
+export function attachProjectTools(
+  params: Pick<
+    Parameters<typeof attachManagedSessionCapabilities>[0],
+    | 'session'
+    | 'homeDirectory'
+    | 'projectRoot'
+    | 'root'
+    | 'conversationId'
+    | 'trusted'
+    | 'observability'
+    | 'boardScheduler'
+  >,
+) {
+  const project = resolveSessionProject(params.projectRoot, 'exact');
+  const key = JSON.stringify([params.homeDirectory, project.projectKey]);
+  let shared = projects.get(key);
+  if (!shared) {
+    const index = new SqliteMemoryIndex({
+      homeDirectory: params.homeDirectory,
+      workspaceRoot: params.projectRoot,
+      eventLogger: params.observability.forDomain('host.memory.index'),
+    });
+    const scheduler =
+      params.boardScheduler ??
+      new BoardScheduler({
+        store: new BoardsStore({
+          homeDirectory: params.homeDirectory,
+          projectKey: project.projectKey,
+        }),
+        eventLogger: params.observability.forDomain('host.boards'),
+      });
+    shared = { scheduler, index, refs: 0 };
+    projects.set(key, shared);
+  }
+  const entry = shared;
+  entry.refs++;
+  let released = false;
+  params.session.hooks.on('session:end', () => {
+    if (released) return;
+    released = true;
+    if (--entry.refs === 0) {
+      projects.delete(key);
+      entry.index.close();
+    }
+  });
+  for (const tool of [
+    ...createHistoryMemoryTools(entry.index),
+    ...createBoardTools(params.boardScheduler ?? entry.scheduler, undefined, params.conversationId),
+  ])
+    params.session.tools.register(tool);
   // 项目信任与服务器批准均存续才启动；受管工作树从实际修改位置读取源码，并同步实时诊断存储与主动查询工具。
   if (params.trusted) {
     const lspLogger = params.observability.forDomain('host.lsp', params.conversationId);

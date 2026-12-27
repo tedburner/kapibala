@@ -15,6 +15,7 @@ import {
   type RemoteWindowRequest,
 } from '../../shared/remote-window.js';
 import { RemoteHostClient } from './client.js';
+import { validExternalEvent } from './external-event.js';
 import type { PairedHost, RemoteHostStore } from './hosts.js';
 import type { RemoteIdentity } from './identity.js';
 import { type LinkRuntime, createOutboundLink, stopProbe } from './outbound-link.js';
@@ -555,6 +556,7 @@ export class RemoteWindowManager {
     subscriptionId: string | null,
     params: unknown,
   ): void {
+    if (!validExternalEvent(method, subscriptionId, params)) return;
     for (const session of this.sessionsOfHost(hostId)) {
       if (!session.port) continue;
       if (subscriptionId === null) {

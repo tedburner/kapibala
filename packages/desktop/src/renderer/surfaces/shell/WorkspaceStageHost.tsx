@@ -1,3 +1,4 @@
+import { subscribeExternal } from '../../app/external-subscription.js';
 /**
  * @fileoverview 主工作区双栏分屏宿主包装器（连接 `SplitPaneContainer`、`useSplitPaneState` 与会话实时摘要）。
  *
@@ -117,11 +118,12 @@ function SplitPreview({ node }: { node: WorkspaceHierarchyNode }) {
       try {
         let next: string[];
         if (kind === 'external') {
-          const snapshot = await api.external.subscribe({
+          const snapshot = await subscribeExternal(api, {
             workspaceId,
             sessionId: id,
             subscriptionId,
           });
+          if (!alive || rev !== revision) return;
           lastExternalSnapshot = snapshot;
           next = splitRows(snapshot.messages);
         } else {
@@ -148,7 +150,8 @@ function SplitPreview({ node }: { node: WorkspaceHierarchyNode }) {
     const off = api.onEvent((event) => {
       if (event.type === 'split.changed' && event.subscriptionId === subscriptionId) void refresh();
       if (event.type === 'external.delta' && event.subscriptionId === subscriptionId) {
-        if (lastExternalSnapshot) {
+        if (lastExternalSnapshot && event.sequence < lastExternalSnapshot.sequence) return;
+        if (lastExternalSnapshot && event.baseSequence === lastExternalSnapshot.sequence) {
           lastExternalSnapshot = applyExternalDelta(lastExternalSnapshot, event);
           revision++;
           setRows(splitRows(lastExternalSnapshot.messages));

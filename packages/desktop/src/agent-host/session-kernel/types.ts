@@ -29,6 +29,7 @@ import type { Workspaces } from '../workspaces.js';
  * 设计取舍：内核只拿服务引用与通知函数，不反向引用 DesktopHost，远程处理器因此可以与本地处理器共用同一内核。
  */
 export interface SessionKernelHost {
+  readonly projectTools?: import('../project-tools.js').ProjectTools;
   readonly timeline?: import('../../daemon/timeline/source.js').TimelineSource;
   readonly workspaces: Workspaces;
   readonly settings: SettingsService;

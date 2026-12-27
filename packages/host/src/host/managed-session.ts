@@ -27,7 +27,6 @@ import {
   defaultUserInstructionFiles,
   formatCurrencyLedger,
   formatImageTextPlaceholder,
-  isSessionMode,
   sanitizeSessionTitle,
 } from '@kiturone/kapibala';
 import {
@@ -69,6 +68,7 @@ import {
   applyManagedSessionSettings,
   attachManagedSessionCapabilities,
 } from './session-capabilities.js';
+import { readPersistedSessionRecords } from './session-records.js';
 import { BUILTIN_PROFILES, type UserSettings, isProjectTrusted, loadSettings } from './settings.js';
 import { getCliSkillOptions, hasProjectSkills } from './skills.js';
 import { createCliSubagentResumer, createCliSubagentRunner } from './subagent-runner.js';
@@ -130,36 +130,6 @@ function resolveLocalTurnMeta(
   };
 }
 
-/** 只在加载时用一次，避免把会话级记忆写回全局默认。 */
-async function readPersistedSessionRecords(store: {
-  loadState(): Promise<{ records: readonly { type: string; payload: Record<string, unknown> }[] }>;
-}): Promise<{
-  readonly persistedMode?: SessionMode;
-  readonly turnRecords: readonly { interactionId: string; modelId: string; modelRole?: string }[];
-}> {
-  const state = await store.loadState();
-  let persistedMode: SessionMode | undefined;
-  for (let index = state.records.length - 1; index >= 0; index--) {
-    const record = state.records[index];
-    if (record.type === 'mode_state' && isSessionMode(record.payload.mode)) {
-      persistedMode = record.payload.mode;
-      break;
-    }
-  }
-  const turnRecords: { interactionId: string; modelId: string; modelRole?: string }[] = [];
-  for (const record of state.records) {
-    if (record.type !== 'run_started') continue;
-    const interactionId = String(record.payload.interactionId ?? record.payload.runId ?? '').trim();
-    const modelId = typeof record.payload.modelId === 'string' ? record.payload.modelId.trim() : '';
-    const modelRole =
-      typeof record.payload.modelRole === 'string' ? record.payload.modelRole : undefined;
-    if (interactionId && modelId) {
-      turnRecords.push({ interactionId, modelId, ...(modelRole ? { modelRole } : {}) });
-    }
-  }
-  return { ...(persistedMode ? { persistedMode } : {}), turnRecords };
-}
-
 /** 只读加载工作区生效的凭证供标题等非会话出口脱敏；配置不可读时退化为空集。 */
 export function loadCredentialSecrets(workspaceRoot: string, homeDir?: string): string[] {
   try {
@@ -192,6 +162,8 @@ function publicHistory(history: CanonicalMessage[], redact: (text: string) => st
 
 /** Node 宿主显式身份；不改变进程 cwd/HOME，不替调用方提升工作区根。 */
 export interface ManagedSessionOptions {
+  boardScheduler?: import('./boards/index.js').BoardScheduler;
+  planOrigin?: ConstructorParameters<typeof AgentSession>[0]['planOrigin'];
   workspaceRoot: string;
   /** 项目归属物理根（决定会话存储桶、信任根与跨会话引用桶）；缺省同 `workspaceRoot`。 */
   projectRoot?: string;
@@ -637,6 +609,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     const memoryStore = new ProjectMemoryStore({
       homeDirectory,
       workspaceRoot: projectRoot,
+      projectRootMode: 'exact',
       eventLogger: observability.logger,
     });
     let memoryInjection: string | undefined;
@@ -646,6 +619,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       memoryInjection = undefined;
     }
     session = new AgentSession({
+      planOrigin: options.planOrigin,
       userInstructionsPaths: defaultUserInstructionFiles(homeDirectory),
       ...(memoryInjection ? { projectMemory: memoryInjection } : {}),
       loggingDirectory: path.join(homeDirectory, '.kapibala'),
@@ -696,6 +670,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     });
     if (!worktreeMissing) {
       attachManagedSessionCapabilities({
+        boardScheduler: options.boardScheduler,
         session,
         root,
         projectRoot,
@@ -921,7 +896,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
             nextModels.defaultBinding.provider,
           );
       nextModels.attach(current, role);
-      if (configuration.mode !== undefined) current.switchMode(configuration.mode);
+      if (configuration.mode !== undefined && configuration.mode !== 'Plan')
+        current.switchMode(configuration.mode);
       // 旧值在会话生存期保留，仅供公共输出打码；不把旧凭证带回模型配置。
       for (const secret of collectConfiguredSecrets(nextSettings, homeDirectory))
         if (!credentials.includes(secret)) credentials.push(secret);
@@ -1556,6 +1532,11 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       configure: (configuration) => {
         // 同步部分保持原语义：忙碌/信任校验直接抛出，不等一次磁盘写入。
         refresh(configuration);
+        if (configuration.mode === 'Plan') return current.setPermissionMode('plan');
+        if (configuration.mode && current.getPermissionMode() === 'plan')
+          return ownedHandle.store
+            .setModeState(configuration.mode)
+            .then(() => current.setPermissionMode('default'));
         // v1 只读历史无法落盘，切换仅在本进程内生效；其余会话追加控制记录供下次打开恢复。
         return configuration.mode === undefined || ownedHandle.store.isReadOnly()
           ? Promise.resolve()
@@ -1614,7 +1595,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       configuration: () => ({
         profileId: selectedProfileId,
         role: selectedRole,
-        mode: current.getMode(),
+        mode: current.getPermissionMode() === 'plan' ? 'Plan' : current.getMode(),
       }),
       snapshot: createRedactedSnapshotReader(() => presentation.snapshot(), redact),
       subscribeEvents: (listener) =>
@@ -1916,7 +1897,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
                 ? 'settling'
                 : (presentation.snapshot().operation?.phase ?? 'idle'),
             model: current.getActiveProfile().name,
-            permissionMode: current.getMode(),
+            permissionMode: current.getPermissionMode() === 'plan' ? 'Plan' : current.getMode(),
             gitBranch: sessionWorktree?.branch ?? manager.project.gitBranch,
             contextUsage: stats.contextUsage,
             runUsage: hasUsage && usageComplete && !awaitingUsage ? runUsage : undefined,

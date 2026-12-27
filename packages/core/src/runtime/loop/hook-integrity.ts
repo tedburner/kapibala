@@ -127,3 +127,17 @@ export function assertAssistantMessageUntampered(
       if (block.type === 'text' || block.type === 'tool_use') block.protocolMeta = undefined;
   }
 }
+
+/** 请求准备钩子不能重加规划期隐藏工具。用同一步注册快照的实际来源复核最终请求。 */
+export function restrictPlanRequest(
+  request: ModelRequest,
+  snapshot: ToolRegistrySnapshot,
+  resolve: (tools: ReturnType<ToolRegistrySnapshot['list']>) => readonly { name: string }[],
+): ModelRequest {
+  const visible = new Set(
+    resolve(snapshot.list().filter((t) => snapshot.sourceOf(t.name) === 'builtin')).map(
+      (t) => t.name,
+    ),
+  );
+  return { ...request, tools: request.tools?.filter((t) => visible.has(t.name)) };
+}

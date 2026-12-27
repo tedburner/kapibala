@@ -90,29 +90,37 @@ export class BoardsStore {
     this.filePath = path.join(dir, `${options.projectKey}.json`);
   }
 
-  /** 读取账本；文件不存在或损坏时安全回退空账本。 */
+  /** 仅在文件不存在时初始化空板，损坏时拒绝写入。 */
   load(): BoardsLedgerFile {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<BoardsLedgerFile>;
       if (parsed.version !== 1 || !Array.isArray(parsed.boards) || !Array.isArray(parsed.cards)) {
-        return { version: 1, boards: [], cards: [] };
+        throw new Error('BOARD_LEDGER_INVALID');
       }
       return { version: 1, boards: parsed.boards, cards: parsed.cards };
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw new Error('BOARD_LEDGER_UNREADABLE');
       return { version: 1, boards: [], cards: [] };
     }
   }
 
   /** 原子持久化账本（带跨进程文件锁），并在看板开启 `syncToProject` 时同步写入 `<workspaceRoot>/.kapibala/boards.json`。 */
   save(ledger: BoardsLedgerFile): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    withFileLockSync(this.filePath, () => {
-      writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
-    });
+    this.transaction(() => this.commit(ledger));
+  }
 
+  /** 在同一把进程间锁内读取、校验并落盘。事务内不得等待外部派发。 */
+  transaction<T>(fn: () => T): T {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+    return withFileLockSync(this.filePath, fn);
+  }
+  /** 仅限已持有项目锁的调用者。上一次共享的最后一块板也需要同步清空。 */
+  commit(ledger: BoardsLedgerFile): void {
+    const previous = this.load();
     const syncedRoots = new Set<string>();
-    for (const board of ledger.boards) {
+    for (const board of [...previous.boards, ...ledger.boards]) {
       if (
         board.syncToProject &&
         isProjectBoardSyncAllowed(board.workspaceRoot, this.homeDirectory)
@@ -123,15 +131,29 @@ export class BoardsStore {
     for (const root of syncedRoots) {
       const targetDir = path.join(root, '.kapibala');
       fs.mkdirSync(targetDir, { recursive: true });
+      if (fs.realpathSync.native(targetDir) !== targetDir)
+        throw new Error('BOARD_SYNC_PATH_DENIED');
       const rootBoards = ledger.boards.filter(
         (b) => b.syncToProject && fs.realpathSync.native(b.workspaceRoot) === root,
       );
       const boardIds = new Set(rootBoards.map((b) => b.id));
       const rootCards = ledger.cards.filter((c) => boardIds.has(c.boardId));
+      if (!rootBoards.length) {
+        const old = previous.boards.filter(
+          (b) => b.syncToProject && fs.realpathSync.native(b.workspaceRoot) === root,
+        );
+        const dest = path.join(targetDir, 'boards.json');
+        if (
+          !fs.existsSync(dest) ||
+          fs.readFileSync(dest, 'utf8') !== serializeSharedBoardsJson(old, previous.cards)
+        )
+          continue;
+      }
       writeTextFileAtomic(
         path.join(targetDir, 'boards.json'),
         serializeSharedBoardsJson(rootBoards, rootCards),
       );
     }
+    writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
   }
 }

@@ -13,6 +13,7 @@ import {
   SessionReferenceReader,
   isSamePath,
 } from '@kiturone/kapibala';
+import { loadBuiltinSqlite } from '@kiturone/kapibala-host/host';
 import {
   BlobStore,
   CheckpointService,
@@ -55,6 +56,7 @@ import {
   toExternalTemplateWire,
 } from './external-wire.js';
 import { createHostInsightsService } from './insights.js';
+import { projectSummary } from './project-summary.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
@@ -588,7 +590,11 @@ export class LocalHostServer {
             throw new Error('UNAUTHORIZED');
         }
         const protocol = negotiateProtocol(request.params);
-        if (!protocol.ok) throw new Error('PROTOCOL_MISMATCH');
+        if (
+          !protocol.ok ||
+          (protocol.value.capabilities.includes('sqlite_memory_index') && !loadBuiltinSqlite())
+        )
+          throw new Error('PROTOCOL_MISMATCH');
         initialized = true;
         for (const cap of protocol.value.capabilities) negotiatedCapabilities.add(cap);
         this.peerCapabilities.set(clientId, negotiatedCapabilities);
@@ -942,6 +948,36 @@ export class LocalHostServer {
             totalLength: dataUrl.length,
             nextOffset: slice.length < dataUrl.length ? slice.length : null,
           } as unknown as JsonValue;
+        }
+        case 'session/setPermissionMode': {
+          requireCapability('plan_mode');
+          const p = request.params;
+          if (p.permissionMode === 'plan') requireCapability('question');
+          const entry = this.registry.control(p.sessionId, clientId, p);
+          if (!entry.resources.setPlanMode) throw new Error('PROTOCOL_MISMATCH');
+          if (entry.active) throw new Error('SESSION_BUSY');
+          await entry.resources.setPlanMode(p.permissionMode);
+          return { permissionMode: p.permissionMode };
+        }
+        case 'boards/list':
+        case 'lsp/diagnosticsGet':
+        case 'memory/indexStats':
+        case 'memory/indexRebuild': {
+          requireCapability(
+            request.method === 'boards/list'
+              ? 'boards'
+              : request.method === 'lsp/diagnosticsGet'
+                ? 'lsp_query'
+                : 'sqlite_memory_index',
+          );
+          const entry = this.registry.control(request.params.sessionId, clientId, request.params);
+          this.resolveTrustedWorkspace(entry.projectRoot);
+          return projectSummary(
+            request.method,
+            entry,
+            this.options.homeDir ?? os.homedir(),
+            this.observability,
+          );
         }
         case 'run/steer': {
           requireCapability('queue_steer');

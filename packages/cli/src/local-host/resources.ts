@@ -9,6 +9,7 @@ import {
   createManagedSessionResources,
   detectProjectRoot,
 } from '@kiturone/kapibala-host/internal';
+import { CliQuestionChannel } from '../ui/approval.js';
 import type { ResourceFactory, SessionResources } from './types.js';
 export { loadCredentialSecrets } from '@kiturone/kapibala-host/internal';
 
@@ -67,6 +68,30 @@ export function createResourceFactory(options: ResourceFactoryOptions = {}): Res
       });
       return {
         ...created,
+        async setPlanMode(mode) {
+          const session = created.managed.session;
+          if (mode === 'plan') {
+            if (!hooks?.questionHandler) throw new Error('PROTOCOL_MISMATCH');
+            const channel = new CliQuestionChannel();
+            const ask = hooks.questionHandler;
+            channel.bind((request, signal) => {
+              // 旧 question 帧有长度上限，禁止只展示截断的方案就批准全文。
+              if (request.questions.some((q) => q.question.length > 2048))
+                return Promise.resolve({
+                  status: 'answered' as const,
+                  answers: {
+                    plan: {
+                      selectedLabels: [],
+                      customText: '计划过长，请精简至 1500 字以内重新提交。',
+                    },
+                  },
+                });
+              return ask(request, signal);
+            });
+            session.setPlanReviewHandler(channel.reviewPlan);
+          }
+          await session.setPermissionMode(mode);
+        },
         submitSteer: (id, input) => created.managed.session.submitSteer(id, input),
         run: (input, signal, references, runOptions) =>
           (created.run as SessionResources['run'])(input, signal, references, runOptions),

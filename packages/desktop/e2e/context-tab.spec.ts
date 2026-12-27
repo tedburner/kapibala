@@ -107,7 +107,7 @@ test('右侧工作台常驻「上下文」标签与状态条胶囊：8 维 Token
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();
     await expect(workbench).toHaveCount(0);
 
-    await page.getByRole('main').click({ position: { x: 24, y: 24 } });
+    await composer.focus();
     await page.keyboard.press('ControlOrMeta+4');
     await expect(workbench).toBeVisible();
     await expect(workbench.getByRole('tab', { name: '上下文', exact: true })).toHaveAttribute(

@@ -217,3 +217,64 @@ describe('M5.3 CLI /permissions command', () => {
     expect(logs.join('\n')).toContain('已批准当前项目权限规则摘要');
   });
 });
+
+it('真实命令分发保持底层 Auto 档位，无头会话拒绝 /plan，CLI 审批只接受明确选择', async () => {
+  const { AgentSession } = await import('@kiturone/kapibala');
+  const { CliQuestionChannel } = await import('../src/ui/approval.js');
+  const home = makeTempDir('kp-plan-home-');
+  const projectRoot = makeTempDir('kp-plan-root-');
+  const { ctx, logs } = createMockContext(home, projectRoot);
+  const dispatcher = createDefaultCommandDispatcher();
+  for (const planOrigin of ['interactive', 'headless'] as const) {
+    const session = new AgentSession({
+      workspaceRoot: projectRoot,
+      planOrigin,
+      defaultProvider: {
+        name: 'fixture',
+        assembleToolResults: () => [],
+        async *create() {
+          yield { type: 'message_stop' as const };
+        },
+      },
+      mode: 'Auto',
+      defaultProfile: {
+        id: 'local',
+        name: 'local',
+        provider: 'openai-compatible',
+        modelName: 'fixture',
+        apiKeyEnv: 'NONE',
+        baseURL: 'http://localhost',
+      },
+    });
+    try {
+      await session.init();
+      await dispatcher.dispatch('/plan', { ...ctx, session });
+      expect(session.getMode()).toBe('Auto');
+      if (planOrigin === 'headless') {
+        expect(session.getPermissionMode()).toBe('default');
+        expect(logs.at(-1)).toContain('INTERACTIVE_PLAN_REQUIRED');
+        continue;
+      }
+      expect(session.getPermissionMode()).toBe('plan');
+      await dispatcher.dispatch('/plan invalid', { ...ctx, session });
+      expect(session.getPermissionMode()).toBe('plan');
+      await dispatcher.dispatch('/plan off', { ...ctx, session });
+      expect(session.getPermissionMode()).toBe('default');
+      await dispatcher.dispatch('/permissions plan', { ...ctx, session });
+      expect(session.getPermissionMode()).toBe('plan');
+      const channel = new CliQuestionChannel();
+      expect(
+        await channel.reviewPlan({ title: 'test', summary: 'test', planMarkdown: '步骤' }),
+      ).toEqual({ decision: 'cancel' });
+      channel.bind(async () => ({
+        status: 'answered',
+        answers: { plan: { selectedLabels: ['批准执行'] } },
+      }));
+      expect(
+        await channel.reviewPlan({ title: 'test', summary: 'test', planMarkdown: '步骤' }),
+      ).toEqual({ decision: 'approve' });
+    } finally {
+      await session.destroy();
+    }
+  }
+});

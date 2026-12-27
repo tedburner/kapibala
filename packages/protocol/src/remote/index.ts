@@ -1,3 +1,4 @@
+export { RemoteExternalDelta } from './external-delta.js';
 /** 远程应用协议入口：信封与分片、方法契约、展示投影与连接驱动。 */
 import { REMOTE_LIMITS } from './limits.js';
 
@@ -157,7 +158,7 @@ export {
 /** 本端声明的能力：只列已实现的方法，未交付能力不出现在协商结果里。 */
 export const REMOTE_CAPABILITIES = Object.freeze({
   version: REMOTE_CONTRACT_VERSION,
-  features: ['timeline', 'operation_receipts', 'multi_route'],
+  features: ['external_delta', 'timeline', 'operation_receipts', 'multi_route'],
   methods: [
     'remote.capabilities',
     'timeline.subscribe',

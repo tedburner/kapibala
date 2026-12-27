@@ -15,6 +15,7 @@ import {
   type Tool,
   ToolError,
   defineTool,
+  globTool,
   readBoundedSkillText,
 } from '@kiturone/kapibala';
 import type { LspDiagnosticsStore } from './diagnostics-stream.js';
@@ -91,6 +92,7 @@ export async function retryOnContentModified<T>(
   let delayMs = 50;
   for (let attempt = 0; ; attempt++) {
     try {
+      signal?.throwIfAborted();
       return await fn();
     } catch (err) {
       const code = (err as { code?: number })?.code;
@@ -191,6 +193,7 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
       };
 
       try {
+        context.signal?.throwIfAborted();
         if (action === 'status') {
           const snap = options.service.snapshot();
           recordAudit(true, 0);
@@ -208,7 +211,23 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
           if (targets.length === 0) {
             throw new ToolError('lsp_query diagnostics requires file or files.');
           }
-          const uniqueTargets = [...new Set(targets)].slice(0, MAX_LSP_QUERY_FILES);
+          const expanded = new Set<string>();
+          for (const target of targets.slice(0, MAX_LSP_QUERY_FILES)) {
+            if (!/[*?]/u.test(target)) {
+              expanded.add(target);
+              continue;
+            }
+            const matches = await globTool.execute(
+              { pattern: target },
+              { ...context, rootDir: root },
+            );
+            if (typeof matches === 'string' && matches !== 'No matching files found.')
+              for (const match of matches.split('\n')) expanded.add(match);
+            if (expanded.size >= MAX_LSP_QUERY_FILES) break;
+          }
+          const uniqueTargets = [...expanded].slice(0, MAX_LSP_QUERY_FILES);
+          let succeeded = 0;
+          if (!uniqueTargets.length) throw new ToolError('No matching files');
           const sections: string[] = [];
           let totalDiags = 0;
 
@@ -228,15 +247,18 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
                 () =>
                   options.service.diagnose(absolute, content, {
                     executionRoot: root,
+                    activeQuery: true,
                     signal: context.signal,
                   }),
                 context.signal,
               );
+              context.signal?.throwIfAborted();
               if (outcome.skipped) {
                 const incomplete = options.service.renderIncomplete(relative, outcome.skipped);
                 sections.push(incomplete ?? `${relative}: skipped (${outcome.skipped})`);
                 continue;
               }
+              succeeded++;
               totalDiags += outcome.diagnostics.length;
               options.diagnosticsStore?.updateFile(relative, outcome.diagnostics);
               if (outcome.diagnostics.length === 0) {
@@ -245,18 +267,25 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
                 const rendered = options.service.renderForModel(relative, outcome.diagnostics);
                 if (rendered) sections.push(rendered);
               }
-            } catch (fileErr) {
-              const reason = fileErr instanceof Error ? fileErr.message : String(fileErr);
-              sections.push(`${target}: error (${reason})`);
+            } catch {
+              context.signal?.throwIfAborted();
+              sections.push(
+                `${path.basename(target)}: error (file or language service unavailable)`,
+              );
             }
           }
-          recordAudit(true, totalDiags);
-          return { text: clampOutput(sections.join('\n\n')), diagnosticCount: totalDiags };
+          const ok = succeeded === uniqueTargets.length;
+          recordAudit(ok, totalDiags);
+          return {
+            text: clampOutput(sections.join('\n\n')),
+            status: ok ? 'ok' : succeeded ? 'partial' : 'failed',
+            ...(succeeded ? { diagnosticCount: totalDiags } : {}),
+          };
         }
 
         const file = typeof input.file === 'string' ? input.file.trim() : '';
         if (!file) throw new ToolError(`lsp_query ${action} requires a file path.`);
-        const { absolute, relative, content } = await readRegularWorkspaceFile(
+        const { absolute, content } = await readRegularWorkspaceFile(
           sandbox,
           root,
           file,
@@ -272,10 +301,26 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
           typeof input.symbol === 'string' ? input.symbol : undefined,
         );
         if (!options.semanticProvider) {
-          recordAudit(true, 0);
-          return {
-            text: `${relative}:${line}:${column}: semantic provider unavailable for ${action} in current host configuration.`,
-          };
+          const result = await retryOnContentModified(
+            () =>
+              options.service.diagnose(absolute, content, {
+                executionRoot: root,
+                signal: context.signal,
+                activeQuery: true,
+                semantic: {
+                  action,
+                  line,
+                  column,
+                  query: typeof input.query === 'string' ? input.query : undefined,
+                },
+              }),
+            context.signal,
+          );
+          context.signal?.throwIfAborted();
+          if (result.skipped || result.semanticText === undefined)
+            throw new ToolError(`LSP query incomplete (${result.skipped ?? 'unavailable'})`);
+          recordAudit(true);
+          return { text: clampOutput(result.semanticText) };
         }
         const text = await retryOnContentModified(
           () =>
@@ -293,7 +338,12 @@ export function createLspQueryTool(options: CreateLspQueryToolOptions): Tool {
         return { text: clampOutput(text) };
       } catch (err) {
         recordAudit(false, 0);
-        throw err;
+        context.signal?.throwIfAborted();
+        throw new ToolError(
+          err instanceof ToolError && err.message.startsWith('LSP query incomplete')
+            ? err.message
+            : 'LSP query failed',
+        );
       }
     },
   });

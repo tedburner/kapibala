@@ -40,7 +40,7 @@ describe('v0.1.19 M2: Boards 四列看板自动调度、护栏与 Agent 工具',
           return { sessionId: `sess-${card.id}` };
         },
         async sendToCardSession(input) {
-          sentFollowUps.push(input);
+          sentFollowUps.push({ sessionId: input.sessionId, text: input.text });
         },
       },
     });
@@ -96,7 +96,13 @@ describe('v0.1.19 M2: Boards 四列看板自动调度、护栏与 Agent 工具',
     if (!wipFull.ok) expect(wipFull.code).toBe('wip_full');
 
     // 5. c1 提交验收后进入 review，打回时反馈直发原会话并回到 doing
-    const submitted = scheduler.submitCardForReview(c1Res.value.id, '已完成模型定义');
+    expect(scheduler.submitCardForReview(c1Res.value.id, '越权').ok).toBe(false);
+    expect(scheduler.submitCardForReview(c1Res.value.id, '越权', 'other').ok).toBe(false);
+    const submitted = scheduler.submitCardForReview(
+      c1Res.value.id,
+      '已完成模型定义',
+      autoPicked?.sessionId,
+    );
     expect(submitted.ok && submitted.value.column === 'review').toBe(true);
     const rejected = await scheduler.rejectReviewCard(c1Res.value.id, '请补充索引约束');
     expect(rejected.ok && rejected.value.column === 'doing').toBe(true);
@@ -121,7 +127,13 @@ describe('v0.1.19 M2: Boards 四列看板自动调度、护栏与 Agent 工具',
     const home = makeTempDir('kpbl-boards-home2-');
     const ws = makeTempDir('kpbl-boards-ws2-');
     const store = new BoardsStore({ homeDirectory: home, projectKey: 'proj-2' });
-    const scheduler = new BoardScheduler({ store });
+    const scheduler = new BoardScheduler({
+      store,
+      dispatcher: {
+        startCardSession: async () => ({ sessionId: 'test' }),
+        sendToCardSession: async () => {},
+      },
+    });
     const b = scheduler.createBoard({ name: 'B', projectKey: 'proj-2', workspaceRoot: ws });
     if (!b.ok) throw new Error('failed');
     const boardId = b.value.board.id;
@@ -136,18 +148,33 @@ describe('v0.1.19 M2: Boards 四列看板自动调度、护栏与 Agent 工具',
     scheduler.updateCard(added.cardId, { readiness: 'ready' });
     await byName.get('board_claim')!.execute({ cardId: added.cardId }, ctx);
 
-    // 模拟进程重启重新加载
+    // 同一进程不能将活跃派发降级，只有已退出的进程才可回收。
+    expect(new BoardScheduler({ store }).getBoard(boardId)?.cards[0]?.runStatus).toBe('running');
+    const state = store.load();
+    store.save({ ...state, cards: state.cards.map((c) => ({ ...c, ownerPid: undefined })) });
     const reloaded = new BoardScheduler({ store });
     const cardAfterRestart = reloaded.getBoard(boardId)!.cards[0]!;
     expect(cardAfterRestart.column).toBe('doing');
     expect(cardAfterRestart.runStatus).toBe('waiting');
 
-    const submitTool = createBoardTools(reloaded, boardId).find((t) => t.name === 'board_submit')!;
+    await expect(
+      createBoardTools(reloaded, boardId, 'other')
+        .find((t) => t.name === 'board_submit')!
+        .execute({ cardId: added.cardId, summary: '错误会话' }, ctx),
+    ).rejects.toThrow('invalid_column');
+    const submitTool = createBoardTools(reloaded, boardId, 'test').find(
+      (t) => t.name === 'board_submit',
+    )!;
     const subRes = (await submitTool.execute(
       { cardId: added.cardId, summary: '完成交付' },
       ctx,
     )) as { column: string };
     expect(subRes.column).toBe('review');
+    expect(reloaded.acceptCard(added.cardId).ok).toBe(true);
+    expect(await reloaded.claimCard(added.cardId)).toMatchObject({
+      ok: false,
+      code: 'invalid_column',
+    });
 
     // P1 回归：检测间接循环依赖 (A -> B -> A) 并拒绝保存
     const cardB = reloaded.createCard({
@@ -162,4 +189,46 @@ describe('v0.1.19 M2: Boards 四列看板自动调度、护栏与 Agent 工具',
       if (!cycle.ok) expect(cycle.code).toBe('blocked_by_dependency');
     }
   });
+});
+
+it('共享账本串行写入，异步派发预占 WIP 且删除后不会覆盖旁卡', async () => {
+  const store = new BoardsStore({ homeDirectory: makeTempDir('home-'), projectKey: 'p' });
+  let resolve!: (s: { sessionId: string }) => void;
+  const a = new BoardScheduler({
+    store,
+    dispatcher: {
+      startCardSession: () =>
+        new Promise((r) => {
+          resolve = r;
+        }),
+      sendToCardSession: async () => {},
+    },
+  });
+  const workspaceRoot = makeTempDir('project-');
+  const b = a.createBoard({
+    workspaceRoot,
+    name: 'test',
+    projectKey: 'p',
+    parallel: 1,
+    syncToProject: true,
+  });
+  if (!b.ok) throw new Error(b.message);
+  const boardId = b.value.board.id;
+  const other = new BoardScheduler({ store });
+  const x = a.createCard({ boardId, title: 'A', readiness: 'ready' });
+  const y = other.createCard({ boardId, title: 'B', readiness: 'ready' });
+  if (!x.ok || !y.ok) throw new Error('create failed');
+  expect(store.load().cards.map((c) => c.title)).toEqual(['A', 'B']);
+  expect((await other.claimCard(y.value.id)).ok).toBe(false);
+  const pending = a.claimCard(x.value.id);
+  expect(await a.claimCard(y.value.id)).toMatchObject({ ok: false, code: 'wip_full' });
+  other.deleteCard(x.value.id);
+  resolve({ sessionId: 's' });
+  expect((await pending).ok).toBe(false);
+  expect(store.load().cards.map((c) => c.title)).toEqual(['B']);
+  expect(a.submitCardForReview(y.value.id, 'x').ok).toBe(false);
+  a.deleteBoard(boardId);
+  expect(
+    JSON.parse(fs.readFileSync(path.join(workspaceRoot, '.kapibala/boards.json'), 'utf8')).boards,
+  ).toEqual([]);
 });

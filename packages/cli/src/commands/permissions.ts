@@ -226,7 +226,9 @@ function formatRulePreviewLine(r: {
 function printRulesSnapshot(ctx: CommandContext, includeModeHeader: boolean): void {
   const out = resolveCommandOutput(ctx);
   if (includeModeHeader) {
-    out.log(`当前权限模式: ${ctx.session.getMode()}`);
+    out.log(
+      `当前权限模式: ${ctx.session.getPermissionMode?.() === 'plan' ? 'Plan' : ctx.session.getMode()}`,
+    );
     out.log('模式可选: approval | plan | auto | full-access');
   }
   const service = buildService(ctx);

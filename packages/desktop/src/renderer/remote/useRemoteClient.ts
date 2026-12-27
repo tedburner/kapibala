@@ -12,7 +12,6 @@ import {
   type RemoteClientState,
   type RemoteOpenResult,
   describeError,
-  isRemoteExternalSnapshot,
   pendingOperations,
   reduceRemoteEvent,
   toPresentation,
@@ -188,7 +187,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     openSession,
   });
 
-  const externalDeltaHandlerRef = useRef<(params: unknown) => void>(() => {});
+  const externalDeltaHandlerRef = useRef<(params: unknown, delta: boolean) => void>(() => {});
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
@@ -257,8 +256,10 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
         case 'session.event':
           if (message.subscriptionId === current) applyEvent(message.params);
           return;
-        case 'timeline.delta':
-          if (message.subscriptionId === current) externalDeltaHandlerRef.current(message.params);
+        case 'external.delta':
+        case 'external.snapshotChanged':
+          if (current && message.subscriptionId === current)
+            externalDeltaHandlerRef.current(message.params, message.method === 'external.delta');
           return;
         case 'approval.requested': {
           if (message.subscriptionId !== current) return;
@@ -399,11 +400,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     refreshAllSessions,
     sendNative: nativeTurn.send,
   });
-  externalDeltaHandlerRef.current = (raw) => {
-    if (stateRef.current.activeSessionKind === 'external' && isRemoteExternalSnapshot(raw))
-      actions.applyExternalSnapshot(raw);
-  };
-
+  externalDeltaHandlerRef.current = actions.applyExternalFrame;
   const loadEarlier = useRemoteHistory(
     bridge,
     stateRef,

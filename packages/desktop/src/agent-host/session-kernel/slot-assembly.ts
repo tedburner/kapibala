@@ -89,6 +89,7 @@ export class SlotAssembler {
           signal,
         });
         if (autoDecision) return autoDecision;
+        if (slotRef.current) this.host.projectTools?.attention(slotRef.current);
         return this.interactions.approve(slotRef.current, request, signal);
       },
     };
@@ -107,6 +108,7 @@ export class SlotAssembler {
     let handle: ManagedHostSession;
     try {
       handle = await this.create({
+        boardScheduler: this.host.projectTools?.getBoardScheduler(workspace.root),
         projectRoot: workspace.root,
         workspaceRoot: allocatedWorktree ? allocatedWorktree.binding.worktreePath : workspace.root,
         ...(allocatedWorktree ? { worktree: allocatedWorktree.binding } : {}),
@@ -173,6 +175,7 @@ export class SlotAssembler {
       inspectionRevision: 0,
     };
     slotRef.current = slot;
+    this.host.projectTools?.bind(slot);
     const owned = slot;
     slot.inspectionStream = new LatestSnapshot(
       (subscriptionId, snapshot) =>

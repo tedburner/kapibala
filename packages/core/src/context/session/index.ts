@@ -22,12 +22,10 @@ import {
   type PermissionRule,
   type SessionMode,
   validatePermissionRules,
-  visibleTools,
 } from '../../capabilities/security/permissions.js';
-import {
-  type PlanPermissionMode,
-  type PlanReviewHandler,
-  createExitPlanModeTool,
+import type {
+  PlanPermissionMode,
+  PlanReviewHandler,
 } from '../../capabilities/security/plan-mode.js';
 import type {
   PermissionRuleEntry,
@@ -129,7 +127,13 @@ import {
   persistAssistantMessage,
   persistToolMessages,
 } from './persistence.js';
+import {
+  appendSkillSuggestion,
+  forkHistory,
+  renderSkillSuggestionBlock,
+} from './prompt-helpers.js';
 import { assertSignedContinuationStable, verifyPrivateBlockIntegrity } from './request-prepare.js';
+import { SessionPlan } from './session-plan.js';
 import { authorizeExplicitSkill, commitSkillEvents, createSkillResourceAuditor } from './skills.js';
 import { SteerQueue } from './steer-queue.js';
 import type {
@@ -189,60 +193,6 @@ function isPersistedUsage(value: unknown): value is Usage {
  * 每次用户输入产生一个 run；历史与状态经 MessageStore 持久化，恢复后语义连续。
  * 运行或清理进行中，改变状态的公开方法一律被拒绝；Core 不承担任何界面职责。
  */
-/** 把本地词法建议追加到最近一条含文本的 user 投影消息；不改系统提示词前缀。 */
-function appendSkillSuggestion(
-  messages: readonly CanonicalMessage[],
-  text: string,
-): CanonicalMessage[] {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.role !== 'user') continue;
-    if (!message.content.some((block) => block.type === 'text')) continue;
-    return messages.map((item, position) =>
-      position === index
-        ? {
-            ...item,
-            content: [...item.content, { type: 'text', text }],
-          }
-        : item,
-    );
-  }
-  return [...messages];
-}
-
-/** 渲染紧凑技能建议块；正文不加载，只提示模型可按需调用 load_skill。 */
-function renderSkillSuggestionBlock(
-  skills: ReadonlyArray<{ name: string; description: string }>,
-): string {
-  const lines = skills.map((skill) => `- ${skill.name}: ${skill.description}`);
-  return `<suggested-skills>\nPotentially relevant skills (local lexical match; not loaded):\n${lines.join('\n')}\nCall load_skill(name) only when the current task actually needs one of them.\n</suggested-skills>`;
-}
-
-/** 在隔离副本中闭合父工具调用；保留请求前缀，不带入父轮在途或已提交的真实结果。 */
-function forkHistory(
-  prefix: readonly CanonicalMessage[],
-  assistant: CanonicalMessage,
-): CanonicalMessage[] {
-  const results: ToolResultBlock[] = assistant.content
-    .filter((block) => block.type === 'tool_use')
-    .map((block) => ({
-      type: 'tool_result',
-      toolUseId: block.id,
-      content: 'Fork started — processing in background',
-      isError: false,
-    }));
-  return [
-    ...structuredClone([...prefix, assistant]),
-    {
-      id: createMessageId(),
-      role: 'tool',
-      content: results,
-      timestamp: Date.now(),
-      state: 'completed',
-    },
-  ];
-}
-
 /**
  * 单轮主任务绑定：宿主在发起一次运行时随内部选项传入，只作用于这一轮。
  * 前置约束：不进入公开声明，由宿主内部入口构造；profile 与 provider 必须端点一致。
@@ -305,8 +255,7 @@ export class AgentSession {
   private readonly eventLogger: EventLogger;
   private readonly sessionId = createLogId();
   private mode: SessionMode;
-  private permissionMode: PlanPermissionMode = 'default';
-  private planReviewHandler?: PlanReviewHandler;
+  private readonly plan: SessionPlan;
   private readonly permissionRules: readonly PermissionRule[];
   private readonly resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];
   private readonly onPersistApprovalRule?: (
@@ -486,6 +435,18 @@ export class AgentSession {
     this.logger = config.logger;
     validatePermissionRules(config.permissionRules ?? []);
     this.mode = config.mode ?? 'Approval';
+    this.plan = new SessionPlan(
+      this.tools,
+      this.store,
+      this.eventLogger,
+      () => this.context.invalidate(),
+      () => this.mode,
+      () => {
+        this.mode = 'Approval';
+      },
+      () => this.conversationId,
+      config.planOrigin,
+    );
     this.permissionRules = config.permissionRules ?? [];
     this.resolvePermissionRuleEntries = config.resolvePermissionRuleEntries;
     this.onPersistApprovalRule = config.onPersistApprovalRule;
@@ -531,6 +492,7 @@ export class AgentSession {
         )
           throw new Error('Session conversation identity mismatch');
         this.persistentId = state.header.conversationId;
+        this.plan.restore(state.records);
         this.lastKnownStoreLogRevision = state.logRevision;
         this.totalTurns = state.records.filter((r) => r.type === 'run_started').length;
         // 主任务消耗与逐消息消耗共用同一恢复口径：旧记录缺 assistantUsages 时只是没有展示值。
@@ -768,32 +730,20 @@ export class AgentSession {
     return this.mode;
   }
 
-  /** 读取或切换与 `SessionMode` 正交的 Plan 权限轴（`default` | `plan`）。 */
+  /** 正交只读轴独立于原执行档位，分支切换时随因果链恢复。 */
   getPermissionMode(): PlanPermissionMode {
-    return this.permissionMode;
+    return this.plan.value;
   }
-  setPermissionMode(mode: PlanPermissionMode): void {
+  /** 收紧立即生效，放宽等待控制记录持久化成功。 */
+  setPermissionMode(mode: PlanPermissionMode): Promise<void> {
     this.assertIdle('switch plan permission mode');
-    this.permissionMode = mode;
-    this.context.invalidate();
+    return this.plan.change(mode);
   }
-  /** 注册宿主计划审批处理器；注册后在 Plan 模式下暴露 `exit_plan_mode` 并在批准时本 Turn 即刻放宽。 */
+  /** 只允许空闲时切换处理器，以免旧审批回调跨工具快照放宽权限。 */
   setPlanReviewHandler(handler?: PlanReviewHandler): void {
-    this.planReviewHandler = handler;
-    if (!handler) return;
-    this.tools.register(
-      createExitPlanModeTool({
-        reviewHandler: handler,
-        onApproved: () => {
-          this.permissionMode = 'default';
-          if (this.mode === 'Plan') this.mode = 'Auto';
-          this.context.invalidate();
-        },
-        eventLogger: this.eventLogger,
-      }),
-    );
+    this.assertIdle('set plan review handler');
+    this.plan.bind(handler);
   }
-
   /** 空闲时更新模型请求自动退避重试与断流恢复策略；运行中调用抛 SessionBusyError。 */
   setRetryOptions(retry?: ModelRetryOptions): void {
     this.assertIdle('configure retry options');
@@ -949,7 +899,7 @@ export class AgentSession {
         systemPrompt: assembler.assemble(),
         messages: provider.binding ? projectProtocolHistory(history, provider.binding) : history,
         tools: filterToolsForModel(
-          visibleTools(this.tools.list(), this.mode, this.permissionRules),
+          this.plan.visible(this.tools.list(), this.permissionRules),
           profile,
         ).map((t) => ({
           name: t.name,
@@ -983,7 +933,7 @@ export class AgentSession {
       systemPrompt: assembler.assemble(),
       messages: provider.binding ? projectProtocolHistory(history, provider.binding) : history,
       tools: filterToolsForModel(
-        visibleTools(this.tools.list(), this.mode, this.permissionRules),
+        this.plan.visible(this.tools.list(), this.permissionRules),
         profile,
       ).map((tool) => ({
         name: tool.name,
@@ -1048,7 +998,7 @@ export class AgentSession {
     const assembler = this.createPromptAssembler(profile, projectedHistory);
     const sections = assembler.inspectSections();
     const visible = filterToolsForModel(
-      visibleTools(this.tools.list(), this.mode, this.permissionRules),
+      this.plan.visible(this.tools.list(), this.permissionRules),
       profile,
     ).map((tool) => ({
       name: tool.name,
@@ -1253,6 +1203,7 @@ export class AgentSession {
   /** 从状态化存储重载当前活动分支的历史、轮次、用量统计与上下文投影。 */
   private async reloadFromStore(store: StatefulMessageStore): Promise<void> {
     const next = await store.loadState();
+    this.plan.restore(next.records, true);
     this.lastKnownStoreLogRevision = next.logRevision;
     this.history = identifyHistory(await store.load(), 'legacy-sdk');
     this.totalTurns = next.records.filter((record) => record.type === 'run_started').length;
@@ -1612,7 +1563,7 @@ export class AgentSession {
       agentId: this.agentId,
       rootTaskId: this.rootTaskId ?? `root-${this.sessionId}`,
       parentPolicy: {
-        mode: this.mode,
+        mode: this.plan.effective(),
         rules: this.permissionRules,
         availableTools: this.tools.list(),
         workspaceRoot: this.workspaceRoot,
@@ -1880,7 +1831,7 @@ export class AgentSession {
             tools:
               previousRequest?.tools ??
               filterToolsForModel(
-                visibleTools(toolSnapshot.list(), this.mode, this.permissionRules),
+                this.plan.visible(toolSnapshot.list(), this.permissionRules),
                 profile,
               ).map((tool) => ({
                 name: tool.name,
@@ -2066,7 +2017,7 @@ export class AgentSession {
       const inFlightNestedDirs = new Set<string>();
       const inFlightNestedBytes = { value: 0 };
       const executor = new ToolExecutor({
-        hardDenial: (tool) => this.skillRuntime?.denial(tool),
+        hardDenial: (tool, input) => this.plan.deny(tool, input) ?? this.skillRuntime?.denial(tool),
         // 当前 assistant 尚未进入已闭合历史；直接从最终发送的请求和在途批次构造快照。
         forkSnapshot: () => {
           if (!previousRequest || !forkAssistant) return undefined;
@@ -2106,7 +2057,7 @@ export class AgentSession {
         rootTaskId: this.rootTaskId ?? `root-${this.sessionId}`,
         depth: this.depth,
         agentId: this.agentId,
-        mode: () => this.mode,
+        mode: () => this.plan.effective(),
         permissionRules: this.permissionRules,
         resolvePermissionRuleEntries: this.resolvePermissionRuleEntries,
         onPersistApprovalRule: this.onPersistApprovalRule,
@@ -2255,8 +2206,8 @@ export class AgentSession {
         ...(this.managedResultsDir ? { managedResultsDir: this.managedResultsDir } : {}),
         runId,
         getMode: () => this.mode,
-        getPermissionMode: () => this.permissionMode,
-        hasPlanReviewHandler: this.planReviewHandler !== undefined,
+        getPermissionMode: () => this.plan.value,
+        hasPlanReviewHandler: this.plan.bound,
         permissionRules: this.permissionRules,
         retry:
           this.retryOptions || options?.retry
@@ -2529,6 +2480,7 @@ export class AgentSession {
     this.cleanupStarted = true;
     this.cleanupPromise = (async () => {
       const failures: unknown[] = [];
+      await this.plan.flush().catch((error) => failures.push(error));
       for (const plugin of [...this.plugins]) {
         try {
           await plugin.teardown?.();
@@ -2572,7 +2524,7 @@ export class AgentSession {
   ): PromptAssembler {
     const registry = toolRegistry ?? this.tools;
     const tools = filterToolsForModel(
-      visibleTools(toolList ?? registry.list(), this.mode, this.permissionRules),
+      this.plan.visible(toolList ?? registry.list(), this.permissionRules),
       profile,
     );
     const options = {
@@ -2621,7 +2573,7 @@ export class AgentSession {
       runId,
       signal,
       rootDir: this.rootDir,
-      mode: this.mode,
+      mode: this.plan.effective(),
       permissionRules: this.permissionRules,
       approvalChannel: this.approvalChannel,
       approvalCache: this.approvalCache,
@@ -2721,7 +2673,7 @@ export class AgentSession {
           messages,
           signal: options?.signal,
           tools: filterToolsForModel(
-            visibleTools(this.tools.list(), this.mode, this.permissionRules),
+            this.plan.visible(this.tools.list(), this.permissionRules),
             profile,
           ).map((t) => ({
             name: t.name,

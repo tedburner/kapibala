@@ -8,7 +8,7 @@ import {
   resolveSymbolColumn,
   retryOnContentModified,
 } from '../src/host/lsp/query-tool.js';
-import type { LspService } from '../src/host/lsp/service.js';
+import { LspService } from '../src/host/lsp/service.js';
 
 const tempDirs: string[] = [];
 
@@ -113,3 +113,76 @@ describe('v0.1.19 M3: LSP 主动只读查询工具与实时诊断聚合流', () 
     unsub();
   });
 });
+
+it.skipIf(process.platform === 'win32')(
+  '批准后通过真实 stdio 完成四种语义请求，诊断区分空结果、部分失败和取消',
+  async () => {
+    const root = makeTempDir();
+    const home = makeTempDir();
+    const previous = process.env.PATH;
+    const src = path.join(root, 'a.ts');
+    fs.writeFileSync(src, 'const answer = 42');
+    fs.writeFileSync(
+      path.join(home, 'typescript-language-server'),
+      `#!${process.execPath}
+let buf='';
+function reply(data){const s=JSON.stringify({jsonrpc:'2.0',...data});process.stdout.write('Content-Length: '+Buffer.byteLength(s)+'\\r\\n\\r\\n'+s)}
+process.stdin.on('data',chunk=>{
+buf+=chunk;
+while(buf.includes('\\r\\n\\r\\n')){
+const i=buf.indexOf('\\r\\n\\r\\n'),n=Number(buf.slice(16,i));
+if(buf.length<i+4+n)return;
+const m=JSON.parse(buf.slice(i+4,i+4+n));buf=buf.slice(i+4+n);
+if(m.id===1)reply({id:1,result:{capabilities:{}}});
+if(m.method==='textDocument/didOpen')reply({method:'textDocument/publishDiagnostics',params:{uri:m.params.textDocument.uri,diagnostics:[]}});
+if(m.id===2)reply({id:2,result:{name:m.method,position:m.params.position,uri:m.params.textDocument?.uri}});
+}
+})
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = home + path.delimiter + previous;
+    try {
+      const service = new LspService({ homeDirectory: home, projectRoot: root });
+      const audit = vi.fn(async () => {});
+      const tool = createLspQueryTool({
+        executionRoot: root,
+        service,
+        eventLogger: { record: async () => {}, recordAudit: audit },
+      });
+      const ctx = { signal: new AbortController().signal, rootDir: root };
+      await expect(tool.execute({ action: 'hover', file: 'a.ts' }, ctx)).rejects.toThrow();
+      service.approve('typescript');
+      for (const action of ['definition', 'references', 'hover', 'symbols']) {
+        const result = (await tool.execute(
+          { action, file: 'a.ts', line: 1, symbol: 'answer' },
+          ctx,
+        )) as { text: string };
+        expect(result.text).toContain(
+          `textDocument/${action === 'symbols' ? 'documentSymbol' : action}`,
+        );
+        expect(result.text).not.toContain(root);
+        if (action !== 'symbols') expect(result.text).toContain('"character":6');
+      }
+      expect(await tool.execute({ action: 'diagnostics', file: '*.ts' }, ctx)).toMatchObject({
+        status: 'ok',
+        diagnosticCount: 0,
+      });
+      const failed = await tool.execute({ action: 'diagnostics', file: 'missing.ts' }, ctx);
+      expect(failed).toMatchObject({ status: 'failed' });
+      expect(failed).not.toHaveProperty('diagnosticCount');
+      expect(JSON.stringify(failed)).not.toContain(root);
+      expect(audit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fields: expect.objectContaining({ ok: false }) }),
+      );
+      await expect(
+        tool.execute(
+          { action: 'diagnostics', file: 'a.ts' },
+          { ...ctx, signal: AbortSignal.abort() },
+        ),
+      ).rejects.toThrow();
+    } finally {
+      process.env.PATH = previous;
+    }
+  },
+);

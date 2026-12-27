@@ -11,8 +11,7 @@ export * from './types-v0116.js';
 /**
  * 初始化报价；凭证只用于本地认证，不得进入日志或历史。
  * `protocolVersion` 为整数代际，服务端严格相等校验；新增能力通过 `capabilities` 协商。
- * 旧 `{major, minMinor, maxMinor}` 形状已废弃：初始化参数白名单不接受它，
- * 旧客户端会在参数校验阶段得到 `INVALID_PARAMS`，必须升级客户端而不是降级协商。
+ * 已废弃的对象版本号在初始化校验阶段返回 `INVALID_PARAMS`，旧客户端须升级。
  */
 export type ProtocolOffer = {
   protocolVersion: number;
@@ -995,7 +994,8 @@ export type RequestParams = {
   'host/shutdown': Record<string, never>;
 } & import('./types-v019.js').V019RequestParams &
   import('./types-v0116.js').V0116RequestParams &
-  import('./v0118.js').QueueRequests;
+  import('./v0118.js').QueueRequests &
+  import('./project.js').ProjectRequests;
 
 /** 本地协议传输的日志严重度。 */
 export type WireLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';

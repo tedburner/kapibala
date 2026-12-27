@@ -36,3 +36,8 @@
 | I-10 | 2026-12-26 | CLI 握手声明桌面专属能力，纠偏与收件箱缺少分发 | `1ea149d` | `a017b51` | unit | `packages/cli/tests/local-host-logs.test.ts`, `仅协商真实可调用的分诊与纠偏能力，执行前校验控制权` |
 | I-11 | 2026-12-26 | 确认队列为空时原生浏览器仍隐藏，工作台无法截图或执行页面交互 | `1ea149d` | `a017b51` | desktop-e2e | `packages/desktop/e2e/v0118-features.spec.ts`, `v0.1.18：守卫与分诊持久化、CDP 遮挡与导航隔离、模型截图与人工交互、Steer 及分屏切换` |
 | I-12 | 2026-12-27 | GTD 账本写入失败仍展示已结清与撤销提示 | `1ea149d` | `a017b51` | desktop-e2e | `packages/desktop/e2e/v0118-features.spec.ts`, `v0.1.18：守卫与分诊持久化、CDP 遮挡与导航隔离、模型截图与人工交互、Steer 及分屏切换` |
+| I-13 | 2026-12-27 | Plan 展示与执行权限不一致，命令未切换只读状态，重新打开会话丢失规划状态 | unknown | pending | unit | `packages/core/tests/v0119-plan-mode.test.ts`, `packages/cli/tests/permissions-command.test.ts`, `packages/host/tests/turn-model-binding.test.ts` |
+| I-14 | 2026-12-27 | 历史检索误读会话信封与项目归属，删除后仍可命中，查询预算未生效 | unknown | pending | unit | `packages/host/tests/v0119-sqlite-memory.test.ts`, `packages/host/tests/turn-model-binding.test.ts` |
+| I-15 | 2026-12-27 | 看板并发覆盖、虚假派发与非法提交，删除最后一块看板后共享文件仍有残留 | unknown | pending | unit | `packages/host/tests/v0119-boards.test.ts` |
+| I-16 | 2026-12-27 | 外部代理快照使用了错误的远程事件，丢帧或重排时本机消息不完整 | unknown | pending | compat | `packages/desktop/tests/remote-windows.test.ts`, `packages/desktop/tests/m3-timeline-and-receipts.test.ts` |
+| I-17 | 2026-12-27 | 计划审批、看板、诊断和记忆索引缺少桌面操作入口，语义查询未接通语言服务 | unknown | pending | desktop-e2e | `packages/desktop/e2e/v0119-features.spec.ts`, `packages/host/tests/v0119-lsp-query.test.ts` |

@@ -8,6 +8,7 @@ import {
 } from '@kiturone/kapibala-client';
 import { describe, expect, it, vi } from 'vitest';
 import { Preferences } from '../src/main/preferences.js';
+import { subscribeTimelineRecovery } from '../src/renderer/daemon-client.js';
 import { applyExternalDelta, buildExternalDelta } from '../src/shared/external-delta.js';
 
 describe('M3：项目排序持久化、回执重启恢复与外部增量合流', () => {
@@ -131,4 +132,82 @@ describe('M3：项目排序持久化、回执重启恢复与外部增量合流',
     const secondBlock = merged.messages[1]?.blocks[0];
     expect(secondBlock?.kind === 'text' ? secondBlock.text : '').toBe('hello world');
   });
+});
+
+it('增量缺失须重拉，插入与重排严格匹配宿主次序', () => {
+  const snap = (sequence: number, ids: string[]) =>
+    ({
+      sequence,
+      messages: ids.map((id) => ({ id })),
+      session: { id: 's' },
+      approvals: [],
+      notices: [],
+    }) as unknown as Parameters<typeof applyExternalDelta>[0];
+  const a = snap(1, ['A']);
+  const b = snap(4, ['B', 'A']);
+  const c = snap(6, ['C', 'B']);
+  expect(applyExternalDelta(a, buildExternalDelta(a, b))).toEqual(b);
+  expect(() => applyExternalDelta(a, buildExternalDelta(b, c))).toThrow();
+  expect(applyExternalDelta(b, buildExternalDelta(b, c))).toEqual(c);
+});
+
+it('subscribeTimelineRecovery 首次进入 live 不误触发冗余 resync，仅在断连追赶恢复后触发一次', () => {
+  let listener: ((view: { status: string }) => void) | undefined;
+  const unsub = vi.fn();
+  const fakeRuntime = {
+    subscribeTimeline: vi.fn((_sessionId, handlers) => {
+      listener = handlers.onStateChange;
+      return unsub;
+    }),
+  };
+  const recover = vi.fn();
+  const stop = subscribeTimelineRecovery(
+    fakeRuntime as unknown as Parameters<typeof subscribeTimelineRecovery>[0],
+    { sessionId: 's1', workspaceId: 'w1' },
+    recover,
+  );
+
+  // 首次同步到 live 不应触发 recover
+  listener?.({ status: 'syncing' });
+  listener?.({ status: 'live' });
+  expect(recover).toHaveBeenCalledTimes(0);
+
+  // 断连重同步后再回到 live，触发一次 recover
+  listener?.({ status: 'resyncing' });
+  listener?.({ status: 'live' });
+  expect(recover).toHaveBeenCalledTimes(1);
+
+  stop();
+  expect(unsub).toHaveBeenCalledTimes(1);
+});
+
+it('外部订阅的首帧在初始响应前到达时，不遗漏第一条消息', async () => {
+  const { subscribeExternal } = await import('../src/renderer/app/external-subscription.js');
+  const initial = {
+    sequence: 1,
+    session: { id: 's' },
+    messages: [],
+    approvals: [],
+    notices: [],
+  } as unknown as Parameters<typeof buildExternalDelta>[1];
+  const next = { ...initial, sequence: 3, messages: [{ id: 'first' }] } as typeof initial;
+  const params = { workspaceId: 'ws', sessionId: 's', subscriptionId: 'sub' };
+  let receive!: (e: unknown) => void;
+  const off = vi.fn();
+  const api = {
+    onEvent: (listener: typeof receive) => {
+      receive = listener;
+      return off;
+    },
+    external: {
+      subscribe: async () => {
+        receive({ ...params, type: 'external.delta', ...buildExternalDelta(initial, next) });
+        return initial;
+      },
+    },
+  };
+  expect(
+    await subscribeExternal(api as unknown as Parameters<typeof subscribeExternal>[0], params),
+  ).toEqual(next);
+  expect(off).toHaveBeenCalledOnce();
 });

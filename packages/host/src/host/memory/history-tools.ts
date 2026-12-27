@@ -9,14 +9,6 @@ import type { SqliteMemoryIndex } from './sqlite-index.js';
 
 /** 为指定项目的 `SqliteMemoryIndex` 创建 4 个只读闭环检索工具。 */
 export function createHistoryMemoryTools(index: SqliteMemoryIndex): Tool[] {
-  const ensureAvailable = () => {
-    if (!index.isAvailable()) {
-      throw new ToolError(
-        'SQLite history index is unavailable on this Node runtime (requires Node 22+ / Electron 45).',
-      );
-    }
-  };
-
   const historyList = defineTool({
     name: 'history_list',
     description:
@@ -31,14 +23,19 @@ export function createHistoryMemoryTools(index: SqliteMemoryIndex): Tool[] {
       additionalProperties: false,
     },
     metadata: { permissions: ['fs:read'], dangerous: false },
-    async execute(input) {
-      ensureAvailable();
+    async execute(input, context) {
       return {
-        sessions: index.listSessions({
-          limit: typeof input.limit === 'number' ? input.limit : undefined,
-          branch: typeof input.branch === 'string' ? input.branch : undefined,
-          includeArchived: input.includeArchived === true,
-        }),
+        sessions: await index.background(
+          'listSessions',
+          [
+            {
+              limit: typeof input.limit === 'number' ? input.limit : undefined,
+              branch: typeof input.branch === 'string' ? input.branch : undefined,
+              includeArchived: input.includeArchived === true,
+            },
+          ],
+          context.signal,
+        ),
       };
     },
   });
@@ -46,7 +43,7 @@ export function createHistoryMemoryTools(index: SqliteMemoryIndex): Tool[] {
   const historySearch = defineTool({
     name: 'history_search',
     description:
-      'Run SQLite FTS5 BM25 full-text search across past session turns and project memory notes, returning ranked snippets with session IDs and sequence numbers.',
+      'Search (FTS5 when available, otherwise literal text) across past session turns and project memory notes, returning ranked snippets with session IDs and sequence numbers.',
     parameters: {
       type: 'object',
       properties: {
@@ -57,12 +54,15 @@ export function createHistoryMemoryTools(index: SqliteMemoryIndex): Tool[] {
       additionalProperties: false,
     },
     metadata: { permissions: ['fs:read'], dangerous: false },
-    async execute(input) {
-      ensureAvailable();
+    async execute(input, context) {
       const query = typeof input.query === 'string' ? input.query.trim() : '';
       if (!query) throw new ToolError('history_search requires a non-empty query.');
       return {
-        hits: index.search(query, typeof input.limit === 'number' ? input.limit : 15),
+        hits: await index.background(
+          'search',
+          [query, typeof input.limit === 'number' ? input.limit : 15],
+          context.signal,
+        ),
       };
     },
   });
@@ -82,14 +82,17 @@ export function createHistoryMemoryTools(index: SqliteMemoryIndex): Tool[] {
       additionalProperties: false,
     },
     metadata: { permissions: ['fs:read'], dangerous: false },
-    async execute(input) {
-      ensureAvailable();
+    async execute(input, context) {
       const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
       if (!sessionId) throw new ToolError('history_read requires sessionId.');
-      return index.readTurns(
-        sessionId,
-        typeof input.fromSeq === 'number' ? input.fromSeq : 1,
-        typeof input.toSeq === 'number' ? input.toSeq : 20,
+      return index.background(
+        'readTurns',
+        [
+          sessionId,
+          typeof input.fromSeq === 'number' ? input.fromSeq : 1,
+          typeof input.toSeq === 'number' ? input.toSeq : 20,
+        ],
+        context.signal,
       );
     },
   });
@@ -110,12 +113,11 @@ export function createHistoryMemoryTools(index: SqliteMemoryIndex): Tool[] {
       additionalProperties: false,
     },
     metadata: { permissions: ['fs:read'], dangerous: false },
-    async execute(input) {
-      ensureAvailable();
+    async execute(input, context) {
       const sql = typeof input.sql === 'string' ? input.sql : '';
-      return index.queryReadOnlySql(sql);
+      return index.queryReadOnlySql(sql, context.signal);
     },
   });
 
-  return [historyList, historySearch, historyRead, historyQuery];
+  return [historyList, historySearch, historyRead, ...(index.isAvailable() ? [historyQuery] : [])];
 }

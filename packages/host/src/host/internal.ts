@@ -593,3 +593,5 @@ export {
   v0116HostApi,
 } from './v0116-exports.js';
 export { v0117HostApi } from './v0117-exports.js';
+
+export { attachProjectTools } from './session-capabilities.js';

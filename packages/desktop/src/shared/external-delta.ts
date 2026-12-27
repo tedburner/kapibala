@@ -14,6 +14,8 @@ export type ExternalMessage = ExternalSnapshot['messages'][number];
 /** 外部代理单帧增量载荷（与 `contracts.ts` 中 `external.delta` 对齐）。 */
 export interface ExternalDeltaPayload {
   sequence: number;
+  baseSequence: number;
+  messageOrder: string[];
   session: ExternalSnapshot['session'];
   truncatedArchive?: boolean;
   operation?: ExternalSnapshot['operation'];
@@ -50,6 +52,8 @@ export function buildExternalDelta(
   }
   return {
     sequence: next.sequence,
+    baseSequence: prev?.sequence ?? 0,
+    messageOrder: next.messages.map((m) => m.id),
     session: next.session,
     ...(next.truncatedArchive !== undefined ? { truncatedArchive: next.truncatedArchive } : {}),
     ...(next.operation !== undefined ? { operation: next.operation } : {}),
@@ -72,19 +76,7 @@ export function applyExternalDelta(
   prev: ExternalSnapshot,
   delta: ExternalDeltaPayload,
 ): ExternalSnapshot {
-  const removed = new Set(delta.removedMessageIds);
-  const upsertedById = new Map(delta.upsertedMessages.map((msg) => [msg.id, msg]));
-  const merged: ExternalMessage[] = [];
-  const seen = new Set<string>();
-  for (const msg of prev.messages) {
-    if (removed.has(msg.id)) continue;
-    const replacement = upsertedById.get(msg.id);
-    merged.push(replacement ?? msg);
-    seen.add(msg.id);
-  }
-  for (const msg of delta.upsertedMessages) {
-    if (!seen.has(msg.id)) merged.push(msg);
-  }
+  const merged = mergeMessages(prev, delta);
   return {
     session: delta.session,
     sequence: delta.sequence,
@@ -101,4 +93,34 @@ export function applyExternalDelta(
       ? { collaborationRunId: delta.collaborationRunId }
       : {}),
   };
+}
+
+/** 允许合并多次发布，但差分必须精确衔接。顺序清单同时校验漏项、重复 ID 和删除。 */
+export function mergeMessages<T extends { id: string }>(
+  prev: { session: { id: string }; sequence: number; messages: readonly T[] },
+  delta: {
+    session: { id: string };
+    sequence: number;
+    baseSequence: number;
+    messageOrder: string[];
+    upsertedMessages: T[];
+    removedMessageIds: string[];
+  },
+): T[] {
+  if (
+    prev.session.id !== delta.session.id ||
+    prev.sequence !== delta.baseSequence ||
+    delta.sequence < prev.sequence
+  )
+    throw new Error('EXTERNAL_RESYNC_REQUIRED');
+  const items = new Map(prev.messages.map((m) => [m.id, m]));
+  for (const id of delta.removedMessageIds) items.delete(id);
+  for (const msg of delta.upsertedMessages) items.set(msg.id, msg);
+  if (items.size !== delta.messageOrder.length) throw new Error('EXTERNAL_RESYNC_REQUIRED');
+  return delta.messageOrder.map((id) => {
+    const msg = items.get(id);
+    if (!msg) throw new Error('EXTERNAL_RESYNC_REQUIRED');
+    items.delete(id);
+    return msg;
+  });
 }

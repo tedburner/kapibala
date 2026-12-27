@@ -23,6 +23,8 @@ export interface DesktopV0119ServiceOptions {
   readonly homeDirectory: string;
   readonly observability: HostObservabilityHub;
   readonly boardDispatcher?: BoardSessionDispatcher;
+  readonly onBoardChange?: (root: string, scheduler: BoardScheduler) => void;
+  readonly dispatcherForRoot?: (root: string) => BoardSessionDispatcher;
 }
 
 /** 桌面 AgentHost 的 v0.1.19 综合服务（Boards / LSP 诊断 / SQLite 记忆索引 / Plan 权限轴）。 */
@@ -33,7 +35,7 @@ export class DesktopV0119Service {
   private readonly boardSchedulers = new Map<string, BoardScheduler>();
   private readonly memoryIndexes = new Map<string, SqliteMemoryIndex>();
 
-  constructor(options: DesktopV0119ServiceOptions) {
+  constructor(private readonly options: DesktopV0119ServiceOptions) {
     this.homeDirectory = options.homeDirectory;
     this.observability = options.observability;
     this.boardDispatcher = options.boardDispatcher;
@@ -42,19 +44,22 @@ export class DesktopV0119Service {
   /** 按项目物理根获取或创建共享 `BoardScheduler` 实例。 */
   getBoardScheduler(workspaceRoot: string): BoardScheduler {
     const physical = fs.realpathSync.native(workspaceRoot);
-    const project = resolveSessionProject(physical);
+    const project = resolveSessionProject(physical, 'exact');
     const existing = this.boardSchedulers.get(project.projectKey);
     if (existing) return existing;
     const store = new BoardsStore({
       homeDirectory: this.homeDirectory,
       projectKey: project.projectKey,
     });
-    const scheduler = new BoardScheduler({
+    const scheduler: BoardScheduler = new BoardScheduler({
+      onChange: () => this.options.onBoardChange?.(physical, scheduler),
       store,
-      dispatcher: this.boardDispatcher,
+      dispatcher: this.options.dispatcherForRoot?.(physical) ?? this.boardDispatcher,
       eventLogger: this.observability.forDomain('host.boards'),
     });
     this.boardSchedulers.set(project.projectKey, scheduler);
+    if (scheduler.listBoards().some((v) => v.board.autoClaim))
+      queueMicrotask(() => this.options.onBoardChange?.(physical, scheduler));
     return scheduler;
   }
 
@@ -66,7 +71,7 @@ export class DesktopV0119Service {
   /** 按项目物理根获取或创建派生 SQLite + FTS5 记忆索引实例。 */
   getMemoryIndex(workspaceRoot: string): SqliteMemoryIndex {
     const physical = fs.realpathSync.native(workspaceRoot);
-    const project = resolveSessionProject(physical);
+    const project = resolveSessionProject(physical, 'exact');
     const existing = this.memoryIndexes.get(project.projectKey);
     if (existing) return existing;
     const index = new SqliteMemoryIndex({
@@ -91,7 +96,7 @@ export class DesktopV0119Service {
   /** 对指定项目的历史会话与 `MEMORY.md` 执行 FTS5 BM25 检索。 */
   searchMemoryIndex(workspaceRoot: string, query: string, limit = 15): IndexedSearchHit[] {
     const index = this.getMemoryIndex(workspaceRoot);
-    if (!index.isAvailable()) return [];
+
     return index.search(query, limit);
   }
 
@@ -101,14 +106,15 @@ export class DesktopV0119Service {
       index.close();
     }
     this.memoryIndexes.clear();
+    this.boardSchedulers.clear();
   }
 
   /** 切换原生会话的正交 Plan 权限轴。 */
-  setSessionPermissionMode(
+  async setSessionPermissionMode(
     target: { setPermissionMode(mode: PlanPermissionMode): void },
     mode: PlanPermissionMode,
-  ): { permissionMode: PlanPermissionMode } {
-    target.setPermissionMode(mode);
+  ): Promise<{ permissionMode: PlanPermissionMode }> {
+    await target.setPermissionMode(mode);
     return { permissionMode: mode };
   }
 }

@@ -1,12 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { DesktopAPI } from '../shared/contracts.js';
 import * as Dialogs from './app/DesktopDialogs.js';
+import { ProjectBanner } from './app/ProjectPanel.js';
 import { useAppToastBindings } from './app/app-toasts.js';
-import {
-  HostRecoveryBanner,
-  classifyErrorBannerKind,
-  failureMessage,
-} from './app/desktop-helpers.js';
+import { failureMessage } from './app/desktop-helpers.js';
 import { useCollaborationRuns } from './app/useCollaborationRuns.js';
 import { useDesktopRuntime } from './app/useDesktopRuntime.js';
 import { useSessionActions } from './app/useSessionActions.js';
@@ -298,7 +295,6 @@ export function App() {
   );
   const activeHostId = useShellStore((s) => s.activeHostId);
   const activeSurface = useShellStore((s) => s.activeSurface);
-  const errorBannerText = rt.error || rt.facts.error;
 
   if (activeHostId && activeSurface === 'workspace') {
     return <EmbeddedRemoteShell hostId={activeHostId} platform={platform} />;
@@ -319,24 +315,7 @@ export function App() {
         expandedWorkspaces={expandedWorkspaces}
         newDisabled={rt.busy || !rt.workspace?.trusted}
         enabledHarnesses={availableHarnesses}
-        topBanner={
-          errorBannerText ? (
-            <HostRecoveryBanner
-              message={errorBannerText}
-              kind={classifyErrorBannerKind(errorBannerText, Boolean(rt.facts.error))}
-              hasOpenSession={Boolean(rt.opened)}
-              onDismiss={rt.facts.error ? undefined : () => rt.setError('')}
-              onRefreshRun={() => {
-                if (rt.opened) void rt.act(() => rt.client.refreshRun(rt.opened!));
-              }}
-              onResync={() => void rt.act(() => rt.client.resync())}
-              onOpenSettings={() => useShellStore.getState().openSettings('providers')}
-              onReconnect={() =>
-                void api.app.reconnect().catch((e) => rt.setError(failureMessage(e)))
-              }
-            />
-          ) : null
-        }
+        topBanner={<ProjectBanner rt={rt} api={api} actions={actions} />}
         toasts={toasts}
         onDismissToast={onDismissToast}
         launchpadStage={

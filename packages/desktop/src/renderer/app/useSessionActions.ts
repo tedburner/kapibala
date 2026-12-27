@@ -10,6 +10,7 @@ import type {
   SelectedExternalHarness,
 } from '../surfaces/composer/index.js';
 import { failureMessage, findLastUserPrompt } from './desktop-helpers.js';
+import { subscribeExternal } from './external-subscription.js';
 import { executeComposerSend, prependCommandFeedback } from './useComposerSend.js';
 import type { OpenedSession, useDesktopRuntime } from './useDesktopRuntime.js';
 import type { StagedExternalNext } from './useExternalHandoffs.js';
@@ -188,7 +189,7 @@ export function useSessionActions(api: DesktopAPI, rt: RuntimeBag) {
       }
       const navToken = ++rt.externalNavGen.current;
       const subscriptionId = crypto.randomUUID();
-      const snapshot = await api.external.subscribe({
+      const snapshot = await subscribeExternal(api, {
         workspaceId: space.id,
         sessionId,
         subscriptionId,

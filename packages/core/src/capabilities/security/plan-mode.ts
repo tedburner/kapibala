@@ -52,6 +52,12 @@ export type PlanReviewHandler = (
  */
 export const PLAN_MODE_READONLY_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   'read_file',
+  'memory_read',
+  'process_output',
+  'list_agents',
+  'wait_agent',
+  'cron_list',
+  'load_skill',
   'glob',
   'grep',
   'web_fetch',
@@ -106,7 +112,7 @@ export function isToolAllowedInPlanMode(
 }
 
 /**
- * Plan 模式工具面闸门：处于 `plan` 时仅保留白名单工具与非 MCP 的纯 `fs:read` 只读工具；
+ * Plan 模式工具面闸门：处于 `plan` 时仅保留白名单工具与显式授信工具；
  * `default` 时隐藏 `exit_plan_mode`。
  */
 export function filterToolsForPlanMode<
@@ -116,15 +122,10 @@ export function filterToolsForPlanMode<
     return tools.filter((tool) => tool.name !== 'exit_plan_mode');
   }
   return tools.filter((tool) => {
-    if (isToolAllowedInPlanMode(tool.name, options)) return true;
-    if (tool.name.startsWith('mcp__')) return false;
-    const perms = tool.metadata?.permissions;
-    return (
-      !tool.metadata?.dangerous &&
-      Array.isArray(perms) &&
-      perms.length > 0 &&
-      perms.every((p) => p === 'fs:read')
-    );
+    if (tool.name !== 'exit_plan_mode' && options?.trustedReadOnlyTools?.has(tool.name))
+      return true;
+    if (tool.metadata?.source && tool.metadata.source !== 'builtin') return false;
+    return isToolAllowedInPlanMode(tool.name, options);
   });
 }
 
@@ -246,7 +247,8 @@ export function createExitPlanModeTool(options: CreateExitPlanModeToolOptions): 
         })
         .catch(() => {});
       if (result.decision === 'approve') {
-        options.onApproved(submission, result);
+        context.signal?.throwIfAborted();
+        await options.onApproved(submission, result);
         void options.eventLogger
           ?.recordAudit({
             level: 'info',
@@ -263,7 +265,7 @@ export function createExitPlanModeTool(options: CreateExitPlanModeToolOptions): 
             : '';
         return {
           status: 'approved',
-          message: `Plan approved. Plan Mode is now exited and full tool access is enabled for this turn. Proceed with implementation.${note}`,
+          message: `Plan approved. Plan Mode is now exited. The previous permission policy applies. Proceed with implementation.${note}`,
         };
       }
       if (result.decision === 'revise') {

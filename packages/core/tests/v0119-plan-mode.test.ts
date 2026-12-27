@@ -213,3 +213,214 @@ describe('v0.1.19 M1: Plan Mode 正交权限硬闸与 exit_plan_mode 闭环', ()
     expect(res.status).toBe('cancelled');
   });
 });
+
+it.each(['Auto', 'FullAccess'] as const)(
+  'AgentSession 在 %s 下展示与执行共用 Plan 限制，撤销处理器立即生效',
+  async (mode) => {
+    const { AgentSession, defineTool, createRunCommandTool, detectShell } = await import(
+      '../src/index.js'
+    );
+    const { ScriptedProvider } = await import('./helpers/mock.js');
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: 'tool_call_finish',
+          id: 'r',
+          name: 'run_command',
+          input: { command: process.platform === 'win32' ? 'Get-Location' : 'pwd' },
+        },
+        {
+          type: 'tool_call_finish',
+          id: 'w',
+          name: 'mock_write',
+          input: {},
+        },
+        { type: 'message_stop' },
+      ],
+      [
+        {
+          type: 'tool_call_finish',
+          id: 'b',
+          name: 'run_command',
+          input: { command: 'pwd', run_in_background: true },
+        },
+        { type: 'message_stop' },
+      ],
+      [{ type: 'text_delta', text: 'ok' }, { type: 'message_stop' }],
+    ]);
+    const session = new AgentSession({
+      mode,
+      workspaceRoot: process.cwd(),
+      defaultProfile: {
+        id: 'mock',
+        name: 'mock',
+        provider: 'openai-compatible',
+        modelName: 'mock',
+        baseURL: 'http://localhost',
+        apiKeyEnv: 'NONE',
+      },
+      defaultProvider: provider,
+    });
+    const execute = vi.fn(async () => 'ok');
+    const seen: string[][] = [];
+    try {
+      for (const [name, perm] of [
+        ['mock_write', 'fs:write'],
+        ['third_party', 'fs:read'],
+      ] as const)
+        session.tools.register(
+          defineTool({
+            name,
+            description: name,
+            parameters: { type: 'object' },
+            metadata: { permissions: [perm] },
+            execute,
+          }),
+          { source: name === 'mock_write' ? 'builtin' : 'plugin' },
+        );
+      session.tools.register(createRunCommandTool(detectShell({ cwd: process.cwd() })));
+      session.setPlanReviewHandler(async () => ({ decision: 'cancel' }));
+      const retired = session.tools.resolve('exit_plan_mode');
+      session.setPlanReviewHandler(undefined);
+      await session.setPermissionMode('plan');
+      await expect(
+        retired.execute(
+          { title: 'old', summary: 'old', planMarkdown: 'old' },
+          { signal: new AbortController().signal, rootDir: process.cwd() },
+        ),
+      ).rejects.toThrow('PLAN_REVIEW_EXPIRED');
+      session.hooks.on('model:before', async (_, req) => {
+        seen.push(req.tools?.map((t) => t.name) ?? []);
+        return req;
+      });
+      const results = [];
+      for (const prompt of ['inspect', 'background']) {
+        for await (const event of session.run(prompt))
+          if (event.type === 'tool_finish') results.push(event);
+      }
+      expect(execute).not.toHaveBeenCalled();
+      expect(seen[0]).toEqual(['run_command']);
+      expect(results).toEqual([
+        expect.objectContaining({ id: 'r', isError: false }),
+        expect.objectContaining({
+          id: 'w',
+          isError: true,
+          result: expect.stringContaining('PERMISSION_DENIED'),
+        }),
+        expect.objectContaining({
+          id: 'b',
+          isError: true,
+          result: expect.stringContaining('PERMISSION_DENIED'),
+        }),
+      ]);
+      session.setPlanReviewHandler(async () => ({ decision: 'cancel' }));
+    } finally {
+      await session.destroy();
+    }
+  },
+);
+
+it('规划状态只沿会话分支的因果链继承，切回主分支不放宽权限', async () => {
+  const { AgentSession, SessionManager } = await import('../src/index.js');
+  const { ScriptedProvider } = await import('./helpers/mock.js');
+  const fs = await import('node:fs');
+  const home = fs.mkdtempSync(
+    (await import('node:path')).join((await import('node:os')).tmpdir(), 'plan-branch-'),
+  );
+  const manager = new SessionManager({ workspaceRoot: home, homeDirectory: home });
+  const handle = await manager.create();
+  const session = new AgentSession({
+    store: handle.store,
+    workspaceRoot: home,
+    conversationId: handle.conversationId,
+    defaultProvider: new ScriptedProvider([]),
+    defaultProfile: {
+      id: 'local',
+      name: 'test',
+      provider: 'openai-compatible',
+      modelName: 'fixture',
+      apiKeyEnv: 'NONE',
+      baseURL: 'http://localhost',
+    },
+  });
+  try {
+    await session.init();
+    await session.setPermissionMode('plan');
+    const state = await handle.store.loadState();
+    await handle.store.createBranch('other', state.records.at(-1)!.recordId);
+    await session.restoreBranch('other');
+    expect(session.getPermissionMode()).toBe('plan');
+    await session.setPermissionMode('default');
+    await session.restoreBranch('main');
+    expect(session.getPermissionMode()).toBe('plan');
+    await session.restoreBranch('other');
+    expect(session.getPermissionMode()).toBe('default');
+  } finally {
+    await session.destroy();
+    await handle.release();
+    await manager.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it.each(['Auto', 'FullAccess'] as const)('计划获批后同一回合恢复 %s 执行写工具', async (mode) => {
+  const { AgentSession, defineTool } = await import('../src/index.js');
+  const { ScriptedProvider } = await import('./helpers/mock.js');
+  const provider = new ScriptedProvider([
+    [
+      {
+        type: 'tool_call_finish',
+        id: 'proposal',
+        name: 'exit_plan_mode',
+        input: { title: 't', summary: 's', planMarkdown: 'm' },
+      },
+      { type: 'message_stop' },
+    ],
+    [
+      {
+        type: 'tool_call_finish',
+        id: 'after',
+        name: 'write_file',
+        input: { path: 'fixture.txt', content: 'ok' },
+      },
+      { type: 'message_stop' },
+    ],
+    [{ type: 'text_delta', text: 'done' }, { type: 'message_stop' }],
+  ]);
+  const session = new AgentSession({
+    mode,
+    workspaceRoot: process.cwd(),
+    defaultProfile: {
+      id: 'mock',
+      name: 'mock',
+      provider: 'openai-compatible',
+      modelName: 'mock',
+      baseURL: 'http://localhost',
+      apiKeyEnv: 'NONE',
+    },
+    defaultProvider: provider,
+  });
+  const execute = vi.fn(async () => 'ok');
+  session.tools.register(
+    defineTool({
+      name: 'write_file',
+      description: 'write',
+      parameters: { type: 'object' },
+      metadata: { permissions: ['fs:write'] },
+      execute,
+    }),
+  );
+  const review = vi.fn(async () => ({ decision: 'approve' as const }));
+  session.setPlanReviewHandler(review);
+  try {
+    await session.setPermissionMode('plan');
+    for await (const _ of session.run('do it')) {
+    }
+    expect(review).toHaveBeenCalledOnce();
+    expect(session.getPermissionMode()).toBe('default');
+    expect(session.getMode()).toBe(mode);
+    expect(execute).toHaveBeenCalledOnce();
+  } finally {
+    await session.destroy();
+  }
+});

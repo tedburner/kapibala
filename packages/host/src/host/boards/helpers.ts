@@ -85,3 +85,19 @@ export function buildBoardTaskPrompt(
     'Available board tools: board_list, board_add, board_claim, board_submit.',
   ].join('\n');
 }
+
+/** 只在原进程确认退出时降级，权限不足时保留 WIP 占位。 */
+export function recoverCards(loaded: { cards: readonly BoardCard[] }): BoardCard[] {
+  return loaded.cards.map((card) => {
+    if (card.column !== 'doing' || !['dispatched', 'running'].includes(card.runStatus)) return card;
+    if (card.ownerPid) {
+      try {
+        process.kill(card.ownerPid, 0);
+        return card;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') return card;
+      }
+    }
+    return { ...card, runStatus: 'waiting', needsYou: true, dispatchId: undefined };
+  });
+}

@@ -1,3 +1,17 @@
+import type {
+  IndexedSearchHit,
+  IndexedSessionSummary,
+  IndexedTurnRecord,
+  SqliteMemoryIndexStats,
+} from './index-types.js';
+export type {
+  IndexedSessionSummary,
+  IndexedSearchHit,
+  IndexedTurnRecord,
+  SqliteMemoryIndexStats,
+} from './index-types.js';
+import { historyId, parseHistory, textHistory } from './history-source.js';
+import { runSql } from './sql-runner.js';
 /**
  * @fileoverview 基于 Bitter Lesson 范式的 SQLite + FTS5 纯派生闭环记忆索引库。
  *
@@ -12,11 +26,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type EventLogger, resolveSessionProject } from '@kiturone/kapibala';
 import { redactCommonSecrets } from '../redaction.js';
-import { clampSqlRows, validateReadOnlyMemorySql } from './sql-guard.js';
+import { validateReadOnlyMemorySql } from './sql-guard.js';
 import {
   MEMORY_INDEX_SCHEMA_SQL,
   type NodeSqliteDatabase,
-  extractTurnText,
   loadBuiltinSqlite,
   toSafeFtsQuery,
 } from './sqlite-schema.js';
@@ -31,51 +44,6 @@ export interface SqliteMemoryIndexOptions {
   readonly eventLogger?: EventLogger;
 }
 
-/** 历史会话列表条目。 */
-export interface IndexedSessionSummary {
-  readonly sessionId: string;
-  readonly title: string;
-  readonly branch: string;
-  readonly source: string;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-  readonly turnCount: number;
-  readonly archived: boolean;
-}
-
-/** FTS5 检索命中条目。 */
-export interface IndexedSearchHit {
-  readonly kind: 'turn' | 'memory_note';
-  readonly sessionId?: string;
-  readonly seq?: number;
-  readonly recordId?: string;
-  readonly role?: string;
-  readonly notePath?: string;
-  readonly createdAt: number;
-  readonly snippet: string;
-  readonly rank: number;
-}
-
-/** 单条历史回合读取结果。 */
-export interface IndexedTurnRecord {
-  readonly sessionId: string;
-  readonly seq: number;
-  readonly recordId: string;
-  readonly role: string;
-  readonly createdAt: number;
-  readonly toolNames: string;
-  readonly contentText: string;
-}
-
-/** 索引状态统计。 */
-export interface SqliteMemoryIndexStats {
-  readonly available: boolean;
-  readonly dbPath: string;
-  readonly sessionCount: number;
-  readonly turnCount: number;
-  readonly noteCount: number;
-}
-
 /** 基于 `node:sqlite` + FTS5 的项目级派生历史与记忆索引。 */
 export class SqliteMemoryIndex {
   readonly projectKey: string;
@@ -85,8 +53,34 @@ export class SqliteMemoryIndex {
   private readonly eventLogger?: EventLogger;
   private db: NodeSqliteDatabase | null = null;
 
+  private readonly source: Pick<
+    SqliteMemoryIndexOptions,
+    'workspaceRoot' | 'homeDirectory' | 'projectRootMode'
+  >;
+  /** 发布包在独立线程扫描派生数据，源码环境直接运行以便检查相同的解析和事务逻辑。 */
+  async background<K extends 'listSessions' | 'search' | 'readTurns' | 'sync' | 'rebuild'>(
+    method: K,
+    args: Parameters<SqliteMemoryIndex[K]>,
+    signal?: AbortSignal,
+  ): Promise<ReturnType<SqliteMemoryIndex[K]>> {
+    signal?.throwIfAborted();
+    if (import.meta.url.endsWith('.ts')) return Reflect.apply(this[method], this, args);
+    const { runIndexWorker } = await import('./index-worker.js');
+    const result = await runIndexWorker(this.source, method, args, signal);
+    if (method === 'rebuild')
+      this.recordRebuild(result.value as SqliteMemoryIndexStats, result.duration);
+    return result.value as ReturnType<SqliteMemoryIndex[K]>;
+  }
   constructor(options: SqliteMemoryIndexOptions) {
-    const project = resolveSessionProject(options.workspaceRoot, options.projectRootMode);
+    this.source = {
+      workspaceRoot: options.workspaceRoot,
+      homeDirectory: options.homeDirectory,
+      projectRootMode: options.projectRootMode,
+    };
+    const project = resolveSessionProject(
+      options.workspaceRoot,
+      options.projectRootMode ?? 'exact',
+    );
     this.projectKey = project.projectKey;
     const home = fs.realpathSync.native(options.homeDirectory);
     this.sessionsDir = path.join(home, '.kapibala', 'sessions', this.projectKey);
@@ -107,8 +101,14 @@ export class SqliteMemoryIndex {
     if (this.db) return this.db;
     fs.mkdirSync(this.memoryDir, { recursive: true, mode: 0o700 });
     const db = new mod.DatabaseSync(this.dbPath);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
-    db.exec(MEMORY_INDEX_SCHEMA_SQL);
+    try {
+      db.exec('PRAGMA busy_timeout = 2000');
+      db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      db.exec(MEMORY_INDEX_SCHEMA_SQL);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
     try {
       fs.chmodSync(this.dbPath, 0o600);
     } catch {
@@ -124,28 +124,36 @@ export class SqliteMemoryIndex {
   }
 
   /** 增量同步当前项目的 JSONL 会话文件与 `memory/*.md` 笔记到派生 SQLite 索引。 */
-  sync(): SqliteMemoryIndexStats {
+  sync(rebuild = false): SqliteMemoryIndexStats {
     if (!this.isAvailable()) {
       return { available: false, dbPath: this.dbPath, sessionCount: 0, turnCount: 0, noteCount: 0 };
     }
     const db = this.ensureDb();
-    this.syncSessionFiles(db);
-    this.syncMemoryNotes(db);
-    return this.stats();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (rebuild || db.prepare('PRAGMA user_version').get()?.user_version !== 2) {
+        db.exec(
+          'DELETE FROM turns_fts; DELETE FROM turns; DELETE FROM sessions; DELETE FROM sync_watermarks; DELETE FROM memory_notes; DELETE FROM memory_notes_fts; PRAGMA user_version=2;',
+        );
+      }
+      this.syncSessionFiles(db);
+      this.syncMemoryNotes(db);
+      const stats = this.stats();
+      db.exec('COMMIT');
+      return stats;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
-
-  /** 清空并从源 JSONL 与 `memory/*.md` 全量重建派生索引。 */
+  /** 事务内重建，避免删除仍由其他窗口读取的数据库和 WAL。 */
   rebuild(): SqliteMemoryIndexStats {
     const startedAt = Date.now();
-    this.close();
-    try {
-      fs.rmSync(this.dbPath, { force: true });
-      fs.rmSync(`${this.dbPath}-wal`, { force: true });
-      fs.rmSync(`${this.dbPath}-shm`, { force: true });
-    } catch {
-      /* ignore */
-    }
-    const stats = this.sync();
+    const stats = this.sync(true);
+    this.recordRebuild(stats, Date.now() - startedAt);
+    return stats;
+  }
+  private recordRebuild(stats: SqliteMemoryIndexStats, durationMs: number) {
     void this.eventLogger
       ?.recordAudit({
         level: 'info',
@@ -155,11 +163,10 @@ export class SqliteMemoryIndex {
         fields: {
           sessionsIndexed: stats.sessionCount,
           turnsIndexed: stats.turnCount,
-          durationMs: Date.now() - startedAt,
+          durationMs,
         },
       })
       .catch(() => {});
-    return stats;
   }
 
   private syncSessionFiles(db: NodeSqliteDatabase): void {
@@ -185,6 +192,18 @@ export class SqliteMemoryIndex {
       'INSERT INTO turns_fts(rowid, content_text, tool_names) VALUES (?, ?, ?)',
     );
 
+    const files = new Set(entries);
+    for (const row of db
+      .prepare("SELECT source_path FROM sync_watermarks WHERE source_path LIKE '%.jsonl'")
+      .all()) {
+      const file = String(row.source_path);
+      if (files.has(file)) continue;
+      const id = historyId(file);
+      delTurnsFts.run(id);
+      delTurns.run(id);
+      db.prepare('DELETE FROM sessions WHERE session_id=?').run(id);
+      db.prepare('DELETE FROM sync_watermarks WHERE source_path=?').run(file);
+    }
     for (const file of entries) {
       const fullPath = path.join(this.sessionsDir, file);
       let stat: fs.Stats;
@@ -199,75 +218,11 @@ export class SqliteMemoryIndex {
       if (wm && Number(wm.mtime_ms) === mtimeMs && Number(wm.byte_size) === stat.size) {
         continue;
       }
-      const raw = fs.readFileSync(fullPath, 'utf8');
-      const sessionId = file.replace(/\.jsonl$/u, '');
-      let title = sessionId;
-      let branch = '';
-      let createdAt = mtimeMs;
-      let updatedAt = mtimeMs;
-      let archived = 0;
-      const turns: Array<{
-        seq: number;
-        recordId: string;
-        role: string;
-        createdAt: number;
-        toolNames: string;
-        contentText: string;
-      }> = [];
-
-      for (const line of raw.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        if (parsed.type === 'session_meta' || parsed.type === 'metadata') {
-          if (typeof parsed.title === 'string' && parsed.title.trim()) title = parsed.title.trim();
-          if (typeof parsed.gitBranch === 'string') branch = parsed.gitBranch;
-          if (typeof parsed.createdAt === 'number') createdAt = parsed.createdAt;
-          continue;
-        }
-        if (parsed.type === 'archive_state' && typeof parsed.archived === 'boolean') {
-          archived = parsed.archived ? 1 : 0;
-          continue;
-        }
-        const msg =
-          parsed.message && typeof parsed.message === 'object'
-            ? (parsed.message as Record<string, unknown>)
-            : parsed;
-        const role = typeof msg.role === 'string' ? msg.role : '';
-        if (role !== 'user' && role !== 'assistant' && role !== 'tool') continue;
-        const { text, toolNames } = extractTurnText(msg);
-        if (!text && !toolNames) continue;
-        const ts =
-          typeof msg.createdAt === 'number'
-            ? msg.createdAt
-            : typeof parsed.timestamp === 'number'
-              ? parsed.timestamp
-              : mtimeMs;
-        if (turns.length === 0 && role === 'user' && title === sessionId && text) {
-          title = text.split('\n')[0]!.slice(0, 80);
-        }
-        if (ts < createdAt) createdAt = ts;
-        if (ts > updatedAt) updatedAt = ts;
-        turns.push({
-          seq: turns.length + 1,
-          recordId:
-            typeof parsed.id === 'string'
-              ? parsed.id
-              : typeof msg.id === 'string'
-                ? msg.id
-                : `${sessionId}#${turns.length + 1}`,
-          role,
-          createdAt: ts,
-          toolNames,
-          contentText: text,
-        });
-      }
-
+      const { sessionId, title, branch, createdAt, updatedAt, archived, turns } = parseHistory(
+        fs.readFileSync(fullPath, 'utf8'),
+        historyId(file),
+        mtimeMs,
+      );
       delTurnsFts.run(sessionId);
       delTurns.run(sessionId);
       for (const turn of turns) {
@@ -301,27 +256,38 @@ export class SqliteMemoryIndex {
   private syncMemoryNotes(db: NodeSqliteDatabase): void {
     if (!fs.existsSync(this.memoryDir)) return;
     const files = fs.readdirSync(this.memoryDir).filter((f) => f.endsWith('.md'));
-    const delAllNotes = db.prepare('DELETE FROM memory_notes');
-    const delAllFts = db.prepare('DELETE FROM memory_notes_fts');
-    const insNote = db.prepare(
-      'INSERT INTO memory_notes(path, updated_at, byte_size, content_text) VALUES (?, ?, ?, ?)',
-    );
-    const insFts = db.prepare('INSERT INTO memory_notes_fts(path, content_text) VALUES (?, ?)');
-
-    delAllNotes.run();
-    delAllFts.run();
+    const notes = new Set(files);
+    const del = (file: string) => {
+      db.prepare('DELETE FROM memory_notes_fts WHERE path=?').run(file);
+      db.prepare('DELETE FROM memory_notes WHERE path=?').run(file);
+    };
+    for (const row of db.prepare('SELECT path FROM memory_notes').all())
+      if (!notes.has(String(row.path))) del(String(row.path));
     for (const file of files) {
-      const fullPath = path.join(this.memoryDir, file);
-      try {
-        const stat = fs.lstatSync(fullPath);
-        if (!stat.isFile()) continue;
-        const content = redactCommonSecrets(fs.readFileSync(fullPath, 'utf8')).slice(0, 64_000);
-        insNote.run(file, Math.trunc(stat.mtimeMs), stat.size, content);
-        insFts.run(file, content);
-      } catch {
-        /* 跳过不可读或并发删除的笔记文件。 */
+      const target = path.join(this.memoryDir, file);
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile()) {
+        del(file);
+        continue;
       }
+      const old = db
+        .prepare('SELECT updated_at,byte_size FROM memory_notes WHERE path=?')
+        .get(file);
+      if (old?.updated_at === stat.mtimeMs && old.byte_size === stat.size) continue;
+      del(file);
+      const text = redactCommonSecrets(fs.readFileSync(target, 'utf8')).slice(0, 64000);
+      db.prepare('INSERT INTO memory_notes VALUES (?,?,?,?)').run(
+        file,
+        stat.mtimeMs,
+        stat.size,
+        text,
+      );
+      db.prepare('INSERT INTO memory_notes_fts(path,content_text) VALUES (?,?)').run(file, text);
     }
+  }
+  /** 文本模式保留列表、原文和检索能力，SQL 明确提示不可用。 */
+  private fallback() {
+    return textHistory(this.sessionsDir);
   }
 
   stats(): SqliteMemoryIndexStats {
@@ -346,9 +312,23 @@ export class SqliteMemoryIndex {
     readonly branch?: string;
     readonly includeArchived?: boolean;
   }): IndexedSessionSummary[] {
+    const limit = Math.max(1, Math.min(100, Math.trunc(options?.limit ?? 30)));
+    if (!this.isAvailable())
+      return this.fallback()
+        .filter(
+          (r) =>
+            (options?.includeArchived || !r.archived) &&
+            (!options?.branch || r.branch === options.branch),
+        )
+        .slice(0, limit)
+        .map(({ turns, archived, ...s }) => ({
+          ...s,
+          source: 'native',
+          turnCount: turns.length,
+          archived: !!archived,
+        }));
     this.sync();
     const db = this.ensureDb();
-    const limit = Math.max(1, Math.min(100, options?.limit ?? 30));
     const where: string[] = [];
     const params: unknown[] = [];
     if (!options?.includeArchived) {
@@ -380,8 +360,44 @@ export class SqliteMemoryIndex {
     this.sync();
     const safeQuery = toSafeFtsQuery(query);
     if (!safeQuery) return [];
+    const cap = Math.max(1, Math.min(50, Math.trunc(limit)));
+    if (!this.isAvailable()) {
+      const hits: IndexedSearchHit[] = [];
+      for (const session of this.fallback())
+        for (const turn of session.turns) {
+          const pos = turn.contentText.toLowerCase().indexOf(query.toLowerCase());
+          if (pos >= 0)
+            hits.push({
+              kind: 'turn',
+              sessionId: session.sessionId,
+              seq: turn.seq,
+              recordId: turn.recordId,
+              role: turn.role,
+              createdAt: turn.createdAt,
+              snippet: turn.contentText.slice(Math.max(0, pos - 80), pos + 100),
+              rank: 0,
+            });
+          if (hits.length === cap) return hits;
+        }
+      if (fs.existsSync(this.memoryDir))
+        for (const file of fs.readdirSync(this.memoryDir)) {
+          const target = path.join(this.memoryDir, file);
+          if (!file.endsWith('.md') || !fs.lstatSync(target).isFile()) continue;
+          const text = redactCommonSecrets(fs.readFileSync(target, 'utf8'));
+          const pos = text.toLowerCase().indexOf(query.toLowerCase());
+          if (pos >= 0)
+            hits.push({
+              kind: 'memory_note',
+              notePath: file,
+              createdAt: fs.statSync(target).mtimeMs,
+              snippet: text.slice(Math.max(0, pos - 80), pos + 100),
+              rank: 0,
+            });
+          if (hits.length === cap) break;
+        }
+      return hits;
+    }
     const db = this.ensureDb();
-    const cap = Math.max(1, Math.min(50, limit));
 
     const turnHits = db
       .prepare(
@@ -430,6 +446,40 @@ export class SqliteMemoryIndex {
         }),
       );
 
+    // unicode61 将连续汉字视作一个词，补搜字面子串并按原记录去重。
+    if (/\p{Script=Han}/u.test(query) && turnHits.length + noteHits.length < cap) {
+      for (const r of db
+        .prepare(
+          'SELECT session_id,seq,record_id,role,created_at,substr(content_text,max(1,instr(content_text,?)-80),200) AS excerpt FROM turns WHERE instr(content_text,?)>0 ORDER BY id DESC LIMIT ?',
+        )
+        .all(query, query, cap)) {
+        if (!turnHits.some((h) => h.recordId === r.record_id))
+          turnHits.push({
+            kind: 'turn',
+            sessionId: String(r.session_id),
+            seq: Number(r.seq),
+            recordId: String(r.record_id),
+            role: String(r.role),
+            createdAt: Number(r.created_at),
+            snippet: String(r.excerpt),
+            rank: 0,
+          });
+      }
+      for (const r of db
+        .prepare(
+          'SELECT path,updated_at,substr(content_text,max(1,instr(content_text,?)-80),200) AS excerpt FROM memory_notes WHERE instr(content_text,?)>0 LIMIT ?',
+        )
+        .all(query, query, cap)) {
+        if (!noteHits.some((h) => h.notePath === r.path))
+          noteHits.push({
+            kind: 'memory_note',
+            notePath: String(r.path),
+            createdAt: Number(r.updated_at),
+            snippet: String(r.excerpt),
+            rank: 0,
+          });
+      }
+    }
     return [...turnHits, ...noteHits].sort((a, b) => a.rank - b.rank).slice(0, cap);
   }
 
@@ -442,10 +492,20 @@ export class SqliteMemoryIndex {
     readonly truncated: boolean;
   } {
     this.sync();
-    const db = this.ensureDb();
     const start = Math.max(1, Math.trunc(fromSeq));
     const end = Math.max(start, Math.min(start + 100, Math.trunc(toSeq)));
-    const rows = db
+    if (!this.isAvailable()) {
+      const turns: IndexedTurnRecord[] = [];
+      let size = 0;
+      for (const t of this.fallback().find((s) => s.sessionId === sessionId)?.turns ?? []) {
+        if (t.seq < start || t.seq > end) continue;
+        size += t.contentText.length;
+        if (size > 24000) return { turns, truncated: true };
+        turns.push({ ...t, sessionId });
+      }
+      return { turns, truncated: false };
+    }
+    const rows = this.ensureDb()
       .prepare(
         `SELECT session_id, seq, record_id, role, created_at, tool_names, content_text
          FROM turns
@@ -478,10 +538,7 @@ export class SqliteMemoryIndex {
   }
 
   /** 在独立只读连接与四重安全守卫下执行受控 SQL 查询。 */
-  queryReadOnlySql(rawSql: string): {
-    readonly rows: Record<string, unknown>[];
-    readonly truncated: boolean;
-  } {
+  async queryReadOnlySql(rawSql: string, signal?: AbortSignal) {
     const verdict = validateReadOnlyMemorySql(rawSql);
     if (!verdict.ok) {
       void this.eventLogger
@@ -495,17 +552,26 @@ export class SqliteMemoryIndex {
         .catch(() => {});
       throw new Error(`MEMORY_SQL_BLOCKED: ${verdict.reason}`);
     }
-    this.sync();
-    const mod = loadBuiltinSqlite();
-    if (!mod)
-      throw new Error('SQLITE_UNAVAILABLE: current Node runtime does not expose node:sqlite');
-    const ro = new mod.DatabaseSync(this.dbPath, { readOnly: true });
+    await this.background('sync', [], signal);
+    if (!this.isAvailable()) throw new Error('SQLITE_UNAVAILABLE: 请改用 history_search 文本检索');
     try {
-      ro.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 500; PRAGMA temp_store = MEMORY;');
-      const rawRows = ro.prepare(verdict.boundedSql).all();
-      return clampSqlRows(rawRows);
-    } finally {
-      ro.close();
+      const result = await runSql(this.dbPath, verdict.boundedSql, signal);
+      if (result.truncated) await this.sqlAudit('truncated');
+      return result;
+    } catch (e) {
+      await this.sqlAudit('query_interrupted');
+      throw e;
     }
+  }
+  private async sqlAudit(reason: string) {
+    await this.eventLogger
+      ?.recordAudit({
+        level: 'warn',
+        domain: 'host.memory.index',
+        event: 'memory.sql_blocked',
+        sessionId: 'memory',
+        fields: { reason },
+      })
+      .catch(() => {});
   }
 }

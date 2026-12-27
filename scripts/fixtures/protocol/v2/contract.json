@@ -26,7 +26,11 @@
     "cross_project_references",
     "collaboration_review",
     "gtd_inbox",
-    "queue_steer"
+    "queue_steer",
+    "plan_mode",
+    "boards",
+    "lsp_query",
+    "sqlite_memory_index"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",
@@ -416,6 +420,7 @@
     "automation/list",
     "automation/runNow",
     "automation/update",
+    "boards/list",
     "checkpoint/diff",
     "checkpoint/list",
     "checkpoint/restore",
@@ -455,6 +460,7 @@
     "logs/query",
     "logs/stats",
     "lsp/approve",
+    "lsp/diagnosticsGet",
     "lsp/revoke",
     "lsp/status",
     "mcp/oauthLogin",
@@ -462,6 +468,8 @@
     "mcp/oauthStatus",
     "media/readBlob",
     "media/stageBlob",
+    "memory/indexRebuild",
+    "memory/indexStats",
     "memory/state",
     "memory/write",
     "permissions/approveProject",
@@ -487,6 +495,7 @@
     "session/detach",
     "session/list",
     "session/open",
+    "session/setPermissionMode",
     "session/snapshot",
     "watch/cancel",
     "watch/list",
@@ -1044,6 +1053,28 @@
         }
       },
       "required": ["id"],
+      "type": "object"
+    },
+    "boards/list": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "streamEpoch", "controlEpoch"],
       "type": "object"
     },
     "checkpoint/diff": {
@@ -2069,6 +2100,28 @@
       "required": ["languageId"],
       "type": "object"
     },
+    "lsp/diagnosticsGet": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "streamEpoch", "controlEpoch"],
+      "type": "object"
+    },
     "lsp/revoke": {
       "additionalProperties": false,
       "properties": {
@@ -2228,6 +2281,50 @@
         }
       },
       "required": ["base64"],
+      "type": "object"
+    },
+    "memory/indexRebuild": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "streamEpoch", "controlEpoch"],
+      "type": "object"
+    },
+    "memory/indexStats": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "streamEpoch", "controlEpoch"],
       "type": "object"
     },
     "memory/state": {
@@ -3044,6 +3141,32 @@
       "required": ["workspaceRoot", "conversationId"],
       "type": "object"
     },
+    "session/setPermissionMode": {
+      "additionalProperties": false,
+      "properties": {
+        "controlEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "permissionMode": {
+          "enum": ["plan", "default"],
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "streamEpoch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["sessionId", "streamEpoch", "controlEpoch", "permissionMode"],
+      "type": "object"
+    },
     "session/snapshot": {
       "additionalProperties": false,
       "properties": {
@@ -3250,6 +3373,7 @@
     "automation/list": ["automation/list"],
     "automation/runNow": ["automation/runNow"],
     "automation/update": ["automation/update"],
+    "boards/list": ["boards/list"],
     "checkpoint/diff": ["checkpoint/diff"],
     "checkpoint/list": ["checkpoint/list"],
     "checkpoint/restore": ["checkpoint/restore"],
@@ -3289,6 +3413,7 @@
     "logs/query": ["logs/query"],
     "logs/stats": ["logs/stats"],
     "lsp/approve": ["lsp/approve"],
+    "lsp/diagnosticsGet": ["lsp/diagnosticsGet"],
     "lsp/revoke": ["lsp/revoke"],
     "lsp/status": ["lsp/status"],
     "mcp/oauthLogin": ["mcp/oauthLogin"],
@@ -3296,6 +3421,8 @@
     "mcp/oauthStatus": ["mcp/oauthStatus"],
     "media/readBlob": ["media/readBlob"],
     "media/stageBlob": ["media/stageBlob"],
+    "memory/indexRebuild": ["memory/indexRebuild"],
+    "memory/indexStats": ["memory/indexStats"],
     "memory/state": ["memory/state"],
     "memory/write": ["memory/write"],
     "permissions/approveProject": ["permissions/snapshot"],
@@ -3321,6 +3448,7 @@
     "session/detach": ["session/detach"],
     "session/list": ["session/list"],
     "session/open": ["session/open"],
+    "session/setPermissionMode": ["session/setPermissionMode"],
     "session/snapshot": ["snapshot:first", "snapshot:page"],
     "watch/cancel": ["watch/cancel"],
     "watch/list": ["watch/list"],
@@ -4090,6 +4218,37 @@
         }
       },
       "required": ["task"],
+      "type": "object"
+    },
+    "boards/list": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "availableWipSlots": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 512,
+                "type": "string"
+              }
+            },
+            "required": ["id", "name", "availableWipSlots"],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": ["items"],
       "type": "object"
     },
     "checkpoint/diff": {
@@ -10331,6 +10490,52 @@
       "required": ["projectRootDigest", "enabled", "servers"],
       "type": "object"
     },
+    "lsp/diagnosticsGet": {
+      "additionalProperties": false,
+      "properties": {
+        "errorCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "file": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "line": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "message": {
+                "maxLength": 512,
+                "type": "string"
+              }
+            },
+            "required": ["file", "line", "column", "message"],
+            "type": "object"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "warningCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["errorCount", "warningCount", "items"],
+      "type": "object"
+    },
     "lsp/revoke": {
       "additionalProperties": false,
       "properties": {
@@ -10613,6 +10818,50 @@
           "type": "object"
         }
       ]
+    },
+    "memory/indexRebuild": {
+      "additionalProperties": false,
+      "properties": {
+        "noteCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["sessionCount", "turnCount", "noteCount"],
+      "type": "object"
+    },
+    "memory/indexStats": {
+      "additionalProperties": false,
+      "properties": {
+        "noteCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["sessionCount", "turnCount", "noteCount"],
+      "type": "object"
     },
     "memory/state": {
       "additionalProperties": false,
@@ -11636,6 +11885,17 @@
         }
       },
       "required": ["sessionId", "conversationId"],
+      "type": "object"
+    },
+    "session/setPermissionMode": {
+      "additionalProperties": false,
+      "properties": {
+        "permissionMode": {
+          "enum": ["plan", "default"],
+          "type": "string"
+        }
+      },
+      "required": ["permissionMode"],
       "type": "object"
     },
     "snapshot:first": {

@@ -199,6 +199,13 @@ export class PermissionPolicy {
       if (
         !isBuiltinClarification &&
         !isReadOnlyWebFetch &&
+        !(
+          request.toolName === 'run_command' &&
+          request.commandClass === 'read' &&
+          request.shellSafety === 'safe' &&
+          request.shell &&
+          (!request.shell.sandboxEscalation || request.shell.sandboxEscalation === 'none')
+        ) &&
         (request.dangerous ||
           request.capabilities.length === 0 ||
           request.capabilities.some((capability) => capability !== 'fs:read'))
@@ -350,7 +357,8 @@ export function visibleTools(
   return tools.filter(
     (tool) =>
       policy.decide({
-        mode,
+        // 命令是否只读必须等取得最终参数才能判定。展示时仍检查整项拒绝规则。
+        mode: mode === 'Plan' && tool.name === 'run_command' ? 'Approval' : mode,
         toolName: tool.name,
         capabilities: tool.metadata?.permissions ?? [],
         dangerous: tool.metadata?.dangerous,
