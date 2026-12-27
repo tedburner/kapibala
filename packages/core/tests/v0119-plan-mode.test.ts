@@ -221,13 +221,16 @@ it.each(['Auto', 'FullAccess'] as const)(
       '../src/index.js'
     );
     const { ScriptedProvider } = await import('./helpers/mock.js');
+    // Windows 也可能优先使用 Git Bash，按实际解释器选择纯读命令。
+    const shell = detectShell({ cwd: process.cwd() });
+    const command = shell.kind === 'pwsh' || shell.kind === 'powershell' ? 'Get-Location' : 'pwd';
     const provider = new ScriptedProvider([
       [
         {
           type: 'tool_call_finish',
           id: 'r',
           name: 'run_command',
-          input: { command: process.platform === 'win32' ? 'Get-Location' : 'pwd' },
+          input: { command },
         },
         {
           type: 'tool_call_finish',
@@ -242,7 +245,7 @@ it.each(['Auto', 'FullAccess'] as const)(
           type: 'tool_call_finish',
           id: 'b',
           name: 'run_command',
-          input: { command: 'pwd', run_in_background: true },
+          input: { command, run_in_background: true },
         },
         { type: 'message_stop' },
       ],
@@ -278,7 +281,7 @@ it.each(['Auto', 'FullAccess'] as const)(
           }),
           { source: name === 'mock_write' ? 'builtin' : 'plugin' },
         );
-      session.tools.register(createRunCommandTool(detectShell({ cwd: process.cwd() })));
+      session.tools.register(createRunCommandTool(shell));
       session.setPlanReviewHandler(async () => ({ decision: 'cancel' }));
       const retired = session.tools.resolve('exit_plan_mode');
       session.setPlanReviewHandler(undefined);
