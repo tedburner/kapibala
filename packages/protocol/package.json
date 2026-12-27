@@ -1,6 +1,6 @@
 {
   "name": "@kiturone/kapibala-protocol",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "private": true,
   "description": "Kapibala remote access wire contracts: Noise channel, remote application messages and Relay forwarding frames",
   "license": "MIT",
