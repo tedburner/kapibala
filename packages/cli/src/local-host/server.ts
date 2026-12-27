@@ -39,6 +39,7 @@ import {
   DEFAULT_LIMITS,
   type JsonValue,
   type PendingApproval,
+  SERVER_CAPABILITIES,
   type WireRequest,
   negotiateProtocol,
 } from '@kiturone/kapibala-host/protocol';
@@ -286,6 +287,12 @@ function hasV016Capability(caps: ReadonlySet<string>): boolean {
 
 /** 双向服务入口；同一注册表服务多个连接，所有业务调用均先完成初始化。 */
 export class LocalHostServer {
+  /** 固定协议清单包含可选能力。连接只能请求本机可执行的子集，缺少 SQLite 不影响基础会话。 */
+  readonly capabilities: readonly string[] = Object.freeze(
+    SERVER_CAPABILITIES.filter(
+      (cap) => cap !== 'sqlite_memory_index' || Boolean(loadBuiltinSqlite()),
+    ),
+  );
   readonly registry: SessionRegistry;
   readonly observability: HostObservabilityHub;
   readonly external: ExternalSessionService;
@@ -592,7 +599,7 @@ export class LocalHostServer {
         const protocol = negotiateProtocol(request.params);
         if (
           !protocol.ok ||
-          (protocol.value.capabilities.includes('sqlite_memory_index') && !loadBuiltinSqlite())
+          protocol.value.capabilities.some((cap) => !this.capabilities.includes(cap))
         )
           throw new Error('PROTOCOL_MISMATCH');
         initialized = true;

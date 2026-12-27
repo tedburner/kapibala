@@ -4,7 +4,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { LocalClient } from '@kiturone/kapibala-host/client';
 import { loadSettings, trustProject } from '@kiturone/kapibala-host/internal';
-import { PROTOCOL_VERSION, SERVER_CAPABILITIES } from '@kiturone/kapibala-host/protocol';
+import { PROTOCOL_VERSION } from '@kiturone/kapibala-host/protocol';
 import { createStdioTransport } from '@kiturone/kapibala-host/transport';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LocalHostServer } from '../src/local-host/server.js';
@@ -64,8 +64,8 @@ describe('LocalHostServer authorization and trust gates', () => {
       }),
     });
 
-    const controller = await connectClient(server, [...SERVER_CAPABILITIES]);
-    const observer = await connectClient(server, [...SERVER_CAPABILITIES]);
+    const controller = await connectClient(server, [...server.capabilities]);
+    const observer = await connectClient(server, [...server.capabilities]);
     try {
       const created = await controller.client.call('session/create', {
         workspaceRoot: trustedWs,
@@ -143,7 +143,7 @@ describe('LocalHostServer authorization and trust gates', () => {
       }),
     });
 
-    const conn = await connectClient(server, [...SERVER_CAPABILITIES]);
+    const conn = await connectClient(server, [...server.capabilities]);
     try {
       await expect(
         conn.client.call('permissions/approveProject', {
@@ -277,8 +277,8 @@ it('只有持有当前控制权且 runId 一致的连接能向活动运行纠偏
       dispose: async () => {},
     }),
   });
-  const controller = await connectClient(server, SERVER_CAPABILITIES);
-  const observer = await connectClient(server, SERVER_CAPABILITIES);
+  const controller = await connectClient(server, server.capabilities);
+  const observer = await connectClient(server, server.capabilities);
   try {
     const { sessionId } = await controller.client.call('session/create', { workspaceRoot });
     const { streamEpoch, controlEpoch } = await controller.client.call('session/attach', {
