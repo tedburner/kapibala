@@ -41,3 +41,5 @@
 | I-15 | 2026-12-27 | 看板并发覆盖、虚假派发与非法提交，删除最后一块看板后共享文件仍有残留 | unknown | `4767eca` | unit | `packages/host/tests/v0119-boards.test.ts` |
 | I-16 | 2026-12-27 | 外部代理快照使用了错误的远程事件，丢帧或重排时本机消息不完整 | unknown | `4767eca` | compat | `packages/desktop/tests/remote-windows.test.ts`, `packages/desktop/tests/m3-timeline-and-receipts.test.ts` |
 | I-17 | 2026-12-27 | 计划审批、看板、诊断和记忆索引缺少桌面操作入口，语义查询未接通语言服务 | unknown | `4767eca` | desktop-e2e | `packages/desktop/e2e/v0119-features.spec.ts`, `packages/host/tests/v0119-lsp-query.test.ts` |
+| I-18 | 2026-12-27 | 无 SQLite 的运行时请求完整能力集导致基础会话握手被拒 | `4767eca` | `4d52dcc` | unit | `packages/cli/tests/local-host-logs.test.ts` |
+| I-19 | 2026-12-27 | macOS Intel 慢启动耗尽 SQL 查询预算，简单查询也超时 | `4767eca` | `90709e1` | unit | `packages/host/tests/v0119-sql-startup.test.ts`, `packages/host/tests/v0119-sqlite-memory.test.ts` |
