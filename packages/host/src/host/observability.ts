@@ -15,6 +15,7 @@ import {
   projectSafeFields,
   queryLogEvents,
 } from '@kiturone/kapibala';
+import { V0119_LOG_MANIFEST } from './boards/log-manifest.js';
 import { HOST_BROWSER_TOOL_LOG_MANIFEST } from './browser/log-manifest.js';
 
 /**
@@ -373,6 +374,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     description: '全模式可用的零副作用结构化交互澄清提问卡',
   },
   ...HOST_BROWSER_TOOL_LOG_MANIFEST,
+  ...V0119_LOG_MANIFEST,
   run_command: {
     kind: 'tool',
     domain: 'core.process',

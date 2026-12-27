@@ -49,10 +49,13 @@ export const LOG_DOMAINS = [
   'host.gtd',
   'host.security',
   'host.browser',
+  'host.boards',
+  'host.memory.index',
   'desktop.main',
   'desktop.host',
   'desktop.renderer',
   'desktop.browser',
+  'desktop.boards',
 ] as const;
 
 /** 全栈子系统域联合类型；按 `core.*` / `host.*` / `desktop.*` 三层命名前缀组织。 */
@@ -260,6 +263,9 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   'host.hook': ['hookEvent', 'hookSource'],
   'host.terminal': ['ptyBackend', 'cols', 'rows'],
   'host.memory': ['memoryLines', 'memoryBytes', 'pathDigest'],
+  'host.memory.index': ['sessionsIndexed', 'turnsIndexed', 'reason', 'durationMs'],
+  'host.boards': ['boardId', 'cardId', 'reason', 'wipCount'],
+  'desktop.boards': ['boardId', 'cardId', 'reason'],
   'host.insights': ['insightsAttemptId', 'count'],
   'host.lsp': [
     'lspLanguage',
@@ -268,6 +274,10 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
     'lspErrorCount',
     'lspLatencyMs',
     'resourceId',
+    'action',
+    'ok',
+    'durationMs',
+    'diagnosticCount',
   ],
   'host.acp-server': ['acpClientName', 'acpMethod', 'acpMcpCount'],
   'host.remote': [

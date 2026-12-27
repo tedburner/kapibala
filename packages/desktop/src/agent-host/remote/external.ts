@@ -483,7 +483,7 @@ export class RemoteExternalCoordinator {
         {
           kind: 'event',
           connectionId: sub.connectionId,
-          method: REMOTE_EVENTS.externalSnapshotChanged,
+          method: REMOTE_EVENTS.timelineDelta,
           params: { ...projected, subscriptionId: id },
         },
         'data',

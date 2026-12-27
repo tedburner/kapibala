@@ -5,6 +5,8 @@
  */
 
 import { type ReactNode, useEffect, useState } from 'react';
+import type { Output } from '../../../shared/contracts.js';
+import { applyExternalDelta } from '../../../shared/external-delta.js';
 import { splitRows } from '../../../shared/split-rows.js';
 import type { WorkspaceHierarchyNode, WorkspaceHierarchyView } from '../../stores/index.js';
 import { SplitPaneContainer } from './SplitPaneContainer.js';
@@ -109,6 +111,7 @@ function SplitPreview({ node }: { node: WorkspaceHierarchyNode }) {
     const subscriptionId = crypto.randomUUID();
     let alive = true;
     let revision = 0;
+    let lastExternalSnapshot: Output<'external.snapshot'> | undefined;
     const refresh = async () => {
       const rev = ++revision;
       try {
@@ -119,6 +122,7 @@ function SplitPreview({ node }: { node: WorkspaceHierarchyNode }) {
             sessionId: id,
             subscriptionId,
           });
+          lastExternalSnapshot = snapshot;
           next = splitRows(snapshot.messages);
         } else {
           const params = { workspaceId, conversationId: id };
@@ -143,9 +147,14 @@ function SplitPreview({ node }: { node: WorkspaceHierarchyNode }) {
     };
     const off = api.onEvent((event) => {
       if (event.type === 'split.changed' && event.subscriptionId === subscriptionId) void refresh();
-      if (event.type === 'external.snapshotChanged' && event.subscriptionId === subscriptionId) {
-        revision++;
-        setRows(splitRows(event.snapshot.messages));
+      if (event.type === 'external.delta' && event.subscriptionId === subscriptionId) {
+        if (lastExternalSnapshot) {
+          lastExternalSnapshot = applyExternalDelta(lastExternalSnapshot, event);
+          revision++;
+          setRows(splitRows(lastExternalSnapshot.messages));
+        } else {
+          void refresh();
+        }
       }
       if (event.type === 'external.snapshotInvalidated' && event.subscriptionId === subscriptionId)
         void refresh();

@@ -3018,12 +3018,14 @@ export const NOTIFICATION = z.discriminatedUnion('type', [
       workspaceId: id.optional(),
     })
     .strict(),
-  z
-    .object({
-      type: z.literal('external.snapshotChanged'),
+  externalSnapshot
+    .omit({ messages: true })
+    .extend({
+      type: z.literal('external.delta'),
       subscriptionId: id,
       sessionId: id,
-      snapshot: externalSnapshot,
+      upsertedMessages: z.array(message),
+      removedMessageIds: z.array(id),
     })
     .strict(),
   z
@@ -3429,7 +3431,7 @@ export function notificationLane(type: Notification['type']): 'data' | 'control'
     type === 'presentation.event' ||
     type === 'session.runtimeChanged' ||
     type === 'session.inspectionChanged' ||
-    type === 'external.snapshotChanged' ||
+    type === 'external.delta' ||
     type === 'terminal.data'
     ? 'data'
     : 'control';

@@ -8,9 +8,9 @@ import {
 } from '@kiturone/kapibala-client';
 import { describe, expect, it, vi } from 'vitest';
 import { Preferences } from '../src/main/preferences.js';
-import { followTimeline } from '../src/renderer/daemon-client.js';
+import { applyExternalDelta, buildExternalDelta } from '../src/shared/external-delta.js';
 
-describe('M3：项目排序持久化、回执重启恢复与 followTimeline 恢复桥', () => {
+describe('M3：项目排序持久化、回执重启恢复与外部增量合流', () => {
   it('项目排序模式与手动顺序经 Main Preferences 落盘并在重启后完整恢复', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-pref-sort-'));
     try {
@@ -75,33 +75,60 @@ describe('M3：项目排序持久化、回执重启恢复与 followTimeline 恢�
     expect(mem.get('k')).toBeUndefined();
   });
 
-  it('followTimeline 首次进入 live 不误触发冗余 resync，仅在断连追赶恢复后触发一次', () => {
-    let listener: ((view: { status: string }) => void) | undefined;
-    const unsub = vi.fn();
-    const fakeRuntime = {
-      subscribeTimeline: vi.fn((_sessionId, handlers) => {
-        listener = handlers.onStateChange;
-        return unsub;
-      }),
-    };
-    const recover = vi.fn();
-    const stop = followTimeline(
-      fakeRuntime as unknown as Parameters<typeof followTimeline>[0],
-      { sessionId: 's1', workspaceId: 'w1' },
-      recover,
-    );
-
-    // 首次同步到 live 不应触发 recover
-    listener?.({ status: 'syncing' });
-    listener?.({ status: 'live' });
-    expect(recover).toHaveBeenCalledTimes(0);
-
-    // 断连重同步后再回到 live，触发一次 recover
-    listener?.({ status: 'resyncing' });
-    listener?.({ status: 'live' });
-    expect(recover).toHaveBeenCalledTimes(1);
-
-    stop();
-    expect(unsub).toHaveBeenCalledTimes(1);
+  it('external.delta 仅发送新增或变更消息并正确移除删除项', () => {
+    const base = {
+      session: {
+        id: 's1',
+        harnessId: 'claude',
+        harnessName: 'Claude',
+        workspaceRoot: '/tmp/ws',
+        title: 't',
+        status: 'running',
+        createdAt: 1,
+        updatedAt: 1,
+        resumable: true,
+        archived: false,
+      },
+      sequence: 1,
+      messages: [
+        {
+          id: 'm1',
+          role: 'user',
+          state: 'completed',
+          persisted: true,
+          blocks: [{ id: 'b1', kind: 'text', text: 'hi' }],
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          state: 'streaming',
+          persisted: false,
+          blocks: [{ id: 'b2', kind: 'text', text: 'hel' }],
+        },
+      ],
+      approvals: [],
+      notices: [],
+    } as unknown as Parameters<typeof buildExternalDelta>[1];
+    const next = {
+      ...base,
+      sequence: 2,
+      messages: [
+        base.messages[0]!,
+        {
+          id: 'm2',
+          role: 'assistant',
+          state: 'completed',
+          persisted: true,
+          blocks: [{ id: 'b2', kind: 'text', text: 'hello world' }],
+        },
+      ],
+    } as unknown as Parameters<typeof buildExternalDelta>[1];
+    const delta = buildExternalDelta(base, next);
+    expect(delta.upsertedMessages.map((m) => m.id)).toEqual(['m2']);
+    expect(delta.removedMessageIds).toEqual([]);
+    const merged = applyExternalDelta(base, delta);
+    expect(merged.messages).toHaveLength(2);
+    const secondBlock = merged.messages[1]?.blocks[0];
+    expect(secondBlock?.kind === 'text' ? secondBlock.text : '').toBe('hello world');
   });
 });

@@ -54,10 +54,13 @@ export const VIEW_LOG_DOMAINS = [
   'host.gtd',
   'host.security',
   'host.browser',
+  'host.boards',
+  'host.memory.index',
   'desktop.main',
   'desktop.host',
   'desktop.renderer',
   'desktop.browser',
+  'desktop.boards',
 ] as const;
 
 /** 单条脱敏结构化日志视图记录。 */

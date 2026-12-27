@@ -2,7 +2,6 @@ import { type PresentationState, selectMessages } from '@kiturone/kapibala-host/
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   RemoteApproval,
-  RemoteExternalSnapshot,
   RemoteRunReceipt,
   RemoteSnapshot,
 } from '../../shared/remote-window.js';
@@ -13,6 +12,7 @@ import {
   type RemoteClientState,
   type RemoteOpenResult,
   describeError,
+  isRemoteExternalSnapshot,
   pendingOperations,
   reduceRemoteEvent,
   toPresentation,
@@ -188,7 +188,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     openSession,
   });
 
-  const externalSnapHandlerRef = useRef<(snap: RemoteExternalSnapshot) => void>(() => {});
+  const externalDeltaHandlerRef = useRef<(params: unknown) => void>(() => {});
 
   /** 链路变化先撤下写入口并使在途响应作废，只留下重连时需要重新验证的选择。 */
   const reset = useCallback(() => {
@@ -257,10 +257,8 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
         case 'session.event':
           if (message.subscriptionId === current) applyEvent(message.params);
           return;
-        case 'external.snapshotChanged':
-          if (message.subscriptionId === current) {
-            externalSnapHandlerRef.current(message.params as RemoteExternalSnapshot);
-          }
+        case 'timeline.delta':
+          if (message.subscriptionId === current) externalDeltaHandlerRef.current(message.params);
           return;
         case 'approval.requested': {
           if (message.subscriptionId !== current) return;
@@ -401,7 +399,10 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
     refreshAllSessions,
     sendNative: nativeTurn.send,
   });
-  externalSnapHandlerRef.current = (snap) => actions.applyExternalSnapshot(snap);
+  externalDeltaHandlerRef.current = (raw) => {
+    if (stateRef.current.activeSessionKind === 'external' && isRemoteExternalSnapshot(raw))
+      actions.applyExternalSnapshot(raw);
+  };
 
   const loadEarlier = useRemoteHistory(
     bridge,

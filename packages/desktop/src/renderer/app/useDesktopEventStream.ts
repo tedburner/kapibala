@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import type { DesktopAPI } from '../../shared/contracts.js';
+import { applyExternalDelta } from '../../shared/external-delta.js';
 import { applyDesktopPreferencesToDom, useSettingsStore } from '../stores/index.js';
 import type { PreferredShellId } from '../surfaces/settings/index.js';
 import { emitTerminalStreamData } from '../surfaces/workbench/index.js';
@@ -63,20 +64,21 @@ export function useDesktopEventStream(params: {
         void refreshExternalList(event.workspaceId);
         return;
       }
-      if (event.type === 'external.snapshotChanged') {
+      if (event.type === 'external.delta') {
         const prev = activeExternalRef.current;
         if (
           !prev ||
           prev.subscriptionId !== event.subscriptionId ||
-          event.snapshot.sequence < prev.snapshot.sequence
+          event.sequence < prev.snapshot.sequence
         )
           return;
         const now = Date.now();
-        for (const msg of event.snapshot.messages)
+        for (const msg of event.upsertedMessages)
           ledger.markLiveWrite(event.sessionId, msg.id, now);
-        const next = { ...prev, snapshot: event.snapshot };
+        const mergedSnapshot = applyExternalDelta(prev.snapshot, event);
+        const next = { ...prev, snapshot: mergedSnapshot };
         activeExternalRef.current = next;
-        // 推送为累积快照。立即推进水位，流式文本仅提交窗口内最新投影，审批和终态同步显示。
+        // 推送为增量事件。立即推进水位，流式文本仅提交窗口内最新投影，审批和终态同步显示。
         ledger.pushSnapshot(event.subscriptionId, () => {
           const latest = activeExternalRef.current;
           if (latest?.subscriptionId === event.subscriptionId) setActiveExternal(latest);

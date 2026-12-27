@@ -800,6 +800,7 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
     expect(threadFiles).toEqual([
       'CollaborationReviewCard.tsx',
       'ImageAttachmentGallery.tsx',
+      'PlanApprovalCard.tsx',
       'ProcessGroup.tsx',
       'SessionHeader.tsx',
       'SessionStage.tsx',

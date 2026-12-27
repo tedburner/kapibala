@@ -112,13 +112,13 @@ it('外部代理打开与附着会登记订阅并转发实时快照，切离后�
   await Promise.resolve();
   await Promise.resolve();
 
-  const liveSnap = { subscriptionId: 'ext-sub-1', session: { id: 's1', status: 'running' } };
-  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveSnap);
+  const liveDelta = { subscriptionId: 'ext-sub-1', sessionId: 's1', seq: 1 };
+  clients[0]!.onEvent('timeline.delta', 'ext-sub-1', liveDelta);
   expect(post).toHaveBeenLastCalledWith({
     kind: 'event',
-    method: 'external.snapshotChanged',
+    method: 'timeline.delta',
     subscriptionId: 'ext-sub-1',
-    params: liveSnap,
+    params: liveDelta,
   });
 
   request.mockResolvedValueOnce({ subscriptionId: 'ext-sub-2', session: { id: 's2' } });
@@ -129,16 +129,16 @@ it('外部代理打开与附着会登记订阅并转发实时快照，切离后�
   await Promise.resolve();
 
   const beforeStale = post.mock.calls.length;
-  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveSnap);
+  clients[0]!.onEvent('timeline.delta', 'ext-sub-1', liveDelta);
   expect(post).toHaveBeenCalledTimes(beforeStale);
 
-  const nextSnap = { subscriptionId: 'ext-sub-2', session: { id: 's2', status: 'running' } };
-  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-2', nextSnap);
+  const nextDelta = { subscriptionId: 'ext-sub-2', sessionId: 's2', seq: 2 };
+  clients[0]!.onEvent('timeline.delta', 'ext-sub-2', nextDelta);
   expect(post).toHaveBeenLastCalledWith({
     kind: 'event',
-    method: 'external.snapshotChanged',
+    method: 'timeline.delta',
     subscriptionId: 'ext-sub-2',
-    params: nextSnap,
+    params: nextDelta,
   });
 
   let resolveLate!: (value: unknown) => void;

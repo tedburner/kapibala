@@ -53,6 +53,7 @@ import {
   RESULTS,
   type RunReceipt,
 } from '../shared/contracts.js';
+import { buildExternalDelta } from '../shared/external-delta.js';
 import { isRemoteAudit } from '../shared/remote-audit.js';
 import { splitRows } from '../shared/split-rows.js';
 import type { Lane } from '../shared/wire-peer.js';
@@ -1429,17 +1430,17 @@ export class DesktopHost {
           existing.stream.close();
           this.externalStreams.delete(p.subscriptionId);
         }
+        let previousSnapshot: Output<'external.snapshot'> | undefined =
+          RESULTS['external.snapshot'].parse(snap);
         const stream = new LatestSnapshot<Output<'external.snapshot'>>(
-          (subscriptionId, snapshot) =>
-            this.notify(
-              {
-                type: 'external.snapshotChanged',
-                subscriptionId,
-                sessionId: snap.session.id,
-                snapshot,
-              },
+          (subscriptionId, snapshot) => {
+            const delta = buildExternalDelta(previousSnapshot, snapshot);
+            previousSnapshot = snapshot;
+            return this.notify(
+              { type: 'external.delta', subscriptionId, sessionId: snap.session.id, ...delta },
               'data',
-            ),
+            );
+          },
           (subscriptionId) => {
             const staleSub = this.externalStreams.get(subscriptionId);
             if (staleSub) {

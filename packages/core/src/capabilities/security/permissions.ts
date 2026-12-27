@@ -184,21 +184,27 @@ export class PermissionPolicy {
     // shell 写硬禁区与 PathSandbox 同源：命中即拒绝，不产生审批请求，FullAccess 也不放行。
     if (request.protectedTarget !== undefined)
       return { decision: 'deny', source: 'protected_path' };
-    const isBuiltinClarification = request.toolName === 'ask_question' && !request.dangerous;
+    const isBuiltinClarification =
+      (request.toolName === 'ask_question' || request.toolName === 'exit_plan_mode') &&
+      !request.dangerous;
     const isReadOnlyWebFetch =
       request.toolName === 'web_fetch' &&
       !request.dangerous &&
       request.capabilities.length === 1 &&
       request.capabilities[0] === 'net:outbound';
-    if (
-      request.mode === 'Plan' &&
-      !isBuiltinClarification &&
-      !isReadOnlyWebFetch &&
-      (request.dangerous ||
-        request.capabilities.length === 0 ||
-        request.capabilities.some((capability) => capability !== 'fs:read'))
-    ) {
-      return { decision: 'deny', source: 'plan' };
+    if (request.mode === 'Plan') {
+      if (request.toolName.startsWith('mcp__')) {
+        return { decision: 'deny', source: 'plan' };
+      }
+      if (
+        !isBuiltinClarification &&
+        !isReadOnlyWebFetch &&
+        (request.dangerous ||
+          request.capabilities.length === 0 ||
+          request.capabilities.some((capability) => capability !== 'fs:read'))
+      ) {
+        return { decision: 'deny', source: 'plan' };
+      }
     }
     const matches = (rule: PermissionRule): boolean => {
       if (rule.tool !== undefined) return rule.tool === request.toolName;

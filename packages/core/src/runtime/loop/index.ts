@@ -1,10 +1,5 @@
-import {
-  type PermissionRule,
-  type SessionMode,
-  visibleTools,
-} from '../../capabilities/security/permissions.js';
-import { toToolDefinition } from '../../capabilities/tools/index.js';
-import { filterToolsForModel } from '../../capabilities/tools/model-visibility.js';
+import type { PermissionRule, SessionMode } from '../../capabilities/security/permissions.js';
+import { buildLoopToolDefinitions } from '../../capabilities/security/plan-mode.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import {
   AbortError,
@@ -89,8 +84,9 @@ export class AgentLoop {
   private readonly eventLogger?: EventLogger;
   private readonly sessionId?: string;
   private readonly runId?: string;
-  private readonly getMode: () => SessionMode;
-  private readonly permissionRules: readonly PermissionRule[];
+  private readonly resolveRequestTools: (
+    tools: readonly import('../../capabilities/tools/index.js').Tool[],
+  ) => ToolDefinition[];
   private readonly retry?: ModelRetryOptions;
 
   constructor(options: AgentLoopOptions) {
@@ -120,8 +116,16 @@ export class AgentLoop {
     this.eventLogger = options.eventLogger;
     this.sessionId = options.sessionId;
     this.runId = options.runId;
-    this.getMode = options.getMode ?? (() => 'Approval');
-    this.permissionRules = options.permissionRules ?? [];
+    const getMode = options.getMode ?? (() => 'Approval');
+    const permissionRules = options.permissionRules ?? [];
+    this.resolveRequestTools = (tools) =>
+      buildLoopToolDefinitions(tools, {
+        getMode,
+        permissionRules,
+        getPermissionMode: options.getPermissionMode,
+        hasPlanReviewHandler: options.hasPlanReviewHandler === true,
+        modelProfile: options.modelProfile,
+      });
     this.retry = options.retry;
   }
 
@@ -159,10 +163,7 @@ export class AgentLoop {
         messages: this.projectHistory ? this.projectHistory(history) : structuredClone(history),
         tools: this.toolDefinitions
           ? structuredClone([...this.toolDefinitions])
-          : filterToolsForModel(
-              visibleTools(toolSnapshot.list(), this.getMode(), this.permissionRules),
-              this.modelProfile,
-            ).map(toToolDefinition),
+          : this.resolveRequestTools(toolSnapshot.list()),
         signal: this.signal,
         context: this.runId ? { runId: this.runId, modelId: this.modelId } : undefined,
         ...(this.modelProfile ? { supportsVision: this.modelProfile.supportsVision === true } : {}),

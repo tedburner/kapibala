@@ -204,6 +204,11 @@ export function operationId(): string {
   ].join('-');
 }
 
+/** 判断 `timeline.delta` 载荷是否为外部代理会话的实时快照帧。 */
+export function isRemoteExternalSnapshot(raw: unknown): raw is RemoteExternalSnapshot {
+  return Boolean(raw && typeof raw === 'object' && 'session' in raw && 'messages' in raw);
+}
+
 /** 把桥接拒绝原因收敛成固定错误码；未知异常不向用户泄漏内部措辞。 */
 export function describeError(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
