@@ -51,6 +51,7 @@ export type SessionRecordType =
   | 'branch_summary'
   | 'archive_state'
   | 'pin_state'
+  | 'plan_state'
   | 'mode_state'
   | 'watch_state'
   | 'worktree_binding';

@@ -49,6 +49,7 @@ export type LspSkippedReason =
 
 /** 诊断请求结果；`skipped` 说明为何未产生诊断。 */
 export interface LspDiagnosticsResult {
+  semanticText?: string;
   fileDigest?: string;
   languageId?: string;
   skipped?: LspSkippedReason;

@@ -145,6 +145,7 @@ export class RemoteExternalCoordinator {
     params: {
       workspaceId: string;
       harnessId: string;
+      deltas?: true;
       prompt?: string;
       modelId?: string;
       modeId?: string;
@@ -192,19 +193,19 @@ export class RemoteExternalCoordinator {
       }
     }
     this.onSummaryBump(params.workspaceId);
-    return this.subscribe(context, params.workspaceId, ws.root, latest, deviceKey);
+    return this.subscribe(context, params.workspaceId, ws.root, latest, deviceKey, params.deltas);
   }
 
   /** 附着已有外部代理会话并订阅其后续快照更新。 */
   attach(
     context: RemoteCallContext,
-    params: { workspaceId: string; sessionId: string },
+    params: { workspaceId: string; sessionId: string; deltas?: true },
     deviceKey: string,
   ): RemoteExternalSnapshot {
     const external = this.requireExternal();
     const ws = this.requireWorkspace(deviceKey, params.workspaceId);
     const snap = external.getSnapshot(params.sessionId, ws.root);
-    return this.subscribe(context, params.workspaceId, ws.root, snap, deviceKey);
+    return this.subscribe(context, params.workspaceId, ws.root, snap, deviceKey, params.deltas);
   }
 
   /** 核对外部代理受理状态，不跨授权范围读取结果正文。 */
@@ -452,6 +453,7 @@ export class RemoteExternalCoordinator {
     workspaceRoot: string,
     snap: ViewExternalSnapshot,
     deviceKey: string,
+    deltas = false,
   ): RemoteExternalSnapshot {
     const external = this.requireExternal();
     this.onDropNativeForConnection(context.connection.connectionId);
@@ -469,6 +471,12 @@ export class RemoteExternalCoordinator {
     };
     this.subscriptions.set(id, sub);
     this.byConnection.set(context.connection.connectionId, id);
+    const initial = projectExternalSnapshot(
+      snap,
+      this.host.settings.captureRedactor(workspaceId),
+      id,
+    );
+    let previous = initial;
     const flush = (): void => {
       if (this.subscriptions.get(id) !== sub || sub.inFlight || !sub.pending) return;
       if (!this.host.grants.allowsWorkspace(sub.deviceKey, sub.workspaceId, this.host.workspaces)) {
@@ -483,11 +491,14 @@ export class RemoteExternalCoordinator {
         {
           kind: 'event',
           connectionId: sub.connectionId,
-          method: REMOTE_EVENTS.externalSnapshotChanged,
-          params: { ...projected, subscriptionId: id },
+          method: deltas ? REMOTE_EVENTS.externalDelta : REMOTE_EVENTS.externalSnapshotChanged,
+          params: deltas
+            ? { ...projectRemoteDelta(previous, projected), subscriptionId: id }
+            : { ...projected, subscriptionId: id },
         },
         'data',
       );
+      previous = projected;
       if (sent && typeof (sent as PromiseLike<unknown>).then === 'function') {
         sub.inFlight = true;
         void Promise.resolve(sent as PromiseLike<unknown>)
@@ -529,8 +540,7 @@ export class RemoteExternalCoordinator {
         }, REMOTE_EXTERNAL_COALESCE_MS);
       }
     });
-    const redact = this.host.settings.captureRedactor(workspaceId);
-    return projectExternalSnapshot(snap, redact, id);
+    return initial;
   }
 
   private drop(subscriptionId: string): void {
@@ -554,5 +564,19 @@ function externalScope(sub: ExternalSubscription) {
     workspaceId: sub.workspaceId,
     sessionId: sub.sessionId,
     epoch: 0,
+  };
+}
+
+/** 只比较已脱敏、已裁剪的相邻投影，避免泄漏完整历史或原文。 */
+export function projectRemoteDelta(prev: RemoteExternalSnapshot, next: RemoteExternalSnapshot) {
+  const { messages, subscriptionId: _, ...rest } = next;
+  const old = new Map(prev.messages.map((m) => [m.id, JSON.stringify(m)]));
+  const ids = new Set(messages.map((m) => m.id));
+  return {
+    ...rest,
+    baseSequence: prev.sequence,
+    messageOrder: messages.map((m) => m.id),
+    upsertedMessages: messages.filter((m) => JSON.stringify(m) !== old.get(m.id)),
+    removedMessageIds: [...old.keys()].filter((id) => !ids.has(id)),
   };
 }

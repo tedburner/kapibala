@@ -44,6 +44,7 @@ export * from './capabilities/shell/sandbox.js';
 export * from './capabilities/shell/tool.js';
 export * from './capabilities/security/sandbox.js';
 export * from './capabilities/security/permissions.js';
+export * from './capabilities/security/plan-mode.js';
 export * from './capabilities/security/rules.js';
 export * from './capabilities/security/approval.js';
 export * from './capabilities/security/auto-review-floor.js';

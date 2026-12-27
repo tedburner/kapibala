@@ -228,6 +228,7 @@ export const ExternalListResult = z
 /** `external.open`：在授权工作区启动一条外部代理（ACP/CLI）会话并附着订阅。 */
 export const ExternalOpenParams = z
   .object({
+    deltas: z.literal(true).optional(),
     workspaceId,
     harnessId: id,
     prompt: z.string().min(1).optional(),
@@ -244,7 +245,9 @@ export const ExternalOpenParams = z
   );
 
 /** `external.attach`：附着已有外部代理会话并订阅其快照更新。 */
-export const ExternalAttachParams = z.object({ workspaceId, sessionId: id }).strict();
+export const ExternalAttachParams = z
+  .object({ workspaceId, sessionId: id, deltas: z.literal(true).optional() })
+  .strict();
 
 /** `external.prompt`：向已附着的外部代理会话发送一轮文字输入。 */
 export const ExternalPromptParams = z

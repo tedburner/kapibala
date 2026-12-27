@@ -1,10 +1,4 @@
-import {
-  type PermissionRule,
-  type SessionMode,
-  visibleTools,
-} from '../../capabilities/security/permissions.js';
-import { toToolDefinition } from '../../capabilities/tools/index.js';
-import { filterToolsForModel } from '../../capabilities/tools/model-visibility.js';
+import { buildLoopToolDefinitions } from '../../capabilities/security/plan-mode.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import {
   AbortError,
@@ -46,6 +40,7 @@ import type { ToolExecutor } from '../executor/index.js';
 import {
   assertAssistantMessageUntampered,
   assertHookToolDefinitionsIntact,
+  restrictPlanRequest,
   snapshotAssistantIntegrity,
 } from './hook-integrity.js';
 import { buildSteerCanonicalMessage, sleepWithAbort } from './steer-helper.js';
@@ -89,8 +84,10 @@ export class AgentLoop {
   private readonly eventLogger?: EventLogger;
   private readonly sessionId?: string;
   private readonly runId?: string;
-  private readonly getMode: () => SessionMode;
-  private readonly permissionRules: readonly PermissionRule[];
+  private readonly planning: () => boolean;
+  private readonly resolveRequestTools: (
+    tools: readonly import('../../capabilities/tools/index.js').Tool[],
+  ) => ToolDefinition[];
   private readonly retry?: ModelRetryOptions;
 
   constructor(options: AgentLoopOptions) {
@@ -120,8 +117,14 @@ export class AgentLoop {
     this.eventLogger = options.eventLogger;
     this.sessionId = options.sessionId;
     this.runId = options.runId;
-    this.getMode = options.getMode ?? (() => 'Approval');
-    this.permissionRules = options.permissionRules ?? [];
+    const getMode = options.getMode ?? (() => 'Approval');
+    this.planning = () => getMode() === 'Plan' || options.getPermissionMode?.() === 'plan';
+    this.resolveRequestTools = (tools) =>
+      buildLoopToolDefinitions(tools, {
+        ...options,
+        getMode,
+        permissionRules: options.permissionRules ?? [],
+      });
     this.retry = options.retry;
   }
 
@@ -159,10 +162,7 @@ export class AgentLoop {
         messages: this.projectHistory ? this.projectHistory(history) : structuredClone(history),
         tools: this.toolDefinitions
           ? structuredClone([...this.toolDefinitions])
-          : filterToolsForModel(
-              visibleTools(toolSnapshot.list(), this.getMode(), this.permissionRules),
-              this.modelProfile,
-            ).map(toToolDefinition),
+          : this.resolveRequestTools(toolSnapshot.list()),
         signal: this.signal,
         context: this.runId ? { runId: this.runId, modelId: this.modelId } : undefined,
         ...(this.modelProfile ? { supportsVision: this.modelProfile.supportsVision === true } : {}),
@@ -189,7 +189,8 @@ export class AgentLoop {
         assertHookToolDefinitionsIntact(request, toolSnapshot);
       }
       if (this.prepareRequest) request = yield* this.prepareRequest(request, history);
-
+      if (this.planning())
+        request = restrictPlanRequest(request, toolSnapshot, this.resolveRequestTools);
       yield {
         type: 'step_log',
         log: {

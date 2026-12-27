@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { AgentSession, SessionManager } from '@kiturone/kapibala';
 import { LocalClient } from '@kiturone/kapibala-host/client';
+import { loadBuiltinSqlite } from '@kiturone/kapibala-host/host';
 import { CliModelBindings } from '@kiturone/kapibala-host/internal';
 import {
   ProjectMemoryStore,
@@ -14,6 +15,7 @@ import {
   createUserSettingsSkeleton,
   loadSettings,
   saveGlobalSettings,
+  trustProject,
 } from '@kiturone/kapibala-host/internal';
 import { registerBuiltinTools } from '@kiturone/kapibala-host/internal';
 import type { WireEvent } from '@kiturone/kapibala-host/protocol';
@@ -122,7 +124,8 @@ describe('no-key CLI and local-host matrix', () => {
   it('injects project memory and reads topic notes in the CLI root session', async () => {
     const { root, homeDir } = workspace();
     const server = await localServer();
-    configure(homeDir, server, 'chat', 'fixture-chat');
+    const settings = configure(homeDir, server, 'chat', 'fixture-chat');
+    trustProject(settings, root, { homeDir });
     const memory = new ProjectMemoryStore({ homeDirectory: homeDir, workspaceRoot: root });
     await memory.write('MEMORY.md', 'Deployment notes live in deploy.md.');
     await memory.write('deploy.md', 'Use the staging environment for smoke tests.');
@@ -152,6 +155,22 @@ describe('no-key CLI and local-host matrix', () => {
     );
 
     expect(stdout).toContain('memory read complete');
+    const names = (server.requests[0]!.body.tools as { function: { name: string } }[]).map(
+      (tool) => tool.function.name,
+    );
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'history_search',
+        'history_read',
+        'history_list',
+        'board_list',
+        'board_claim',
+        'board_add',
+        'board_submit',
+        'lsp_query',
+      ]),
+    );
+    expect(names).not.toContain('exit_plan_mode');
     expect(server.requests[0]?.body.messages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -166,6 +185,66 @@ describe('no-key CLI and local-host matrix', () => {
           role: 'tool',
           tool_call_id: 'memory-call',
           content: expect.stringContaining('Use the staging environment for smoke tests.'),
+        }),
+      ]),
+    );
+    server.assertConsumed();
+  });
+
+  it('无 SQLite 进程使用文本检索，显式非交互 Plan 在发出请求前拒绝', async () => {
+    const { root, homeDir } = workspace();
+    const server = await localServer();
+    const settings = configure(homeDir, server, 'chat', 'fixture-chat');
+    trustProject(settings, root, { homeDir });
+    const memory = new ProjectMemoryStore({ homeDirectory: homeDir, workspaceRoot: root });
+    await memory.write('MEMORY.md', '用户喜欢蓝瓶咖啡');
+    const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const invoke = (...args: string[]) =>
+      promisify(execFile)(
+        process.execPath,
+        [
+          ...(process.allowedNodeEnvironmentFlags.has('--no-experimental-sqlite')
+            ? ['--no-experimental-sqlite']
+            : []),
+          bin,
+          '--disable-shell',
+          '--no-mcp',
+          '--prompt',
+          'search notes',
+          ...args,
+        ],
+        {
+          cwd: root,
+          timeout: 15000,
+          env: {
+            HOME: homeDir,
+            USERPROFILE: homeDir,
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+          },
+        },
+      );
+    await expect(invoke('--permission', 'plan')).rejects.toMatchObject({
+      stderr: expect.stringContaining('INTERACTIVE_PLAN_REQUIRED'),
+    });
+    expect(server.requests).toHaveLength(0);
+    server.script(
+      'chat',
+      {
+        kind: 'tools',
+        calls: [{ id: 'text-search', name: 'history_search', input: { query: '咖啡' } }],
+      },
+      { kind: 'text', text: 'done' },
+    );
+    await invoke();
+    const tools = server.requests[0]!.body.tools as { function: { name: string } }[];
+    expect(tools.map((t) => t.function.name)).not.toContain('history_query');
+    expect(server.requests[1]!.body.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'tool',
+          tool_call_id: 'text-search',
+          content: expect.stringContaining('蓝瓶咖啡'),
         }),
       ]),
     );
@@ -269,18 +348,34 @@ describe('no-key CLI and local-host matrix', () => {
         chunks: ['before ', 'fixture-model-', 'key-0001', ' after'],
       },
     );
-    configure(homeDir, server, 'responses', 'fixture-responses');
+    const settings = configure(homeDir, server, 'responses', 'fixture-responses');
+    trustProject(settings, root, { homeDir });
     const factory = createResourceFactory({ homeDir });
     const host = new LocalHostServer({ homeDir, create: factory.create });
     const [wire, peer] = pair();
     const serving = host.accept(peer);
     const approvals: string[] = [];
-    const client = await LocalClient.connect(wire, offer, {
-      approval: async (request) => {
-        approvals.push(request.target);
-        return 'allow_once';
+    const client = await LocalClient.connect(
+      wire,
+      {
+        ...offer,
+        capabilities: [
+          'sessions',
+          'approval',
+          'question',
+          'plan_mode',
+          'lsp_query',
+          'boards',
+          ...(loadBuiltinSqlite() ? ['sqlite_memory_index'] : []),
+        ],
       },
-    });
+      {
+        approval: async (request) => {
+          approvals.push(request.target);
+          return 'allow_once';
+        },
+      },
+    );
     const events: WireEvent[] = [];
     client.subscribe((event) => events.push(event));
     try {
@@ -291,6 +386,25 @@ describe('no-key CLI and local-host matrix', () => {
         sessionId: created.sessionId,
         mode: 'control',
       })) as { sessionId: string; streamEpoch: string; controlEpoch: string };
+      const scope = {
+        sessionId: control.sessionId,
+        streamEpoch: control.streamEpoch,
+        controlEpoch: control.controlEpoch,
+      };
+      expect(await client.call('boards/list', scope)).toEqual({ items: [] });
+      expect(await client.call('lsp/diagnosticsGet', scope)).toEqual({
+        items: [],
+        errorCount: 0,
+        warningCount: 0,
+      });
+      for (const permissionMode of ['plan', 'default'] as const)
+        expect(
+          await client.call('session/setPermissionMode', { ...scope, permissionMode }),
+        ).toEqual({ permissionMode });
+      if (loadBuiltinSqlite()) {
+        for (const method of ['memory/indexStats', 'memory/indexRebuild'] as const)
+          expect(await client.call(method, scope)).toMatchObject({ sessionCount: 1 });
+      }
       const operationId = 'host-operation';
       const started = (await client.call('run/start', {
         sessionId: control.sessionId,

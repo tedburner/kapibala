@@ -212,6 +212,14 @@ export const REQUEST_SCHEMAS = {
     },
     ['offset', 'limit'],
   ),
+  'session/setPermissionMode': object({
+    ...control,
+    permissionMode: enumeration('plan', 'default'),
+  }),
+  'boards/list': object(control),
+  'lsp/diagnosticsGet': object(control),
+  'memory/indexStats': object(control),
+  'memory/indexRebuild': object(control),
   'run/steer': object({
     ...control,
     runId: id,

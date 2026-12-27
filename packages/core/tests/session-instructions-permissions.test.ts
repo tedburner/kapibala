@@ -48,7 +48,7 @@ describe('session instruction and mode snapshots', () => {
     });
     session.tools.register(
       defineTool({
-        name: 'read',
+        name: 'read_file',
         description: 'Read',
         parameters: {},
         metadata: { permissions: ['fs:read'] },
@@ -78,7 +78,7 @@ describe('session instruction and mode snapshots', () => {
     for await (const _event of session.run('first')) {
       /* consume */
     }
-    expect(lists[0]).toEqual(['read']);
+    expect(lists[0]).toEqual(['read_file']);
     expect(prompts[0]).toContain('first instruction: approve write');
     expect(prompts[0]).not.toContain('**write**');
     fs.writeFileSync(instruction, 'second instruction');
@@ -86,7 +86,7 @@ describe('session instruction and mode snapshots', () => {
     for await (const _event of session.run('second')) {
       /* consume */
     }
-    expect(lists[1]).toEqual(['read', 'write']);
+    expect(lists[1]).toEqual(['read_file', 'write']);
     expect(prompts[1]).toContain('second instruction');
     expect(session.getInstructionSources()).toEqual([fs.realpathSync.native(instruction)]);
   });

@@ -1,4 +1,5 @@
 import type { PermissionRule, SessionMode } from '../../capabilities/security/permissions.js';
+import type { PlanPermissionMode } from '../../capabilities/security/plan-mode.js';
 import type { ToolRegistry, ToolRegistrySnapshot } from '../../capabilities/tools/registry.js';
 import type { HookRegistry } from '../../extensibility/hooks/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
@@ -66,6 +67,10 @@ export interface AgentLoopOptions {
   runId?: string;
   /** 每轮开始时读取；工具可见性与权限模式可随宿主状态变化。 */
   getMode?: () => SessionMode;
+  /** 正交 Plan 权限轴读取器；`exit_plan_mode` 批准后同一 Turn 下一轮即时放宽。 */
+  getPermissionMode?: () => PlanPermissionMode;
+  /** 宿主是否注册了计划审批处理器；控制 `exit_plan_mode` 工具在 Plan 模式下的可见性。 */
+  hasPlanReviewHandler?: boolean;
   permissionRules?: readonly PermissionRule[];
   /** 单步模型请求自动退避重试与断流恢复策略；缺省允许最多 2 次退避重试。 */
   retry?: ModelRetryOptions;

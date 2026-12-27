@@ -112,13 +112,30 @@ it('外部代理打开与附着会登记订阅并转发实时快照，切离后�
   await Promise.resolve();
   await Promise.resolve();
 
-  const liveSnap = { subscriptionId: 'ext-sub-1', session: { id: 's1', status: 'running' } };
-  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveSnap);
+  const liveDelta = {
+    session: {
+      id: 's1',
+      harnessId: 'cli',
+      harnessName: 'CLI',
+      transport: 'acp',
+      title: 'task',
+      status: 'running',
+      canContinue: true,
+      pendingApprovalCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    sequence: 1,
+    messages: [],
+    approvals: [],
+    notices: [],
+  };
+  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveDelta);
   expect(post).toHaveBeenLastCalledWith({
     kind: 'event',
     method: 'external.snapshotChanged',
     subscriptionId: 'ext-sub-1',
-    params: liveSnap,
+    params: liveDelta,
   });
 
   request.mockResolvedValueOnce({ subscriptionId: 'ext-sub-2', session: { id: 's2' } });
@@ -129,16 +146,25 @@ it('外部代理打开与附着会登记订阅并转发实时快照，切离后�
   await Promise.resolve();
 
   const beforeStale = post.mock.calls.length;
-  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveSnap);
+  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-1', liveDelta);
   expect(post).toHaveBeenCalledTimes(beforeStale);
 
-  const nextSnap = { subscriptionId: 'ext-sub-2', session: { id: 's2', status: 'running' } };
-  clients[0]!.onEvent('external.snapshotChanged', 'ext-sub-2', nextSnap);
+  const nextDelta = {
+    session: { ...liveDelta.session, id: 's2' },
+    sequence: 2,
+    baseSequence: 1,
+    messageOrder: [],
+    upsertedMessages: [],
+    removedMessageIds: [],
+    approvals: [],
+    notices: [],
+  };
+  clients[0]!.onEvent('external.delta', 'ext-sub-2', nextDelta);
   expect(post).toHaveBeenLastCalledWith({
     kind: 'event',
-    method: 'external.snapshotChanged',
+    method: 'external.delta',
     subscriptionId: 'ext-sub-2',
-    params: nextSnap,
+    params: nextDelta,
   });
 
   let resolveLate!: (value: unknown) => void;

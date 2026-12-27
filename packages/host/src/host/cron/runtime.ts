@@ -108,7 +108,7 @@ export function createDefaultAutomationExecutor(
             options.sessionFactory ??
             (async (input) => {
               const { createManagedSession } = await import('../managed-session.js');
-              return createManagedSession(input);
+              return createManagedSession({ ...input, planOrigin: 'cron' });
             });
           const managed = await factory({
             workspaceRoot: executionRoot,

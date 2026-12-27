@@ -13,6 +13,7 @@ import {
   SessionReferenceReader,
   isSamePath,
 } from '@kiturone/kapibala';
+import { loadBuiltinSqlite } from '@kiturone/kapibala-host/host';
 import {
   BlobStore,
   CheckpointService,
@@ -38,6 +39,7 @@ import {
   DEFAULT_LIMITS,
   type JsonValue,
   type PendingApproval,
+  SERVER_CAPABILITIES,
   type WireRequest,
   negotiateProtocol,
 } from '@kiturone/kapibala-host/protocol';
@@ -55,6 +57,7 @@ import {
   toExternalTemplateWire,
 } from './external-wire.js';
 import { createHostInsightsService } from './insights.js';
+import { projectSummary } from './project-summary.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
@@ -284,6 +287,12 @@ function hasV016Capability(caps: ReadonlySet<string>): boolean {
 
 /** 双向服务入口；同一注册表服务多个连接，所有业务调用均先完成初始化。 */
 export class LocalHostServer {
+  /** 固定协议清单包含可选能力。连接只能请求本机可执行的子集，缺少 SQLite 不影响基础会话。 */
+  readonly capabilities: readonly string[] = Object.freeze(
+    SERVER_CAPABILITIES.filter(
+      (cap) => cap !== 'sqlite_memory_index' || Boolean(loadBuiltinSqlite()),
+    ),
+  );
   readonly registry: SessionRegistry;
   readonly observability: HostObservabilityHub;
   readonly external: ExternalSessionService;
@@ -588,7 +597,11 @@ export class LocalHostServer {
             throw new Error('UNAUTHORIZED');
         }
         const protocol = negotiateProtocol(request.params);
-        if (!protocol.ok) throw new Error('PROTOCOL_MISMATCH');
+        if (
+          !protocol.ok ||
+          protocol.value.capabilities.some((cap) => !this.capabilities.includes(cap))
+        )
+          throw new Error('PROTOCOL_MISMATCH');
         initialized = true;
         for (const cap of protocol.value.capabilities) negotiatedCapabilities.add(cap);
         this.peerCapabilities.set(clientId, negotiatedCapabilities);
@@ -942,6 +955,36 @@ export class LocalHostServer {
             totalLength: dataUrl.length,
             nextOffset: slice.length < dataUrl.length ? slice.length : null,
           } as unknown as JsonValue;
+        }
+        case 'session/setPermissionMode': {
+          requireCapability('plan_mode');
+          const p = request.params;
+          if (p.permissionMode === 'plan') requireCapability('question');
+          const entry = this.registry.control(p.sessionId, clientId, p);
+          if (!entry.resources.setPlanMode) throw new Error('PROTOCOL_MISMATCH');
+          if (entry.active) throw new Error('SESSION_BUSY');
+          await entry.resources.setPlanMode(p.permissionMode);
+          return { permissionMode: p.permissionMode };
+        }
+        case 'boards/list':
+        case 'lsp/diagnosticsGet':
+        case 'memory/indexStats':
+        case 'memory/indexRebuild': {
+          requireCapability(
+            request.method === 'boards/list'
+              ? 'boards'
+              : request.method === 'lsp/diagnosticsGet'
+                ? 'lsp_query'
+                : 'sqlite_memory_index',
+          );
+          const entry = this.registry.control(request.params.sessionId, clientId, request.params);
+          this.resolveTrustedWorkspace(entry.projectRoot);
+          return projectSummary(
+            request.method,
+            entry,
+            this.options.homeDir ?? os.homedir(),
+            this.observability,
+          );
         }
         case 'run/steer': {
           requireCapability('queue_steer');

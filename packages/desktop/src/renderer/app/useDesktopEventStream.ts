@@ -1,9 +1,11 @@
 import { useEffect } from 'react';
 import type { DesktopAPI } from '../../shared/contracts.js';
+import { applyExternalDelta } from '../../shared/external-delta.js';
 import { applyDesktopPreferencesToDom, useSettingsStore } from '../stores/index.js';
 import type { PreferredShellId } from '../surfaces/settings/index.js';
 import { emitTerminalStreamData } from '../surfaces/workbench/index.js';
 import { DesktopLedgerBridge } from './desktop-ledger-bridge.js';
+import { subscribeExternal } from './external-subscription.js';
 import { rememberDecision } from './review-decisions.js';
 import type { ActiveExternalState, SessionTerminalSnapshotMap } from './useDesktopRuntime.js';
 
@@ -63,20 +65,24 @@ export function useDesktopEventStream(params: {
         void refreshExternalList(event.workspaceId);
         return;
       }
-      if (event.type === 'external.snapshotChanged') {
+      if (
+        event.type === 'external.delta' &&
+        event.baseSequence === activeExternalRef.current?.snapshot.sequence
+      ) {
         const prev = activeExternalRef.current;
         if (
           !prev ||
           prev.subscriptionId !== event.subscriptionId ||
-          event.snapshot.sequence < prev.snapshot.sequence
+          event.sequence < prev.snapshot.sequence
         )
           return;
         const now = Date.now();
-        for (const msg of event.snapshot.messages)
+        for (const msg of event.upsertedMessages)
           ledger.markLiveWrite(event.sessionId, msg.id, now);
-        const next = { ...prev, snapshot: event.snapshot };
+        const mergedSnapshot = applyExternalDelta(prev.snapshot, event);
+        const next = { ...prev, snapshot: mergedSnapshot };
         activeExternalRef.current = next;
-        // 推送为累积快照。立即推进水位，流式文本仅提交窗口内最新投影，审批和终态同步显示。
+        // 推送为增量事件。立即推进水位，流式文本仅提交窗口内最新投影，审批和终态同步显示。
         ledger.pushSnapshot(event.subscriptionId, () => {
           const latest = activeExternalRef.current;
           if (latest?.subscriptionId === event.subscriptionId) setActiveExternal(latest);
@@ -90,18 +96,22 @@ export function useDesktopEventStream(params: {
           ledger.flushStream(event.subscriptionId);
         return;
       }
-      if (event.type === 'external.snapshotInvalidated') {
+      if (event.type === 'external.snapshotInvalidated' || event.type === 'external.delta') {
+        if (
+          event.type === 'external.delta' &&
+          event.sequence <= (activeExternalRef.current?.snapshot.sequence ?? -1)
+        )
+          return;
         ledger.flushStream(event.subscriptionId);
         const cur = activeExternalRef.current;
         if (!cur || cur.subscriptionId !== event.subscriptionId) return;
         const requestedAt = Date.now();
         const nextSubId = crypto.randomUUID();
-        void api.external
-          .subscribe({
-            workspaceId: cur.workspaceId,
-            sessionId: cur.sessionId,
-            subscriptionId: nextSubId,
-          })
+        void subscribeExternal(api, {
+          workspaceId: cur.workspaceId,
+          sessionId: cur.sessionId,
+          subscriptionId: nextSubId,
+        })
           .then((snapshot) => {
             ledger.flushStream(event.subscriptionId);
             const latest = activeExternalRef.current;

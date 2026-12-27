@@ -26,6 +26,7 @@ import { mcpCommand } from './mcp.js';
 import { memoryCommand, statsCommand } from './memory.js';
 import { modelCommand } from './model.js';
 import { permissionsCommand } from './permissions.js';
+import { planCommand } from './plan.js';
 import { pluginsCommand } from './plugins.js';
 import { promptCommand, promptsCommand } from './prompts.js';
 import { quoteCommand } from './quote.js';
@@ -58,6 +59,7 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     compact: compactCommand,
     model: modelCommand,
     settings: settingsCommand,
+    plan: planCommand,
     permissions: permissionsCommand,
     hooks: hooksCommand,
     status: statusCommand,

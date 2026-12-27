@@ -355,7 +355,7 @@ export class RemoteAccessService {
     const meta = params as { subscriptionId?: string; seq?: number } | null;
     for (const c of this.connections.values()) {
       if (connectionId !== null && c.connectionId !== connectionId) continue;
-      if (method.startsWith('timeline.') && meta?.subscriptionId) {
+      if ((method.startsWith('timeline.') || method === 'external.delta') && meta?.subscriptionId) {
         const { subscriptionId, ...data } = params as Record<string, unknown>;
         c.timeline.send(method, meta.subscriptionId, data);
       } else c.peer.emit(method, meta?.subscriptionId ?? null, meta?.seq ?? null, params);

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { LocalClient } from '@kiturone/kapibala-host/client';
+import { loadBuiltinSqlite } from '@kiturone/kapibala-host/host';
 import { PROTOCOL_VERSION, SERVER_CAPABILITIES } from '@kiturone/kapibala-host/protocol';
 import { createStdioTransport } from '@kiturone/kapibala-host/transport';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -43,6 +44,11 @@ async function createPair(options: { homeDir: string; capabilities: string[] }) 
     protocolVersion: PROTOCOL_VERSION,
     clientName: 'logs-test-client',
     capabilities: options.capabilities,
+  }).catch(async (error) => {
+    await clientTransport.close();
+    await server.shutdown();
+    await serverAccept.catch(() => {});
+    throw error;
   });
 
   cleanups.push(async () => {
@@ -55,6 +61,16 @@ async function createPair(options: { homeDir: string; capabilities: string[] }) 
 }
 
 describe('Wire v2 logs capability & RPC endpoints', () => {
+  it('只在本机 SQLite 可用时协商索引能力，禁用时仍允许其余全部能力', async () => {
+    const homeDir = makeTempDir('kpbl-wire-capabilities-');
+    const enabled = Boolean(loadBuiltinSqlite());
+    const remaining = SERVER_CAPABILITIES.filter((c) => c !== 'sqlite_memory_index');
+    const { server } = await createPair({ homeDir, capabilities: [...remaining] });
+    expect(server.capabilities).toEqual(enabled ? SERVER_CAPABILITIES : remaining);
+    const full = createPair({ homeDir, capabilities: [...SERVER_CAPABILITIES] });
+    if (enabled) await expect(full).resolves.toHaveProperty('client');
+    else await expect(full).rejects.toThrow('PROTOCOL_MISMATCH');
+  });
   it('keeps PROTOCOL_VERSION = 2, exposes logs in SERVER_CAPABILITIES, and rejects logs/* when unnegotiated', async () => {
     expect(PROTOCOL_VERSION).toBe(2);
     expect(SERVER_CAPABILITIES).toContain('logs');
@@ -65,6 +81,17 @@ describe('Wire v2 logs capability & RPC endpoints', () => {
       capabilities: ['sessions'],
     });
 
+    const scope = { sessionId: 's', streamEpoch: 's', controlEpoch: 's' };
+    for (const method of [
+      'boards/list',
+      'lsp/diagnosticsGet',
+      'memory/indexStats',
+      'memory/indexRebuild',
+    ] as const)
+      await expect(client.call(method, scope)).rejects.toThrow(/PROTOCOL_MISMATCH/);
+    await expect(
+      client.call('session/setPermissionMode', { ...scope, permissionMode: 'plan' }),
+    ).rejects.toThrow(/PROTOCOL_MISMATCH/);
     await expect(client.queryLogs({})).rejects.toThrow(/PROTOCOL_MISMATCH/);
     await expect(client.getLogStats()).rejects.toThrow(/PROTOCOL_MISMATCH/);
   });

@@ -184,21 +184,34 @@ export class PermissionPolicy {
     // shell 写硬禁区与 PathSandbox 同源：命中即拒绝，不产生审批请求，FullAccess 也不放行。
     if (request.protectedTarget !== undefined)
       return { decision: 'deny', source: 'protected_path' };
-    const isBuiltinClarification = request.toolName === 'ask_question' && !request.dangerous;
+    const isBuiltinClarification =
+      (request.toolName === 'ask_question' || request.toolName === 'exit_plan_mode') &&
+      !request.dangerous;
     const isReadOnlyWebFetch =
       request.toolName === 'web_fetch' &&
       !request.dangerous &&
       request.capabilities.length === 1 &&
       request.capabilities[0] === 'net:outbound';
-    if (
-      request.mode === 'Plan' &&
-      !isBuiltinClarification &&
-      !isReadOnlyWebFetch &&
-      (request.dangerous ||
-        request.capabilities.length === 0 ||
-        request.capabilities.some((capability) => capability !== 'fs:read'))
-    ) {
-      return { decision: 'deny', source: 'plan' };
+    if (request.mode === 'Plan') {
+      if (request.toolName.startsWith('mcp__')) {
+        return { decision: 'deny', source: 'plan' };
+      }
+      if (
+        !isBuiltinClarification &&
+        !isReadOnlyWebFetch &&
+        !(
+          request.toolName === 'run_command' &&
+          request.commandClass === 'read' &&
+          request.shellSafety === 'safe' &&
+          request.shell &&
+          (!request.shell.sandboxEscalation || request.shell.sandboxEscalation === 'none')
+        ) &&
+        (request.dangerous ||
+          request.capabilities.length === 0 ||
+          request.capabilities.some((capability) => capability !== 'fs:read'))
+      ) {
+        return { decision: 'deny', source: 'plan' };
+      }
     }
     const matches = (rule: PermissionRule): boolean => {
       if (rule.tool !== undefined) return rule.tool === request.toolName;
@@ -344,7 +357,8 @@ export function visibleTools(
   return tools.filter(
     (tool) =>
       policy.decide({
-        mode,
+        // 命令是否只读必须等取得最终参数才能判定。展示时仍检查整项拒绝规则。
+        mode: mode === 'Plan' && tool.name === 'run_command' ? 'Approval' : mode,
         toolName: tool.name,
         capabilities: tool.metadata?.permissions ?? [],
         dangerous: tool.metadata?.dangerous,

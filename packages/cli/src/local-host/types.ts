@@ -42,6 +42,8 @@ export interface SessionRunOptions {
 
 /** 每次打开会话都持有独立资源；dispose 失败不得释放底层存储锁。 */
 export interface SessionResources {
+  /** 仅控制者与交互式问题通道同时就绪才可进入规划。 */
+  setPlanMode?(mode: 'default' | 'plan'): Promise<void>;
   conversationId: string;
   history(): JsonValue[];
   /** 仅原生运行支持，由当前控制连接提交并等待真实消费。 */

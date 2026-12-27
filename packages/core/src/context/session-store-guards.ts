@@ -25,6 +25,7 @@ export const SESSION_RECORD_KIND = {
   branch_summary: 'branch',
   archive_state: 'global',
   pin_state: 'global',
+  plan_state: 'branch',
   mode_state: 'global',
   watch_state: 'global',
   worktree_binding: 'global',

@@ -39,13 +39,12 @@ import {
   ExternalSessionService,
   HooksConfigService,
   HostObservabilityHub,
-  LspService,
   PermissionsConfigService,
   ProjectMemoryStore,
   WatchService,
   WorktreeService,
   attachHooksToSession,
-  attachPostEditDiagnostics,
+  attachProjectTools,
   createDelegateExternalTool,
   createForkSkillLauncher,
   createWatchTools,
@@ -392,6 +391,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       }
     }
     const oneShotPrompt = args.prompt || (args._.length > 0 ? args._.join(' ') : null);
+    if (requestedMode === 'Plan' && (oneShotPrompt || !inputCoordinator.interactive))
+      throw new Error('INTERACTIVE_PLAN_REQUIRED');
     let createdStartupWorktree: Awaited<ReturnType<WorktreeService['create']>> | undefined;
     try {
       await manager.importLegacy();
@@ -519,7 +520,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           },
           approvalChannel: rootApprovalChannel,
           questionHandler: questionChannel.handle,
+          planOrigin: oneShotPrompt || !inputCoordinator.interactive ? 'headless' : 'interactive',
         });
+        if (!oneShotPrompt && inputCoordinator.interactive)
+          created.setPlanReviewHandler(questionChannel.reviewPlan);
         if (persistedWorktree) {
           try {
             registerBuiltinTools(created.tools, {
@@ -568,14 +572,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           shellPreference: preference,
           eventLogger: hookLogger,
         });
-        if (isTrusted) {
-          const lsp = LspService.forProject({
-            homeDirectory,
-            projectRoot: projectIdentity.projectRoot,
-            eventLogger: observability.forDomain('host.lsp'),
-          });
-          attachPostEditDiagnostics(created, lsp, execRoot);
-        }
+        attachProjectTools({
+          session: created,
+          root: execRoot,
+          projectRoot: projectIdentity.projectRoot,
+          homeDirectory,
+          conversationId: handle.conversationId,
+          trusted: isTrusted,
+          observability,
+        });
         models.attach(created, controller ? models.selectedRole : requestedRole);
         try {
           await attachMcpToSession(

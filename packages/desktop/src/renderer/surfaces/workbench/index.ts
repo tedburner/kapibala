@@ -62,6 +62,11 @@ export {
   type InspectorTabProps,
 } from './InspectorTab.js';
 export {
+  LspDiagnosticsPanel,
+  type LspDiagnosticsPanelProps,
+  type WorkbenchDiagnosticItem,
+} from './LspDiagnosticsPanel.js';
+export {
   formatPreviewBytes,
   PreviewTab,
   type PreviewTabProps,

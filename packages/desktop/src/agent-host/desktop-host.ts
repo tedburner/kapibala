@@ -53,6 +53,7 @@ import {
   RESULTS,
   type RunReceipt,
 } from '../shared/contracts.js';
+import { buildExternalDelta } from '../shared/external-delta.js';
 import { isRemoteAudit } from '../shared/remote-audit.js';
 import { splitRows } from '../shared/split-rows.js';
 import type { Lane } from '../shared/wire-peer.js';
@@ -164,6 +165,7 @@ const DESKTOP_UNHANDLED_COMMANDS: ReadonlyMap<string, string> = new Map([
 ]);
 
 import { OperationLedger } from '../daemon/operation-ledger.js';
+import { ProjectTools } from './project-tools.js';
 import { RemoteGrantStore } from './remote/grants.js';
 import { RemoteHistory } from './remote/history.js';
 import {
@@ -188,6 +190,7 @@ export class DesktopHost {
   readonly external: ExternalSessionService;
   readonly collaboration: DesktopCollaborationBridge;
   readonly v0118: V0118HostController;
+  readonly v0119: ProjectTools;
   readonly terminals: TerminalService;
   readonly blobStore: BlobStore;
   private readonly pendingBlobUploads = new Map<
@@ -277,6 +280,15 @@ export class DesktopHost {
         return slot.handle.session.submitSteer(p.messageId, p.input);
       },
     });
+    this.v0119 = new ProjectTools(
+      this.workspaces,
+      this.observability,
+      () => this.kernel,
+      (workspaceId) => {
+        if (!this.kernel.dead)
+          void this.notify({ type: 'project.changed', workspaceId }, 'control').catch(() => {});
+      },
+    );
     this.terminals = new TerminalService({
       hostEnv: externalHostEnv,
       eventLogger: this.observability.forDomain('host.terminal', 'desktop-terminal'),
@@ -374,6 +386,7 @@ export class DesktopHost {
     // 内核在全部服务就绪后装配：会话打开、运行准入、审批结算与本地展示订阅统一交给它，本类只做请求校验与接线。
     this.kernel = new DesktopSessionKernel(
       {
+        projectTools: this.v0119,
         workspaces: this.workspaces,
         timeline,
         settings: this.settings,
@@ -982,6 +995,8 @@ export class DesktopHost {
         throw new Error('FORBIDDEN');
       case 'run.steer':
         return this.v0118.handleRunSteer(this.validatedParams(method, params));
+      case 'project.tools':
+        return this.v0119.handle(this.validatedParams(method, params));
       case 'gtd.getState':
         return this.v0118.handleGtdGetState();
       case 'gtd.patch':
@@ -1429,17 +1444,17 @@ export class DesktopHost {
           existing.stream.close();
           this.externalStreams.delete(p.subscriptionId);
         }
+        let previousSnapshot: Output<'external.snapshot'> | undefined =
+          RESULTS['external.snapshot'].parse(snap);
         const stream = new LatestSnapshot<Output<'external.snapshot'>>(
-          (subscriptionId, snapshot) =>
-            this.notify(
-              {
-                type: 'external.snapshotChanged',
-                subscriptionId,
-                sessionId: snap.session.id,
-                snapshot,
-              },
+          (subscriptionId, snapshot) => {
+            const delta = buildExternalDelta(previousSnapshot, snapshot);
+            previousSnapshot = snapshot;
+            return this.notify(
+              { type: 'external.delta', subscriptionId, sessionId: snap.session.id, ...delta },
               'data',
-            ),
+            );
+          },
           (subscriptionId) => {
             const staleSub = this.externalStreams.get(subscriptionId);
             if (staleSub) {
@@ -1691,6 +1706,7 @@ export class DesktopHost {
   async disconnect(): Promise<void> {
     this.splitView?.release();
     this.kernel.beginDisconnect();
+    this.v0119.close();
     // 远程入口先于句柄清理关闭：旧代连接不得在清理期间继续提交请求。
     this.remoteService.invalidate('SERVICE_INVALIDATED');
     this.remoteEndpoint?.detach('SERVICE_INVALIDATED');

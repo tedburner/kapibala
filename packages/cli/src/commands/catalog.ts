@@ -9,6 +9,7 @@ import { isHooksCommandMutating, validateHooksCommandArgs } from './hooks.js';
 import { validateLogsCommandArgs } from './logs.js';
 import { parseMcpConfigArgs, parseMcpImportArgs } from './mcp.js';
 import { isPermissionsCommandMutating, validatePermissionsCommandArgs } from './permissions.js';
+import { PLAN_COMMAND_DEFINITION } from './plan.js';
 import { isPluginsCommandMutating, validatePluginsCommandArgs } from './plugins.js';
 import { REVIEW_COMMAND_DEFINITION } from './review.js';
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
@@ -555,6 +556,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     mutates: (args) => args.length > 0,
     validate: settings,
   },
+  PLAN_COMMAND_DEFINITION,
   {
     name: 'permissions',
     interactionLevel: 'none',

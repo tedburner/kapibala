@@ -14,6 +14,7 @@
 > 2026-12-26 **v0.1.16 发布**：跨项目会话 / 文件 / 行段引用、Claude Code 受限隔离多轮代码审查与右侧 Diff 行内联动、5 项桌面交互修复，另随版交付 `web_fetch` 正文提取（Core 新增首个受控运行时依赖 `webxtract`，见 [设计 027](design/027-v0.1.16-version-design.md)）。发布前修复审查徽标假绿与自动审查启动失败静默两项缺陷（事故 I-02、I-03）；对照设计核实的其余已知缺陷与未测项登记在 [027 §8](design/027-v0.1.16-version-design.md#8-实施状态核对2026-12-26)；`v0.1.15` 预告的旧快照桥接摘除再次顺延。
 > 2026-12-26 **v0.1.17 发布**：彻底清零 `v0.1.16` 审查与跨项目引用缺陷（D1–D7，事故 I-05）；交付跨端 `ThreadStateLedger` 与 60ms 流式合流、桌面流式 Markdown 增量封口渲染、侧栏 GTD 六桶多代理分诊收件箱与独立稀疏账本、双栏分屏容器、排队消息重排/Steer 控件以及两层式 AI 审批风险守卫（`Auto-Review`）与权限页离线试测沙盒（见 [设计 028](design/028-v0.1.17-version-design.md) 与 [发布说明](releases/v0.1.17.md)）。
 > 2026-12-27 **v0.1.18 发布**：完成 `v0.1.17` 底座端到端接线收口（`Auto-Review` 实时审批 + Layer 2 只读副模型 + 时间线徽标、双栏分屏拖拽/菜单与独立订阅、`AgentLoop` 运行中 `Steer` 注入、GTD 持久化与桌面 `DesktopLedgerBridge` 流式合流），并交付基于 Electron `WebContentsView` + CDP 1.3 的**内嵌 CDP 浏览器面板**（四层 SSRF 守卫、Console/Network 脱敏环形缓冲、视口仿真、一键截图入草稿、元素拾取及 6 个受控 `browser_*` Agent 工具，见 [设计 029](design/029-v0.1.18-version-design.md) 与 [发布说明](releases/v0.1.18.md)）。
+> **v0.1.19** 支持在执行前审批计划，从项目看板派发和验收任务，并在桌面查看代码诊断和重建历史索引。详见[发布说明](releases/v0.1.19.md)。
 
 ---
 
@@ -64,6 +65,7 @@
 
 | **v0.1.17** | **协作审查闭环、跨端状态账本、GTD 多代理分诊与两层式 AI 审批守卫**（已于 2026-12-26 发布；[设计 028](design/028-v0.1.17-version-design.md)，[发布说明](releases/v0.1.17.md)） | 清零 `v0.1.16` 审查与跨项目引用缺陷（D1–D7，事故 I-05）；交付 `@kiturone/kapibala-client` `ThreadStateLedger` 与 60ms `StreamCoalescer`、桌面增量封口 Markdown 渲染、GTD 六桶分诊收件箱与稀疏账本、双栏分屏容器、队列重排/Steer 控件与两层式 `Auto-Review` 守卫及离线底线试测沙盒 | Core 公共导出兼容 + Host + Client + 桌面 + 移动端 |
 | **v0.1.18** | **全链路接线收口、流式消息合流与内嵌 CDP 浏览器面板**（已于 2026-12-27 发布；[设计 029](design/029-v0.1.18-version-design.md)，[发布说明](releases/v0.1.18.md)） | ① 完成 `Auto-Review` 实时审批、Layer 2 只读副模型裁决与时间线徽标、双栏分屏拖拽/菜单/独立订阅、Core/Desktop/CLI `run/steer` 运行中纠偏、GTD 账本持久化与桌面 `DesktopLedgerBridge` 流式合流；② 交付基于 Electron `WebContentsView` + CDP 1.3 的内嵌 CDP 浏览器面板（非持久化隔离分区、四层 SSRF 守卫、Console/Network 脱敏环形缓冲、视口仿真、一键截图入草稿、元素拾取）及 6 个受控 `browser_*` Agent 工具与 Main ↔ AgentHost 实时桥接；外部代理保留 `external.snapshotChanged` 兼容通道 | Core 公共导出兼容 + Host + Protocol + Client + CLI + 桌面增量（移动端与 Relay 零改动） |
+| **v0.1.19** | **只读规划、项目看板、代码诊断与历史检索**（[设计 030](design/030-v0.1.19-version-design.md)，[发布说明](releases/v0.1.19.md)） | 支持计划退回与批准、独立工作树派发、LSP 语义查询和项目级历史检索。外部会话按协商能力传输增量并在漏帧后重新同步。 |
 
 ### v0.1.4 统一规划（2026-11-20）
 

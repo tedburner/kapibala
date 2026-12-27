@@ -38,6 +38,10 @@ export const SERVER_CAPABILITIES = Object.freeze([
   'collaboration_review',
   'gtd_inbox',
   'queue_steer',
+  'plan_mode',
+  'boards',
+  'lsp_query',
+  'sqlite_memory_index',
 ] as const);
 
 /** 协商后的能力名只能来自固定集合，避免调用方拼写差异被当作新能力接受。 */

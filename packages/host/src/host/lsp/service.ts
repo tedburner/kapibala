@@ -169,7 +169,12 @@ export class LspService {
   async diagnose(
     filePath: string,
     content: string,
-    options: { executionRoot?: string; signal?: AbortSignal } = {},
+    options: {
+      executionRoot?: string;
+      signal?: AbortSignal;
+      semantic?: import('./client.js').LspDiagnoseRequest['semantic'];
+      activeQuery?: boolean;
+    } = {},
   ): Promise<LspDiagnosticsResult> {
     if (!this.enabled) return { skipped: 'disabled', diagnostics: [] };
     if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
@@ -187,12 +192,12 @@ export class LspService {
     }
     if (!isWithin(root, absolute)) return { skipped: 'outside-project', diagnostics: [] };
     const version = (this.versions.get(absolute) ?? 0) + 1;
-    this.versions.set(absolute, version);
+    if (!options.activeQuery) this.versions.set(absolute, version);
     const run = this.queue
       .catch(() => {})
       .then(async (): Promise<LspDiagnosticsResult> => {
         if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
-        if (this.versions.get(absolute) !== version)
+        if (!options.activeQuery && this.versions.get(absolute) !== version)
           return { languageId: server.languageId, diagnostics: [] } satisfies LspDiagnosticsResult;
         const current = resolveLanguageServer(absolute, this.projectRoot);
         if (!current) return { skipped: 'unsupported', diagnostics: [] };
@@ -225,20 +230,28 @@ export class LspService {
             languageId: current.languageId,
             content,
             timeoutMs: this.diagnoseTimeoutMs,
+            semantic: options.semantic,
             signal: options.signal,
           });
           circuit.failures = 0;
           circuit.lastFailure = undefined;
           const diagnostics =
-            this.versions.get(absolute) === version ? bound(result.diagnostics) : [];
+            options.activeQuery || this.versions.get(absolute) === version
+              ? bound(result.diagnostics)
+              : [];
           this.log('info', 'lsp.diagnostics', current, {
             skipped: 'none',
             count: diagnostics.length,
             fileDigest: digestPath(absolute).slice(0, 16),
           });
-          return { languageId: current.languageId, diagnostics } satisfies LspDiagnosticsResult;
+          return {
+            languageId: current.languageId,
+            diagnostics,
+            semanticText: result.semanticText,
+          } satisfies LspDiagnosticsResult;
         } catch (error) {
           if (options.signal?.aborted) return { skipped: 'disabled', diagnostics: [] };
+          if (options.activeQuery && (error as { code?: number }).code === -32801) throw error;
           circuit.failures++;
           const reason = safeFailure(error);
           circuit.lastFailure = reason;

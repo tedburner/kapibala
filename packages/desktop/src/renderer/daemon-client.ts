@@ -184,11 +184,11 @@ export function createDesktopLocalRuntime(
   });
 }
 
-/** 只在第一次安装完成后的追赶结束时刷新宿主视图。禁止从有损增量直接构造交互卡片或重放请求。 */
-export function followTimeline(
+/** 订阅时间线断连恢复事件：首次 live 不触发，仅在 resyncing/syncing 追赶回到 live 时执行一次恢复回调。 */
+export function subscribeTimelineRecovery(
   runtime: ClientRuntime,
   scope: { sessionId: string; workspaceId: string },
-  recover: () => void,
+  onRecovered: () => void,
 ): () => void {
   let live = false;
   let recovering = false;
@@ -201,7 +201,7 @@ export function followTimeline(
         live = true;
         if (recovering) {
           recovering = false;
-          recover();
+          onRecovered();
         }
       },
     },

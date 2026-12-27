@@ -16,7 +16,9 @@ const MODES: Record<string, SessionMode> = {
 export const modeCommand: CommandHandler = async (args, ctx) => {
   const requested = args[0]?.toLowerCase();
   if (!requested) {
-    resolveCommandOutput(ctx).log(`当前权限模式: ${ctx.session.getMode()}`);
+    resolveCommandOutput(ctx).log(
+      `当前权限模式: ${ctx.session.getPermissionMode?.() === 'plan' ? 'Plan' : ctx.session.getMode()}`,
+    );
     resolveCommandOutput(ctx).log('可选: approval | plan | auto | full-access');
     return;
   }
@@ -31,6 +33,11 @@ export const modeCommand: CommandHandler = async (args, ctx) => {
       return;
     }
   }
-  ctx.session.switchMode(mode);
+  if (mode === 'Plan') await ctx.session.setPermissionMode('plan');
+  else {
+    ctx.session.switchMode(mode);
+    if (ctx.session.getPermissionMode?.() === 'plan')
+      await ctx.session.setPermissionMode('default');
+  }
   resolveCommandOutput(ctx).log(`当前权限模式: ${mode}`);
 };

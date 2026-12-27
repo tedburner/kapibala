@@ -25,14 +25,15 @@ export const REMOTE_EVENTS = Object.freeze({
   routesUpdated: 'routes.updated',
   /** 统一增量 Timeline 推送；订阅级，覆盖 `(prevSeq, seq]`。 */
   timelineDelta: 'timeline.delta',
+  /** v2 默认完整快照，协商 external_delta 后才使用差分。 */
+  externalSnapshotChanged: 'external.snapshotChanged',
+  externalDelta: 'external.delta',
   /** 背压恢复后的追页通知；订阅级，单次暂停只发送一次。 */
   timelineResyncRequired: 'timeline.resyncRequired',
   /** 换代或投影失效通知；订阅级，收到后重建基线。 */
   timelineInvalidated: 'timeline.invalidated',
   /** 会话展示增量；订阅级，带 `sessionEpoch` 与单调水位。 */
   sessionEvent: 'session.event',
-  /** 外部代理（ACP/CLI）会话快照更新；订阅级。 */
-  externalSnapshotChanged: 'external.snapshotChanged',
   /** 一条新的待审批；订阅级。 */
   approvalRequested: 'approval.requested',
   /** 审批已结算或过期；订阅级。 */

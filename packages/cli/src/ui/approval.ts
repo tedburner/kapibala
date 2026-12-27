@@ -46,6 +46,26 @@ export class CliApprovalChannel implements ApprovalChannel {
  * 边界：未绑定处理函数时（如 `kpbl -p` 单次无头模式）立即返回 `status: 'unavailable'`，绝不挂起等待 stdin。
  */
 export class CliQuestionChannel {
+  /** 只接受显式批准。跳过、无输入设备和取消均保持只读，其他文本作为退回批注。 */
+  readonly reviewPlan: import('@kiturone/kapibala').PlanReviewHandler = async (plan, signal) => {
+    const response = await this.handle(
+      {
+        requestId: crypto.randomUUID(),
+        questions: [
+          {
+            id: 'plan',
+            question: escapeApprovalText([plan.title, plan.summary, plan.planMarkdown].join('\n')),
+            options: [{ label: '批准执行' }, { label: '取消' }],
+          },
+        ],
+      },
+      signal,
+    );
+    const answer = response.answers.plan;
+    if (response.status !== 'answered' || !answer) return { decision: 'cancel' };
+    if (answer.customText) return { decision: 'revise', feedback: answer.customText };
+    return { decision: answer.selectedLabels[0] === '批准执行' ? 'approve' : 'cancel' };
+  };
   private handler?: QuestionHandler;
 
   bind(handler: QuestionHandler | undefined): void {

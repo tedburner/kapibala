@@ -5,7 +5,7 @@ import type { ClientFacts } from './client-facts.js';
 export type { ClientFacts } from './client-facts.js';
 import { SnapshotAssembler } from '../shared/snapshots.js';
 import { DesktopLedgerBridge } from './app/desktop-ledger-bridge.js';
-import { createDesktopLocalRuntime, followTimeline } from './daemon-client.js';
+import { createDesktopLocalRuntime, subscribeTimelineRecovery } from './daemon-client.js';
 
 type Scope = { workspaceId: string; sessionId: string; subscriptionId: string };
 /** Renderer 展示安装器；暂存块不污染当前状态，真正缺口冻结发送，不重试 run.start。 */
@@ -59,7 +59,7 @@ export class ViewClient {
         this.timeline = createDesktopLocalRuntime(window.kapibalaDaemon, 'local');
         this.timeline.start();
       }
-      this.stopTimeline = followTimeline(this.timeline, next, () => {
+      this.stopTimeline = subscribeTimelineRecovery(this.timeline, next, () => {
         if (this.scope === next) void this.resync().catch(() => {});
       });
     }
@@ -341,7 +341,8 @@ export class ViewClient {
     if (
       event.type === 'preferences.changed' ||
       event.type === 'external.listChanged' ||
-      event.type === 'external.snapshotChanged' ||
+      event.type === 'external.delta' ||
+      event.type === 'project.changed' ||
       event.type === 'external.snapshotInvalidated' ||
       event.type === 'external.attention' ||
       event.type === 'collaboration.updated' ||

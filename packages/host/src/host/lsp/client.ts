@@ -9,18 +9,27 @@
 
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildExternalLaunchEnv } from '../external/env.js';
+import { redactCommonSecrets } from '../redaction.js';
 import { toFileUri } from './registry.js';
 import type { LspDiagnostic } from './types.js';
 
 /** 诊断收集结果；`diagnostics` 已按严重度与数量裁剪。 */
 export interface LspClientResult {
+  semanticText?: string;
   diagnostics: LspDiagnostic[];
 }
 
 /** 单次诊断请求参数。 */
 export interface LspDiagnoseRequest {
+  semantic?: {
+    action: 'definition' | 'references' | 'symbols' | 'hover';
+    line: number;
+    column: number;
+    query?: string;
+  };
   binary: string;
   args: readonly string[];
   projectRoot: string;
@@ -185,7 +194,7 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
     let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let settled = false;
     const uri = toFileUri(request.filePath);
-    const finish = (error?: Error, diagnostics?: LspDiagnostic[]): void => {
+    const finish = (error?: Error, diagnostics?: LspDiagnostic[], semanticText?: string): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -197,7 +206,7 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
       }
       terminateProcessTree(child, process.platform, spawnSync, ownsProcessGroup);
       if (error) reject(error);
-      else resolve({ diagnostics: diagnostics ?? [] });
+      else resolve({ diagnostics: diagnostics ?? [], semanticText });
     };
     const timer = setTimeout(
       () => finish(new Error('LSP diagnostics timed out')),
@@ -226,10 +235,28 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
           if (!frame) break;
           buffer = frame.rest;
           const message = JSON.parse(frame.body) as {
+            result?: unknown;
+            error?: { code?: number };
             id?: unknown;
             method?: unknown;
             params?: unknown;
           };
+          if (message.method === undefined && message.error) {
+            finish(Object.assign(new Error('LSP request failed'), { code: message.error.code }));
+            return;
+          }
+          if (message.id === 2 && message.method === undefined && request.semantic) {
+            const text = JSON.stringify(message.result ?? null, (_, value) => {
+              if (typeof value !== 'string') return value;
+              if (value.startsWith('file:')) {
+                const rel = path.relative(request.projectRoot, fileURLToPath(value));
+                return rel.startsWith('..') || path.isAbsolute(rel) ? '[external]' : rel;
+              }
+              return value.replaceAll(request.projectRoot, '[workspace]');
+            });
+            finish(undefined, [], redactCommonSecrets(text));
+            return;
+          }
           if (message.id === 1 && message.method === undefined) {
             // initialize 响应；随后发送 initialized 与 didOpen。
             child.stdin.write(encodeFrame({ jsonrpc: '2.0', method: 'initialized', params: {} }));
@@ -247,9 +274,31 @@ export async function collectDiagnostics(request: LspDiagnoseRequest): Promise<L
                 },
               }),
             );
+            const q = request.semantic;
+            if (q) {
+              const symbols = q.action === 'symbols';
+              const method = symbols
+                ? q.query
+                  ? 'workspace/symbol'
+                  : 'textDocument/documentSymbol'
+                : `textDocument/${q.action}`;
+              const params =
+                symbols && q.query
+                  ? { query: q.query }
+                  : {
+                      textDocument: { uri },
+                      ...(!symbols
+                        ? { position: { line: q.line - 1, character: q.column - 1 } }
+                        : {}),
+                      ...(q.action === 'references'
+                        ? { context: { includeDeclaration: true } }
+                        : {}),
+                    };
+              child.stdin.write(encodeFrame({ jsonrpc: '2.0', id: 2, method, params }));
+            }
             continue;
           }
-          if (message.method === 'textDocument/publishDiagnostics') {
+          if (!request.semantic && message.method === 'textDocument/publishDiagnostics') {
             const params = message.params as
               | { uri?: unknown; diagnostics?: ReadonlyArray<Record<string, unknown>> }
               | undefined;

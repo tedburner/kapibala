@@ -82,7 +82,7 @@ describe('DesktopHost external.* IPC 契约与 LatestSnapshot 通知桥接', () 
       subscriptionId: subId,
     });
 
-    // 4. 非阻塞发起 Prompt（立即返回 running 快照，后续进度与审批经 external.snapshotChanged 推送）
+    // 4. 非阻塞发起 Prompt（立即返回 running 快照，后续进度与审批经 external.delta 增量推送）
     const immediate = (await host.dispatch('external.prompt', {
       workspaceId: ws.id,
       sessionId: opened.session.id,
@@ -91,10 +91,8 @@ describe('DesktopHost external.* IPC 契约与 LatestSnapshot 通知桥接', () 
     expect(immediate.session.status).toBe('running');
 
     await vi.waitFor(() => {
-      const snaps = events.filter((e) => e.type === 'external.snapshotChanged');
-      const withApr = snaps.find(
-        (e) => e.type === 'external.snapshotChanged' && e.snapshot.approvals.length > 0,
-      );
+      const deltas = events.filter((e) => e.type === 'external.delta');
+      const withApr = deltas.find((e) => e.type === 'external.delta' && e.approvals.length > 0);
       expect(withApr).toBeDefined();
     });
 
@@ -105,17 +103,16 @@ describe('DesktopHost external.* IPC 契约与 LatestSnapshot 通知桥接', () 
     });
     expect(closeTerminals).not.toHaveBeenCalled();
 
-    const aprSnap = events
+    const aprDelta = events
       .filter(
-        (e): e is Extract<Notification, { type: 'external.snapshotChanged' }> =>
-          e.type === 'external.snapshotChanged',
+        (e): e is Extract<Notification, { type: 'external.delta' }> => e.type === 'external.delta',
       )
-      .find((e) => e.snapshot.approvals.length > 0)!;
+      .find((e) => e.approvals.length > 0)!;
 
     await host.dispatch('external.approve', {
       workspaceId: ws.id,
       sessionId: opened.session.id,
-      approvalId: aprSnap.snapshot.approvals[0]!.approvalId,
+      approvalId: aprDelta.approvals[0]!.approvalId,
       optionId: 'allow-session',
     });
 

@@ -1,0 +1,247 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DesktopAPI, Output, Params } from '../../shared/contracts.js';
+import { useShellStore } from '../stores/index.js';
+import { BoardsStage } from '../surfaces/boards/BoardsStage.js';
+import { PlanApprovalCard } from '../surfaces/thread/PlanApprovalCard.js';
+import { LspDiagnosticsPanel } from '../surfaces/workbench/LspDiagnosticsPanel.js';
+import { HostRecoveryBanner, classifyErrorBannerKind, failureMessage } from './desktop-helpers.js';
+
+type Action = Params<'project.tools'>['action'];
+type View = Output<'project.tools'>;
+
+/** 工作区变更由外层 key 隔离。通知比动作响应先到时仅安装最新投影，重建统计独立保留。 */
+export function ProjectPanel({
+  api,
+  workspaceId,
+  sessionId,
+  open,
+  modeChanged,
+}: {
+  api: DesktopAPI;
+  workspaceId: string;
+  sessionId?: string;
+  open: (id: string) => void;
+  modeChanged: (mode: NonNullable<View['mode']>) => void;
+}) {
+  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory'>();
+  const [view, setView] = useState<View>();
+  const [memory, setMemory] = useState<View['memory']>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const revision = useRef(0);
+  const onMode = useRef(modeChanged);
+  onMode.current = modeChanged;
+  const run = useCallback(
+    async (action: Action, settled = false) => {
+      if (!api.projectTools) return;
+      const token = ++revision.current;
+      if (action.type !== 'read') {
+        setBusy(true);
+        setError('');
+      }
+      try {
+        const result = await api.projectTools({ workspaceId, sessionId, action });
+        if (result.memory) setMemory(result.memory);
+        if (token === revision.current) setView(result);
+        if (settled && result.mode) onMode.current(result.mode);
+      } catch {
+        setError('操作未完成，请检查项目授权、运行状态和工作树配置。');
+      } finally {
+        if (action.type !== 'read') setBusy(false);
+      }
+    },
+    [api, workspaceId, sessionId],
+  );
+  useEffect(() => {
+    const off = api.onEvent((event) => {
+      if (event.type === 'project.changed' && event.workspaceId === workspaceId)
+        void run({ type: 'read' });
+      if (
+        event.type === 'run.changed' &&
+        event.receipt.sessionId === sessionId &&
+        event.receipt.phase === 'idle'
+      )
+        void run({ type: 'read' }, true);
+    });
+    void run({ type: 'read' });
+    return () => {
+      revision.current++;
+      off();
+    };
+  }, [api, workspaceId, sessionId, run]);
+  if (!api.projectTools) return null;
+  const board = view?.board;
+  const plan = view?.plan;
+  const button = 'rounded-md px-2 py-1 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-50';
+  const review = (
+    decision: 'approve' | 'revise' | 'cancel',
+    feedback?: string,
+    revisedPlan?: string,
+  ) =>
+    plan &&
+    void run({ type: 'review', decision, feedback, revisedPlan, requestId: plan.requestId });
+  return (
+    <div className="kpbl-no-drag shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 py-1 text-[var(--text-secondary)]">
+      <nav aria-label="项目工具" className="flex items-center gap-2">
+        <button type="button" className={button} onClick={() => setPage('boards')}>
+          项目看板{board?.cards.some((c) => c.needsYou) ? ' · 待处理' : ''}
+        </button>
+        <button type="button" className={button} onClick={() => setPage('diagnostics')}>
+          代码诊断{view?.diagnostics.errorCount ? ` · ${view.diagnostics.errorCount}` : ''}
+        </button>
+        <button
+          type="button"
+          className={button}
+          onClick={() => {
+            setPage('memory');
+            void run({ type: 'stats' });
+          }}
+        >
+          记忆索引
+        </button>
+      </nav>
+      {error && !page && <p role="alert">{error}</p>}
+      {plan && (
+        <PlanApprovalCard
+          key={plan.requestId}
+          {...plan}
+          busy={busy}
+          onApprove={(text) => review('approve', undefined, text)}
+          onRevise={(text) => review('revise', text)}
+          onCancel={() => review('cancel')}
+        />
+      )}
+      {page && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-8">
+          <dialog
+            open
+            aria-label="项目工作台"
+            className="flex h-[80vh] w-full max-w-5xl flex-col overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4 shadow-xl"
+          >
+            <div className="mb-2 flex items-center justify-between text-sm">
+              <strong>
+                {page === 'memory' ? '记忆索引' : page === 'diagnostics' ? '代码诊断' : '任务管理'}
+              </strong>
+              {board && page === 'boards' && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={board.defaultWorktree}
+                    onChange={(e) =>
+                      void run({ type: 'settings', defaultWorktree: e.target.checked })
+                    }
+                  />{' '}
+                  使用独立 Git 工作树
+                </label>
+              )}
+              <button type="button" className={button} onClick={() => setPage(undefined)}>
+                关闭工作台
+              </button>
+            </div>
+            {error && <p role="alert">{error}</p>}
+            {page === 'boards' &&
+              (board ? (
+                <BoardsStage
+                  {...board}
+                  onToggleAutoClaim={(autoClaim) => void run({ type: 'settings', autoClaim })}
+                  onChangeParallel={(parallel) => void run({ type: 'settings', parallel })}
+                  onCreateCard={(input) => void run({ type: 'create', ...input })}
+                  onToggleReadiness={(cardId, readiness) =>
+                    void run({ type: 'ready', cardId, readiness })
+                  }
+                  onClaimCard={(cardId) => void run({ type: 'claim', cardId })}
+                  onAcceptCard={(cardId) => void run({ type: 'accept', cardId })}
+                  onRejectCard={(cardId, feedback) =>
+                    void run({ type: 'reject', cardId, feedback })
+                  }
+                  onOpenSession={(id) => {
+                    setPage(undefined);
+                    open(id);
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy || !view}
+                  onClick={() => void run({ type: 'createBoard', worktree: false })}
+                >
+                  创建项目看板
+                </button>
+              ))}
+            {page === 'diagnostics' && view && <LspDiagnosticsPanel {...view.diagnostics} />}
+            {page === 'memory' && (
+              <div className="space-y-4 text-sm">
+                <p>仅索引当前项目的会话和记忆笔记。重建会保留原始文件。</p>
+                {memory &&
+                  (memory.available ? (
+                    <p>
+                      {memory.sessionCount} 个会话 · {memory.turnCount} 条消息 · {memory.noteCount}{' '}
+                      篇笔记
+                    </p>
+                  ) : (
+                    <p>当前运行时使用文本检索，无法执行 SQL。</p>
+                  ))}
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy || !memory?.available}
+                  onClick={() => void run({ type: 'rebuild' })}
+                >
+                  重建索引
+                </button>
+              </div>
+            )}
+          </dialog>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 导航换代时销毁旧窗口投影。后台回执不能覆盖另一会话的权限显示。 */
+export function ProjectBanner({
+  rt,
+  api,
+  actions,
+}: {
+  rt: ReturnType<typeof import('./useDesktopRuntime.js').useDesktopRuntime>;
+  api: DesktopAPI;
+  actions: ReturnType<typeof import('./useSessionActions.js').useSessionActions>;
+}) {
+  const errorBannerText = rt.error || rt.facts.error;
+  return (
+    <>
+      {rt.workspace?.trusted && (
+        <ProjectPanel
+          key={rt.workspace.id + (rt.opened?.sessionId ?? '')}
+          api={api}
+          workspaceId={rt.workspace.id}
+          sessionId={rt.opened?.sessionId}
+          open={(id) => void rt.act(() => actions.openConversation(id, rt.workspace!))}
+          modeChanged={(mode) =>
+            rt.setOpened((prev) =>
+              prev && prev.sessionId === rt.opened?.sessionId && prev.configuration.mode !== mode
+                ? { ...prev, configuration: { ...prev.configuration, mode } }
+                : prev,
+            )
+          }
+        />
+      )}
+      {errorBannerText ? (
+        <HostRecoveryBanner
+          message={errorBannerText}
+          kind={classifyErrorBannerKind(errorBannerText, Boolean(rt.facts.error))}
+          hasOpenSession={Boolean(rt.opened)}
+          onDismiss={rt.facts.error ? undefined : () => rt.setError('')}
+          onRefreshRun={() => {
+            if (rt.opened) void rt.act(() => rt.client.refreshRun(rt.opened!));
+          }}
+          onResync={() => void rt.act(() => rt.client.resync())}
+          onOpenSettings={() => useShellStore.getState().openSettings('providers')}
+          onReconnect={() => void api.app.reconnect().catch((e) => rt.setError(failureMessage(e)))}
+        />
+      ) : null}
+    </>
+  );
+}

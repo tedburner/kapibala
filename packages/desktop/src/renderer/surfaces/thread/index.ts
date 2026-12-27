@@ -11,6 +11,10 @@ export {
   CollaborationReviewStack,
 } from './CollaborationReviewCard.js';
 export {
+  PlanApprovalCard,
+  type PlanApprovalCardProps,
+} from './PlanApprovalCard.js';
+export {
   formatProcessDuration,
   ProcessGroup,
   type ProcessGroupProps,

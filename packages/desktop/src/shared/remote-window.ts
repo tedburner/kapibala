@@ -1,6 +1,7 @@
 import type {
   RemoteApproval,
   RemoteExternalApproval,
+  RemoteExternalDelta,
   RemoteExternalSessionSummary,
   RemoteExternalSnapshot,
   RemoteHarnessEntry,
@@ -21,6 +22,7 @@ export type {
   RemoteExternalApproval,
   RemoteExternalSessionSummary,
   RemoteExternalSnapshot,
+  RemoteExternalDelta,
   RemoteHarnessEntry,
   RemoteMessage,
   RemoteNotice,
@@ -112,6 +114,7 @@ export const REMOTE_WINDOW_METHODS = [
   'reference.search',
   'checkpoint.list',
   'checkpoint.diff',
+  'remote.capabilities',
   'external.list',
   'external.open',
   'external.attach',

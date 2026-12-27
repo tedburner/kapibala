@@ -256,7 +256,10 @@ export class RemoteHostEndpoint {
         hostInstanceId: this.generation.hostInstanceId,
         controlEpoch: this.generation.controlEpoch,
         version: 2,
-        features: this.methods.has('timeline.subscribe') ? ['timeline'] : [],
+        features: [
+          ...(this.methods.has('timeline.subscribe') ? ['timeline'] : []),
+          ...(this.methods.has('external.attach') ? ['external_delta'] : []),
+        ],
         methods: this.methods.names(),
       };
     return await handler!({ generation: this.generation, connection, params: call.params });

@@ -9,7 +9,6 @@ import {
   type ApprovalPrompt,
   DEFAULT_LIMITS,
   PROTOCOL_VERSION,
-  SERVER_CAPABILITIES,
 } from '@kiturone/kapibala-host/protocol';
 import { createStdioTransport } from '@kiturone/kapibala-host/transport';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -399,8 +398,8 @@ describe('Plan C Track 2 CLI & Wire remediation regression suite', () => {
       }),
     });
 
-    const controllerConn = await connectTestClient(server, [...SERVER_CAPABILITIES]);
-    const observerConn = await connectTestClient(server, [...SERVER_CAPABILITIES]);
+    const controllerConn = await connectTestClient(server, [...server.capabilities]);
+    const observerConn = await connectTestClient(server, [...server.capabilities]);
     try {
       // 1. Chunked > 1 MiB PNG upload & download under default 1 MiB maxFrameBytes!
       const pngBytes = createOversizedValidPngBuffer(1_100_000);

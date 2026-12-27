@@ -107,6 +107,7 @@ export {
   readCombinedReferenceBlocks,
   readFileReferenceBlocks,
 } from './reference-blocks.js';
+export * from './v0119-exports.js';
 export {
   listVerifiedTrustedProjects,
   readTrustedProjectFileSnippet,

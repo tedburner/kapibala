@@ -86,6 +86,8 @@ export interface SessionOptions {
   loggingDirectory?: string;
   /** 初始权限模式，缺省 Approval；仅空闲时可切换。 */
   mode?: SessionMode;
+  /** 非交互来源不能主动进入 Plan 或安装交互处理器。 */
+  planOrigin?: import('../../capabilities/security/plan-mode.js').PlanModeOrigin;
   permissionRules?: readonly PermissionRule[];
   /** 动态解析宿主级结构化权限规则（全局 + 已确认项目规则），支持修改后热重载。 */
   resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];

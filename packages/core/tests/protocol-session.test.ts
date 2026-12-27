@@ -46,7 +46,7 @@ class SignedProvider extends ScriptedProvider implements ModelProvider {
           ...Array.from({ length: this.calls }, (_, index) => ({
             type: 'tool_use' as const,
             id: `call_${index}`,
-            name: 'echo',
+            name: 'read_file',
             input: { value: 'ok' },
           })),
         ],
@@ -72,7 +72,12 @@ function setup(provider = new SignedProvider([]), toolBehavior?: () => string) {
     defaultProvider: provider,
     mode: 'Plan',
   });
-  for (const tool of makeEchoToolRegistry(toolBehavior).list()) session.tools.register(tool);
+  for (const tool of makeEchoToolRegistry(toolBehavior).list())
+    session.tools.register({
+      ...tool,
+      name: 'read_file',
+      metadata: { source: 'builtin', permissions: ['fs:read'] },
+    });
   return { session, provider };
 }
 async function drain(session: AgentSession) {

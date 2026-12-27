@@ -3,6 +3,7 @@ import type { ViewImageAttachment, ViewMessage } from '@kiturone/kapibala-host/v
 import { type RefObject, useCallback, useRef } from 'react';
 import type { RemoteExternalSnapshot } from '../../shared/remote-window.js';
 import type { RemoteWindowBridge } from './bridge.js';
+import { externalFeatures, externalFrameHandler, installBaseline } from './external-frames.js';
 import {
   type PendingCreatedSession,
   type RemoteClientState,
@@ -54,11 +55,15 @@ export function useRemoteActions({
   ) => Promise<boolean>;
 }) {
   /** 已创建但尚未成功发送的会话；见 `reusableCreatedSession`。 */
+  const baseline = useRef<RemoteExternalSnapshot | undefined>(undefined);
   const createdSession = useRef<PendingCreatedSession | undefined>(undefined);
   /** 将主机返回的外部代理快照落入渲染态（同时服务首次附着与增量推送）。 */
   const applyExternalSnapshot = useCallback(
     (snap: RemoteExternalSnapshot, workspaceId?: string) => {
+      if (!workspaceId && snap.subscriptionId && subscription.current !== snap.subscriptionId)
+        return;
       if (snap.subscriptionId) subscription.current = snap.subscriptionId;
+      if (!installBaseline(baseline, snap, subscription.current)) return;
       const wsId = workspaceId ?? stateRef.current.workspaceId;
       const running =
         snap.session.status === 'running' ||
@@ -156,8 +161,11 @@ export function useRemoteActions({
       try {
         await detach();
         if (ticket !== generation.current) return;
+        const caps = await externalFeatures(bridge);
+        if (ticket !== generation.current) return;
         const [snap] = await Promise.all([
           bridge.call('external.attach', {
+            ...caps,
             workspaceId,
             sessionId,
           }) as Promise<RemoteExternalSnapshot>,
@@ -264,6 +272,7 @@ export function useRemoteActions({
           patch({ busy: true, error: undefined });
           try {
             const snap = (await bridge.call('external.open', {
+              ...(await externalFeatures(bridge)),
               workspaceId: cur.workspaceId,
               harnessId: cur.selectedHarness.id,
               prompt: trimmed || ' ',
@@ -418,6 +427,12 @@ export function useRemoteActions({
   );
 
   return {
+    applyExternalFrame: externalFrameHandler(
+      baseline,
+      subscription,
+      applyExternalSnapshot,
+      selectExternalSession,
+    ),
     applyExternalSnapshot,
     startNewSession,
     selectExternalSession,

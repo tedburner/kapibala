@@ -249,6 +249,48 @@ export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => stringInput(input, 'selector') || undefined,
     mono: true,
   },
+  exit_plan_mode: {
+    label: '提交实施计划',
+    verb: '提交',
+    chip: (input) => stringInput(input, 'title') || undefined,
+  },
+  board_list: { label: '查看看板', verb: '查看' },
+  board_add: {
+    label: '新增看板卡片',
+    verb: '新增',
+    chip: (input) => stringInput(input, 'title') || undefined,
+  },
+  board_claim: {
+    label: '认领看板卡片',
+    verb: '认领',
+    chip: (input) => stringInput(input, 'cardId') || undefined,
+    mono: true,
+  },
+  board_submit: {
+    label: '提交看板验收',
+    verb: '提交',
+    chip: (input) => stringInput(input, 'cardId') || undefined,
+    mono: true,
+  },
+  lsp_query: {
+    label: 'LSP 查询',
+    verb: '查询',
+    chip: (input) => stringInput(input, 'action') || undefined,
+    mono: true,
+  },
+  history_list: { label: '历史会话清单', verb: '查看' },
+  history_search: {
+    label: '历史全文检索',
+    verb: '搜索',
+    chip: (input) => stringInput(input, 'query') || undefined,
+  },
+  history_read: {
+    label: '读取历史回合',
+    verb: '读取',
+    chip: (input) => stringInput(input, 'sessionId') || undefined,
+    mono: true,
+  },
+  history_query: { label: '只读历史 SQL', verb: '查询' },
   spawn_agent: {
     label: '派发子代理',
     verb: '派发',

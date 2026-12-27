@@ -378,6 +378,7 @@ const api: DesktopAPI = {
   reference: createV0116ReferencePreloadApi(call),
   collaboration: createV0116CollaborationPreloadApi(call),
   ...createV0118PreloadApi(call),
+  projectTools: (params) => call('project.tools', params),
   checkpoint: {
     list: (params) => call('checkpoint.list', params),
     diff: (params) => call('checkpoint.diff', params),

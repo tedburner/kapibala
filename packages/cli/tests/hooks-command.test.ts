@@ -241,7 +241,7 @@ describe('CLI M6.1 /hooks command & Wire v2 hooks RPCs', () => {
     const client = await LocalClient.connect(clientTransport, {
       protocolVersion: PROTOCOL_VERSION,
       clientName: 'hooks-wire-test',
-      capabilities: [...SERVER_CAPABILITIES],
+      capabilities: [...server.capabilities],
     });
     try {
       expect(PROTOCOL_VERSION).toBe(2);

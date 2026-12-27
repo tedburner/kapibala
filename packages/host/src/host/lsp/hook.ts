@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { type AgentSession, PathSandbox, readBoundedSkillText } from '@kiturone/kapibala';
+import type { LspDiagnosticsStore } from './diagnostics-stream.js';
 import { supportsLanguageServer } from './registry.js';
 import type { LspService } from './service.js';
 
@@ -29,6 +30,7 @@ export function attachPostEditDiagnostics(
   session: AgentSession,
   service: LspService,
   executionRoot: string,
+  diagnosticsStore?: LspDiagnosticsStore,
 ): void {
   const root = fs.realpathSync.native(executionRoot);
   const sandbox = new PathSandbox({ workspaceRoot: root });
@@ -59,6 +61,9 @@ export function attachPostEditDiagnostics(
           signal: ctx.signal,
         });
         if (ctx.signal?.aborted) return;
+        if (outcome.skipped === undefined) {
+          diagnosticsStore?.updateFile(relative, outcome.diagnostics);
+        }
         const block =
           outcome.diagnostics.length > 0
             ? service.renderForModel(relative, outcome.diagnostics)
