@@ -42,6 +42,7 @@ import {
   importSkills,
   sanitizeDisplayText,
   scanImportableSkills,
+  sessionSwarm,
 } from '@kiturone/kapibala-host/internal';
 import type { ViewFileDiff } from '@kiturone/kapibala-host/view-model';
 import {
@@ -64,6 +65,7 @@ import { handleGitWorkbenchRpc } from './git-handlers.js';
 import { LatestSnapshot } from './latest-snapshot.js';
 import { ResourceService } from './resource-service.js';
 import { SettingsService } from './settings-service.js';
+import { swarmWorkbench } from './swarm-workbench.js';
 import { TerminalService } from './terminal-service.js';
 import {
   handleV0115DesktopRpc,
@@ -710,6 +712,38 @@ export class DesktopHost {
       case 'insights.rebuild': {
         const p = this.validatedParams(method, params);
         return this.resources.rebuildInsights(p);
+      }
+      case 'run.swarm': {
+        const p = this.validatedParams(method, params);
+        this.workspaces.get(p.workspaceId, true);
+        const slot = this.kernel.slot(p);
+        if (slot.handle.snapshot().identity.branchId !== p.branchId)
+          throw new Error('STALE_BRANCH');
+        const session = slot.handle.session;
+        if (p.action.kind !== 'get' && p.action.kind !== 'history') {
+          this.kernel.claimLocal(slot);
+          if (slot.handle.isBusy() && p.action.kind !== 'stop' && p.action.kind !== 'pause')
+            throw new Error('SESSION_BUSY');
+          if (
+            [
+              'start',
+              'auto',
+              'startWritable',
+              'apply',
+              'undo',
+              'restore',
+              'verify',
+              'retry',
+              'resume',
+            ].includes(p.action.kind) &&
+            (session.getMode() === 'Plan' || session.getPermissionMode() === 'plan')
+          )
+            throw new Error('PLAN_MODE');
+        }
+        return await swarmWorkbench(
+          sessionSwarm({ session, worktrees: this.worktrees, homeDir: this.workspaces.home }),
+          p.action,
+        );
       }
       case 'run.command':
         return await this.command(this.validatedParams(method, params));

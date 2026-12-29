@@ -60,6 +60,7 @@ import { type CliModelBindings, createModelBinding } from './model-bindings.js';
 import { BUILTIN_PROFILES, type UserSettings } from './settings.js';
 import { getCliSkillOptions } from './skills.js';
 import { type SessionApprovalHub, createSubagentApprovalChannel } from './subagent-approval.js';
+import { guardSubagentTool } from './subagent-tool-guard.js';
 import { registerBuiltinTools } from './tool-registration.js';
 import type { ExecutionRootCoordinator } from './worktree/index.js';
 
@@ -305,8 +306,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
       ...(task.mode === 'detached' ? { childSessionId: handle.conversationId } : {}),
       parentSessionId: task.origin.parentSessionId,
     },
-    // 自身或任意祖先显式收紧过 allowedTools 的子代理仅只读命中父树缓存、禁止回写，防缩权分支污染根会话缓存。
-    canWriteTreeCache: !hasLineageToolRestriction,
+    canWriteTreeCache: !hasLineageToolRestriction, // 缩权分支不能回写父树审批缓存。
     pauseTimeout: () => request.context?.pauseTimeout?.() ?? (() => {}),
   });
 
@@ -327,9 +327,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     omitProjectInstructions: task.omitProjectInstructions === true,
     ...(task.agentBody ? { systemPrompt: task.agentBody } : {}),
     ...(task.forkContext && task.forkSnapshot ? { fixedPrompt: task.forkSnapshot } : {}),
-    loggingDirectory: options.homeDirectory
-      ? path.join(options.homeDirectory, '.kapibala')
-      : undefined,
+    loggingDirectory: options.homeDirectory && path.join(options.homeDirectory, '.kapibala'),
     auditRecoveryDirectory: options.homeDirectory
       ? path.join(options.homeDirectory, '.kapibala/audit')
       : undefined,
@@ -344,7 +342,8 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
     store: handle.store,
     conversationId: handle.conversationId,
     defaultProfile: selectedProfile,
-    defaultProvider: selectedProvider,
+    defaultProvider:
+      request.context?.guardProvider?.(selectedProfile, selectedProvider) ?? selectedProvider,
     rootTaskId: task.origin.rootTaskId,
     depth: task.origin.depth,
     agentId: task.agentId,
@@ -366,7 +365,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
       // 仅注册 effectivePolicy.allowedTools 允许的工具，绝不上溢写/执行工具
       for (const tool of tempRegistry.list()) {
         if (allowedToolSet.has(tool.name)) {
-          subSession.tools.register(tool);
+          subSession.tools.register(guardSubagentTool(tool, request.context?.guardTool));
         }
       }
       // Fork 工具声明与父轮完全一致；执行期未授权工具注册为明确拒绝桩，而不是静默未知工具。
@@ -404,7 +403,7 @@ async function runDelegationTurn(request: DelegationTurnRequest): Promise<{
       preferredRole !== 'default' && options.models.hasRole(preferredRole)
         ? preferredRole
         : 'default';
-    options.models.attach(subSession, targetRole, false);
+    options.models.attach(subSession, targetRole, false, request.context?.guardProvider);
     await subSession.init();
 
     if (task.agentEffort && task.agentEffort !== 'inherit') {
@@ -546,7 +545,7 @@ export function createCliSubagentRunner(options: CliSubagentRunnerOptions): Suba
             ? { worktree: task.worktree }
             : undefined,
       );
-      if (detached) context.onSessionCreated?.(handle.conversationId);
+      context.onSessionCreated?.(handle.conversationId);
 
       let result:
         | {

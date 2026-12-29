@@ -671,6 +671,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     if (!worktreeMissing) {
       attachManagedSessionCapabilities({
         boardScheduler: options.boardScheduler,
+        activeBranch: handle.store.getActiveBranchId.bind(handle.store),
         session,
         root,
         projectRoot,

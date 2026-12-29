@@ -50,6 +50,7 @@ export const LOG_DOMAINS = [
   'host.security',
   'host.browser',
   'host.boards',
+  'host.swarm',
   'host.memory.index',
   'desktop.main',
   'desktop.host',
@@ -265,6 +266,7 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   'host.memory': ['memoryLines', 'memoryBytes', 'pathDigest'],
   'host.memory.index': ['sessionsIndexed', 'turnsIndexed', 'reason', 'durationMs'],
   'host.boards': ['boardId', 'cardId', 'reason', 'wipCount'],
+  'host.swarm': ['runId', 'reason', 'count', 'status'],
   'desktop.boards': ['boardId', 'cardId', 'reason'],
   'host.insights': ['insightsAttemptId', 'count'],
   'host.lsp': [

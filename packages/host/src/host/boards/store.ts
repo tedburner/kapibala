@@ -49,6 +49,7 @@ export function serializeSharedBoardsJson(
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
         .map((c) => ({
           agent: c.agent ?? null,
+          ...(c.swarmRunId ? { execution: 'swarm' } : {}),
           body: c.body,
           column: c.column,
           createdAt: c.createdAt,
@@ -76,7 +77,12 @@ export function serializeSharedBoardsJson(
         updatedAt: board.updatedAt,
       };
     });
-  return `${JSON.stringify({ version: 1, boards: sharedBoards }, null, 2)}\n`;
+  const version = sharedBoards.some((board) =>
+    board.cards.some((card) => card.execution === 'swarm'),
+  )
+    ? 2
+    : 1;
+  return `${JSON.stringify({ version, boards: sharedBoards }, null, 2)}\n`;
 }
 
 /** Boards 项目级稀疏账本存储。 */
@@ -95,10 +101,14 @@ export class BoardsStore {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<BoardsLedgerFile>;
-      if (parsed.version !== 1 || !Array.isArray(parsed.boards) || !Array.isArray(parsed.cards)) {
+      if (
+        (parsed.version !== 1 && parsed.version !== 2) ||
+        !Array.isArray(parsed.boards) ||
+        !Array.isArray(parsed.cards)
+      ) {
         throw new Error('BOARD_LEDGER_INVALID');
       }
-      return { version: 1, boards: parsed.boards, cards: parsed.cards };
+      return { version: parsed.version, boards: parsed.boards, cards: parsed.cards };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         throw new Error('BOARD_LEDGER_UNREADABLE');
@@ -119,6 +129,14 @@ export class BoardsStore {
   /** 仅限已持有项目锁的调用者。上一次共享的最后一块板也需要同步清空。 */
   commit(ledger: BoardsLedgerFile): void {
     const previous = this.load();
+    const upgrading =
+      previous.version === 1 &&
+      (ledger.version === 2 || ledger.cards.some((card) => card.swarmRunId));
+    if (previous.version === 2 || upgrading) {
+      if (upgrading && previous.cards.some((c) => c.column === 'doing' && !c.swarmRunId))
+        throw new Error('SWARM_BOARD_BUSY');
+      ledger = { ...ledger, version: 2 };
+    }
     const syncedRoots = new Set<string>();
     for (const board of [...previous.boards, ...ledger.boards]) {
       if (
@@ -153,6 +171,10 @@ export class BoardsStore {
         path.join(targetDir, 'boards.json'),
         serializeSharedBoardsJson(rootBoards, rootCards),
       );
+    }
+    if (upgrading) {
+      const backup = `${this.filePath}.v1.backup`;
+      writeTextFileAtomic(backup, JSON.stringify(previous));
     }
     writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
   }

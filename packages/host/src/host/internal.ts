@@ -30,6 +30,9 @@ export {
   type ModelCatalogProbeStatus,
 } from './model-probe.js';
 export { PresentationStore } from './presentation-store.js';
+export { readSessionSwarm, sessionSwarm } from './swarm/runtime.js';
+export { SwarmTemplates } from './swarm/templates.js';
+export { SwarmService, type SwarmRecord } from './swarm/service.js';
 export { detectProjectRoot } from './project-root.js';
 export {
   CUSTOM_PROVIDER_KEY,
@@ -593,5 +596,4 @@ export {
   v0116HostApi,
 } from './v0116-exports.js';
 export { v0117HostApi } from './v0117-exports.js';
-
 export { attachProjectTools } from './session-capabilities.js';

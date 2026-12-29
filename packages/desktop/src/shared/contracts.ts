@@ -22,6 +22,7 @@ import {
   inlineCollaborationIntentSchema,
   v0116ReferenceSelectionSchema,
 } from './contracts-v0116.js';
+import { swarmRequest, swarmResponse } from './swarm-contracts.js';
 import { projectChanged, projectRequest, projectView } from './v0119-contracts.js';
 export type {
   DesktopCollaborationAgentRef,
@@ -2064,15 +2065,10 @@ export const PARAMS = {
       'cancel',
     ]),
   }),
-  /** 斜杠命令执行；以 `/` 开头的输入由页面拦截后走命令系统，不再作为普通消息发模型。 */
+  'run.swarm': swarmRequest,
   'run.command': session.extend({ input: z.string().min(1).max(4096) }).strict(),
-  /** 命令目录（补全数据源）：与 CLI 命令目录同源，含交互分级供页面提示可用性。 */
   'run.commandList': empty,
-  /**
-   * 会话级技能目录（`/` 补全面板技能组数据源）：来自当前会话运行时 registry，
-   * 宿主已按「现在就能跑」口径过滤（userInvocable 且 available 且未禁用），
-   * 与 CLI 的 `/skill ` 名字补全同口径；诊断与激活态不进此面，仍走 session.inspect。
-   */
+  /** 仅返回当前会话可调用的技能，与 CLI 补全一致。诊断与激活信息走 session.inspect。 */
   'run.skillCatalog': session,
   /** 命令交互应答：question/select/readSecret 的对话框回传；value 缺省视为取消。 */
   'interaction.reply': session.extend({
@@ -2716,6 +2712,7 @@ export const RESULTS = {
   'run.cancel': runReceipt,
   'run.status': runReceipt.nullable(),
   'approval.reply': empty,
+  'run.swarm': swarmResponse,
   'run.command': z.object({ handled: z.boolean(), feedback: z.array(text).max(500) }).strict(),
   'run.commandList': z
     .object({
@@ -3321,6 +3318,7 @@ export type DesktopAPI = V019DesktopApiExtension &
       regenerate(params: Params<'run.regenerate'>): Promise<RunReceipt>;
       cancel(params: Params<'run.cancel'>): Promise<RunReceipt>;
       status(params: Params<'run.status'>): Promise<RunReceipt | null>;
+      swarm(params: Params<'run.swarm'>): Promise<Output<'run.swarm'>>;
       command(params: Params<'run.command'>): Promise<Output<'run.command'>>;
       commandList(): Promise<Output<'run.commandList'>>;
       /** 会话技能目录（`/` 补全技能组）；未打开会话时由页面不发请求。 */

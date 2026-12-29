@@ -4,6 +4,7 @@ import { useShellStore } from '../stores/index.js';
 import { BoardsStage } from '../surfaces/boards/BoardsStage.js';
 import { PlanApprovalCard } from '../surfaces/thread/PlanApprovalCard.js';
 import { LspDiagnosticsPanel } from '../surfaces/workbench/LspDiagnosticsPanel.js';
+import { SwarmDelivery, refreshSwarmDelivery } from './SwarmDelivery.js';
 import { HostRecoveryBanner, classifyErrorBannerKind, failureMessage } from './desktop-helpers.js';
 
 type Action = Params<'project.tools'>['action'];
@@ -14,12 +15,14 @@ export function ProjectPanel({
   api,
   workspaceId,
   sessionId,
+  swarmScope,
   open,
   modeChanged,
 }: {
   api: DesktopAPI;
   workspaceId: string;
   sessionId?: string;
+  swarmScope?: { branchId: string; sessionKey: string };
   open: (id: string) => void;
   modeChanged: (mode: NonNullable<View['mode']>) => void;
 }) {
@@ -32,8 +35,8 @@ export function ProjectPanel({
   const onMode = useRef(modeChanged);
   onMode.current = modeChanged;
   const run = useCallback(
-    async (action: Action, settled = false) => {
-      if (!api.projectTools) return;
+    async (action: Action, settled = false): Promise<boolean> => {
+      if (!api.projectTools) return false;
       const token = ++revision.current;
       if (action.type !== 'read') {
         setBusy(true);
@@ -44,8 +47,10 @@ export function ProjectPanel({
         if (result.memory) setMemory(result.memory);
         if (token === revision.current) setView(result);
         if (settled && result.mode) onMode.current(result.mode);
+        return true;
       } catch {
         setError('操作未完成，请检查项目授权、运行状态和工作树配置。');
+        return false;
       } finally {
         if (action.type !== 'read') setBusy(false);
       }
@@ -100,6 +105,18 @@ export function ProjectPanel({
           记忆索引
         </button>
       </nav>
+      {sessionId && swarmScope && (
+        <SwarmDelivery
+          key={JSON.stringify([sessionId, swarmScope.branchId])}
+          api={api}
+          workspaceId={workspaceId}
+          sessionId={sessionId}
+          branchId={swarmScope.branchId}
+          open={() =>
+            useShellStore.getState().openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' })
+          }
+        />
+      )}
       {error && !page && <p role="alert">{error}</p>}
       {plan && (
         <PlanApprovalCard
@@ -150,10 +167,100 @@ export function ProjectPanel({
                     void run({ type: 'ready', cardId, readiness })
                   }
                   onClaimCard={(cardId) => void run({ type: 'claim', cardId })}
-                  onAcceptCard={(cardId) => void run({ type: 'accept', cardId })}
-                  onRejectCard={(cardId, feedback) =>
-                    void run({ type: 'reject', cardId, feedback })
+                  onSwarm={
+                    sessionId && swarmScope
+                      ? async (cardId, template) => {
+                          if (busy) return;
+                          const token = ++revision.current;
+                          const scope = { workspaceId, sessionId, branchId: swarmScope.branchId };
+                          setBusy(true);
+                          setError('');
+                          try {
+                            const { run: current } = await api.run.swarm({
+                              ...scope,
+                              action: { kind: 'get' },
+                            });
+                            if (token !== revision.current) return;
+                            if (
+                              current &&
+                              !['ready_for_review', 'cancelled'].includes(current.status)
+                            ) {
+                              setError('当前分支已有蜂群任务，请先确认或取消已有计划。');
+                              return;
+                            }
+                            await api.run.swarm({
+                              ...scope,
+                              action: {
+                                kind: 'card',
+                                cardId,
+                                template,
+                                expected: current?.id ?? null,
+                              },
+                            });
+                            refreshSwarmDelivery();
+                            if (token === revision.current) {
+                              useShellStore
+                                .getState()
+                                .openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' });
+                              setPage(undefined);
+                            }
+                          } catch {
+                            if (token === revision.current)
+                              setError('蜂群预览未创建，请核对卡片、会话和项目状态。');
+                          } finally {
+                            if (token === revision.current) setBusy(false);
+                          }
+                        }
+                      : undefined
                   }
+                  onAcceptCard={(cardId) => void run({ type: 'accept', cardId })}
+                  onRejectCard={async (cardId, feedback) => {
+                    const target = board.cards.find((c) => c.id === cardId);
+                    if (!target?.swarmRunId) return run({ type: 'reject', cardId, feedback });
+                    if (!sessionId || !swarmScope) {
+                      setError('请先打开原蜂群会话后再打回蜂群卡片。');
+                      return false;
+                    }
+                    if (busy) return false;
+                    const token = ++revision.current;
+                    const scope = { workspaceId, sessionId, branchId: swarmScope.branchId };
+                    setBusy(true);
+                    setError('');
+                    try {
+                      const { run: current } = await api.run.swarm({
+                        ...scope,
+                        action: { kind: 'get' },
+                      });
+                      if (token !== revision.current) return false;
+                      if (current && !['ready_for_review', 'cancelled'].includes(current.status)) {
+                        setError('当前分支已有蜂群任务，请先确认或取消已有计划。');
+                        return false;
+                      }
+                      await api.run.swarm({
+                        ...scope,
+                        action: {
+                          kind: 'reworkCard',
+                          cardId,
+                          feedback,
+                          expected: current?.id ?? null,
+                        },
+                      });
+                      refreshSwarmDelivery();
+                      if (token === revision.current) {
+                        useShellStore
+                          .getState()
+                          .openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' });
+                        setPage(undefined);
+                      }
+                      return true;
+                    } catch {
+                      if (token === revision.current)
+                        setError('蜂群返工计划未创建，请核对卡片、会话和项目状态。');
+                      return false;
+                    } finally {
+                      if (token === revision.current) setBusy(false);
+                    }
+                  }}
                   onOpenSession={(id) => {
                     setPage(undefined);
                     open(id);
@@ -218,6 +325,17 @@ export function ProjectBanner({
           api={api}
           workspaceId={rt.workspace.id}
           sessionId={rt.opened?.sessionId}
+          swarmScope={
+            rt.activeThread &&
+            !rt.activeExternal &&
+            rt.facts.state?.identity &&
+            rt.facts.state.identity.conversationId === rt.opened?.conversationId
+              ? {
+                  branchId: rt.facts.state.identity.branchId,
+                  sessionKey: rt.activeThread.sessionKey,
+                }
+              : undefined
+          }
           open={(id) => void rt.act(() => actions.openConversation(id, rt.workspace!))}
           modeChanged={(mode) =>
             rt.setOpened((prev) =>

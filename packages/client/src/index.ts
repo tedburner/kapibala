@@ -1,3 +1,4 @@
+export { observeRemoteSwarm, remoteSwarmLabel } from './swarm.js';
 export {
   GTD_BUCKET_ORDER,
   projectGtdBucket,

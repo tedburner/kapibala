@@ -13,6 +13,7 @@ import { PLAN_COMMAND_DEFINITION } from './plan.js';
 import { isPluginsCommandMutating, validatePluginsCommandArgs } from './plugins.js';
 import { REVIEW_COMMAND_DEFINITION } from './review.js';
 import { parseSkillImportArgs, parseSkillTask } from './skills.js';
+import { SWARM_COMMAND_DEFINITION } from './swarm.js';
 import { V0115_COMMAND_DEFINITIONS, validateHistoryImportArgs } from './v0115-definitions.js';
 import { isWorktreesCommandMutating, validateWorktreesCommandArgs } from './worktrees.js';
 
@@ -113,8 +114,6 @@ const quote = (args: string[]) => {
     ? undefined
     : '用法: /quote [<sessionId>[#<recordId>]] | /quote --search <query> | /quote --list';
 };
-
-const branch = validateBranchCommandArgs;
 
 const archive = (args: string[]) => {
   if (args.length === 0)
@@ -402,7 +401,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     description: '查看、创建（可选附带背景摘要）或切换历史因果持久分支，支持联动还原检查点文件',
     group: 'session',
     mutates: (args) => args.length > 0,
-    validate: branch,
+    validate: validateBranchCommandArgs,
   },
   {
     name: 'checkpoints',
@@ -557,6 +556,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     validate: settings,
   },
   PLAN_COMMAND_DEFINITION,
+  SWARM_COMMAND_DEFINITION,
   {
     name: 'permissions',
     interactionLevel: 'none',

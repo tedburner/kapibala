@@ -12,6 +12,7 @@ export const WORKBENCH_TAB_ICONS: Readonly<Record<WorkbenchPanelKind, IconName>>
   files: 'file-code',
   diff: 'git-diff',
   terminal: 'terminal',
+  swarm: 'git-branch',
   inspector: 'sliders',
 };
 
@@ -58,6 +59,12 @@ export const WORKBENCH_CATALOG: readonly WorkbenchCatalogEntry[] = [
     labelKey: 'workbench.entry.inspector',
     descriptionKey: 'workbench.entry.inspectorDesc',
   },
+  {
+    kind: 'swarm',
+    icon: 'git-branch',
+    labelKey: 'workbench.entry.swarm',
+    descriptionKey: 'workbench.entry.swarmDesc',
+  },
 ];
 
 /** 解析工作台标签无障碍名：英文走词典、中文直接复用唯一常量，避免双份维护。 */
@@ -71,6 +78,7 @@ export function workbenchTabLabels(
       files: t('workbench.tab.files'),
       terminal: t('workbench.tab.terminal'),
       inspector: t('workbench.tab.inspector'),
+      swarm: t('workbench.tab.swarm'),
       context: t('workbench.tab.context'),
     };
   }
@@ -79,6 +87,7 @@ export function workbenchTabLabels(
     files: WORKBENCH_TAB_LABELS.files,
     terminal: WORKBENCH_TAB_LABELS.terminal,
     inspector: WORKBENCH_TAB_LABELS.inspector,
+    swarm: WORKBENCH_TAB_LABELS.swarm,
     context: WORKBENCH_TAB_LABELS.context,
   };
 }

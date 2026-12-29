@@ -42,6 +42,10 @@ export interface SessionRunOptions {
 
 /** 每次打开会话都持有独立资源；dispose 失败不得释放底层存储锁。 */
 export interface SessionResources {
+  /** 只读规划模式下禁止通过后台控制接口派生。 */
+  canRunSwarm?(): boolean;
+  /** 仅当前控制代际可用，分支切换后按新会话重新寻址。 */
+  swarm?(): import('@kiturone/kapibala-host/internal').SwarmService;
   /** 仅控制者与交互式问题通道同时就绪才可进入规划。 */
   setPlanMode?(mode: 'default' | 'plan'): Promise<void>;
   conversationId: string;

@@ -6,12 +6,24 @@ import { redactCommonSecrets } from '../redaction.js';
 import {
   PRIORITY_WEIGHT,
   appendHistory,
+  applyBoardCardPatch,
+  applyBoardPatch,
   buildBoardTaskPrompt,
+  buildBoardView,
+  buildNewBoardCard,
   clampParallel,
+  countActiveWip,
   hasDependencyCycle,
   recoverCards,
+  unmetDependencies,
 } from './helpers.js';
 import { type BoardsStore, isProjectBoardSyncAllowed } from './store.js';
+import {
+  type SwarmProjection,
+  assertSwarmDependencies,
+  projectSwarmCard,
+  reopenSwarmCard,
+} from './swarm.js';
 import {
   type Board,
   type BoardActionResult,
@@ -22,6 +34,8 @@ import {
   MAX_CARDS_PER_BOARD,
 } from './types.js';
 export { buildBoardTaskPrompt };
+
+const ledgerVersions = new WeakMap<BoardScheduler, 1 | 2>();
 
 /** Boards 四列看板服务端调度器。 */
 export class BoardScheduler {
@@ -43,6 +57,7 @@ export class BoardScheduler {
   /** 读前刷新原子快照。打开另一个会话不能把仍然存活的派发重置。 */
   private refresh() {
     const loaded = this.store.load();
+    ledgerVersions.set(this, loaded.version);
     this.boards = [...loaded.boards];
     this.cards = recoverCards(loaded);
   }
@@ -53,40 +68,43 @@ export class BoardScheduler {
     });
   }
   private persist() {
-    this.store.commit({ version: 1, boards: this.boards, cards: this.cards });
+    this.store.commit({
+      version: ledgerVersions.get(this) ?? 1,
+      boards: this.boards,
+      cards: this.cards,
+    });
     if (this.onChange) queueMicrotask(this.onChange);
   }
   private audit(event: string, fields: Record<string, string | number | boolean>): void {
     void this.eventLogger
-      ?.recordAudit({
-        level: 'info',
-        domain: 'host.boards',
-        event,
-        sessionId: 'boards',
-        fields,
-      })
+      ?.recordAudit({ level: 'info', domain: 'host.boards', event, sessionId: 'boards', fields })
       .catch(() => {});
   }
 
-  /** 计算指定看板当前占用的 WIP 名额（`doing` 列中非 `failed` 的卡片数）。 */
-  private countActiveWip(boardId: string): number {
-    return this.cards.filter(
-      (c) => c.boardId === boardId && c.column === 'doing' && c.runStatus !== 'failed',
-    ).length;
+  /** 返回尚未进入 `review` / `done` 的未满足依赖卡片列表。 */
+  getUnmetDependencies(card: BoardCard) {
+    return unmetDependencies(this.cards, card);
   }
 
-  /** 返回尚未进入 `review` / `done` 的未满足依赖卡片列表。 */
-  getUnmetDependencies(card: BoardCard): BoardCard[] {
-    if (card.dependsOn.length === 0) return [];
-    const byId = new Map(this.cards.map((c) => [c.id, c]));
-    const unmet: BoardCard[] = [];
-    for (const depId of card.dependsOn) {
-      const dep = byId.get(depId);
-      if (dep && dep.column !== 'review' && dep.column !== 'done') {
-        unmet.push(dep);
+  /** 与普通派发共用锁和并发检查，成员不额外占用根卡名额。 */
+  syncSwarm(update: SwarmProjection) {
+    this.mutate(() => {
+      const idx = this.cards.findIndex((card) => card.id === update.cardId);
+      const card = this.cards[idx];
+      if (!card && update.status === 'cancelled') return;
+      const board = this.boards.find((b) => b.id === card?.boardId);
+      if (!card || !board || board.projectKey !== update.projectKey) throw new Error('STALE_CARD');
+      if (update.reserve && !card.swarmRunId) {
+        if (countActiveWip(this.cards, board.id) >= board.parallel)
+          throw new Error('SWARM_WIP_FULL');
+        assertSwarmDependencies(this.cards, card);
       }
-    }
-    return unmet;
+      const next = projectSwarmCard(card, update, this.now());
+      if (card !== next) {
+        this.cards[idx] = next;
+        this.persist();
+      }
+    });
   }
 
   listBoards(): BoardView[] {
@@ -100,23 +118,8 @@ export class BoardScheduler {
     return board ? this.buildBoardView(board) : undefined;
   }
 
-  private buildBoardView(board: Board): BoardView {
-    const boardCards = this.cards
-      .filter((c) => c.boardId === board.id)
-      .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
-    const counts = {
-      todo: 0,
-      doing: 0,
-      review: 0,
-      done: 0,
-      needsYou: 0,
-      availableWipSlots: Math.max(0, board.parallel - this.countActiveWip(board.id)),
-    };
-    for (const card of boardCards) {
-      counts[card.column]++;
-      if (card.needsYou) counts.needsYou++;
-    }
-    return { board, cards: boardCards, counts };
+  private buildBoardView(board: Board) {
+    return buildBoardView(this.cards, board);
   }
 
   createBoard(input: {
@@ -177,16 +180,7 @@ export class BoardScheduler {
           message: '不允许将主目录或根目录作为项目共享看板同步路径',
         };
       }
-      const updated: Board = {
-        ...current,
-        ...(patch.name !== undefined ? { name: patch.name.trim() || current.name } : {}),
-        ...(patch.autoClaim !== undefined ? { autoClaim: patch.autoClaim } : {}),
-        ...(patch.parallel !== undefined ? { parallel: clampParallel(patch.parallel) } : {}),
-        ...(patch.defaultWorktree !== undefined ? { defaultWorktree: patch.defaultWorktree } : {}),
-        ...(patch.defaultAgent !== undefined ? { defaultAgent: patch.defaultAgent } : {}),
-        ...(patch.syncToProject !== undefined ? { syncToProject: patch.syncToProject } : {}),
-        updatedAt: this.now(),
-      };
+      const updated = applyBoardPatch(current, patch, this.now());
       this.boards[idx] = updated;
       this.persist();
       return { ok: true, value: this.buildBoardView(updated) };
@@ -195,6 +189,8 @@ export class BoardScheduler {
 
   deleteBoard(boardId: string): boolean {
     return this.mutate<boolean>(() => {
+      if (this.cards.some((c) => c.boardId === boardId && c.swarmRunId && c.column === 'doing'))
+        return false;
       const before = this.boards.length;
       this.boards = this.boards.filter((b) => b.id !== boardId);
       if (this.boards.length === before) return false;
@@ -228,29 +224,13 @@ export class BoardScheduler {
           message: `单板卡片数量已达上限 ${MAX_CARDS_PER_BOARD}`,
         };
       }
-      const ts = this.now();
-      const validDeps = (input.dependsOn ?? []).filter((id) =>
-        boardCards.some((existing) => existing.id === id),
+      const card = buildNewBoardCard(
+        board.id,
+        boardCards,
+        `c_${randomUUID().slice(0, 8)}`,
+        this.now(),
+        input,
       );
-      const card: BoardCard = {
-        id: `c_${randomUUID().slice(0, 8)}`,
-        boardId: board.id,
-        title: input.title.trim() || 'Untitled Task',
-        body: input.body?.trim() ?? '',
-        column: 'todo',
-        order: boardCards.filter((c) => c.column === 'todo').length,
-        readiness: input.readiness ?? 'draft',
-        priority: input.priority ?? 'medium',
-        tags: [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))].slice(0, 12),
-        dependsOn: [...new Set(validDeps)],
-        ...(input.agent ? { agent: input.agent } : {}),
-        ...(input.useWorktree !== undefined ? { useWorktree: input.useWorktree } : {}),
-        runStatus: 'idle',
-        needsYou: false,
-        createdAt: ts,
-        updatedAt: ts,
-        history: [{ at: ts, event: 'created', to: 'todo' }],
-      };
       this.cards.push(card);
       this.persist();
       return { ok: true, value: card };
@@ -292,19 +272,7 @@ export class BoardScheduler {
       }
       if (current.column !== 'todo')
         return { ok: false, code: 'invalid_column', message: '只能更新待办卡片' };
-      const updated: BoardCard = {
-        ...current,
-        ...(patch.title !== undefined ? { title: patch.title.trim() || current.title } : {}),
-        ...(patch.body !== undefined ? { body: patch.body } : {}),
-        ...(patch.readiness !== undefined ? { readiness: patch.readiness } : {}),
-        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
-        ...(filteredDeps !== undefined ? { dependsOn: filteredDeps } : {}),
-        ...(patch.agent !== undefined ? { agent: patch.agent } : {}),
-        ...(patch.useWorktree !== undefined ? { useWorktree: patch.useWorktree } : {}),
-        ...(patch.order !== undefined ? { order: patch.order } : {}),
-        updatedAt: this.now(),
-      };
+      const updated = applyBoardCardPatch(current, patch, filteredDeps, this.now());
       this.cards[idx] = updated;
       this.persist();
       return { ok: true, value: updated };
@@ -314,6 +282,8 @@ export class BoardScheduler {
   /** 删除卡片并自动清理其他卡片对它的 `dependsOn` 引用，避免永久死锁。 */
   deleteCard(cardId: string): boolean {
     return this.mutate<boolean>(() => {
+      if (this.cards.some((c) => c.id === cardId && c.swarmRunId && c.column === 'doing'))
+        return false;
       const before = this.cards.length;
       this.cards = this.cards
         .filter((c) => c.id !== cardId)
@@ -356,11 +326,12 @@ export class BoardScheduler {
       if (!card) return { ok: false, code: 'card_not_found', message: '卡片不存在' };
       const board = this.boards.find((b) => b.id === card.boardId);
       if (!board) return { ok: false, code: 'board_not_found', message: '看板不存在' };
-      const wipCount = this.countActiveWip(board.id);
+      const wipCount = countActiveWip(this.cards, board.id);
       const reject = (code: import('./types.js').BoardRejectCode, message: string) => {
         this.audit('board.card_rejected', { boardId: board.id, cardId, reason: code, wipCount });
         return { ok: false as const, code, message };
       };
+      if (card.swarmRunId) return reject('dispatch_unavailable', '请从原蜂群会话处理');
       if (card.column !== (retry ? 'review' : 'todo'))
         return reject('invalid_column', '卡片状态已变化');
       if (!retry && card.readiness === 'draft' && !manual)
@@ -459,7 +430,7 @@ export class BoardScheduler {
           boardId: board.id,
           cardId,
           reason: failed ? 'failed' : 'claimed',
-          wipCount: this.countActiveWip(board.id),
+          wipCount: countActiveWip(this.cards, board.id),
         };
         if (failed) this.audit('board.card_rejected', fields);
         else this.audit('board.card_dispatched', fields);
@@ -486,6 +457,7 @@ export class BoardScheduler {
       const card = this.cards[idx]!;
       if (
         card.column !== 'doing' ||
+        card.swarmRunId ||
         !card.sessionId ||
         card.runStatus === 'dispatched' ||
         sessionId !== card.sessionId
@@ -538,6 +510,34 @@ export class BoardScheduler {
     return this.dispatch(cardId, false, feedback);
   }
 
+  /** 将待验收的蜂群根卡打回待办并记录反馈与原运行关联，供原蜂群会话创建待确认后继计划。 */
+  reopenSwarmReviewCard(
+    cardId: string,
+    projectKey: string,
+    feedback: string,
+  ): BoardActionResult<{ card: BoardCard; previousRunId: string }> {
+    return this.mutate<BoardActionResult<{ card: BoardCard; previousRunId: string }>>(() => {
+      const idx = this.cards.findIndex((c) => c.id === cardId);
+      if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
+      const card = this.cards[idx]!;
+      const board = this.boards.find((b) => b.id === card.boardId);
+      if (!board || board.projectKey !== projectKey)
+        return { ok: false, code: 'board_not_found', message: '看板不存在或不属于当前项目' };
+      if (card.column !== 'review' || !card.swarmRunId)
+        return { ok: false, code: 'invalid_column', message: '仅待验收的蜂群根卡支持返工打回' };
+      const reopened = reopenSwarmCard(card, feedback, this.now());
+      this.cards[idx] = reopened.card;
+      this.persist();
+      this.audit('board.card_rejected', {
+        boardId: board.id,
+        cardId,
+        reason: 'swarm_rework',
+        wipCount: countActiveWip(this.cards, board.id),
+      });
+      return { ok: true, value: reopened };
+    });
+  }
+
   /** 人工验收通过：迁入 `done` 完成列。 */
   acceptCard(cardId: string): BoardActionResult<BoardCard> {
     return this.mutate<BoardActionResult<BoardCard>>(() => {
@@ -575,7 +575,7 @@ export class BoardScheduler {
     this.refresh();
     const board = this.boards.find((b) => b.id === boardId);
     if (!board || !board.autoClaim) return undefined;
-    if (this.countActiveWip(board.id) >= board.parallel) return undefined;
+    if (countActiveWip(this.cards, board.id) >= board.parallel) return undefined;
     const candidates = this.cards
       .filter(
         (c) =>

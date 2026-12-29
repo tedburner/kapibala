@@ -420,6 +420,7 @@ export function useRemoteClient(customBridge?: RemoteWindowBridge, hostId?: stri
 
   return {
     bridge,
+    swarmSubscription: state.attached ? subscription.current : undefined,
     changeWorkspacePage: (workspaceId: string, page: number) => {
       void loadWorkspaceSessions(workspaceId, page, true);
     },

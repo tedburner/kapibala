@@ -57,11 +57,12 @@ import {
   toExternalTemplateWire,
 } from './external-wire.js';
 import { createHostInsightsService } from './insights.js';
-import { projectSummary } from './project-summary.js';
+import { projectCaps, projectSummary } from './project-summary.js';
 import { redactText, sanitizeDisplayText } from './redaction.js';
 import { type RegisteredSession, SessionRegistry } from './registry.js';
 import { loadCredentialSecrets } from './resources.js';
 import { SnapshotPager } from './snapshots.js';
+import { isSwarmRead, isSwarmRequest, swarmRequest } from './swarm.js';
 import type { ResourceFactory } from './types.js';
 import {
   createLocalHostCollaborationService,
@@ -616,6 +617,18 @@ export class LocalHostServer {
       if (!initialized) throw new Error('UNAUTHORIZED');
       if (this.stopping && request.method !== 'ping' && request.method !== 'host/shutdown')
         throw new Error('SHUTTING_DOWN');
+      if (isSwarmRequest(request)) {
+        requireCapability('swarm');
+        const p = request.params;
+        const readOnly = isSwarmRead(request);
+        return swarmRequest(request, () => {
+          const entry = readOnly
+            ? requireSubscribedSession(p.sessionId)
+            : this.registry.control(p.sessionId, clientId, p);
+          this.resolveTrustedWorkspace(entry.projectRoot);
+          return entry;
+        });
+      }
       switch (request.method) {
         case 'ping':
           return { alive: true, serverInstanceId: this.registry.serverInstanceId };
@@ -970,21 +983,12 @@ export class LocalHostServer {
         case 'lsp/diagnosticsGet':
         case 'memory/indexStats':
         case 'memory/indexRebuild': {
-          requireCapability(
-            request.method === 'boards/list'
-              ? 'boards'
-              : request.method === 'lsp/diagnosticsGet'
-                ? 'lsp_query'
-                : 'sqlite_memory_index',
-          );
-          const entry = this.registry.control(request.params.sessionId, clientId, request.params);
+          requireCapability(projectCaps[request.method]);
+          const p = request.params;
+          const entry = this.registry.control(p.sessionId, clientId, p);
           this.resolveTrustedWorkspace(entry.projectRoot);
-          return projectSummary(
-            request.method,
-            entry,
-            this.options.homeDir ?? os.homedir(),
-            this.observability,
-          );
+          const home = this.options.homeDir ?? os.homedir();
+          return projectSummary(request.method, entry, home, this.observability);
         }
         case 'run/steer': {
           requireCapability('queue_steer');

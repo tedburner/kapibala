@@ -8,11 +8,53 @@ import {
   type BoardCard,
   type BoardCardHistoryEvent,
   type BoardCardPriority,
+  type BoardView,
   DEFAULT_BOARD_PARALLEL,
   MAX_BOARD_PARALLEL,
   MAX_HISTORY_PER_CARD,
   MIN_BOARD_PARALLEL,
 } from './types.js';
+
+/** 等待审批仍占根卡名额，蜂群成员使用独立并发配额。 */
+export function countActiveWip(cards: readonly BoardCard[], boardId: string) {
+  return cards.filter(
+    (c) => c.boardId === boardId && c.column === 'doing' && c.runStatus !== 'failed',
+  ).length;
+}
+
+/** 普通卡片进入待验收即可解锁下游，蜂群认领额外检查缺失的依赖。 */
+export function unmetDependencies(cards: readonly BoardCard[], card: BoardCard): BoardCard[] {
+  if (card.dependsOn.length === 0) return [];
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const unmet: BoardCard[] = [];
+  for (const depId of card.dependsOn) {
+    const dep = byId.get(depId);
+    if (dep && dep.column !== 'review' && dep.column !== 'done') {
+      unmet.push(dep);
+    }
+  }
+  return unmet;
+}
+
+/** 排序和计数都基于同一份快照，避免读时触发隐式刷新。 */
+export function buildBoardView(cards: readonly BoardCard[], board: Board): BoardView {
+  const boardCards = cards
+    .filter((c) => c.boardId === board.id)
+    .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  const counts = {
+    todo: 0,
+    doing: 0,
+    review: 0,
+    done: 0,
+    needsYou: 0,
+    availableWipSlots: Math.max(0, board.parallel - countActiveWip(cards, board.id)),
+  };
+  for (const card of boardCards) {
+    counts[card.column]++;
+    if (card.needsYou) counts.needsYou++;
+  }
+  return { board, cards: boardCards, counts };
+}
 
 /** 卡片优先级排序权重（数值越小优先级越高）。 */
 export const PRIORITY_WEIGHT: Readonly<Record<BoardCardPriority, number>> = {
@@ -100,4 +142,95 @@ export function recoverCards(loaded: { cards: readonly BoardCard[] }): BoardCard
     }
     return { ...card, runStatus: 'waiting', needsYou: true, dispatchId: undefined };
   });
+}
+
+/** 构造新建待办卡片快照（默认草稿态并过滤跨板或重复依赖）。 */
+export function buildNewBoardCard(
+  boardId: string,
+  boardCards: readonly BoardCard[],
+  id: string,
+  ts: number,
+  input: {
+    readonly title: string;
+    readonly body?: string;
+    readonly readiness?: BoardCard['readiness'];
+    readonly priority?: BoardCard['priority'];
+    readonly tags?: readonly string[];
+    readonly dependsOn?: readonly string[];
+    readonly agent?: string;
+    readonly useWorktree?: boolean;
+  },
+): BoardCard {
+  const validDeps = (input.dependsOn ?? []).filter((dep) =>
+    boardCards.some((existing) => existing.id === dep),
+  );
+  return {
+    id,
+    boardId,
+    title: input.title.trim() || 'Untitled Task',
+    body: input.body?.trim() ?? '',
+    column: 'todo',
+    order: boardCards.filter((c) => c.column === 'todo').length,
+    readiness: input.readiness ?? 'draft',
+    priority: input.priority ?? 'medium',
+    tags: [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))].slice(0, 12),
+    dependsOn: [...new Set(validDeps)],
+    ...(input.agent ? { agent: input.agent } : {}),
+    ...(input.useWorktree !== undefined ? { useWorktree: input.useWorktree } : {}),
+    runStatus: 'idle',
+    needsYou: false,
+    createdAt: ts,
+    updatedAt: ts,
+    history: [{ at: ts, event: 'created', to: 'todo' }],
+  };
+}
+
+/** 合并看板卡片待办态元数据补丁。 */
+export function applyBoardCardPatch(
+  current: BoardCard,
+  patch: Partial<
+    Pick<
+      BoardCard,
+      'title' | 'body' | 'readiness' | 'priority' | 'tags' | 'agent' | 'useWorktree' | 'order'
+    >
+  >,
+  filteredDeps: readonly string[] | undefined,
+  ts: number,
+): BoardCard {
+  return {
+    ...current,
+    ...(patch.title !== undefined ? { title: patch.title.trim() || current.title } : {}),
+    ...(patch.body !== undefined ? { body: patch.body } : {}),
+    ...(patch.readiness !== undefined ? { readiness: patch.readiness } : {}),
+    ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+    ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+    ...(filteredDeps !== undefined ? { dependsOn: [...filteredDeps] } : {}),
+    ...(patch.agent !== undefined ? { agent: patch.agent } : {}),
+    ...(patch.useWorktree !== undefined ? { useWorktree: patch.useWorktree } : {}),
+    ...(patch.order !== undefined ? { order: patch.order } : {}),
+    updatedAt: ts,
+  };
+}
+
+/** 合并看板配置补丁并约束并发上限。 */
+export function applyBoardPatch(
+  current: Board,
+  patch: Partial<
+    Pick<
+      Board,
+      'name' | 'autoClaim' | 'parallel' | 'defaultWorktree' | 'defaultAgent' | 'syncToProject'
+    >
+  >,
+  ts: number,
+): Board {
+  return {
+    ...current,
+    ...(patch.name !== undefined ? { name: patch.name.trim() || current.name } : {}),
+    ...(patch.autoClaim !== undefined ? { autoClaim: patch.autoClaim } : {}),
+    ...(patch.parallel !== undefined ? { parallel: clampParallel(patch.parallel) } : {}),
+    ...(patch.defaultWorktree !== undefined ? { defaultWorktree: patch.defaultWorktree } : {}),
+    ...(patch.defaultAgent !== undefined ? { defaultAgent: patch.defaultAgent } : {}),
+    ...(patch.syncToProject !== undefined ? { syncToProject: patch.syncToProject } : {}),
+    updatedAt: ts,
+  };
 }

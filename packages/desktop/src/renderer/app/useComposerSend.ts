@@ -12,6 +12,7 @@ import type {
   ComposerSendPayload,
   SelectedExternalHarness,
 } from '../surfaces/composer/index.js';
+import { refreshSwarmDelivery } from './SwarmDelivery.js';
 import {
   buildDelegateNowCommand,
   extractComposerSendReferences,
@@ -190,6 +191,7 @@ export async function executeComposerSend(params: {
     let handledOk = false;
     await rt.act(async () => {
       const result = await api.run.command({ ...scopeOf(rt.opened!), input: rawInput });
+      if (/^\s*\/swarm(?:\s|$)/.test(rawInput)) refreshSwarmDelivery();
       if (!result.handled) {
         rt.setError(
           translateDesktop(useSettingsStore.getState().resolvedLocale, 'composer.unknownCommand', {

@@ -26,6 +26,7 @@ const enumeration = <const Values extends readonly string[]>(...values: Values) 
   enum: values,
 });
 import { object } from './object-schema.js';
+import { swarmRequests } from './swarm.js';
 const waterMark = { anyOf: [{ ...integer, minimum: 1 }, { type: 'null' }] } as const;
 const control = { sessionId: id, streamEpoch: id, controlEpoch: id };
 const empty = object({});
@@ -217,6 +218,7 @@ export const REQUEST_SCHEMAS = {
     permissionMode: enumeration('plan', 'default'),
   }),
   'boards/list': object(control),
+  ...swarmRequests,
   'lsp/diagnosticsGet': object(control),
   'memory/indexStats': object(control),
   'memory/indexRebuild': object(control),

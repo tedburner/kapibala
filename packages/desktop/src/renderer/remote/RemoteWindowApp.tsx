@@ -5,6 +5,7 @@ import { Badge, Button, EmptyState, IconButton, StatusDot } from '../ui/index.js
 import { RemoteComposerDock } from './RemoteComposerDock.js';
 import { RemoteHeaderActions } from './RemoteHeaderActions.js';
 import { RemoteRenameBar } from './RemoteRenameBar.js';
+import { RemoteSwarmBadge } from './RemoteSwarmBadge.js';
 import { RemoteThreadView, type RemoteTranslate } from './RemoteThreadView.js';
 import { RemoteWorkbenchDrawer } from './RemoteWorkbenchDrawer.js';
 import { createEmbeddedRemoteBridge } from './bridge.js';
@@ -314,6 +315,16 @@ export function RemoteWindowApp({
                   {state.externalSession ? (
                     <Badge tone="info">{state.externalSession.harnessName}</Badge>
                   ) : null}
+                  {attached &&
+                    state.activeSessionKind !== 'external' &&
+                    client.swarmSubscription &&
+                    client.bridge && (
+                      <RemoteSwarmBadge
+                        key={client.swarmSubscription}
+                        id={client.swarmSubscription}
+                        bridge={client.bridge}
+                      />
+                    )}
                   {state.running ? (
                     <Badge tone="warning">{t('remote.window.running')}</Badge>
                   ) : null}

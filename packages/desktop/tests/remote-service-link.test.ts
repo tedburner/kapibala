@@ -323,6 +323,13 @@ it('本机持锁时两端可附着，运行、审批与回执按设备隔离，�
     await expect(request(a, 'message.send', {})).rejects.toThrow('INVALID_REQUEST');
     const first = await attach(a);
     const second = await attach(b);
+    const remoteScope = { subscriptionId: first.subscriptionId };
+    expect(await request(a, 'remote.capabilities', {})).toMatchObject({
+      features: expect.arrayContaining(['swarm_read']),
+    });
+    expect(await request(a, 'swarm.status', remoteScope)).toEqual({ run: null });
+    await expect(request(b, 'swarm.status', remoteScope)).rejects.toThrow();
+    await expect(request(a, 'swarm.status', { ...remoteScope, action: 'start' })).rejects.toThrow();
     const operationId = randomUUID();
     const body = { subscriptionId: first.subscriptionId, operationId, text: 'hello' };
     const accepted = await request(a, 'message.send', body);
@@ -474,7 +481,20 @@ it('同一原生会话的真实历史在本地与授权端水位一致，远程�
     await link.call(grants.snapshot());
     await link.call(bind(id));
     const request = (method: string, params: unknown) => link.call({ ...call(id, method), params });
-    await request('session.attach', { workspaceId, conversationId });
+    const attached = (await request('session.attach', {
+      workspaceId,
+      conversationId,
+    })) as RemoteSnapshot;
+    const remoteScope = { subscriptionId: attached.subscriptionId };
+    const localSession = opened;
+    await host.dispatch('run.command', {
+      workspaceId,
+      sessionId: localSession.sessionId,
+      input: '/swarm research 私有测试目标',
+    });
+    const swarm = await request('swarm.status', remoteScope);
+    expect(swarm).toMatchObject({ run: { status: 'preview', total: 3, done: 0 } });
+    expect(JSON.stringify(swarm)).not.toContain('私有测试目标');
     const { subscriptionId } = (await request('timeline.subscribe', {
       workspaceId,
       sessionId: conversationId,

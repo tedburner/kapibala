@@ -1,0 +1,271 @@
+/* 031 · 右侧工作台「蜂群协作」与会话交付条样式（100% 消费 --kpbl-* 令牌，零硬编码色值）。 */
+@layer workbench {
+  .kpbl-swarm {
+    font-size: var(--kpbl-text-base);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .kpbl-swarm .kpbl-context-scroll {
+    scrollbar-gutter: stable;
+  }
+
+  .kpbl-swarm .kpbl-context-card {
+    min-width: 0;
+    gap: var(--kpbl-space-2);
+  }
+
+  .kpbl-swarm .kpbl-context-banner[data-tone="danger"] {
+    margin: 0;
+  }
+
+  .kpbl-swarm-toolbar-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    min-width: 0;
+  }
+
+  .kpbl-swarm-toolbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--kpbl-space-1);
+    flex-shrink: 0;
+  }
+
+  .kpbl-swarm-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--kpbl-space-2);
+  }
+
+  .kpbl-swarm-subtabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--kpbl-r-sm);
+    border: 1px solid var(--kpbl-line-subtle);
+    background: var(--kpbl-bg-subtle);
+    align-self: flex-start;
+  }
+
+  .kpbl-swarm-subtabs .kpbl-btn {
+    border-radius: var(--kpbl-r-xs);
+  }
+
+  .kpbl-swarm-progress {
+    display: flex;
+    gap: var(--kpbl-space-1);
+  }
+
+  .kpbl-swarm-progress > span {
+    flex: 1;
+    height: 5px;
+    border-radius: var(--kpbl-r-full);
+    background: var(--kpbl-line-default);
+    transition: background-color 160ms ease;
+  }
+
+  .kpbl-swarm-progress > [data-phase="active"] {
+    background: var(--kpbl-pulse);
+  }
+
+  .kpbl-swarm-progress > [data-phase="parked"] {
+    background: var(--kpbl-status-warning);
+  }
+
+  .kpbl-swarm-progress > [data-phase="failed"] {
+    background: var(--kpbl-status-danger);
+  }
+
+  .kpbl-swarm-progress > [data-phase="submitted"] {
+    background: var(--kpbl-status-success);
+  }
+
+  .kpbl-swarm-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--kpbl-space-2);
+  }
+
+  .kpbl-swarm-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px var(--kpbl-space-2);
+    border-radius: var(--kpbl-r-sm);
+    border: 1px solid var(--kpbl-line-subtle);
+    background: var(--kpbl-bg-canvas);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-subtle);
+  }
+
+  .kpbl-swarm-stat strong {
+    font-size: var(--kpbl-text-sm);
+    font-weight: 600;
+    color: var(--kpbl-ink-strong);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kpbl-swarm-budget-box {
+    display: flex;
+    flex-direction: column;
+    gap: var(--kpbl-space-2);
+    padding: var(--kpbl-space-2);
+    border-radius: var(--kpbl-r-sm);
+    border: 1px solid var(--kpbl-line-subtle);
+    background: var(--kpbl-bg-canvas);
+  }
+
+  .kpbl-swarm-budget-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-1) var(--kpbl-space-2);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kpbl-swarm-budget-values {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--kpbl-space-2);
+    color: var(--kpbl-ink-default);
+    font-family: var(--kpbl-font-mono);
+  }
+
+  .kpbl-swarm-budget-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--kpbl-space-2);
+  }
+
+  .kpbl-swarm-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--kpbl-space-1) var(--kpbl-space-2);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-subtle);
+  }
+
+  .kpbl-swarm-code {
+    display: inline-block;
+    max-width: 100%;
+    padding: 2px 6px;
+    border-radius: var(--kpbl-r-xs);
+    border: 1px solid var(--kpbl-line-subtle);
+    background: var(--kpbl-bg-canvas);
+    font-family: var(--kpbl-font-mono);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-default);
+    word-break: break-all;
+  }
+
+  .kpbl-swarm-digest {
+    display: block;
+    font-family: var(--kpbl-font-mono);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kpbl-swarm-body {
+    font-size: var(--kpbl-text-sm);
+    color: var(--kpbl-ink-default);
+    line-height: 1.55;
+    white-space: pre-wrap;
+  }
+
+  .kpbl-swarm-hint {
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-subtle);
+    line-height: 1.45;
+  }
+
+  .kpbl-swarm-patch {
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background: var(--kpbl-bg-canvas);
+    overflow: hidden;
+  }
+
+  .kpbl-swarm-patch > summary {
+    padding: 6px var(--kpbl-space-2);
+    font-family: var(--kpbl-font-mono);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-strong);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .kpbl-swarm-patch > summary:hover {
+    background: var(--kpbl-bg-subtle);
+  }
+
+  .kpbl-swarm-patch > pre {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--kpbl-line-subtle);
+    border-radius: 0;
+  }
+
+  .kpbl-swarm-case-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: var(--kpbl-space-1);
+    border-top: 1px solid var(--kpbl-line-subtle);
+  }
+
+  .kpbl-swarm-case-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--kpbl-space-2);
+    font-size: var(--kpbl-text-xs);
+    color: var(--kpbl-ink-subtle);
+    font-family: var(--kpbl-font-mono);
+  }
+
+  .kpbl-swarm-delivery {
+    display: flex;
+    align-items: center;
+    gap: var(--kpbl-space-2);
+    width: 100%;
+    margin-top: var(--kpbl-space-1);
+    padding: 5px var(--kpbl-space-2);
+    border: 1px solid var(--kpbl-line-subtle);
+    border-radius: var(--kpbl-r-sm);
+    background: var(--kpbl-bg-surface);
+    color: var(--kpbl-ink-default);
+    font-size: var(--kpbl-text-xs);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .kpbl-swarm-delivery:hover {
+    background: var(--kpbl-bg-subtle);
+    border-color: var(--kpbl-line-default);
+  }
+
+  .kpbl-swarm-delivery:focus-visible {
+    outline: 2px solid var(--kpbl-line-strong);
+    outline-offset: 1px;
+  }
+
+  .kpbl-swarm-delivery-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

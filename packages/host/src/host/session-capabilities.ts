@@ -18,6 +18,7 @@ import {
 import { createHistoryMemoryTools } from './memory/history-tools.js';
 import { SqliteMemoryIndex } from './memory/sqlite-index.js';
 import type { HostObservabilityHub } from './observability.js';
+import { bindSwarmProject, bindSwarmRuntime } from './swarm/runtime.js';
 import { registerBuiltinTools } from './tool-registration.js';
 import type { WorktreeService } from './worktree/service.js';
 
@@ -32,6 +33,7 @@ export function attachManagedSessionCapabilities(params: {
   readonly disableShell: boolean;
   readonly trusted: boolean;
   readonly runtime?: AgentRuntime;
+  readonly activeBranch?: () => string;
   readonly memoryStore?: MemoryFileStore;
   readonly observability: HostObservabilityHub;
   readonly worktrees?: WorktreeService;
@@ -53,6 +55,8 @@ export function attachManagedSessionCapabilities(params: {
     cron,
   });
 
+  if (params.runtime && params.activeBranch)
+    bindSwarmRuntime(params.session, params.runtime, params.activeBranch);
   attachProjectTools(params);
   if (params.getExternal && params.worktrees) {
     params.session.tools.register(
@@ -117,6 +121,13 @@ export function attachProjectTools(
     projects.set(key, shared);
   }
   const entry = shared;
+  bindSwarmProject(params.session, {
+    trusted: params.trusted,
+    boards: params.boardScheduler ?? entry.scheduler,
+    homeDirectory: params.homeDirectory,
+    projectKey: project.projectKey,
+    logger: params.observability.forDomain('host.swarm', params.conversationId),
+  });
   entry.refs++;
   let released = false;
   params.session.hooks.on('session:end', () => {

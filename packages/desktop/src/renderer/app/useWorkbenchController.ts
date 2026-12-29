@@ -20,6 +20,7 @@ import type {
   FileLineSelection,
   WorkbenchStageProps,
 } from '../surfaces/workbench/index.js';
+import { refreshSwarmDelivery } from './SwarmDelivery.js';
 import { failureMessage } from './desktop-helpers.js';
 import { useContextInspection } from './useContextInspection.js';
 import type { useDesktopRuntime } from './useDesktopRuntime.js';
@@ -325,6 +326,28 @@ export function useWorkbenchController(
 
   return {
     sessionKey,
+    swarmProps:
+      !rt.activeExternal &&
+      Boolean(rt.workspace?.trusted) &&
+      openedSessionId &&
+      identity &&
+      identity.conversationId === rt.opened?.conversationId
+        ? {
+            scopeKey: JSON.stringify([workspaceId, openedSessionId, identity.branchId]),
+            onMember: (id: string) => onOpenDelegationConversation(id, workspaceId),
+            approval: rt.facts.approvals.some((item) => item.sessionId === openedSessionId),
+            request: async (action) => {
+              const result = await api.run.swarm({
+                workspaceId,
+                sessionId: openedSessionId,
+                branchId: identity.branchId,
+                action,
+              });
+              if (action.kind !== 'get' && action.kind !== 'history') refreshSwarmDelivery();
+              return result;
+            },
+          }
+        : undefined,
     diffProps: {
       workspaceId,
       files: diffFiles,

@@ -155,10 +155,11 @@ export {
   RemoteWorktreeSummary,
 } from './view.js';
 
+export { RemoteSwarmParams, RemoteSwarmResult, type RemoteSwarmProgress } from './swarm.js';
 /** 本端声明的能力：只列已实现的方法，未交付能力不出现在协商结果里。 */
 export const REMOTE_CAPABILITIES = Object.freeze({
   version: REMOTE_CONTRACT_VERSION,
-  features: ['external_delta', 'timeline', 'operation_receipts', 'multi_route'],
+  features: ['external_delta', 'timeline', 'operation_receipts', 'multi_route', 'swarm_read'],
   methods: [
     'remote.capabilities',
     'timeline.subscribe',
@@ -176,6 +177,7 @@ export const REMOTE_CAPABILITIES = Object.freeze({
     'session.attach',
     'session.detach',
     'session.history',
+    'swarm.status',
     'session.rename',
     'session.pin',
     'session.archive',

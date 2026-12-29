@@ -34,6 +34,7 @@ import { reviewCommand } from './review.js';
 import { settingsCommand } from './settings.js';
 import { skillCommand, skillsCommand } from './skills.js';
 import { statusCommand } from './status.js';
+import { swarmCommand } from './swarm.js';
 import { todosCommand } from './todos.js';
 import { watchesCommand } from './watches.js';
 import { worktreesCommand } from './worktrees.js';
@@ -60,6 +61,7 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     model: modelCommand,
     settings: settingsCommand,
     plan: planCommand,
+    swarm: swarmCommand,
     permissions: permissionsCommand,
     hooks: hooksCommand,
     status: statusCommand,

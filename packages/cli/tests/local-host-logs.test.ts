@@ -84,6 +84,7 @@ describe('Wire v2 logs capability & RPC endpoints', () => {
     const scope = { sessionId: 's', streamEpoch: 's', controlEpoch: 's' };
     for (const method of [
       'boards/list',
+      'swarm/get',
       'lsp/diagnosticsGet',
       'memory/indexStats',
       'memory/indexRebuild',

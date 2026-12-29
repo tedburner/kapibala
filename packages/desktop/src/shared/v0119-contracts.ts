@@ -54,6 +54,7 @@ const card = z
     runStatus: z.enum(['idle', 'dispatched', 'running', 'waiting', 'failed']),
     needsYou: z.boolean(),
     sessionId: id.optional(),
+    swarmRunId: id.optional(),
     lastReply: z.string().optional(),
     error: z.string().optional(),
     blockedByCount: z.number(),

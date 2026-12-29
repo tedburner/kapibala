@@ -150,6 +150,7 @@ import {
   recordSummaryUsage,
   recordUsage,
 } from './usage.js';
+import { verificationTool } from './verification.js';
 
 /**
  * 会话公共类型（SessionOptions/SessionConfig/SessionStats 等）定义在 ./types.js，
@@ -753,6 +754,45 @@ export class AgentSession {
   /** 读取当前生效的模型自动重试策略配置副本。 */
   getRetryOptions(): ModelRetryOptions | undefined {
     return this.retryOptions ? { ...this.retryOptions } : undefined;
+  }
+
+  /** 仅由宿主传入已验真的组合根。复用父会话审批与审计，在审批后再次核对运行及工具参数。 */
+  async runVerification(
+    root: string,
+    command: string,
+    signal: AbortSignal,
+    assertCurrent: () => Promise<void>,
+  ) {
+    const shell = this.tools.get('run_command');
+    if (!shell || this.plan.effective() === 'Plan') throw new Error('SWARM_SHELL_DENIED');
+    const guard = async () => {
+      if (this.plan.effective() === 'Plan') throw new Error('SWARM_SHELL_DENIED');
+      await assertCurrent();
+    };
+    const { tools, call, read } = verificationTool(shell, command, guard);
+    const executor = new ToolExecutor({
+      tools,
+      hooks: this.hooks,
+      rootDir: root,
+      workspaceRoot: root,
+      executionCwd: root,
+      sandbox: new PathSandbox({ workspaceRoot: root }),
+      leaseCoordinator: this.leaseCoordinator,
+      signal,
+      eventLogger: this.eventLogger,
+      sessionId: this.sessionId,
+      runId: call.id,
+      branchId: this.activeBranchId(),
+      mode: () => this.plan.effective(),
+      permissionRules: this.permissionRules,
+      resolvePermissionRuleEntries: this.resolvePermissionRuleEntries,
+      approvalChannel: this.approvalChannel,
+      approvalCache: this.approvalCache,
+      managedResultsDir: this.managedResultsDir,
+    });
+    const reply = await executor.executeOne(call);
+    if (this.plan.effective() === 'Plan') throw new Error('SWARM_SHELL_DENIED');
+    return read(reply);
   }
 
   /** 获取当前会话生效的权限规则列表。 */
