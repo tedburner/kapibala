@@ -43,3 +43,4 @@
 | I-17 | 2026-12-27 | 计划审批、看板、诊断和记忆索引缺少桌面操作入口，语义查询未接通语言服务 | unknown | `4767eca` | desktop-e2e | `packages/desktop/e2e/v0119-features.spec.ts`, `packages/host/tests/v0119-lsp-query.test.ts` |
 | I-18 | 2026-12-27 | 无 SQLite 的运行时请求完整能力集导致基础会话握手被拒 | `4767eca` | `4d52dcc` | unit | `packages/cli/tests/local-host-logs.test.ts` |
 | I-19 | 2026-12-27 | macOS Intel 慢启动耗尽 SQL 查询预算，简单查询也超时 | `4767eca` | `90709e1` | unit | `packages/host/tests/v0119-sql-startup.test.ts`, `packages/host/tests/v0119-sqlite-memory.test.ts` |
+| I-20 | 2026-12-28 | 蜂群将沙箱拒绝或无退出码的组合测试归类为代码失败，可能误派返工 | unknown | pending | unit | `packages/host/tests/swarm-verification.test.ts` |

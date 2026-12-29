@@ -273,6 +273,7 @@ export class ProjectTools extends DesktopV0119Service {
               priority: c.priority,
               readiness: c.readiness,
               sessionId: c.sessionId,
+              swarmRunId: c.swarmRunId,
               runStatus: c.runStatus,
               needsYou: c.needsYou,
               error: c.error,

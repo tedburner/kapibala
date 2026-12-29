@@ -366,6 +366,7 @@ describe('no-key CLI and local-host matrix', () => {
           'plan_mode',
           'lsp_query',
           'boards',
+          'swarm',
           ...(loadBuiltinSqlite() ? ['sqlite_memory_index'] : []),
         ],
       },
@@ -392,6 +393,42 @@ describe('no-key CLI and local-host matrix', () => {
         controlEpoch: control.controlEpoch,
       };
       expect(await client.call('boards/list', scope)).toEqual({ items: [] });
+      const empty = await client.call('swarm/get', scope);
+      expect(empty).toMatchObject({ revision: 0, runId: '', tasks: [] });
+      const watching = client.call('swarm/watch', { ...scope, revision: 0 });
+      const command = {
+        ...scope,
+        operationId: 'create-work',
+        revision: 0,
+        template: 'research' as const,
+        goal: '核查入口',
+      };
+      const draft = (await client.call('swarm/plan', command)) as {
+        runId: string;
+        revision: number;
+      };
+      expect(draft).toMatchObject({ revision: 1, status: 'preview' });
+      expect(await watching).toEqual(draft);
+      expect(await client.call('swarm/plan', command)).toEqual(draft);
+      const page = await client.call('swarm/posts', {
+        ...scope,
+        runId: draft.runId,
+        after: 1,
+        limit: 1,
+      });
+      expect(page).toMatchObject({ items: [{ seq: 2 }], more: true });
+      const cancel = { ...scope, runId: draft.runId, revision: 1, operationId: 'stop-work' };
+      expect(await client.call('swarm/cancel', cancel)).toMatchObject({
+        status: 'cancelled',
+        revision: 2,
+      });
+      await expect(
+        client.call('swarm/start', { ...cancel, operationId: 'late' }),
+      ).rejects.toThrow();
+      expect(await client.call('swarm/get', scope)).toMatchObject({
+        status: 'cancelled',
+        revision: 2,
+      });
       expect(await client.call('lsp/diagnosticsGet', scope)).toEqual({
         items: [],
         errorCount: 0,

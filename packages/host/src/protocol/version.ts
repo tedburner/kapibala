@@ -40,6 +40,7 @@ export const SERVER_CAPABILITIES = Object.freeze([
   'queue_steer',
   'plan_mode',
   'boards',
+  'swarm',
   'lsp_query',
   'sqlite_memory_index',
 ] as const);

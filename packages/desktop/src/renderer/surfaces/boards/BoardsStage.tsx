@@ -20,6 +20,7 @@ export interface UiBoardCard {
   readonly runStatus: 'idle' | 'dispatched' | 'running' | 'waiting' | 'failed';
   readonly needsYou: boolean;
   readonly sessionId?: string;
+  readonly swarmRunId?: string;
   readonly lastReply?: string;
   readonly error?: string;
   readonly blockedByCount: number;
@@ -37,8 +38,9 @@ export interface BoardsStageProps {
   readonly onCreateCard: (input: { title: string; body: string; dispatchNow: boolean }) => void;
   readonly onToggleReadiness: (cardId: string, next: 'draft' | 'ready') => void;
   readonly onClaimCard: (cardId: string) => void;
+  readonly onSwarm?: (cardId: string, template: 'research' | 'review') => void;
   readonly onAcceptCard: (cardId: string) => void;
-  readonly onRejectCard: (cardId: string, feedback: string) => void;
+  readonly onRejectCard: (cardId: string, feedback: string) => unknown;
   readonly onOpenSession?: (sessionId: string) => void;
 }
 
@@ -61,6 +63,7 @@ export function BoardsStage({
   onCreateCard,
   onToggleReadiness,
   onClaimCard,
+  onSwarm,
   onAcceptCard,
   onRejectCard,
   onOpenSession,
@@ -189,6 +192,19 @@ export function BoardsStage({
                           >
                             开始
                           </button>
+                          {onSwarm &&
+                            card.readiness === 'ready' &&
+                            (['research', 'review'] as const).map((template) => (
+                              <button
+                                type="button"
+                                key={template}
+                                disabled={availableWipSlots <= 0 || card.blockedByCount > 0}
+                                className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
+                                onClick={() => onSwarm(card.id, template)}
+                              >
+                                {template === 'research' ? '蜂群调研' : '蜂群审查'}
+                              </button>
+                            ))}
                         </>
                       ) : null}
                       {card.sessionId && onOpenSession ? (
@@ -226,11 +242,14 @@ export function BoardsStage({
                               type="button"
                               className="rounded border border-[var(--border-default)] px-2 py-0.5 text-[11px]"
                               onClick={() => {
-                                onRejectCard(card.id, rejectDraftByCard[card.id] ?? '');
-                                setRejectDraftByCard((prev) => ({ ...prev, [card.id]: '' }));
+                                const draft = rejectDraftByCard[card.id] ?? '';
+                                void Promise.resolve(onRejectCard(card.id, draft)).then((ok) => {
+                                  if (ok !== false)
+                                    setRejectDraftByCard((prev) => ({ ...prev, [card.id]: '' }));
+                                });
                               }}
                             >
-                              打回原会话
+                              {card.swarmRunId ? '打回生成返工计划' : '打回原会话'}
                             </button>
                           </div>
                         </div>

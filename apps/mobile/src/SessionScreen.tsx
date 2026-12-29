@@ -16,6 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SwarmProgress } from './SwarmProgress';
 import type { HostLink } from './link';
 import {
   checkPendingOperation,
@@ -810,6 +811,12 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
               <Text style={styles.headerAction}>关闭会话</Text>
             </Pressable>
           </View>
+          <SwarmProgress
+            key={snapshot.subscriptionId}
+            link={link}
+            id={snapshot.subscriptionId}
+            style={styles.swarmProgress}
+          />
           {refreshState === 'stale' ? (
             <Pressable
               onPress={() => {
@@ -1056,6 +1063,7 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
   },
   threadTitle: { flex: 1, color: '#dcdcdc', fontSize: 14, fontWeight: '600' },
+  swarmProgress: { paddingHorizontal: 16, paddingBottom: 6, color: '#9aa7b8', fontSize: 12 },
   threadList: { paddingHorizontal: 16, paddingBottom: 12, gap: 10 },
   empty: { color: '#8b8b8b', textAlign: 'center', marginTop: 32 },
   sessionRow: {

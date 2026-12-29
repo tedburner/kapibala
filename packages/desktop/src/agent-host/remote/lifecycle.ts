@@ -1,6 +1,9 @@
+import { readSessionSwarm } from '@kiturone/kapibala-host/internal';
 import {
   OperationGetParams,
   REMOTE_LIMITS,
+  RemoteSwarmParams,
+  RemoteSwarmResult,
   RunCancelParams,
   SessionCreateParams,
   SessionDeleteParams,
@@ -50,6 +53,23 @@ export function registerRemoteLifecycleMethods(
   reg('session.list', SessionListParams, (_c, p, key) => listRemoteSessions(ctx, p, key));
   reg('session.create', SessionCreateParams, (_c, p, key) => createRemoteSession(ctx, p, key));
   reg('session.history', SessionHistoryParams, (c, p) => readRemoteHistory(ctx, c, p));
+  reg('swarm.status', RemoteSwarmParams, (c, p) => {
+    const sub = ctx.requireSubscription(p.subscriptionId, c);
+    const slot = ctx.host.kernel.findSlot(sub.workspaceId, sub.conversationId);
+    const current = slot?.handle.session ? readSessionSwarm(slot.handle.session) : undefined;
+    return RemoteSwarmResult.parse({
+      run: current
+        ? {
+            id: current.id,
+            revision: current.revision ?? 0,
+            status: current.state.reason === 'AWAITING_APPROVAL' ? 'preview' : current.state.status,
+            total: current.state.tasks.length,
+            done: current.state.tasks.filter((t) => t.phase === 'submitted').length,
+            tokens: current.tokens,
+          }
+        : null,
+    });
+  });
   reg('session.rename', SessionRenameParams, (_c, p, key) => renameRemoteSession(ctx, p, key));
   reg('session.pin', SessionPinParams, (_c, p, key) => pinRemoteSession(ctx, p, key));
   reg('session.delete', SessionDeleteParams, (_c, p, key) => deleteRemoteSession(ctx, p, key));

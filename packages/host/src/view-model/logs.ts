@@ -55,6 +55,7 @@ export const VIEW_LOG_DOMAINS = [
   'host.security',
   'host.browser',
   'host.boards',
+  'host.swarm',
   'host.memory.index',
   'desktop.main',
   'desktop.host',

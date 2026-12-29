@@ -22,7 +22,14 @@ export function clampWorkbenchRatio(ratio: number, containerWidth = 1280): numbe
  * 工作台打开入参类型：`preview` 仅为兼容既有调用方的别名，
  * 统一折叠进 `files` 文档工作区；真实标签栈只驻留 `WorkbenchPanelKind`。
  */
-export type WorkbenchTabKind = 'diff' | 'preview' | 'files' | 'terminal' | 'inspector' | 'context';
+export type WorkbenchTabKind =
+  | 'diff'
+  | 'preview'
+  | 'files'
+  | 'terminal'
+  | 'inspector'
+  | 'context'
+  | 'swarm';
 
 /** 可真实驻留工作台标签栈的面板类型（文档预览由 `files` 内部文档标签承载）。 */
 export type WorkbenchPanelKind = Exclude<WorkbenchTabKind, 'preview'>;
@@ -31,8 +38,7 @@ export type WorkbenchPanelKind = Exclude<WorkbenchTabKind, 'preview'>;
 export const CONTEXT_TAB_ID = 'context';
 
 /**
- * `⌘1..5` / `Ctrl+1..5` 快捷键映射的固定槽位顺序：与起始页 / `+` 菜单目录顺序一致，
- * 保证「文件 → 变更 → 终端 → 上下文 → 诊断」在菜单里显示为连续的 1..5；
+ * 起始页与工具菜单按相同顺序映射到 ⌘1–6 和 Ctrl+1–6。
  * 上下文虽在标签条视觉上钉在首位，快捷键仍按目录第 4 槽。
  */
 export const WORKBENCH_TAB_ORDER: readonly WorkbenchPanelKind[] = [
@@ -41,6 +47,7 @@ export const WORKBENCH_TAB_ORDER: readonly WorkbenchPanelKind[] = [
   'terminal',
   'context',
   'inspector',
+  'swarm',
 ];
 
 /** 各工作台面板的默认中文无障碍名称（对齐 017 §7 与 019 §3.4 E2E 契约）。 */
@@ -50,6 +57,7 @@ export const WORKBENCH_TAB_LABELS: Readonly<Record<WorkbenchTabKind, string>> = 
   files: '文件',
   terminal: '终端',
   inspector: '详情与证据',
+  swarm: '蜂群',
   context: '上下文',
 };
 

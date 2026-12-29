@@ -9,6 +9,13 @@ import {
 } from '@kiturone/kapibala-host/host';
 import type { JsonValue } from '@kiturone/kapibala-host/protocol';
 import type { RegisteredSession } from './registry.js';
+/** 每项查询单独协商，不能从会话控制权推断能力。 */
+export const projectCaps = {
+  'boards/list': 'boards',
+  'lsp/diagnosticsGet': 'lsp_query',
+  'memory/indexStats': 'sqlite_memory_index',
+  'memory/indexRebuild': 'sqlite_memory_index',
+} as const;
 /** 仅限已确认控制权的可信工作区。LSP 取执行根，账本与会话索引取项目根。 */
 export async function projectSummary(
   method: 'boards/list' | 'lsp/diagnosticsGet' | 'memory/indexStats' | 'memory/indexRebuild',

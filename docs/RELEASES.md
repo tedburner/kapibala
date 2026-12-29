@@ -15,6 +15,7 @@
 > 2026-12-26 **v0.1.17 发布**：彻底清零 `v0.1.16` 审查与跨项目引用缺陷（D1–D7，事故 I-05）；交付跨端 `ThreadStateLedger` 与 60ms 流式合流、桌面流式 Markdown 增量封口渲染、侧栏 GTD 六桶多代理分诊收件箱与独立稀疏账本、双栏分屏容器、排队消息重排/Steer 控件以及两层式 AI 审批风险守卫（`Auto-Review`）与权限页离线试测沙盒（见 [设计 028](design/028-v0.1.17-version-design.md) 与 [发布说明](releases/v0.1.17.md)）。
 > 2026-12-27 **v0.1.18 发布**：完成 `v0.1.17` 底座端到端接线收口（`Auto-Review` 实时审批 + Layer 2 只读副模型 + 时间线徽标、双栏分屏拖拽/菜单与独立订阅、`AgentLoop` 运行中 `Steer` 注入、GTD 持久化与桌面 `DesktopLedgerBridge` 流式合流），并交付基于 Electron `WebContentsView` + CDP 1.3 的**内嵌 CDP 浏览器面板**（四层 SSRF 守卫、Console/Network 脱敏环形缓冲、视口仿真、一键截图入草稿、元素拾取及 6 个受控 `browser_*` Agent 工具，见 [设计 029](design/029-v0.1.18-version-design.md) 与 [发布说明](releases/v0.1.18.md)）。
 > **v0.1.19** 支持在执行前审批计划，从项目看板派发和验收任务，并在桌面查看代码诊断和重建历史索引。详见[发布说明](releases/v0.1.19.md)。
+> **下一阶段**从 [v0.1.20 蜂群协作](design/031-v0.1.20-version-design.md) 开始，随后在 v0.2.0 引入长期助手 Bots，在 v0.2.1 组建固定团队 Teams。三个版本共用看板、会话和协作运行时。
 
 ---
 
@@ -62,10 +63,20 @@
 | **v0.1.14** | **桌面工作台审阅闭环、会话快捷管理与架构收口**（已于 2026-12-22 发布；[发布说明](releases/v0.1.14.md)，[设计 025](design/025-v0.1.14-version-design.md)） | ① 侧栏会话行 hover/聚焦直出「直接归档 + `···`」按钮（无默认确认弹窗 + 5s Undo Toast + 已归档视图，原生与外部代理会话统一支持），补齐项目排序、外部编辑器/资源管理器打开与会话导出 Markdown/HTML；② 右侧 Diff 行级批注一键回传 Agent、轻量化 Git 操作（暂存/丢弃确认/切分支/提交）与 ✨ AI 生成提交信息（仅填草稿，人工确认提交）；③ 长会话右缘刻度定位轴、回答级修改摘要条与预览面板元素拾取（沙箱内置脚本 + Main 受控 loopback 子帧只读注入）；④ 落地 v0.1.13 审查 5 项 P2/P3 交互打磨；⑤ 落地客户端写入回执持久化 `PendingReceiptStore` 与归档预览 E2E 并发稳定性加固（`external.snapshotChanged` 与 `followTimeline` 保留向后兼容）。Core 公共导出兼容，CLI 本地 wire 维持整数 `2` | Host + Client + 桌面增量 |
 | **v0.1.15** | **多 Agent 协作流、模型弹性池、本地隐私脱敏与外部通道**（已于 2026-12-24 发布；[发布说明](releases/v0.1.15.md)，[设计 026](design/026-v0.1.15-version-design.md)） | ① 旁路 Ask（`/btw` 与桌面 `SideAskPopover`）、`/advisor` 与 `/handoff`（支持 `--external` / `--worktree`）及本机 Claude Code / Codex 原生历史只读发现与一次性导入；② 发往模型前的本地透明隐私脱敏（HMAC 确定性占位符 + 流式/工具参数无损回填、原值纯内存零落盘、Fail-Closed 拦截、项目层不可弱化、桌面离线试测与「上下文」看板实时命中卡片）；③ 同 Provider 多账号额度池与自动故障转移、`/balance` 余额查询、`models.dev` 目录刷新与一键非覆盖补全、纯文本模型前置视觉桥（Vision Bridge + 隐私联动门禁）；④ 飞书长连接 / Slack Socket Mode 机器人双向对话桥接与基于 `gh` CLI 的 GitHub Issue/PR 工作台（写操作强制草稿与人工确认）。旧桥接（`external.snapshotChanged` / `followTimeline`）摘除顺延 `v0.1.16`；SSH 远程开发暂不纳入规划 | Core 公共导出兼容 + Host + CLI + 桌面增量 |
 | **v0.1.16** | **跨项目引用、多 Agent 受限审查与桌面交互顺滑度升级**（已于 2026-12-26 发布；[设计 027](design/027-v0.1.16-version-design.md)，[发布说明](releases/v0.1.16.md)，[M0 真实 CLI 实测](verification/v0.1.16-runtime-sandbox-spike.md)） | ① **跨项目引用**：以全局 `trustedProjects` 为唯一跨项目授权边界，`sourceProjectKey` 不透明标识与 `untilRecordId` 冻结截止锚点；`@` 综合补全在输入关键词后检索全部已信任项目（跨项目候选仅显示标题与项目名）；支持从 OS / 右侧文件树拖拽文件、在源码视图选行生成 `@path#L10-L25` 胶囊，跨项目文件由 Host 锁内校验并与当前项目联合脱敏；外部代理的引用拼接由渲染层下沉到 Host。② **受限隔离代码审查**：Shadow Git 前后快照（`B → Si`）构建净差异审查包；Claude Code `review-isolated` 无工具档位（`--tools ""`、`--strict-mcp-config`，Hooks / 技能 / 斜杠命令全禁）叠加协议层 Fail-Closed 熔断；`CollaborationRun` 持久化状态机（最多 3 审 2 修、崩溃对账不重放、报告解析失败不扣轮次、快照过期双出口）；时间线审查轮次卡片与右侧 Diff 行内问题卡（采纳 / 驳回 / 回传修复）；CLI `/review`。③ **桌面交互**：外部会话重命名，以及工作台标签恢复、底栏稳定禁用态、`@` 弹层与模型选择器键盘导航、取消切换、排队编辑无损合流。另随版交付 `web_fetch` 正文提取（`extract_mode`，Core 新增受控运行时依赖 `webxtract`）。本地 wire 保持整数 `2`（新增能力 `cross_project_references`、`collaboration_review`）。发布前修复审查徽标假绿与自动审查启动失败静默（事故 I-02、I-03）；对照设计核实的其余已知缺陷：桌面端默认「本轮改动」与「指定提交」范围的审查不启动（现以「审查异常」卡片写明原因）、「未提交变更」范围的快照库落在项目目录内、「方案评审」送审用户输入而非模型回复、「立即委派」不委派，详见 [027 §8](design/027-v0.1.16-version-design.md#8-实施状态核对2026-12-26)；`v0.1.15` 预告的旧快照桥接摘除再次顺延 | Core 公共导出兼容 + Host + Protocol + Client + CLI + 桌面增量（移动端与 Relay 本版零改动） |
-
 | **v0.1.17** | **协作审查闭环、跨端状态账本、GTD 多代理分诊与两层式 AI 审批守卫**（已于 2026-12-26 发布；[设计 028](design/028-v0.1.17-version-design.md)，[发布说明](releases/v0.1.17.md)） | 清零 `v0.1.16` 审查与跨项目引用缺陷（D1–D7，事故 I-05）；交付 `@kiturone/kapibala-client` `ThreadStateLedger` 与 60ms `StreamCoalescer`、桌面增量封口 Markdown 渲染、GTD 六桶分诊收件箱与稀疏账本、双栏分屏容器、队列重排/Steer 控件与两层式 `Auto-Review` 守卫及离线底线试测沙盒 | Core 公共导出兼容 + Host + Client + 桌面 + 移动端 |
 | **v0.1.18** | **全链路接线收口、流式消息合流与内嵌 CDP 浏览器面板**（已于 2026-12-27 发布；[设计 029](design/029-v0.1.18-version-design.md)，[发布说明](releases/v0.1.18.md)） | ① 完成 `Auto-Review` 实时审批、Layer 2 只读副模型裁决与时间线徽标、双栏分屏拖拽/菜单/独立订阅、Core/Desktop/CLI `run/steer` 运行中纠偏、GTD 账本持久化与桌面 `DesktopLedgerBridge` 流式合流；② 交付基于 Electron `WebContentsView` + CDP 1.3 的内嵌 CDP 浏览器面板（非持久化隔离分区、四层 SSRF 守卫、Console/Network 脱敏环形缓冲、视口仿真、一键截图入草稿、元素拾取）及 6 个受控 `browser_*` Agent 工具与 Main ↔ AgentHost 实时桥接；外部代理保留 `external.snapshotChanged` 兼容通道 | Core 公共导出兼容 + Host + Protocol + Client + CLI + 桌面增量（移动端与 Relay 零改动） |
-| **v0.1.19** | **只读规划、项目看板、代码诊断与历史检索**（[设计 030](design/030-v0.1.19-version-design.md)，[发布说明](releases/v0.1.19.md)） | 支持计划退回与批准、独立工作树派发、LSP 语义查询和项目级历史检索。外部会话按协商能力传输增量并在漏帧后重新同步。 |
+| **v0.1.19** | **只读规划、项目看板、代码诊断与历史检索**（[设计 030](design/030-v0.1.19-version-design.md)，[发布说明](releases/v0.1.19.md)） | 支持计划退回与批准、独立工作树派发、LSP 语义查询和项目级历史检索。外部会话按协商能力传输增量并在漏帧后重新同步。 | 已发布 |
+| **v0.1.20** | **Swarm 蜂群协作**（[设计 031](design/031-v0.1.20-version-design.md)） | 从对话或看板卡片启动。动态分工、共享消息、休眠唤醒、依赖调度、隔离执行、独立验证与有限返工。 | 开发中，已接入[命令与工作台](cli.md)、执行预算、多文件测试与返工、历史撤销、团队模板及远程只读进度 |
+| **v0.2.0** | **Bots 长期 AI 助手** | 持久身份、主会话和任务会话、独立记忆、技能与工具绑定、看板负责人、定时任务、飞书与 Slack 路由，可委派 Worker 或 Swarm。 | 后续规划，助手主页与工作事项 |
+| **v0.2.1** | **Teams 固定团队与 Legion 协作策略** | 固定成员和临时角色组队，支持群聊、定向唤醒、任务转交、团队知识与预算，复用 Swarm 执行。 | 后续规划，团队与群聊 |
+
+### v0.1.20–v0.2.1 协作能力演进
+
+- **v0.1.20** 先交付一次协作。用户给出目标，核准分工后可持续查看成员和证据，最终决定是否应用。内置模板覆盖并行开发、只读调研与审查，自定义模板和保存成功分工列为 P1。
+- **v0.2.0** 让 Bot 长期负责工作。多个任务会话共享经授权的 Bot 记忆。正式事项引用看板卡片，主动巡检产生的候选建议先进入收件箱。只读巡检、可撤销的记忆维护及模板导入导出列为 P1。
+- **v0.2.1** 让已有 Bot 组成长期团队。Teams 吸收 Legion 的分工、阵型和指挥能力。群聊可独立存在，具体任务按成员快照启动蜂群。跨项目协作、团队复盘和跨设备成员列为 P1。
+
+**贯穿场景**　用户先在对话里组织一次开源调研，保存有效的角色分工。后续可让调研 Bot 每周提出候选需求，确认后转为看板卡片，再交给固定研发团队执行和验证。负责人变动保留原卡片及历史，团队与助手共用同一套任务状态和验收记录。
 
 ### v0.1.4 统一规划（2026-11-20）
 

@@ -26,6 +26,7 @@ import { DiffTab, type DiffTabProps } from './DiffTab.js';
 import { FilesWorkspace, type FilesWorkspaceInputs } from './FilesWorkspace.js';
 import { InspectorTab, type InspectorTabProps } from './InspectorTab.js';
 import type { PreviewTabProps } from './PreviewTab.js';
+import { SwarmTab, type SwarmTabProps } from './SwarmTab.js';
 import { TerminalCloseConfirmDialog } from './TerminalCloseConfirmDialog.js';
 import { TerminalTab, type TerminalTabProps } from './TerminalTab.js';
 import { WorkbenchStartPage } from './WorkbenchStartPage.js';
@@ -37,13 +38,7 @@ import {
   workbenchTabLabels,
 } from './workbench-catalog.js';
 
-/**
- * `WorkbenchStage` 入参契约（017 §6.5, §7 & 018 §6）：
- * - 外层严格渲染 `<aside aria-label="工作台面板">`（对应 E2E `complementary[name="工作台面板"]`）；
- * - 「上下文」是常驻钉子标签（无关闭按钮、不进入标签栈），其余标签按真实打开态渲染；
- * - 无工具标签激活时展示起始页，头部 `+` 菜单与起始页共用同一目录；
- * - **终端保活铁律（018 §6.2）**：端口标签一旦打开，`TerminalTab` 始终挂载并通过 `hidden` 切换显隐。
- */
+/** 会话工作台常驻上下文，终端以 hidden 切换保持进程，其余标签按需挂载。 */
 export interface WorkbenchStageProps {
   readonly sessionKey: string;
   /** 启动台变体：隐藏常驻上下文与起始页，文件工作区即唯一面板。 */
@@ -54,6 +49,7 @@ export interface WorkbenchStageProps {
   readonly filesProps?: FilesWorkspaceInputs;
   readonly terminalProps?: Omit<TerminalTabProps, 'sessionKey'>;
   readonly inspectorProps?: InspectorTabProps;
+  readonly swarmProps?: SwarmTabProps;
   readonly contextProps?: ContextTabProps;
   readonly onCloseWorkbench?: () => void;
 }
@@ -68,6 +64,7 @@ export function WorkbenchStage({
   filesProps,
   terminalProps,
   inspectorProps,
+  swarmProps,
   contextProps,
   onCloseWorkbench,
 }: WorkbenchStageProps) {
@@ -396,6 +393,8 @@ export function WorkbenchStage({
                   shellStore.getState().closeWorkbenchDocument(sessionKey, id)
                 }
               />
+            ) : activePanelKind === 'swarm' ? (
+              <SwarmTab key={swarmProps?.scopeKey ?? sessionKey} {...swarmProps} />
             ) : activePanelKind === 'context' ? (
               <ContextTab key={sessionKey} {...contextProps} />
             ) : (

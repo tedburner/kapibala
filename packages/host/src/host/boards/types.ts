@@ -48,6 +48,8 @@ export interface BoardCard {
   readonly runStatus: BoardCardRunStatus;
   /** 标识异步派发批次，跨进程仅在确认原进程退出后恢复等待。 */
   readonly dispatchId?: string;
+  /** 受管蜂群根卡，只有绑定运行的验收结果可以提交。 */
+  readonly swarmRunId?: string;
   readonly ownerPid?: number;
   /** 等待审批或运行出错时置 true，与 GTD `needs-you` 联动。 */
   readonly needsYou: boolean;
@@ -92,9 +94,9 @@ export interface BoardView {
   };
 }
 
-/** 看板状态落盘文件格式（version 1）。 */
+/** v2 含蜂群绑定，旧宿主必须拒绝解释该账本。 */
 export interface BoardsLedgerFile {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly boards: readonly Board[];
   readonly cards: readonly BoardCard[];
 }

@@ -240,6 +240,7 @@ describe('右侧工作台常驻「上下文」钉子标签（ContextTab & Ctrl+1
       'terminal',
       'context',
       'inspector',
+      'swarm',
     ]);
     expect(stores.WORKBENCH_TAB_LABELS.context).toBe('上下文');
 

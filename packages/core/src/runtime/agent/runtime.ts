@@ -28,6 +28,7 @@ import {
 } from '../../capabilities/security/subagent-policy.js';
 import type { ForkContextSnapshot } from '../../capabilities/tools/index.js';
 import { KapibalaError, createDelegationError } from '../../errors/index.js';
+import type { ModelProfile, ModelProvider } from '../../models/index.js';
 import type { PricingCurrency } from '../../models/router.js';
 import { createMessageId } from '../../types/identity.js';
 import type { Usage } from '../../types/index.js';
@@ -99,24 +100,29 @@ export type SubagentSessionResumer = (
 
 /** 子任务仅在内存中接收父协调器；runner 创建子会话时必须注入，不可序列化到任务记录。 */
 export interface SubagentRunnerContext {
+  /** 仅原生宿主注入的模型调用限制，禁止由工具参数提供或持久化。 */
+  readonly guardProvider?: (profile: ModelProfile, provider: ModelProvider) => ModelProvider;
+  /** 宿主在实际执行工具前附加的范围限制，仅存活于本次内存派发。 */
+  readonly guardTool?: (name: string, input: Record<string, unknown>) => void;
   readonly leaseCoordinator: WorkspaceLeaseCoordinator;
   /** 父会话标题快照，仅供 detached 委派命名；缺失时退化为仅委派名。 */
   readonly parentTitle?: string;
-  /**
-   * 子会话创建成功后的身份回填通道；仅 detached 任务会消费。
-   * 调用它让运行时在运行中途就持有 sessionId，失败/取消后仍可续聊，
-   * 不必等 runner 正常返回（异常路径拿不到返回值）。
-   */
+  /** 创建后立即回报子会话。临时成员只供查看，只有 detached 任务登记续聊身份。 */
   readonly onSessionCreated?: (sessionId: string) => void;
-  /**
-   * 暂停当前子任务的墙钟运行超时守卫（人工审批等待期间调用）。
-   * 返回幂等恢复函数；支持并发审批引用计数，仅当全部挂起审批结束（pausedCount 归零）时按剩余预算重设超时。
-   */
+  /** 审批期间冻结墙钟超时，并发等待均解除后按剩余预算重设。返回幂等恢复函数。 */
   readonly pauseTimeout: () => () => void;
 }
 
 /** 启动子代理时的调用方上下文。 */
 export interface SpawnContext {
+  /** 派生者可进一步收紧已获准工具的参数，不能扩大子会话权限。 */
+  readonly guardTool?: SubagentRunnerContext['guardTool'];
+  /** 同一任务的所有模型角色共享调用额度，恢复会话不能复用内存授权。 */
+  readonly guardProvider?: SubagentRunnerContext['guardProvider'];
+  /** 仅宿主提供本次派发的已复核注册表，不修改其他运行的代理来源。 */
+  readonly agentRegistry?: AgentRegistry;
+  /** 仅父宿主追踪临时成员会话，不赋予续聊、恢复或审批能力。 */
+  readonly observeSession?: (sessionId: string) => void;
   /** 父会话实际持有的协调器；缺失时在受理和持久副作用前拒绝启动。 */
   readonly leaseCoordinator: WorkspaceLeaseCoordinator;
   /** 根任务标识；若为根会话直接派生，可缺省由 Runtime 自动初始化。 */
@@ -285,23 +291,17 @@ export class AgentRuntime {
     return this.outbox;
   }
 
-  /**
-   * 注入或替换子代理执行器。
-   */
+  /** 注入后仅影响后续子代理执行。 */
   setRunner(runner: SubagentSessionRunner): void {
     this.runner = runner;
   }
 
-  /**
-   * 注入或替换受管 Git Worktree 提供者；仅影响后续受理与启动的子任务。
-   */
+  /** 切换受管工作树提供者仅影响后续受理的子任务。 */
   setWorktreeProvider(provider?: SubagentWorktreeProvider): void {
     this.worktreeProvider = provider;
   }
 
-  /**
-   * 注入或替换声明式代理注册表；仅影响后续受理与启动的子任务。
-   */
+  /** 只影响后续受理的声明式代理。 */
   setAgentRegistry(registry?: AgentRegistry): void {
     this.agentRegistry = registry;
   }
@@ -515,14 +515,15 @@ export class AgentRuntime {
 
     let agent: AgentDefinition | undefined;
     if (params.agent) {
-      if (!this.agentRegistry) {
+      const registry = context.agentRegistry ?? this.agentRegistry;
+      if (!registry) {
         throw new KapibalaError(`Agent registry is not configured: ${params.agent}`, {
           code: 'AGENT_NOT_AVAILABLE',
           safeMessage: '当前宿主未启用自定义代理注册表',
         });
       }
       try {
-        agent = await this.agentRegistry.load(params.agent);
+        agent = await registry.load(params.agent);
       } catch {
         throw new KapibalaError(`Agent "${params.agent}" is unavailable`, {
           code: 'AGENT_NOT_AVAILABLE',
@@ -770,10 +771,13 @@ export class AgentRuntime {
       agentId,
       Object.freeze({
         leaseCoordinator: context.leaseCoordinator,
+        ...(context.guardTool ? { guardTool: context.guardTool } : {}),
+        ...(context.guardProvider ? { guardProvider: context.guardProvider } : {}),
         ...(context.parentTitle ? { parentTitle: context.parentTitle } : {}),
         pauseTimeout: () => this.pauseTaskTimeout(agentId),
         onSessionCreated: (sessionId: string) => {
           const target = this.tasks.get(agentId);
+          if (target?.mode === 'ephemeral') context.observeSession?.(sessionId);
           if (!target || target.mode !== 'detached') return;
           target.sessionId = sessionId;
           if (target.requestReceipt) {

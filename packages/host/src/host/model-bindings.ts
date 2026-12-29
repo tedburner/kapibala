@@ -338,9 +338,15 @@ export class CliModelBindings {
     session: AgentSession,
     role: PrimaryModelRole = this.selectedRole,
     rememberSelection = true,
+    guard?: (profile: ModelProfile, provider: ModelProvider) => ModelProvider,
   ): void {
     for (const [role, binding] of this.bindings)
-      if (role !== 'default') session.switchModel(binding.profile, role, binding.provider);
+      if (role !== 'default')
+        session.switchModel(
+          binding.profile,
+          role,
+          guard?.(binding.profile, binding.provider) ?? binding.provider,
+        );
     if (rememberSelection) this.selectRole(session, role);
     else session.selectModelRole(role);
   }

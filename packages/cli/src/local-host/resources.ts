@@ -8,6 +8,7 @@ import {
   WorktreeService,
   createManagedSessionResources,
   detectProjectRoot,
+  sessionSwarm,
 } from '@kiturone/kapibala-host/internal';
 import { CliQuestionChannel } from '../ui/approval.js';
 import type { ResourceFactory, SessionResources } from './types.js';
@@ -68,6 +69,10 @@ export function createResourceFactory(options: ResourceFactoryOptions = {}): Res
       });
       return {
         ...created,
+        canRunSwarm: () =>
+          created.managed.session.getMode() !== 'Plan' &&
+          created.managed.session.getPermissionMode() !== 'plan',
+        swarm: () => sessionSwarm({ session: created.managed.session, homeDir: home, worktrees }),
         async setPlanMode(mode) {
           const session = created.managed.session;
           if (mode === 'plan') {

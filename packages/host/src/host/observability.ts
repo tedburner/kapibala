@@ -18,9 +18,7 @@ import {
 import { V0119_LOG_MANIFEST } from './boards/log-manifest.js';
 import { HOST_BROWSER_TOOL_LOG_MANIFEST } from './browser/log-manifest.js';
 
-/**
- * 宿主子系统与内置工具的可观测性注册表项（`pure !== true` 须接入 `EventLogger`，纯目录须声明 `pureJustification`）。
- */
+/** 非纯子系统须接入 EventLogger，纯目录须声明 pureJustification。 */
 export interface HostSubsystemLogEntry {
   readonly domain: LogDomain;
   readonly kind: 'subsystem' | 'tool';
@@ -30,9 +28,7 @@ export interface HostSubsystemLogEntry {
   readonly description: string;
 }
 
-/**
- * 宿主全量子系统目录与内置工具的编译期日志/审计归属清单（`check-observability` 门禁唯一真源）。
- */
+/** 子系统与工具的日志和审计归属，供 check-observability 校验。 */
 export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemLogEntry>> = {
   // ── packages/host/src/host/* 一级子系统目录与核心服务 ──
   checkpoint: {
@@ -375,6 +371,18 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   },
   ...HOST_BROWSER_TOOL_LOG_MANIFEST,
   ...V0119_LOG_MANIFEST,
+  swarm: {
+    kind: 'subsystem',
+    domain: 'host.swarm',
+    auditEvents: [
+      'swarm.transition',
+      'swarm.delivery',
+      'swarm.rejected',
+      'swarm.applied',
+      'swarm.reverted',
+    ],
+    description: '蜂群计划、成员认领、消息投递和独立复核，仅记录运行标识和计数',
+  },
   run_command: {
     kind: 'tool',
     domain: 'core.process',

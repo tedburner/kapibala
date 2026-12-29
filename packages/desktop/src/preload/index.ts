@@ -370,6 +370,7 @@ const api: DesktopAPI = {
     regenerate: (params) => call('run.regenerate', params),
     cancel: (params) => call('run.cancel', params),
     status: (params) => call('run.status', params),
+    swarm: (params) => call('run.swarm', params),
     command: (params) => call('run.command', params),
     commandList: () => call('run.commandList', {}),
     skillCatalog: (params) => call('run.skillCatalog', params),
