@@ -1,6 +1,6 @@
 {
   "name": "kapibala-monorepo",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "description": "Kapibala (kpbl) - Production-grade TypeScript AI Agent Harness",
   "license": "MIT",
