@@ -50,7 +50,8 @@ export function MemoryPage({
   const [pendingDelete, setPendingDelete] = useState<string>();
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [errorMessage, setError] = useState<string | null>('');
+  const error = errorMessage ?? t('memory.loadFailed');
   const loadGeneration = useRef(0);
 
   const available = Boolean(workspaceId) && workspaceTrusted && !hostDown;
@@ -71,7 +72,7 @@ export function MemoryPage({
         })
         .catch((err: unknown) => {
           if (generation === loadGeneration.current) {
-            setError(err instanceof Error ? err.message : '读取项目记忆失败。');
+            setError(err instanceof Error ? err.message : null);
           }
         });
     },
@@ -110,7 +111,7 @@ export function MemoryPage({
         setConfirmOverwrite(false);
         load();
       })
-      .catch((err: unknown) => fail(err, '保存 MEMORY.md 失败。'))
+      .catch((err: unknown) => fail(err, t('memory.saveFailed')))
       .finally(() => setBusy(false));
   }
 
@@ -127,7 +128,7 @@ export function MemoryPage({
           truncated: value.truncated,
         }),
       )
-      .catch((err: unknown) => fail(err, '读取主题笔记失败。'))
+      .catch((err: unknown) => fail(err, t('memory.readNoteError')))
       .finally(() => setBusy(false));
   }
 
@@ -141,7 +142,7 @@ export function MemoryPage({
         setNoteEdit(undefined);
         load(false);
       })
-      .catch((err: unknown) => fail(err, '保存主题笔记失败。'))
+      .catch((err: unknown) => fail(err, t('memory.saveNoteError')))
       .finally(() => setBusy(false));
   }
 
@@ -150,7 +151,7 @@ export function MemoryPage({
     const raw = newNoteName.trim();
     const path = raw.endsWith('.md') ? raw : `${raw}.md`;
     if (!NOTE_NAME_RE.test(path) || path.toLowerCase() === INDEX_PATH.toLowerCase()) {
-      setError('主题笔记不能占用主索引名 MEMORY.md；文件名只允许字母、数字、点、下划线与短横线。');
+      setError(t('memory.invalidName'));
       return;
     }
     setBusy(true);
@@ -163,7 +164,7 @@ export function MemoryPage({
         setNewNoteContent('');
         load(false);
       })
-      .catch((err: unknown) => fail(err, '创建主题笔记失败。'))
+      .catch((err: unknown) => fail(err, t('memory.createError')))
       .finally(() => setBusy(false));
   }
 
@@ -178,7 +179,7 @@ export function MemoryPage({
         if (noteEdit?.path === pendingDelete) setNoteEdit(undefined);
         load(false);
       })
-      .catch((err: unknown) => fail(err, '删除主题笔记失败。'))
+      .catch((err: unknown) => fail(err, t('memory.deleteError')))
       .finally(() => setBusy(false));
   }
 
@@ -234,17 +235,17 @@ export function MemoryPage({
         ) : !state ? (
           <EmptyState
             icon="brain"
-            title={error ? '无法读取项目记忆' : '正在读取项目记忆…'}
-            action={error ? <Button onClick={() => load()}>重试</Button> : undefined}
+            title={error ? t('memory.readError') : t('memory.loading')}
+            action={error ? <Button onClick={() => load()}>{t('memory.retry')}</Button> : undefined}
           />
         ) : !state.exists && !creating ? (
           <EmptyState
             icon="brain"
-            title="当前项目尚未创建 MEMORY.md"
-            description="记忆文件只会在显式保存后创建；主题笔记可独立存在，由主索引按需引用。"
+            title={t('memory.noIndex')}
+            description={t('memory.noIndexHint')}
             action={
               <Button variant="solid" size="sm" onClick={() => setCreating(true)}>
-                创建 MEMORY.md
+                {t('memory.createIndex')}
               </Button>
             }
           />
@@ -252,15 +253,18 @@ export function MemoryPage({
           <>
             <SettingRow
               align="start"
-              title="注入水位"
-              description={`${formatCount(state.lines)} / ${formatCount(state.maxLines)} 行 · ${formatCount(state.bytes)} / ${formatCount(state.maxBytes)} 字节`}
+              title={t('memory.budget')}
+              description={t('memory.fileSize', {
+                lines: `${formatCount(state.lines)} / ${formatCount(state.maxLines)}`,
+                bytes: `${formatCount(state.bytes)} / ${formatCount(state.maxBytes)}`,
+              })}
               control={
                 <span className="flex flex-wrap items-center gap-1">
                   <Badge tone={usageTone(state.lines, state.maxLines)}>
-                    {state.lines > state.maxLines ? '行数超限' : '行数正常'}
+                    {state.lines > state.maxLines ? t('memory.linesOver') : t('memory.linesOk')}
                   </Badge>
                   <Badge tone={usageTone(state.bytes, state.maxBytes)}>
-                    {state.bytes > state.maxBytes ? '字节超限' : '字节正常'}
+                    {state.bytes > state.maxBytes ? t('memory.bytesOver') : t('memory.bytesOk')}
                   </Badge>
                 </span>
               }
@@ -268,14 +272,14 @@ export function MemoryPage({
             {state.truncated ? (
               <SettingRow
                 align="start"
-                title="主索引已按注入预算截断"
-                description="编辑区只展示前 200 行 / 25 KB，直接保存会覆盖完整原文。建议先把长内容拆分到主题笔记；确需覆盖时会再要求一次确认。"
+                title={t('memory.truncated')}
+                description={t('memory.truncatedHint')}
               />
             ) : null}
-            <SettingRow align="start" title={`编辑 ${state.path}`}>
+            <SettingRow align="start" title={t('memory.editPath', { path: state.path })}>
               <div className="kpbl-settings-stack">
                 <TextArea
-                  aria-label="编辑 MEMORY.md"
+                  aria-label={t('memory.editIndex')}
                   rows={14}
                   mono
                   value={draft}
@@ -284,7 +288,7 @@ export function MemoryPage({
                 />
                 <div className="flex items-center gap-2">
                   <Button variant="solid" size="sm" disabled={busy} onClick={() => saveIndex()}>
-                    保存 MEMORY.md
+                    {t('memory.saveIndex')}
                   </Button>
                   <Button
                     variant="ghost"
@@ -292,7 +296,7 @@ export function MemoryPage({
                     disabled={busy}
                     onClick={() => setDraft(state.content)}
                   >
-                    重置
+                    {t('memory.reset')}
                   </Button>
                 </div>
               </div>
@@ -303,18 +307,22 @@ export function MemoryPage({
       </SettingSection>
 
       <SettingSection
-        title="主题笔记"
-        info="主题笔记常驻磁盘但不常驻主上下文，由 MEMORY.md 引用并按需读取；删除不可撤销。"
+        title={t('memory.topics')}
+        info={t('memory.topicInfo')}
+        description={t('memory.topicRisk')}
       >
         {!available ? (
-          <EmptyState icon="note-pencil" title="暂无可用工作区上下文" />
+          <EmptyState icon="note-pencil" title={t('memory.noContext')} />
         ) : !state ? (
-          <EmptyState icon="note-pencil" title={error ? '暂时无法读取笔记' : '正在读取主题笔记…'} />
+          <EmptyState
+            icon="note-pencil"
+            title={error ? t('memory.notesError') : t('memory.notesLoading')}
+          />
         ) : notes.length === 0 ? (
           <EmptyState
             icon="note-pencil"
-            title="暂无主题笔记"
-            description="新建 `.md` 笔记拆分长记忆，避免主索引超出 200 行 / 25 KB 注入预算。"
+            title={t('memory.noNotes')}
+            description={t('memory.noNotesHint')}
           />
         ) : (
           notes.map((file) => (
@@ -322,11 +330,14 @@ export function MemoryPage({
               key={file.path}
               align="start"
               title={file.path}
-              description={`${formatCount(file.lines)} 行 · ${formatCount(file.bytes)} 字节`}
+              description={t('memory.fileSize', {
+                lines: formatCount(file.lines),
+                bytes: formatCount(file.bytes),
+              })}
               control={
                 <span className="flex items-center gap-2">
                   <Button variant="ghost" size="sm" disabled={busy} onClick={() => openNote(file)}>
-                    编辑
+                    {t('memory.edit')}
                   </Button>
                   <Button
                     variant="ghost"
@@ -338,7 +349,7 @@ export function MemoryPage({
                       setPendingDelete(file.path);
                     }}
                   >
-                    删除
+                    {t('memory.delete')}
                   </Button>
                 </span>
               }
@@ -352,20 +363,20 @@ export function MemoryPage({
         onOpenChange={(open) => {
           if (!open) setNoteEdit(undefined);
         }}
-        title={noteEdit ? `编辑主题笔记 · ${noteEdit.path}` : '编辑主题笔记'}
-        description="正文按原样原子写回；含明显密钥模式的内容会被宿主拒绝。"
+        title={noteEdit ? t('memory.noteTitle', { path: noteEdit.path }) : t('memory.editTopic')}
+        description={t('memory.noteHint')}
         width="lg"
         footer={
           <>
             <Button variant="ghost" onClick={() => setNoteEdit(undefined)}>
-              取消
+              {t('memory.cancel')}
             </Button>
             <Button
               variant="solid"
               disabled={busy || (noteEdit?.truncated ?? false)}
               onClick={saveNote}
             >
-              保存笔记
+              {t('memory.saveNote')}
             </Button>
           </>
         }
@@ -374,12 +385,11 @@ export function MemoryPage({
           <div className="kpbl-settings-stack">
             {noteEdit.truncated ? (
               <p className="kpbl-field-hint" role="alert">
-                笔记超过 64 KiB
-                读取上限，仅展示截断内容；为避免覆盖完整原文，请先在外部拆分后再编辑。
+                {t('memory.tooLarge')}
               </p>
             ) : null}
             <TextArea
-              aria-label={`编辑 ${noteEdit.path}`}
+              aria-label={t('memory.editPath', { path: noteEdit.path })}
               rows={16}
               mono
               value={noteEdit.content}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopAPI, Output, Params } from '../../shared/contracts.js';
-import { Badge, Button } from '../ui/index.js';
+import { Badge, Button, Select, TextArea, TextField } from '../ui/index.js';
 import { Editor } from './BotEditor.js';
 import { BotSettingsExtras } from './BotSettingsExtras.js';
 
@@ -8,11 +8,7 @@ type Action = Params<'bots.workbench'>['action'];
 type View = Output<'bots.workbench'>;
 type Detail = NonNullable<View['detail']>;
 type Send = (action: Action) => Promise<boolean>;
-const button = 'kpbl-btn';
-const field =
-  'w-full rounded-[calc(var(--kpbl-r-sm)+2px)] border border-[var(--kpbl-line-default)] bg-[var(--kpbl-bg-canvas)] px-2.5 py-1.5 text-sm text-[var(--kpbl-ink-strong)] focus:border-[var(--kpbl-line-strong)] focus:bg-[var(--kpbl-bg-surface)] focus:outline-none';
-const row =
-  'space-y-2 rounded-[calc(var(--kpbl-r-md)+2px)] border border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] p-4 text-sm break-words shadow-[var(--kpbl-shadow-card)]';
+const row = 'kpbl-bot-record';
 const labels = { active: '已启用', paused: '已暂停', archived: '已归档' };
 const tabs = ['对话', '收件箱', '任务', '定时巡检', '设置'] as const;
 const op = () => crypto.randomUUID();
@@ -63,8 +59,8 @@ export function BotsPanel({ api, workspaceId }: { api: DesktopAPI; workspaceId: 
     };
   }, [send]);
   return (
-    <div className="grid min-h-0 gap-4 text-sm text-[var(--text-primary)] sm:grid-cols-[13rem_minmax(0,1fr)]">
-      <aside className="space-y-2">
+    <div className="kpbl-bot-layout">
+      <aside className="kpbl-bot-sidebar space-y-2">
         <div className="flex gap-2">
           <Button size="sm" variant="solid" disabled={busy} onClick={() => create(true)}>
             新建助手
@@ -87,7 +83,9 @@ export function BotsPanel({ api, workspaceId }: { api: DesktopAPI; workspaceId: 
             className="kpbl-vendor-item"
             onClick={() => void send({ type: 'read', botId: b.botId })}
           >
-            <span className="min-w-0 flex-1 truncate">{b.name}</span>
+            <span className="min-w-0 flex-1 truncate" title={b.name}>
+              {b.name}
+            </span>
             <Badge tone={b.status === 'active' ? 'success' : 'neutral'}>{labels[b.status]}</Badge>
           </button>
         ))}
@@ -146,7 +144,7 @@ function BotDetail({
   const pending = d.inbox.length + d.proposals.filter((x) => x.status === 'pending').length;
   return (
     <>
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-[calc(var(--kpbl-r-md)+2px)] border border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] px-4 py-3 shadow-[var(--kpbl-shadow-card)]">
+      <header className="kpbl-bot-heading">
         <div className="flex flex-wrap items-center gap-2">
           <strong className="break-all text-[var(--kpbl-text-base)] text-[var(--kpbl-ink-strong)]">
             {d.name}
@@ -166,12 +164,12 @@ function BotDetail({
           </Button>
         )}
       </header>
-      <nav className="flex flex-wrap gap-1.5" aria-label="助手工作台">
+      <nav className="kpbl-bot-tabs" aria-label="助手工作台">
         {tabs.map((t) => (
           <Button
             key={t}
             size="sm"
-            variant={tab === t ? 'solid' : 'outline'}
+            variant="ghost"
             aria-pressed={tab === t}
             onClick={() => select(t)}
           >
@@ -183,39 +181,39 @@ function BotDetail({
       {tab === '对话' && (
         <>
           <p className="whitespace-pre-wrap break-words">{d.soul}</p>
-          <select
+          <Select<typeof role>
             aria-label="会话类型"
-            className={field}
             value={role}
-            onChange={(e) => setRole(e.target.value as typeof role)}
-          >
-            <option value="home">主会话 · 仅交流</option>
-            <option value="task">独立任务 · 当前项目</option>
-            <option value="patrol">只读巡检 · 当前项目</option>
-          </select>
-          <textarea
+            onValueChange={setRole}
+            options={[
+              { value: 'home', label: '主会话 · 仅交流' },
+              { value: 'task', label: '独立任务 · 当前项目' },
+              { value: 'patrol', label: '只读巡检 · 当前项目' },
+            ]}
+          />
+          <TextArea
             aria-label="发送给助手"
-            className={field}
             rows={4}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onValueChange={setPrompt}
             placeholder={active ? '输入问题或任务…' : '启用助手后可以发送'}
             disabled={!active}
           />
-          <button
-            type="button"
-            className={button}
+          <Button
+            size="sm"
+            variant="solid"
             disabled={busy || !active || !prompt.trim()}
             onClick={async () => {
-              if (await send({ type: 'trigger', role, prompt, ...owned() })) setPrompt('');
+              if (await send({ type: 'trigger', role, prompt, ...owned() }))
+                setPrompt((current) => (current === prompt ? '' : current));
             }}
           >
             发送
-          </button>
+          </Button>
         </>
       )}
-      {answer && (
-        <output className="block whitespace-pre-wrap break-words">
+      {tab === '对话' && answer && (
+        <output className="kpbl-bot-answer">
           {answer.errorCode || answer.text || answer.status}
         </output>
       )}
@@ -224,18 +222,12 @@ function BotDetail({
           {!d.inbox.length && !d.proposals.length && <p>暂无巡检建议或记忆提议。</p>}
           {d.inbox.length > 0 &&
             (boards.length ? (
-              <select
-                className={field}
+              <Select
                 aria-label="目标看板"
                 value={target}
-                onChange={(e) => setBoard(e.target.value)}
-              >
-                {boards.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setBoard}
+                options={boards.map((b) => ({ value: b.id, label: b.name }))}
+              />
             ) : (
               <p>请先在项目看板中创建看板。</p>
             ))}
@@ -246,10 +238,10 @@ function BotDetail({
               </strong>
               <p>{i.summary}</p>
               {(['draft', 'draftAndStart'] as const).map((type) => (
-                <button
+                <Button
                   key={type}
-                  type="button"
-                  className={button}
+                  size="sm"
+                  variant="outline"
                   disabled={busy || !target || !active}
                   onClick={() =>
                     target &&
@@ -263,18 +255,18 @@ function BotDetail({
                   }
                 >
                   {type === 'draft' ? '仅建草稿卡' : '建卡并启动'}
-                </button>
+                </Button>
               ))}
-              <button
-                type="button"
-                className={button}
+              <Button
+                size="sm"
+                variant="outline"
                 disabled={busy}
                 onClick={() =>
                   void send({ type: 'dismiss', ...owned(), itemId: i.itemId, digest: i.digest })
                 }
               >
                 忽略
-              </button>
+              </Button>
             </div>
           ))}
           {d.proposals.map((i) => (
@@ -286,17 +278,17 @@ function BotDetail({
                 ? (['revert'] as const)
                 : (['apply', 'reject'] as const)
               ).map((decision) => (
-                <button
-                  type="button"
+                <Button
+                  size="sm"
+                  variant="outline"
                   key={decision}
-                  className={button}
                   disabled={busy}
                   onClick={() =>
                     void send({ type: 'proposal', ...owned(), proposalId: i.proposalId, decision })
                   }
                 >
                   {{ apply: '采纳', reject: '拒绝', revert: '撤销' }[decision]}
-                </button>
+                </Button>
               ))}
             </div>
           ))}
@@ -307,30 +299,30 @@ function BotDetail({
           {d.running.map((x) => (
             <div key={x.triggerId} className={row}>
               {x.status}{' '}
-              <button
-                type="button"
-                className={button}
+              <Button
+                size="sm"
+                variant="outline"
                 disabled={busy}
                 onClick={() => void send({ type: 'cancel', ...owned(), triggerId: x.triggerId })}
               >
                 取消任务
-              </button>
+              </Button>
             </div>
           ))}
           {d.cards.map((c) => (
             <div className={row} key={c.id}>
               {c.title} · {c.column}{' '}
               {c.column === 'todo' && (
-                <button
-                  type="button"
-                  className={button}
+                <Button
+                  size="sm"
+                  variant="outline"
                   disabled={busy || !active}
                   onClick={() =>
                     void send({ type: 'claim', ...owned(), cardId: c.id, updatedAt: c.updatedAt })
                   }
                 >
                   启动任务
-                </button>
+                </Button>
               )}
             </div>
           ))}
@@ -346,24 +338,20 @@ function BotDetail({
       )}
       {tab === '定时巡检' && (
         <>
-          <label className="block">
-            Cron 表达式（本机时区）
-            <input
-              className={field}
-              value={expression}
-              onChange={(e) => setExpression(e.target.value)}
-            />
-          </label>
-          <textarea
-            className={field}
+          <TextField
+            label="Cron 表达式（本机时区）"
+            value={expression}
+            onValueChange={setExpression}
+          />
+          <TextArea
             aria-label="巡检任务"
             placeholder="检查项目并提交建议"
             value={inspection}
-            onChange={(e) => setInspection(e.target.value)}
+            onValueChange={setInspection}
           />
-          <button
-            type="button"
-            className={button}
+          <Button
+            size="sm"
+            variant="solid"
             disabled={busy || !inspection.trim() || !active}
             onClick={async () => {
               if (
@@ -375,26 +363,26 @@ function BotDetail({
                   name: inspection.trim().slice(0, 32),
                 })
               )
-                setInspection('');
+                setInspection((current) => (current === inspection ? '' : current));
             }}
           >
             添加巡检
-          </button>
+          </Button>
           {d.schedules.map((t) => (
             <div key={t.id} className={row}>
               {t.name} · {t.expression}{' '}
               {t.enabled && t.nextRunAt ? new Date(t.nextRunAt).toLocaleString() : '已暂停'}
-              <button
-                type="button"
-                className={button}
+              <Button
+                size="sm"
+                variant="outline"
                 disabled={busy || !t.enabled}
                 onClick={() => void send({ type: 'testSchedule', ...owned(), taskId: t.id })}
               >
                 试跑
-              </button>
-              <button
-                type="button"
-                className={button}
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
                 disabled={busy}
                 onClick={() =>
                   void send({
@@ -406,7 +394,7 @@ function BotDetail({
                 }
               >
                 移除
-              </button>
+              </Button>
             </div>
           ))}
         </>

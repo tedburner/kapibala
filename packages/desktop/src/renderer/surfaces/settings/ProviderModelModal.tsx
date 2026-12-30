@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProfileDraft } from '../../../shared/contracts.js';
-import { Button, ModalDialog, SecretField, Select, Switch, TextField } from '../../ui/index.js';
+import { useI18n } from '../../i18n.js';
+import { Button, ModalDialog, SecretField, Select, TextField } from '../../ui/index.js';
+import { ModelAdvancedSettings } from './ModelAdvancedSettings.js';
 import { ModelChipPicker } from './ModelChipPicker.js';
 import {
   CONTEXT_WINDOW_PRESETS,
   OUTPUT_TOKEN_PRESETS,
   findSameEndpointModels,
-  formatTokenPreset,
   persistProviderModelForm,
   resolveInitialProbedSelection,
   translateModelListError,
@@ -55,6 +56,7 @@ export function ProviderModelModal({
   onSaved,
   report,
 }: ProviderModelModalProps) {
+  const { t, locale } = useI18n();
   const [draft, setDraft] = useState<ProfileDraft>(() =>
     editingModel ? profileToDraft(editingModel) : createBlankCustomProfileDraft(defaultVendorName),
   );
@@ -109,7 +111,7 @@ export function ProviderModelModal({
   async function probeEndpointModels(overrideDraft?: ProfileDraft): Promise<void> {
     const targetDraft = overrideDraft ?? draft;
     if (!targetDraft.baseURL.trim()) {
-      setFetchStatus('请先填写 Base URL。');
+      setFetchStatus(t('providers.urlFirst'));
       return;
     }
     if (typeof window === 'undefined' || !window.kapibala) return;
@@ -132,8 +134,8 @@ export function ProviderModelModal({
       setManualModel(result.models.length === 0);
       setFetchStatus(
         result.models.length > 0
-          ? `已获取 ${result.models.length} 个模型，可勾选多个。`
-          : '端点未返回模型，请手动填写模型名。',
+          ? t('providers.loaded', { count: result.models.length })
+          : t('providers.noResults'),
       );
       const matched = findSameEndpointModels(
         existingModels,
@@ -149,7 +151,7 @@ export function ProviderModelModal({
       if (seq !== probeSeq.current) return;
       setProbedModels(undefined);
       setManualModel(true);
-      setFetchStatus(translateModelListError(error));
+      setFetchStatus(translateModelListError(error, locale));
     } finally {
       if (seq === probeSeq.current) setFetching(false);
     }
@@ -178,12 +180,12 @@ export function ProviderModelModal({
         ? selectedModels.length === 0 && disableIds.length === 0
         : !draft.modelName.trim();
       const errors: CustomFieldErrors = {
-        baseURL: draft.baseURL.trim() ? undefined : '请填写 Base URL。',
-        apiKey: needsKey ? '请填写 API Key。' : undefined,
+        baseURL: draft.baseURL.trim() ? undefined : t('providers.urlRequired'),
+        apiKey: needsKey ? t('providers.keyRequired') : undefined,
         modelName: missingModel
           ? multiSelectActive
-            ? '请至少勾选一个模型。'
-            : '请填写模型名。'
+            ? t('providers.chooseOne')
+            : t('providers.modelRequired')
           : undefined,
       };
       if (errors.baseURL || errors.apiKey || errors.modelName) {
@@ -196,6 +198,7 @@ export function ProviderModelModal({
     setBusy(true);
     try {
       const { saved, noticeText } = await persistProviderModelForm({
+        locale,
         customMode,
         multiSelectActive,
         draft,
@@ -209,9 +212,9 @@ export function ProviderModelModal({
       onOpenChange(false);
     } catch (error) {
       if (error instanceof Error && error.message === 'CONFIG_REQUIRED') {
-        setFieldErrors({ apiKey: '请填写 API Key。' });
+        setFieldErrors({ apiKey: t('providers.keyRequired') });
       } else {
-        const msg = error instanceof Error ? error.message : '配置保存失败，请检查输入后重试。';
+        const msg = error instanceof Error ? error.message : t('providers.saveError');
         setFieldErrors({ submit: msg });
         report?.(msg);
       }
@@ -228,23 +231,19 @@ export function ProviderModelModal({
       }}
       title={
         autoProbe && editingModel
-          ? `管理模型列表 · ${editingModel.vendorName || editingModel.name}`
+          ? t('providers.manage', { name: editingModel.vendorName || editingModel.name })
           : editingModel
-            ? `编辑模型 · ${editingModel.name}`
-            : '新增自定义模型'
+            ? t('providers.editTitle', { name: editingModel.name })
+            : t('providers.add')
       }
-      description={
-        customMode
-          ? '配置兼容 OpenAI 或 Anthropic 协议的服务商端点，可一次勾选多个模型写入全局 settings.json。'
-          : '调整内置模型的输出上限、思考模式或更新凭证。'
-      }
+      description={customMode ? t('providers.customHint') : t('providers.builtinHint')}
       width="lg"
       closedBy={busy ? 'none' : 'closerequest'}
-      closeLabel="关闭模型表单"
+      closeLabel={t('providers.close')}
       footer={
         <>
           <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
+            {t('providers.cancel')}
           </Button>
           <Button
             variant="solid"
@@ -252,7 +251,7 @@ export function ProviderModelModal({
             disabled={hostDown}
             onClick={() => void submitSave()}
           >
-            保存到本地
+            {t('providers.saveLocal')}
           </Button>
         </>
       }
@@ -267,20 +266,20 @@ export function ProviderModelModal({
           <>
             <div className="kpbl-form-grid-2">
               <TextField
-                label="厂商名称"
-                placeholder="如 OpenRouter；留空归入自定义端点"
+                label={t('providers.vendorLabel')}
+                placeholder={t('providers.vendorPlaceholder')}
                 value={draft.vendorName ?? ''}
                 maxLength={64}
                 disabled={busy}
                 onValueChange={(val) => patchDraft('vendorName', val)}
               />
               <Select
-                aria-label="协议"
+                aria-label={t('providers.protocol')}
                 value={draft.provider}
                 disabled={busy}
                 onValueChange={(val) => patchDraft('provider', val)}
                 options={[
-                  { value: 'openai-compatible', label: 'Chat Completions (OpenAI 兼容)' },
+                  { value: 'openai-compatible', label: t('providers.compatible') },
                   { value: 'openai-responses', label: 'OpenAI Responses' },
                   { value: 'anthropic', label: 'Anthropic Messages' },
                 ]}
@@ -288,7 +287,7 @@ export function ProviderModelModal({
             </div>
             <TextField
               mono
-              label="Base URL（必填）"
+              label={t('providers.url')}
               placeholder="https://api.example.com/v1"
               value={draft.baseURL}
               error={fieldErrors.baseURL}
@@ -299,15 +298,13 @@ export function ProviderModelModal({
               }}
             />
             <SecretField
-              label="API Key（必填）"
+              label={t('providers.api')}
               value={apiKey}
               configured={endpointHasCredential}
               error={fieldErrors.apiKey}
               disabled={busy}
               description={
-                endpointHasCredential
-                  ? '已有密钥不会回显；留空继续复用当前分组已存凭证。'
-                  : '密钥保存在全局 settings.json 中，与 CLI 共用。'
+                endpointHasCredential ? t('providers.keepKey') : t('providers.keyLocation')
               }
               onValueChange={(val) => {
                 setApiKey(val);
@@ -322,11 +319,11 @@ export function ProviderModelModal({
                 disabled={busy || hostDown}
                 onClick={() => void probeEndpointModels()}
               >
-                {fetching ? '获取中…' : '获取模型列表'}
+                {fetching ? t('providers.fetching') : t('providers.fetch')}
               </Button>
               {probedModels && probedModels.length > 0 ? (
                 <Button variant="ghost" size="sm" onClick={() => setManualModel((prev) => !prev)}>
-                  {manualModel ? '从列表勾选模型' : '手动填写单个模型'}
+                  {manualModel ? t('providers.pick') : t('providers.manual')}
                 </Button>
               ) : null}
               {fetchStatus ? <span className="kpbl-field-hint">{fetchStatus}</span> : null}
@@ -348,7 +345,7 @@ export function ProviderModelModal({
             ) : (
               <TextField
                 mono
-                label="模型名（必填）"
+                label={t('providers.model')}
                 placeholder="deepseek-chat"
                 value={draft.modelName}
                 error={fieldErrors.modelName}
@@ -361,8 +358,8 @@ export function ProviderModelModal({
             )}
             {!multiSelectActive || selectedModels.length <= 1 ? (
               <TextField
-                label="显示名"
-                placeholder="留空默认使用模型名"
+                label={t('providers.displayName')}
+                placeholder={t('providers.displayHint')}
                 value={draft.name}
                 disabled={busy}
                 onValueChange={(val) => patchDraft('name', val)}
@@ -371,77 +368,21 @@ export function ProviderModelModal({
           </>
         ) : (
           <SecretField
-            label="新 API Key"
+            label={t('providers.newKey')}
             value={apiKey}
             configured={Boolean(editingModel?.credential.configured)}
             disabled={busy}
-            description="同一服务商组内模型共用凭证；留空保留已存密钥。"
+            description={t('providers.reuse')}
             onValueChange={setApiKey}
           />
         )}
 
-        <details className="kpbl-accordion-form">
-          <summary className="kpbl-field-label">高级设置</summary>
-          <div className="kpbl-dialog-stack">
-            {customMode ? (
-              <>
-                <TextField
-                  type="number"
-                  label="上下文窗口"
-                  value={draft.contextWindow ?? ''}
-                  disabled={busy}
-                  description="留空将在保存时自动探测或按 256K 估算。"
-                  onValueChange={(val) =>
-                    patchDraft('contextWindow', val ? Number(val) : undefined)
-                  }
-                />
-                <fieldset className="kpbl-preset-row">
-                  <legend className="kpbl-sr-only">上下文窗口预设</legend>
-                  {CONTEXT_WINDOW_PRESETS.map((tokens) => (
-                    <Button
-                      key={tokens}
-                      variant={draft.contextWindow === tokens ? 'solid' : 'outline'}
-                      size="xs"
-                      disabled={busy}
-                      aria-pressed={draft.contextWindow === tokens}
-                      onClick={() => patchDraft('contextWindow', tokens)}
-                    >
-                      {formatTokenPreset(tokens)}
-                    </Button>
-                  ))}
-                </fieldset>
-              </>
-            ) : null}
-            <TextField
-              type="number"
-              label="最大输出 Token"
-              value={draft.maxOutputTokens ?? ''}
-              disabled={busy}
-              onValueChange={(val) => patchDraft('maxOutputTokens', val ? Number(val) : undefined)}
-            />
-            <fieldset className="kpbl-preset-row">
-              <legend className="kpbl-sr-only">最大输出 Token 预设</legend>
-              {OUTPUT_TOKEN_PRESETS.map((tokens) => (
-                <Button
-                  key={tokens}
-                  variant={draft.maxOutputTokens === tokens ? 'solid' : 'outline'}
-                  size="xs"
-                  disabled={busy}
-                  aria-pressed={draft.maxOutputTokens === tokens}
-                  onClick={() => patchDraft('maxOutputTokens', tokens)}
-                >
-                  {formatTokenPreset(tokens)}
-                </Button>
-              ))}
-            </fieldset>
-            <Switch
-              label="支持思考输出"
-              checked={draft.supportsThinking ?? false}
-              disabled={busy}
-              onCheckedChange={(checked) => patchDraft('supportsThinking', checked)}
-            />
-          </div>
-        </details>
+        <ModelAdvancedSettings
+          busy={busy}
+          draft={draft}
+          customMode={customMode}
+          patchDraft={patchDraft}
+        />
       </div>
     </ModalDialog>
   );

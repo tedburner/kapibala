@@ -9,7 +9,7 @@
     justify-content: center;
     gap: var(--kpbl-space-1);
     border: 1px solid transparent;
-    border-radius: calc(var(--kpbl-r-sm) + 2px);
+    border-radius: var(--kpbl-radius-control);
     font-size: var(--kpbl-text-md);
     font-weight: 500;
     line-height: 1;
@@ -24,13 +24,13 @@
   .kpbl-btn[data-size="xs"] {
     height: var(--kpbl-control-xs);
     padding: 0 var(--kpbl-space-2);
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
     font-size: var(--kpbl-text-sm);
   }
   .kpbl-btn[data-size="sm"] {
     height: var(--kpbl-control-sm);
     padding: 0 11px;
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
     font-size: var(--kpbl-text-sm);
   }
   .kpbl-btn[data-size="md"] {
@@ -42,13 +42,13 @@
     width: var(--kpbl-control-xs);
     height: var(--kpbl-control-xs);
     padding: 0;
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
   }
   .kpbl-icon-btn[data-size="sm"] {
     width: var(--kpbl-control-sm);
     height: var(--kpbl-control-sm);
     padding: 0;
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
   }
   .kpbl-icon-btn[data-size="md"] {
     width: var(--kpbl-control-md);
@@ -109,8 +109,8 @@
     border-color: var(--kpbl-status-danger);
   }
 
-  .kpbl-btn:active:not(:disabled),
-  .kpbl-icon-btn:active:not(:disabled) {
+  .kpbl-btn:active:not(:disabled, :focus-visible),
+  .kpbl-icon-btn:active:not(:disabled, :focus-visible) {
     transform: translateY(0.5px);
     box-shadow: none;
   }
@@ -145,7 +145,7 @@
     gap: var(--kpbl-space-2);
     padding: 0 11px;
     border: 1px solid var(--kpbl-line-default);
-    border-radius: calc(var(--kpbl-r-sm) + 2px);
+    border-radius: var(--kpbl-radius-control);
     background-color: var(--kpbl-bg-canvas);
     background-clip: padding-box;
     box-shadow: inset 0 1px 2px var(--kpbl-line-subtle);
@@ -158,7 +158,7 @@
   .kpbl-input-shell[data-size="sm"] {
     height: var(--kpbl-control-sm);
     padding: 0 9px;
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
   }
 
   .kpbl-input-shell[data-size="md"] {
@@ -172,7 +172,7 @@
   }
 
   .kpbl-input-shell:focus-within {
-    border-color: var(--kpbl-line-strong);
+    border-color: var(--kpbl-focus);
     background-color: var(--kpbl-bg-surface);
     box-shadow: 0 0 0 3px var(--kpbl-bg-active);
     outline: none;
@@ -224,7 +224,7 @@
     min-height: 76px;
     padding: var(--kpbl-space-2) 11px;
     border: 1px solid var(--kpbl-line-default);
-    border-radius: calc(var(--kpbl-r-sm) + 2px);
+    border-radius: var(--kpbl-radius-control);
     background-color: var(--kpbl-bg-canvas);
     color: var(--kpbl-ink-strong);
     font-size: var(--kpbl-text-md);
@@ -236,7 +236,7 @@
   }
 
   .kpbl-textarea:focus-visible {
-    border-color: var(--kpbl-line-strong);
+    border-color: var(--kpbl-focus);
     background-color: var(--kpbl-bg-surface);
     box-shadow: 0 0 0 3px var(--kpbl-bg-active);
     outline: none;
@@ -327,7 +327,7 @@
     gap: 2px;
     padding: 2px;
     border: 1px solid var(--kpbl-line-subtle);
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
     background-color: var(--kpbl-bg-subtle);
   }
 
@@ -455,7 +455,7 @@
     padding: var(--kpbl-space-1);
     overflow-y: auto;
     border: 1px solid var(--kpbl-line-default);
-    border-radius: var(--kpbl-r-md);
+    border-radius: var(--kpbl-radius-popover);
     background-color: var(--kpbl-bg-elevated);
     color: var(--kpbl-ink-default);
     box-shadow: var(--kpbl-shadow-popover);
@@ -490,7 +490,7 @@
     gap: var(--kpbl-space-2);
     padding: 6px 10px;
     border: 0;
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
     background-color: transparent;
     color: var(--kpbl-ink-default);
     font-size: var(--kpbl-text-md);
@@ -587,7 +587,7 @@
     height: 20px;
     padding: 0 6px;
     border: 1px solid transparent;
-    border-radius: var(--kpbl-r-sm);
+    border-radius: var(--kpbl-radius-compact);
     background-color: var(--kpbl-bg-subtle);
     color: var(--kpbl-ink-subtle);
     font-size: var(--kpbl-text-xs);
@@ -714,13 +714,20 @@
 
   .kpbl-setting-section-head {
     display: flex;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     align-items: flex-end;
     justify-content: space-between;
     gap: var(--kpbl-space-3);
     padding: 0 18px;
   }
 
+  .kpbl-setting-section-head > :first-child {
+    flex-basis: min(100%, 14rem);
+  }
+
   .kpbl-setting-section-title-row {
+    max-width: 100%;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -728,8 +735,8 @@
 
   .kpbl-info-tip-btn {
     display: inline-flex;
-    width: 16px;
-    height: 16px;
+    width: 20px;
+    height: 20px;
     align-items: center;
     justify-content: center;
     padding: 0;
@@ -781,7 +788,7 @@
 
   .kpbl-setting-box {
     border: 1px solid var(--kpbl-line-subtle);
-    border-radius: calc(var(--kpbl-r-md) + 2px);
+    border-radius: var(--kpbl-radius-card);
     background-color: var(--kpbl-bg-surface);
     box-shadow: inset 0 1px 0 var(--kpbl-dark-edge), var(--kpbl-shadow-card);
     overflow: hidden;
@@ -792,7 +799,9 @@
   }
 
   .kpbl-setting-row {
+    container: setting-row / inline-size;
     display: flex;
+    min-width: 0;
     flex-direction: column;
     padding: 14px 18px;
   }
@@ -813,6 +822,7 @@
   }
 
   .kpbl-setting-row-copy {
+    overflow-wrap: anywhere;
     min-width: 0;
     flex: 1;
   }
@@ -834,9 +844,30 @@
 
   .kpbl-setting-row-control {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
+    min-width: 0;
     flex: 0 0 auto;
     align-items: center;
     gap: var(--kpbl-space-2);
+  }
+
+  /* 工作台分栏与缩放会独立改变内容宽度。单开关仍靠右，长表单及组合操作另起一行。 */
+  @container setting-row (max-width: 32rem) {
+    .kpbl-setting-row-main {
+      flex-wrap: wrap;
+      gap: var(--kpbl-space-2);
+    }
+    .kpbl-setting-row-copy {
+      flex-basis: min(100%, 12rem);
+    }
+    .kpbl-setting-row-control:has(> :nth-child(2)) {
+      flex-basis: 100%;
+    }
+    .kpbl-setting-row-control > * {
+      max-width: 100%;
+      min-width: 0;
+    }
   }
 
   .kpbl-setting-row-detail {

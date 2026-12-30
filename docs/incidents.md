@@ -45,3 +45,5 @@
 | I-19 | 2026-12-27 | macOS Intel 慢启动耗尽 SQL 查询预算，简单查询也超时 | `4767eca` | `90709e1` | unit | `packages/host/tests/v0119-sql-startup.test.ts`, `packages/host/tests/v0119-sqlite-memory.test.ts` |
 | I-20 | 2026-12-28 | 蜂群将沙箱拒绝或无退出码的组合测试归类为代码失败，可能误派返工 | unknown | `c2a509f` | unit | `packages/host/tests/swarm-verification.test.ts` |
 | I-21 | 2026-12-29 | Cron 显式选择 Plan 时误入交互审批，受管会话在首轮前失败 | `cfd5c0b` | pending | unit | `packages/host/tests/turn-model-binding.test.ts` |
+| I-22 | 2026-12-30 | 最小窗口下设置导航截断，英文模型与服务商页混入中文控件和状态 | unknown | pending | desktop-e2e | `packages/desktop/e2e/visual-matrix.spec.ts` |
+| I-23 | 2026-12-30 | 窄窗下助手通道与看板长标题溢出，输入法确认误提交草稿，对话输入焦点和会话热区不达标 | unknown | pending | desktop-e2e | `packages/desktop/e2e/bots.spec.ts`、`packages/desktop/e2e/v0119-features.spec.ts`、`packages/desktop/e2e/desktop.spec.ts` |

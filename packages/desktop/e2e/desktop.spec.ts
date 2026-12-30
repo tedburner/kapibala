@@ -349,6 +349,34 @@ test('隔离默认空间的真实窗口、发送与清理', async ({}, testInfo)
       await expect(composer).toHaveValue('保留中文草稿');
       await composer.click();
       await expect(workbench).toBeVisible();
+      const focusedCard = page.locator('.kpbl-omni-card:focus-within');
+      await expect(focusedCard).toBeVisible();
+      const focusContrast = () =>
+        focusedCard.evaluate((el) => {
+          const ctx = document.createElement('canvas').getContext('2d')!;
+          const style = getComputedStyle(el);
+          const luminance = () =>
+            Array.from(ctx.getImageData(0, 0, 1, 1).data)
+              .slice(0, 3)
+              .reduce((sum, byte, index) => {
+                const n = byte / 255;
+                return (
+                  sum +
+                  [0.2126, 0.7152, 0.0722][index] *
+                    (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)
+                );
+              }, 0);
+          ctx.fillStyle = style.backgroundColor;
+          ctx.fillRect(0, 0, 1, 1);
+          const surface = luminance();
+          ctx.fillStyle = style.borderTopColor;
+          ctx.fillRect(0, 0, 1, 1);
+          const edge = luminance();
+          return (Math.max(surface, edge) + 0.05) / (Math.min(surface, edge) + 0.05);
+        });
+      await expect.poll(focusContrast).toBeGreaterThanOrEqual(3);
+      const selectedRow = page.locator('.kpbl-tree-select-btn[aria-current="page"]').first();
+      expect.soft((await selectedRow.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(24);
     }
     await page.screenshot({ path: path.join(artifacts, 'details-1280.png') });
     await workbench.getByRole('button', { name: '关闭工作台', exact: true }).click();

@@ -251,10 +251,14 @@ describe('M1.1 Core logging domains, SAFE_FIELDS & query engine', () => {
     fs.mkdirSync(logsDir, { recursive: true });
     fs.mkdirSync(auditDir, { recursive: true });
 
+    // 从同一时刻推导相邻 UTC 日期，避免固定旧分片被默认 30 天保留策略清理。
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+    const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
     // Older shard with legacy schemaVersion: 1 event without domain/process
     const legacyEvent: LogEvent = {
       schemaVersion: 1,
-      timestamp: '2026-11-29T10:00:00.000Z',
+      timestamp: `${yesterday}T10:00:00.000Z`,
       level: 'info',
       channel: 'operation',
       event: 'session.started',
@@ -262,12 +266,11 @@ describe('M1.1 Core logging domains, SAFE_FIELDS & query engine', () => {
       fields: { mode: 'Approval' },
     };
     fs.writeFileSync(
-      path.join(logsDir, 'operation-2026-11-29-001.jsonl'),
+      path.join(logsDir, `operation-${yesterday}-001.jsonl`),
       `${JSON.stringify(legacyEvent)}\n`,
       'utf8',
     );
 
-    const today = new Date().toISOString().slice(0, 10);
     const { operationSink, auditSink } = createDefaultLogSinks(root);
     await operationSink.write({
       schemaVersion: 1,

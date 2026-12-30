@@ -7,6 +7,7 @@ import {
   useId,
   useState,
 } from 'react';
+import { useI18n } from '../i18n.js';
 import { IconButton } from './button.js';
 import { Icon } from './icon.js';
 
@@ -214,12 +215,13 @@ export interface SearchFieldProps extends Omit<TextFieldProps, 'type' | 'leading
 export function SearchField({
   id,
   value,
-  clearLabel = '清空搜索',
+  clearLabel,
   onClear,
   onValueChange,
   trailingAddon,
   ...rest
 }: SearchFieldProps) {
+  const { t } = useI18n();
   const autoId = useId();
   const inputId = id ?? autoId;
   const hasValue = typeof value === 'string' ? value.length > 0 : Boolean(value);
@@ -239,7 +241,7 @@ export function SearchField({
             <IconButton
               size="xs"
               icon="x"
-              aria-label={clearLabel}
+              aria-label={clearLabel ?? t('fields.clear')}
               onClick={(event) => {
                 event.currentTarget.ownerDocument.getElementById(inputId)?.focus();
                 onClear?.();
@@ -271,15 +273,17 @@ export interface SecretFieldProps extends Omit<TextFieldProps, 'type' | 'mono' |
  */
 export function SecretField({
   configured = false,
-  configuredPlaceholder = '已配置密钥（留空保持不变）',
+  configuredPlaceholder,
   placeholder,
-  showLabel = '显示密钥',
-  hideLabel = '隐藏密钥',
+  showLabel,
+  hideLabel,
   disabled = false,
   ...rest
 }: SecretFieldProps) {
+  const { t } = useI18n();
   const [revealed, setRevealed] = useState(false);
-  const resolvedPlaceholder = placeholder ?? (configured ? configuredPlaceholder : undefined);
+  const resolvedPlaceholder =
+    placeholder ?? (configured ? (configuredPlaceholder ?? t('fields.configured')) : undefined);
 
   return (
     <TextField
@@ -293,7 +297,7 @@ export function SecretField({
         <IconButton
           size="xs"
           icon={revealed ? 'eye-slash' : 'eye'}
-          aria-label={revealed ? hideLabel : showLabel}
+          aria-label={revealed ? (hideLabel ?? t('fields.hide')) : (showLabel ?? t('fields.show'))}
           aria-pressed={revealed}
           disabled={disabled}
           onClick={() => setRevealed((prev) => !prev)}

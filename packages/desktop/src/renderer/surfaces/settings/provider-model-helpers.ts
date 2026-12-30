@@ -1,4 +1,5 @@
 import type { Output, ProfileDraft } from '../../../shared/contracts.js';
+import { type ResolvedDesktopLocale, translateDesktop } from '../../../shared/i18n/index.js';
 import { type SettingsModelProfile, withSettingsWatchdog } from './settings-helpers.js';
 
 /** 上下文窗口容量快捷预设刻度（点击写入数值，仍允许手工输入任意正整数）。 */
@@ -12,19 +13,22 @@ export function formatTokenPreset(tokens: number): string {
   return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${tokens / 1000}k`;
 }
 
-/** 将 `settings.listModels` 返回的稳定错误码翻成表单内可展示的中文提示。 */
-export function translateModelListError(error: unknown): string {
+/** 将 `settings.listModels` 返回的稳定错误码翻成表单内可展示的本地化提示。 */
+export function translateModelListError(
+  error: unknown,
+  locale: ResolvedDesktopLocale = 'zh-CN',
+): string {
   const code = error instanceof Error ? error.message : '';
   if (code === 'MODEL_LIST_TIMEOUT' || code === 'REQUEST_TIMEOUT') {
-    return '获取模型列表超时：请检查 Base URL 与网络连接后重试。';
+    return translateDesktop(locale, 'providers.listTimeout');
   }
   if (code === 'MODEL_LIST_UNAVAILABLE') {
-    return '无法获取模型列表：请检查 Base URL 与 API Key。';
+    return translateDesktop(locale, 'providers.listDenied');
   }
   if (code === 'MODEL_LIST_INVALID') {
-    return '端点返回的不是标准模型列表，请手动填写模型名。';
+    return translateDesktop(locale, 'providers.listInvalid');
   }
-  return code || '获取模型列表失败，请手动填写模型名。';
+  return code || translateDesktop(locale, 'providers.listError');
 }
 
 /** 归一化端点 Base URL（去首尾空白与尾部斜杠），用于匹配同端点已有模型。 */
@@ -95,7 +99,7 @@ export function buildBatchProfileDrafts(
   });
 }
 
-/** 将批量保存统计转换为简洁的中文结果提示。 */
+/** 将批量保存统计转换为简洁的本地化结果提示。 */
 export function formatBatchSaveNotice(
   summary: {
     readonly addedCount: number;
@@ -103,17 +107,25 @@ export function formatBatchSaveNotice(
     readonly disabledCount: number;
   },
   selectedCount: number,
+  locale: ResolvedDesktopLocale = 'zh-CN',
 ): string {
-  const parts: string[] = [];
-  if (summary.addedCount > 0) parts.push(`新增 ${summary.addedCount} 个模型`);
-  if (summary.enabledCount > 0) parts.push(`启用 ${summary.enabledCount} 个模型`);
-  if (summary.disabledCount > 0) parts.push(`停用 ${summary.disabledCount} 个模型`);
-  if (parts.length > 0) return `已${parts.join('，')}。`;
-  return selectedCount > 1 ? `已保存 ${selectedCount} 个模型到本地配置。` : '已保存到本地配置。';
+  const parts = [
+    summary.addedCount &&
+      translateDesktop(locale, 'providers.addedCount', { count: summary.addedCount }),
+    summary.enabledCount &&
+      translateDesktop(locale, 'providers.enabledCount', { count: summary.enabledCount }),
+    summary.disabledCount &&
+      translateDesktop(locale, 'providers.disabledCount', { count: summary.disabledCount }),
+  ].filter(Boolean);
+  if (parts.length) return locale === 'en' ? parts.join(' · ') : `已${parts.join('，')}。`;
+  return selectedCount > 1
+    ? translateDesktop(locale, 'providers.savedCount', { count: selectedCount })
+    : translateDesktop(locale, 'providers.saved');
 }
 
 /** 表单提交参数：由 `ProviderModelModal` 收集后交由 `persistProviderModelForm` 统一走单条或批量落盘。 */
 export interface PersistProviderModelInput {
+  readonly locale?: ResolvedDesktopLocale;
   readonly customMode: boolean;
   readonly multiSelectActive: boolean;
   readonly draft: ProfileDraft;
@@ -132,6 +144,7 @@ export async function persistProviderModelForm(
   input: PersistProviderModelInput,
 ): Promise<{ readonly saved: SettingsModelProfile | undefined; readonly noticeText: string }> {
   const {
+    locale = 'zh-CN',
     customMode,
     multiSelectActive,
     draft,
@@ -164,11 +177,11 @@ export async function persistProviderModelForm(
         disableIds: disableIds.length > 0 ? [...disableIds] : undefined,
         apiKey,
       }),
-      '保存超时：Host 可能已断开，请重启应用后确认配置。',
+      translateDesktop(locale, 'providers.saveTimeout'),
     );
     return {
       saved: result.profiles[0] ?? editingModel,
-      noticeText: formatBatchSaveNotice(result, selectedModels.length),
+      noticeText: formatBatchSaveNotice(result, selectedModels.length, locale),
     };
   }
 
@@ -191,7 +204,7 @@ export async function persistProviderModelForm(
         apiKey,
         editId: editingModel?.id,
       }),
-      '保存超时：Host 可能已断开，请重启应用后确认配置。',
+      translateDesktop(locale, 'providers.saveTimeout'),
     );
   } catch (error) {
     if (
@@ -206,7 +219,7 @@ export async function persistProviderModelForm(
           profile: { ...target, id: `custom-${crypto.randomUUID().slice(0, 8)}` },
           apiKey,
         }),
-        '保存超时：Host 可能已断开，请重启应用后确认配置。',
+        translateDesktop(locale, 'providers.saveTimeout'),
       );
     } else {
       throw error;
@@ -214,6 +227,8 @@ export async function persistProviderModelForm(
   }
   return {
     saved: saved.profile,
-    noticeText: savedAsNew ? '端点已变更，已另存为新模型。' : '已保存到本地配置。',
+    noticeText: savedAsNew
+      ? translateDesktop(locale, 'providers.savedNew')
+      : translateDesktop(locale, 'providers.saved'),
   };
 }

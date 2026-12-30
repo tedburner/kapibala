@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useI18n } from '../../i18n.js';
 import {
   Badge,
   Button,
@@ -11,11 +12,13 @@ import {
 } from '../../ui/index.js';
 import type { SettingsModelProfile } from './settings-helpers.js';
 
-function formatContextTokens(tokens?: number): string {
-  if (!tokens) return '自动估算窗口';
-  return tokens >= 1_000_000
-    ? `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M 上下文`
-    : `${Math.round(tokens / 1000)}k 上下文`;
+function formatContextTokens(t: ReturnType<typeof useI18n>['t'], tokens?: number): string {
+  if (!tokens) return t('providers.estimate');
+  const count =
+    tokens >= 1_000_000
+      ? `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`
+      : `${Math.round(tokens / 1000)}k`;
+  return t('providers.contextSize', { count });
 }
 
 /**
@@ -69,40 +72,42 @@ export function ProviderVendorDetail({
   onToggleModel,
   onManageModels,
 }: ProviderVendorDetailProps) {
+  const { t } = useI18n();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
-  const vendorConfigured = providerModels.some((m) => m.credential.configured);
+  const vendorConfigured = Boolean(primaryGlobalModel?.credential.configured);
 
   return (
     <div className="kpbl-vendor-detail">
       {primaryGlobalModel ? (
         <SettingSection
-          title={`${vendorName} · 共享凭证`}
-          description={
-            vendorDescription || '同一服务商分组下的模型共享此 API Key，已存凭证不在界面明文回显。'
-          }
+          title={t('providers.credentials', { name: vendorName })}
+          description={vendorDescription || t('providers.keyHint')}
           actions={
             <Badge tone={vendorConfigured ? 'success' : 'neutral'}>
               {vendorConfigured
                 ? primaryGlobalModel.credential.source === 'env' ||
                   primaryGlobalModel.credential.source === 'family-env'
-                  ? '已配置 · 环境变量'
-                  : '已配置 · 全局设置'
-                : '未配置密钥'}
+                  ? t('providers.env')
+                  : t('providers.global')
+                : t('providers.missing')}
             </Badge>
           }
         >
           <SettingRow
             align="start"
-            title="服务商 API Key"
-            description={`凭证组：${primaryGlobalModel.credential.group}${
+            title={t('providers.key')}
+            description={
               primaryGlobalModel.credential.env
-                ? `（支持环境变量 ${primaryGlobalModel.credential.env}）`
-                : ''
-            }`}
+                ? t('providers.credentialEnv', {
+                    group: primaryGlobalModel.credential.group,
+                    env: primaryGlobalModel.credential.env,
+                  })
+                : t('providers.credentialGroup', { group: primaryGlobalModel.credential.group })
+            }
           >
             <div className="kpbl-inline-key-form">
               <SecretField
-                aria-label="服务商共享 API Key"
+                aria-label={t('providers.shared')}
                 value={sharedKey}
                 configured={vendorConfigured}
                 disabled={busy || hostDown}
@@ -115,7 +120,7 @@ export function ProviderVendorDetail({
                 disabled={busy || hostDown || !sharedKey.trim()}
                 onClick={onSaveSharedKey}
               >
-                保存密钥
+                {t('providers.saveKey')}
               </Button>
               {(sharedKey.length > 0 || (canClearSavedKey && vendorConfigured)) && (
                 <Button
@@ -124,7 +129,7 @@ export function ProviderVendorDetail({
                   disabled={busy || hostDown}
                   onClick={onClearSharedKey}
                 >
-                  {sharedKey.length > 0 ? '清空输入' : '清除密钥'}
+                  {sharedKey.length > 0 ? t('providers.clearInput') : t('providers.clearKey')}
                 </Button>
               )}
             </div>
@@ -133,8 +138,8 @@ export function ProviderVendorDetail({
       ) : null}
 
       <SettingSection
-        title={`${vendorName} · 模型列表`}
-        description="关闭开关仅将该模型从对话选择器隐藏，保留已存凭证与自定义参数。"
+        title={t('providers.models', { name: vendorName })}
+        description={t('providers.toggleHint')}
         actions={
           onManageModels ? (
             <Button
@@ -144,7 +149,7 @@ export function ProviderVendorDetail({
               disabled={busy || hostDown}
               onClick={onManageModels}
             >
-              拉取/勾选模型
+              {t('providers.fetchModels')}
             </Button>
           ) : undefined
         }
@@ -152,8 +157,8 @@ export function ProviderVendorDetail({
         {providerModels.length === 0 ? (
           <EmptyState
             icon="plugs-connected"
-            title="该分组暂无模型"
-            description="点击右上角「新增自定义模型」登记兼容 OpenAI 或 Anthropic 的服务端点。"
+            title={t('providers.emptyGroup')}
+            description={t('providers.emptyGroupHint')}
           />
         ) : (
           providerModels.map((item) => {
@@ -166,14 +171,18 @@ export function ProviderVendorDetail({
                 title={
                   <span className="kpbl-row-title-line">
                     <span>{item.name}</span>
-                    {isDefault ? <Badge tone="info">默认</Badge> : null}
-                    {item.scope === 'project' ? <Badge outline>项目级只读</Badge> : null}
-                    {!item.credential.configured ? <Badge tone="warning">未配置密钥</Badge> : null}
-                    {item.supportsThinking ? <Badge>思考</Badge> : null}
-                    {item.disabled ? <Badge>已停用</Badge> : null}
+                    {isDefault ? <Badge tone="info">{t('providers.default')}</Badge> : null}
+                    {item.scope === 'project' ? (
+                      <Badge outline>{t('providers.readOnly')}</Badge>
+                    ) : null}
+                    {!item.credential.configured ? (
+                      <Badge tone="warning">{t('providers.missing')}</Badge>
+                    ) : null}
+                    {item.supportsThinking ? <Badge>{t('providers.thinking')}</Badge> : null}
+                    {item.disabled ? <Badge>{t('providers.off')}</Badge> : null}
                   </span>
                 }
-                description={`${item.modelName} · ${formatContextTokens(item.contextWindow)}`}
+                description={`${item.modelName} · ${formatContextTokens(t, item.contextWindow)}`}
                 control={
                   item.scope === 'global' ? (
                     <>
@@ -181,22 +190,22 @@ export function ProviderVendorDetail({
                         variant="ghost"
                         size="xs"
                         leadingIcon="plugs-connected"
-                        aria-label={`测试连接 ${item.name}`}
+                        aria-label={t('providers.testModel', { name: item.name })}
                         loading={testingId === item.id}
                         disabled={busy || hostDown}
                         onClick={() => onTestModel(item)}
                       >
-                        测试连接
+                        {t('providers.test')}
                       </Button>
                       <Button
                         variant="ghost"
                         size="xs"
                         leadingIcon="pencil"
-                        aria-label={`编辑模型 ${item.name}`}
+                        aria-label={t('providers.editModel', { name: item.name })}
                         disabled={busy || hostDown}
                         onClick={() => onEditModel(item)}
                       >
-                        编辑
+                        {t('providers.edit')}
                       </Button>
                       {!item.builtin ? (
                         confirmingDelete ? (
@@ -204,28 +213,28 @@ export function ProviderVendorDetail({
                             <Button
                               variant="danger"
                               size="xs"
-                              aria-label={`确认删除 ${item.name}`}
+                              aria-label={t('providers.confirmModel', { name: item.name })}
                               disabled={busy || hostDown}
                               onClick={() => {
                                 setConfirmDeleteId(undefined);
                                 onDeleteModel(item);
                               }}
                             >
-                              确认删除
+                              {t('providers.confirm')}
                             </Button>
                             <Button
                               variant="ghost"
                               size="xs"
                               onClick={() => setConfirmDeleteId(undefined)}
                             >
-                              取消
+                              {t('providers.cancel')}
                             </Button>
                           </>
                         ) : (
                           <IconButton
                             size="xs"
                             icon="trash"
-                            aria-label={`删除模型 ${item.name}`}
+                            aria-label={t('providers.deleteModel', { name: item.name })}
                             disabled={busy || hostDown}
                             onClick={() => setConfirmDeleteId(item.id)}
                           />
@@ -235,7 +244,10 @@ export function ProviderVendorDetail({
                         size="sm"
                         checked={!item.disabled}
                         disabled={busy || hostDown}
-                        aria-label={`${item.disabled ? '启用' : '停用'}模型 ${item.name}`}
+                        aria-label={t(
+                          item.disabled ? 'providers.enableModel' : 'providers.disableModel',
+                          { name: item.name },
+                        )}
                         onCheckedChange={(checked) => onToggleModel(item, checked)}
                       />
                     </>

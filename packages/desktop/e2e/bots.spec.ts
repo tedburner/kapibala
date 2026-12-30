@@ -69,12 +69,26 @@ test('助手 Bots 工作台：模板创建、启用、外部通道绑定解绑�
 
     // 切换到设置页：绑定并解绑外部通道，验证脱敏模板导出
     await page.getByRole('button', { name: '设置', exact: true }).click();
-    await page.getByLabel('聊天 ID').fill('oc_e2e_chat');
+    const shotDir = testArtifacts(testInfo);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 600));
+    const chatId = `oc_e2e_chat_${'W'.repeat(80)}`;
+    await page.getByLabel('聊天 ID').fill(chatId);
     await page.getByRole('button', { name: '绑定通道', exact: true }).click();
-    await expect(page.getByText('feishu · oc_e2e_chat（整聊） · 只读问答')).toBeVisible();
+    const channel = page.getByText(`feishu · ${chatId}（整聊） · 只读问答`);
+    await expect(channel).toBeVisible();
+    await channel.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(shotDir, 'bots-channel-800-600.png') });
+    // 卡片会裁切超长标识，外层 dialog 无横向溢出并不能证明绑定行可读。
+    const binding = page.locator('.kpbl-pool-row').filter({ has: channel });
+    expect
+      .soft(
+        await binding.evaluate((row) => row.scrollWidth - row.clientWidth),
+        '长聊天 ID 应在绑定行内折行',
+      )
+      .toBeLessThanOrEqual(1);
 
     await page.getByRole('button', { name: '解绑', exact: true }).click();
-    await expect(page.getByText('feishu · oc_e2e_chat（整聊） · 只读问答')).toHaveCount(0);
+    await expect(channel).toHaveCount(0);
 
     await page.getByRole('button', { name: '导出脱敏模板 JSON', exact: true }).click();
     const exported = page.locator('pre').first();
@@ -88,13 +102,36 @@ test('助手 Bots 工作台：模板创建、启用、外部通道绑定解绑�
     await expect(dialog).toBeVisible();
     const overflow = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(4);
-    const shotDir = testArtifacts(testInfo);
     await page.screenshot({ path: path.join(shotDir, 'bots-workbench-narrow.png') });
 
     // 归档需二次确认
     await page.getByRole('button', { name: '归档助手', exact: true }).click();
     await page.getByRole('button', { name: '确认归档', exact: true }).click();
     await expect(page.getByText('助手已归档，历史记录仍可查看。')).toBeVisible();
+    await dialog.getByRole('button', { name: '关闭工作台' }).click();
+
+    // 看板允许整组列滚动，单卡片的长标题不能将操作挤出卡片。
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.getByRole('button', { name: '项目看板', exact: true }).click();
+    await dialog.getByRole('button', { name: '创建项目看板' }).click();
+    const title = `CI-${'buildFailed'.repeat(7)}`;
+    await dialog.getByPlaceholder(/输入需求首行标题/).fill(title);
+    await dialog.getByRole('button', { name: '存草稿', exact: true }).click();
+    const card = dialog
+      .getByTestId('board-col-todo')
+      .getByRole('article')
+      .filter({ hasText: title });
+    await expect(card.getByRole('heading', { name: title })).toBeVisible();
+    await page.screenshot({ path: path.join(shotDir, 'boards-draft-800-600.png') });
+    expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const lanes = dialog.locator('.kpbl-board-lanes');
+    expect(await lanes.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.evaluate(() => window.kapibala.preferences.update('dark'));
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    await page.screenshot({ path: path.join(shotDir, 'boards-dark-800-600.png') });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('button', { name: '项目看板', exact: true })).toBeFocused();
   } finally {
     await stopDesktop(app);
     dispose();

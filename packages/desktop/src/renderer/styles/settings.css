@@ -23,12 +23,6 @@
     background-color: var(--kpbl-bg-rail);
     overflow: hidden;
   }
-  .kpbl-settings-back-btn {
-    width: 100%;
-    flex-shrink: 0;
-    justify-content: flex-start;
-    color: var(--kpbl-ink-strong);
-  }
   .kpbl-settings-tablist {
     display: flex;
     min-height: 0;
@@ -57,11 +51,23 @@
       var(--kpbl-duration-fast) var(--kpbl-ease-standard);
   }
   .kpbl-settings-tab {
+    height: auto;
+    min-height: var(--kpbl-control-md);
+    padding-block: 5px;
     font-weight: 400;
-    white-space: nowrap;
+    line-height: 1.35;
+    white-space: normal;
+  }
+  .kpbl-settings-tab > svg {
+    flex: none;
+  }
+  .kpbl-settings-tab:focus-visible,
+  .kpbl-vendor-item:focus-visible {
+    outline-offset: -2px;
   }
   .kpbl-vendor-item {
     justify-content: space-between;
+    min-width: 0;
   }
   .kpbl-settings-tab:hover,
   .kpbl-vendor-item:hover {
@@ -77,8 +83,8 @@
   }
   .kpbl-settings-tab-label {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
   }
   .kpbl-settings-main {
     display: flex;
@@ -310,7 +316,7 @@
     gap: 6px;
   }
   .kpbl-providers-search {
-    min-width: 220px;
+    min-width: min(100%, 220px);
     flex: 1 1 260px;
     max-width: 360px;
   }
@@ -338,7 +344,7 @@
     gap: var(--kpbl-space-2);
   }
   .kpbl-inline-key-field {
-    min-width: 220px;
+    min-width: min(100%, 220px);
     flex: 1 1 280px;
   }
   .kpbl-preset-row {
@@ -403,6 +409,20 @@
     .kpbl-settings-rail {
       width: 164px;
       flex-basis: 164px;
+      padding-inline: 8px;
+    }
+    .kpbl-settings-tab {
+      gap: 6px;
+      padding-inline: 7px;
+    }
+    .kpbl-vendor-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+      max-height: min(216px, 40vh);
+    }
+    .kpbl-vendor-item[aria-pressed="true"] {
+      background-color: var(--kpbl-bg-active);
+      box-shadow: none;
     }
     .kpbl-settings-main {
       padding: var(--kpbl-space-4) var(--kpbl-space-4) var(--kpbl-space-6);

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useI18n } from '../../i18n.js';
 import { Badge, Button, SearchField, StatusDot } from '../../ui/index.js';
 import { ProviderModelModal } from './ProviderModelModal.js';
 import { ProviderVendorDetail } from './ProviderVendorDetail.js';
@@ -11,7 +12,7 @@ import {
 
 /**
  * `ProvidersPage` 入参契约（017 §6.7）：
- * 承载「模型与服务商」双栏复合设置页（`max-width: 960px`），支持按厂商分组共享 API Key 更新、
+ * 承载「模型与服务商」双栏复合设置页（`max-width: 980px`），支持按厂商分组共享 API Key 更新、
  * 模型碳素墨 `Switch` 启停、单点连接探测（`测试连接`）及单层模态框新建/编辑自定义端点。
  */
 export interface ProvidersPageProps {
@@ -32,6 +33,7 @@ export function ProvidersPage({
   hostDown = false,
   onClearVendorKey,
 }: ProvidersPageProps) {
+  const { t, locale } = useI18n();
   const defaultProviderKey = useMemo(
     () => catalog?.profiles.find((item) => item.id === catalog.defaultModel)?.providerKey,
     [catalog],
@@ -71,13 +73,30 @@ export function ProvidersPage({
     return map;
   }, [catalog]);
 
+  // 仅翻译内置展示元数据。用户自建的分组名、模型名和存储键保持原样。
+  const providers = useMemo(() => {
+    const labels: Record<string, { name: string; description?: string }> = {
+      custom: { name: t('providers.customName'), description: t('providers.customDesc') },
+      qwen: { name: t('providers.qwen'), description: t('providers.qwenDesc') },
+      zhipu: { name: t('providers.zhipu') },
+      moonshot: { name: t('providers.moonshot') },
+      ollama: { name: t('providers.ollama'), description: t('providers.ollamaDesc') },
+    };
+    return (catalog?.providers ?? []).map((meta) => ({
+      ...meta,
+      originalName: meta.name,
+      ...(locale === 'en' ? labels[meta.key] : undefined),
+    }));
+  }, [catalog, locale, t]);
+
   const visibleProviders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const all = catalog?.providers ?? [];
+    const all = providers;
     const filtered = q
       ? all.filter(
           (meta) =>
             meta.name.toLowerCase().includes(q) ||
+            meta.originalName.toLowerCase().includes(q) ||
             (groupedModels.get(meta.key) ?? []).some(
               (m) => m.name.toLowerCase().includes(q) || m.modelName.toLowerCase().includes(q),
             ),
@@ -90,9 +109,10 @@ export function ProvidersPage({
       return list.some((m) => m.credential.configured) ? 1 : 2;
     };
     return [...filtered].sort((a, b) => rank(a.key) - rank(b.key));
-  }, [catalog, defaultProviderKey, groupedModels, search]);
+  }, [providers, defaultProviderKey, groupedModels, search]);
 
-  const providerMeta = (catalog?.providers ?? []).find((item) => item.key === selectedVendorKey);
+  const providerMeta = providers.find((item) => item.key === selectedVendorKey);
+  const vendorName = providerMeta?.name ?? t('providers.vendor');
   const isCustomGroup = Boolean(providerMeta?.custom) || selectedVendorKey === 'custom';
 
   const providerModels = useMemo(() => {
@@ -123,13 +143,13 @@ export function ProvidersPage({
           apiKey: sharedKey.trim(),
           editId: primaryGlobalModel.id,
         }),
-        '保存密钥超时：Host 可能已断开，请重试。',
+        t('providers.keyTimeout'),
       );
       setSharedKey('');
       await reload?.();
-      setNotice(`已更新 ${providerMeta?.name ?? '服务商'} 共享 API Key。`);
+      setNotice(t('providers.keyUpdated', { name: vendorName }));
     } catch (error) {
-      report?.(error instanceof Error ? error.message : '保存 API Key 失败。');
+      report?.(error instanceof Error ? error.message : t('providers.keySaveError'));
     } finally {
       setBusy(false);
     }
@@ -137,14 +157,14 @@ export function ProvidersPage({
 
   async function clearVendorKey(): Promise<void> {
     setSharedKey('');
-    if (!onClearVendorKey || busy || hostDown) return;
+    if (sharedKey || !onClearVendorKey || busy || hostDown) return;
     setBusy(true);
     try {
       await onClearVendorKey(selectedVendorKey);
       await reload?.();
-      setNotice(`已清除 ${providerMeta?.name ?? '服务商'} 已存密钥。`);
+      setNotice(t('providers.keyCleared', { name: vendorName }));
     } catch (error) {
-      report?.(error instanceof Error ? error.message : '清除密钥失败。');
+      report?.(error instanceof Error ? error.message : t('providers.keyClearError'));
     } finally {
       setBusy(false);
     }
@@ -157,7 +177,7 @@ export function ProvidersPage({
     try {
       const result = await withSettingsWatchdog(
         window.kapibala.settings.testProfile(item.id),
-        '测试超时：Host 可能已断开，请重启应用后重试。',
+        t('providers.testTimeout'),
         12_000,
       );
       setTestState({ id: item.id, ok: result.ok, message: result.message });
@@ -165,7 +185,7 @@ export function ProvidersPage({
       setTestState({
         id: item.id,
         ok: false,
-        message: error instanceof Error ? error.message : '测试连接失败。',
+        message: error instanceof Error ? error.message : t('providers.testError'),
       });
     } finally {
       setTestingId(undefined);
@@ -178,12 +198,16 @@ export function ProvidersPage({
     try {
       await withSettingsWatchdog(
         window.kapibala.settings.setEnabled({ profileId: item.id, enabled }),
-        '操作超时：Host 可能已断开。',
+        t('providers.timeout'),
       );
       await reload?.();
-      setNotice(enabled ? `已启用 ${item.name}。` : `已停用 ${item.name}。`);
+      setNotice(
+        enabled
+          ? t('providers.enabled', { name: item.name })
+          : t('providers.disabled', { name: item.name }),
+      );
     } catch (error) {
-      report?.(error instanceof Error ? error.message : '更新模型启停状态失败。');
+      report?.(error instanceof Error ? error.message : t('providers.updateError'));
     } finally {
       setBusy(false);
     }
@@ -195,14 +219,16 @@ export function ProvidersPage({
     try {
       await withSettingsWatchdog(
         window.kapibala.settings.deleteProfile(item.id),
-        '删除模型超时：Host 可能已断开。',
+        t('providers.deleteTimeout'),
       );
       await reload?.();
       setNotice(
-        item.builtin ? `已停用 ${item.name}（已存密钥保留）。` : `已删除自定义模型 ${item.name}。`,
+        item.builtin
+          ? t('providers.retained', { name: item.name })
+          : t('providers.deleted', { name: item.name }),
       );
     } catch (error) {
-      report?.(error instanceof Error ? error.message : '删除模型失败。');
+      report?.(error instanceof Error ? error.message : t('providers.deleteError'));
     } finally {
       setBusy(false);
     }
@@ -218,8 +244,8 @@ export function ProvidersPage({
 
       <div className="kpbl-providers-toolbar">
         <SearchField
-          aria-label="搜索提供商或模型"
-          placeholder="搜索提供商或模型…"
+          aria-label={t('providers.search')}
+          placeholder={t('providers.placeholder')}
           value={search}
           containerClassName="kpbl-providers-search"
           onValueChange={setSearch}
@@ -235,12 +261,12 @@ export function ProvidersPage({
             setModalOpen(true);
           }}
         >
-          新增自定义模型
+          {t('providers.add')}
         </Button>
       </div>
 
       <div className="kpbl-providers-grid">
-        <nav aria-label="服务商列表" className="kpbl-vendor-list">
+        <nav aria-label={t('providers.vendors')} className="kpbl-vendor-list">
           {visibleProviders.map((meta) => {
             const models = groupedModels.get(meta.key) ?? [];
             const configured = models.some((m) => m.credential.configured);
@@ -257,25 +283,29 @@ export function ProvidersPage({
                 }}
               >
                 <span className="inline-flex min-w-0 items-center gap-1.5">
-                  <span className="truncate">{meta.name}</span>
-                  {meta.custom ? <Badge>自定义</Badge> : null}
+                  <span className="truncate" title={meta.name}>
+                    {meta.name}
+                  </span>
+                  {meta.custom && meta.key !== 'custom' ? (
+                    <Badge>{t('providers.custom')}</Badge>
+                  ) : null}
                 </span>
                 <StatusDot
                   status={configured ? 'success' : 'offline'}
-                  label={configured ? '已配置密钥' : '未配置密钥'}
+                  label={configured ? t('providers.configured') : t('providers.missing')}
                 />
               </button>
             );
           })}
           {visibleProviders.length === 0 ? (
             <p className="kpbl-field-hint p-3 text-center">
-              {catalog ? '没有匹配的提供商或模型' : '正在加载提供商与模型目录…'}
+              {catalog ? t('providers.empty') : t('providers.loading')}
             </p>
           ) : null}
         </nav>
 
         <ProviderVendorDetail
-          vendorName={providerMeta?.name ?? '服务商'}
+          vendorName={vendorName}
           vendorDescription={providerMeta?.description}
           defaultModelId={catalog?.defaultModel}
           primaryGlobalModel={primaryGlobalModel}

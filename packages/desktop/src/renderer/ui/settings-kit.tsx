@@ -1,4 +1,5 @@
 import { type ReactNode, useId, useState } from 'react';
+import { useI18n } from '../i18n.js';
 import { Icon, type IconName } from './icon.js';
 import { AnchoredPopover } from './popover.js';
 
@@ -60,6 +61,7 @@ export function SettingSection({
   children,
   className,
 }: SettingSectionProps) {
+  const { t } = useI18n();
   const titleId = useId();
   return (
     <section
@@ -76,7 +78,11 @@ export function SettingSection({
                 </h3>
                 {info ? (
                   <InfoTip
-                    label={typeof title === 'string' ? `${title}说明` : '查看说明'}
+                    label={
+                      typeof title === 'string'
+                        ? t('settings.info', { title })
+                        : t('settings.showInfo')
+                    }
                     content={info}
                   />
                 ) : null}

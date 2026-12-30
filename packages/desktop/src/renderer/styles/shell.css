@@ -166,6 +166,7 @@
 
   .kpbl-rail-collapsed-stack {
     display: flex;
+    min-height: 0;
     width: 100%;
     flex: 1 1 auto;
     flex-direction: column;
@@ -426,10 +427,20 @@
     min-height: var(--kpbl-control-sm);
     padding-left: 20px;
     font-size: var(--kpbl-text-sm);
+  }
+
+  .kpbl-tree-row[data-child="true"]:not([data-active="true"]) {
     color: var(--kpbl-ink-subtle);
   }
 
+  .kpbl-tree-select-btn:focus-visible {
+    outline-offset: 0;
+    border-radius: var(--kpbl-r-xs);
+  }
+
   .kpbl-tree-select-btn {
+    min-height: var(--kpbl-control-xs);
+    align-self: stretch;
     min-width: 0;
     overflow: hidden;
     padding: 0;

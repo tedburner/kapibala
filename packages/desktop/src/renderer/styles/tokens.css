@@ -25,6 +25,10 @@
 
     /* 水豚琥珀脉搏（全局占比 <= 5%，仅限运行心跳、待审批与品牌标识） */
     --kpbl-pulse: #c26b33;
+    /* 小字与图形分色。焦点边界复用随主题变化的辅助墨色。 */
+    --kpbl-pulse-ink: #934714;
+    --kpbl-focus: var(--kpbl-ink-subtle);
+    --kpbl-chart-heat: #c26b33;
     --kpbl-pulse-soft: color-mix(in oklab, #c26b33 12%, transparent);
 
     /* 结构分隔与焦点环 */
@@ -96,8 +100,12 @@
     --kpbl-r-md: 10px;
     --kpbl-r-lg: 14px;
     --kpbl-r-full: 9999px;
+    --kpbl-radius-compact: var(--kpbl-r-sm);
+    --kpbl-radius-control: calc(var(--kpbl-r-sm) + 2px);
+    --kpbl-radius-card: calc(var(--kpbl-r-md) + 2px);
+    --kpbl-radius-popover: var(--kpbl-r-md);
 
-    /* 字体栈与字阶严格 6 档 + 启动台主问候档 */
+    /* 字体栈与七档默认字号，代码与行标题共用 13px */
     --kpbl-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
       "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
     --kpbl-font-mono: ui-monospace, "SFMono-Regular", "SF Mono", "Cascadia Mono", Menlo, Consolas,
@@ -181,6 +189,8 @@
 
     /* 水豚琥珀脉搏 */
     --kpbl-pulse: #e58b52;
+    --kpbl-pulse-ink: #e58b52;
+    --kpbl-chart-heat: #e58b52;
     --kpbl-pulse-soft: color-mix(in oklab, #e58b52 16%, transparent);
 
     /* 结构分隔与焦点环 */
