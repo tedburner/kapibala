@@ -1,5 +1,21 @@
 # Kapibala SDK 兼容性盘点
 
+## v0.2.0 后台只读执行
+
+Core 的 `SessionOptions` 和 CLI Host 的 `ManagedSessionOptions` 追加可选字段 `nonInteractiveReadOnly?: boolean`。省略时沿用既有行为，原调用方无需迁移。开启后限定会话的工具可见性与执行权限，宿主同时关闭执行类扩展。该约束贯穿会话生命周期，切换模式不会解除。显式选择 Plan 的 Cron 由宿主自动开启此约束。交互式 Plan 仍需交互来源。
+
+会话管理器与目录选项追加可选 `botId`，创建参数、Header 与会话索引追加可选 `botMeta`。普通调用方不传这些字段，继续使用原目录和 v1/v2 索引。助手调用方必须显式指定相同的桶与身份，私有 sidecar 使用版本 3，不能与自定义扫描目录混用。
+
+日志域追加 `host.bots` 和 `host.bots.trigger`。穷举匹配 `LogDomain` 的下游需补齐两个分支，允许写入的字段见 Core 的 `bot-fields.ts`。
+
+### 看板与 CLI
+
+`BoardCard` 追加可选的负责人、执行方式、收件箱来源、绑定状态和共享来源。`Board.imported` 标识导入板。`BoardScheduler.updateCard` 将原有参数命名为 `BoardCardPatch`，普通卡可改字段保持不变。旧执行器拒绝带新绑定的卡片，不能退回默认代理。CLI 新增 `/bots`，命令上下文须显式提供本机运行时。
+
+`BoardsLedgerFile.version` 扩为 `1 | 2 | 3`。穷举版本的读取器需要处理 v3，未实现时应拒绝写入。首次保存新绑定前需先结束旧派发，宿主会保留同目录的 `.v1.backup` 或 `.v2.backup`。旧版无法读取升级后的账本。备份只包含升级前的数据，直接恢复会丢失后续修改。共享文件只输出公开归属，导入后需要本机重新绑定 Bot。
+
+## v0.0.10 稳定整合版
+
 本版（v0.0.10，稳定整合版）对已发布公共面做了 9 处改动，涉及类型/接口种类、导入、并发默认值、客户端运行时结果形状与 runner 装配，**不能合称"完全兼容"**。逐条影响与迁移方式见下表，详细迁移动作见 [v0.0.10 迁移说明](migration/v0.0.10.md)，实测证据见 [验收记录](verification/v0.0.10.md)。
 
 | 变化 | 影响 | 迁移方式 |

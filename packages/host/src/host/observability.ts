@@ -16,6 +16,7 @@ import {
   queryLogEvents,
 } from '@kiturone/kapibala';
 import { V0119_LOG_MANIFEST } from './boards/log-manifest.js';
+import { BOT_LOG_MANIFEST } from './bots/log-manifest.js';
 import { HOST_BROWSER_TOOL_LOG_MANIFEST } from './browser/log-manifest.js';
 
 /** 非纯子系统须接入 EventLogger，纯目录须声明 pureJustification。 */
@@ -27,7 +28,6 @@ export interface HostSubsystemLogEntry {
   readonly pureJustification?: string;
   readonly description: string;
 }
-
 /** 子系统与工具的日志和审计归属，供 check-observability 校验。 */
 export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemLogEntry>> = {
   // ── packages/host/src/host/* 一级子系统目录与核心服务 ──
@@ -277,7 +277,6 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
     auditEvents: ['github.write_confirmed', 'github.write_rejected'],
     description: '基于本机 gh CLI 的 GitHub Issue/PR 只读看板与强制人工确认草稿写入工作台',
   },
-
   // ── BUILTIN_TOOL_DISPLAY 全部内置工具 ──
   read_file: {
     kind: 'tool',
@@ -371,6 +370,7 @@ export const HOST_SUBSYSTEM_LOG_MANIFEST: Readonly<Record<string, HostSubsystemL
   },
   ...HOST_BROWSER_TOOL_LOG_MANIFEST,
   ...V0119_LOG_MANIFEST,
+  ...BOT_LOG_MANIFEST,
   swarm: {
     kind: 'subsystem',
     domain: 'host.swarm',

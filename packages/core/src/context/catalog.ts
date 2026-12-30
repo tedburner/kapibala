@@ -22,6 +22,7 @@ import { Worker } from 'node:worker_threads';
 import type { SessionMode } from '../capabilities/security/permissions.js';
 import { KapibalaError } from '../errors/index.js';
 import type { CanonicalMessage, ContentBlock } from '../types/index.js';
+import { matchesBot, sessionRoot } from './bot-session.js';
 import { CatalogIndex } from './catalog-index.js';
 import { readJsonlLines, writeAtomicJsonFile } from './jsonl-lines.js';
 import type { SessionMetadata } from './session-manager.js';
@@ -37,9 +38,7 @@ import {
 } from './session-store.js';
 import { isSamePath } from './workspace.js';
 
-/**
- * 跨项目会话目录项。
- */
+/** 跨项目会话目录项。 */
 export interface SessionCatalogEntry extends SessionMetadata {
   /** 所属项目桶键名（SHA256 哈希）。 */
   readonly projectKey: string;
@@ -47,9 +46,7 @@ export interface SessionCatalogEntry extends SessionMetadata {
   readonly filePath: string;
 }
 
-/**
- * 全文检索命中结果项。
- */
+/** 全文检索命中结果项。 */
 export interface SearchHit {
   /** 所属会话 ID。 */
   readonly conversationId: string;
@@ -109,6 +106,8 @@ export interface SearchResponse {
  * 目录扫描配置选项。
  */
 export interface CatalogOptions {
+  /** 授权后的助手私有目录，不能同时覆盖 sessionsDir。 */
+  readonly botId?: string;
   /** 会话全局存储根目录（缺省为 ~/.kapibala/sessions）。 */
   readonly sessionsDir?: string;
   /** 用户主目录（用于测试隔离）。 */
@@ -289,14 +288,17 @@ interface ParsedQuery {
  * 跨项目会话目录检索器（CrossProjectSessionCatalog）。
  */
 export class CrossProjectSessionCatalog {
+  private readonly botId?: string;
   readonly sessionsDir: string;
   private readonly diagnostic?: (message: string) => void;
   private readonly index = new CatalogIndex<SessionMetadata>();
 
   constructor(options: CatalogOptions = {}) {
+    this.botId = options.botId;
+    if (this.botId && options.sessionsDir) throw Error('BOT_SESSION_MISMATCH');
     this.sessionsDir = options.sessionsDir
       ? path.resolve(options.sessionsDir)
-      : path.join(options.homeDirectory ?? os.homedir(), '.kapibala', 'sessions');
+      : sessionRoot(options.homeDirectory ?? os.homedir(), this.botId);
     this.diagnostic = options.onDiagnostic;
   }
 
@@ -745,7 +747,10 @@ export class CrossProjectSessionCatalog {
         const meta = JSON.parse(fs.readFileSync(sidecarFile, 'utf8')) as SessionMetadata;
         const stat = fs.statSync(file);
         if (
-          (meta.schemaVersion === 1 || meta.schemaVersion === 2) &&
+          matchesBot(this.botId, meta.botMeta) &&
+          (this.botId
+            ? meta.schemaVersion === 3
+            : meta.schemaVersion === 1 || meta.schemaVersion === 2) &&
           meta.size === stat.size &&
           meta.mtimeMs === stat.mtimeMs &&
           meta.conversationId
@@ -773,6 +778,10 @@ export class CrossProjectSessionCatalog {
       }
 
       const header = headerRecord.payload as unknown as SessionHeader;
+      if (!matchesBot(this.botId, header.botMeta)) {
+        iterator.return?.(undefined);
+        return undefined;
+      }
       const stat = fs.statSync(file);
 
       let messageCount = 0;
@@ -831,7 +840,8 @@ export class CrossProjectSessionCatalog {
       }
 
       const metadata: SessionMetadata = {
-        schemaVersion: 2,
+        schemaVersion: this.botId ? 3 : 2,
+        ...(header.botMeta ? { botMeta: header.botMeta } : {}),
         sessionSchemaVersion: headerRecord.schemaVersion,
         conversationId: header.conversationId,
         fileName: path.basename(file),

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { SessionMode } from '../capabilities/security/permissions.js';
 import { KapibalaError, createSessionError } from '../errors/index.js';
 import type { CanonicalMessage, SessionWorktreeBinding } from '../types/index.js';
+import { matchesBot, sessionRoot } from './bot-session.js';
 import { createMessageId, identifyHistory } from './history.js';
 import {
   assertHistoryReadBudget,
@@ -41,8 +42,9 @@ export { type ProjectIdentity, normalizedProjectRoot, resolveSessionProject };
  * 正文 JSONL 始终是唯一真源。
  */
 export interface SessionMetadata {
-  /** 元数据缓存格式版本（1 或 2）。 */
+  /** Bot 专属桶使用 3，普通桶保留 1 和 2。 */
   schemaVersion: number;
+  botMeta?: SessionHeader['botMeta'];
   conversationId: string;
   fileName: string;
   projectRoot: string;
@@ -93,6 +95,8 @@ export interface SessionMetadata {
 
 /** 新建会话时的头部扩展选项；项目归属根始终固定为当前 SessionManager 的 projectRoot。 */
 export interface CreateSessionOptions {
+  /** 仅在对应 Bot 私有桶内有效。 */
+  botMeta?: SessionHeader['botMeta'];
   /** 保留型委派归属标记。 */
   delegation?: DelegationHeader;
   /** 受管 Git Worktree 物理隔离绑定。 */
@@ -119,6 +123,8 @@ export interface ManagedSession {
 
 /** SessionManager 配置；workspaceRoot/projectRoot/cwd 决定项目桶，homeDirectory 便于测试隔离。 */
 export interface SessionManagerOptions {
+  /** 将会话索引与正文隔离到指定助手，项目根仍用于工具和工作树归属。 */
+  botId?: string;
   /** 显式工作区物理根路径。 */
   workspaceRoot?: string;
   /** 显式项目根路径。 */
@@ -186,6 +192,7 @@ export function formatDelegationTitle(taskName: string, parentTitle?: string): s
 /** 按项目发现、创建和打开独立会话；缓存可丢弃，JSONL 是唯一恢复依据。 */
 export class SessionManager {
   readonly project: ProjectIdentity;
+  private readonly botId?: string;
   readonly directory: string;
   private readonly handles = new Map<string, ManagedSession>();
   private readonly diagnostic?: (message: string) => void;
@@ -203,19 +210,21 @@ export class SessionManager {
       });
     }
     this.project = resolveSessionProject(rootCandidate, options.projectRootMode);
+    this.botId = options.botId;
     this.directory = path.join(
-      options.homeDirectory ?? os.homedir(),
-      '.kapibala',
-      'sessions',
+      sessionRoot(options.homeDirectory ?? os.homedir(), this.botId),
       this.project.projectKey,
     );
     this.diagnostic = options.onDiagnostic;
     this.toolResultsDirectory = options.toolResultsDirectory;
     fs.mkdirSync(this.directory, { recursive: true });
+    if (this.botId && fs.realpathSync.native(this.directory) !== this.directory)
+      throw Error('BOT_SESSION_MISMATCH');
   }
 
   /** 默认新建独立空会话，写入头部并持有单写者锁；不读取其它正文。 */
   async create(options: CreateSessionOptions = {}): Promise<ManagedSession> {
+    if (!matchesBot(this.botId, options.botMeta)) throw Error('BOT_SESSION_MISMATCH');
     const conversationId = createMessageId();
     const file = path.join(this.directory, `${Date.now()}_${conversationId}.jsonl`);
     const lock = await SessionLock.acquire(this.lockPath(conversationId));
@@ -228,6 +237,7 @@ export class SessionManager {
           initialCwd: options.initialCwd ?? options.worktree?.worktreePath ?? this.project.cwd,
           gitBranch: options.gitBranch ?? options.worktree?.branch ?? this.project.gitBranch,
           ...(options.delegation ? { delegation: options.delegation } : {}),
+          ...(options.botMeta ? { botMeta: options.botMeta } : {}),
           ...(options.worktree ? { worktree: options.worktree } : {}),
         },
         this.readOptions,
@@ -405,6 +415,7 @@ export class SessionManager {
         headerLines.return(undefined);
       }
       if (
+        !matchesBot(this.botId, header.botMeta) ||
         header.conversationId !== conversationId ||
         normalizedProjectRoot(header.projectRoot) !==
           normalizedProjectRoot(this.project.projectRoot)
@@ -521,6 +532,7 @@ export class SessionManager {
         headerLines.return(undefined);
       }
       if (
+        !matchesBot(this.botId, header.botMeta) ||
         header.conversationId !== meta.conversationId ||
         normalizedProjectRoot(header.projectRoot) !==
           normalizedProjectRoot(this.project.projectRoot)
@@ -1006,6 +1018,7 @@ export class SessionManager {
   private async attach(store: SessionStore, lock: SessionLock): Promise<ManagedSession> {
     const state = await store.loadState();
     const header = state.header;
+    if (!matchesBot(this.botId, header.botMeta)) throw Error('BOT_SESSION_MISMATCH');
     let currentMeta: SessionMetadata | undefined;
     try {
       const initial = this.buildMetadata(store.filePath, await store.readRecords());
@@ -1114,7 +1127,10 @@ export class SessionManager {
       ) as SessionMetadata;
       const stat = fs.statSync(file);
       if (
-        (meta.schemaVersion === 1 || meta.schemaVersion === 2) &&
+        matchesBot(this.botId, meta.botMeta) &&
+        (this.botId
+          ? meta.schemaVersion === 3
+          : meta.schemaVersion === 1 || meta.schemaVersion === 2) &&
         meta.fileName === path.basename(file) &&
         typeof meta.conversationId === 'string' &&
         path.basename(file).endsWith(`_${meta.conversationId}.jsonl`) &&
@@ -1174,6 +1190,7 @@ export class SessionManager {
       const first = iterator.next();
       if (first.done) throw new Error('Session corrupt header');
       const header = first.value.payload as unknown as SessionHeader;
+      if (!matchesBot(this.botId, header.botMeta)) throw Error('BOT_SESSION_MISMATCH');
       if (
         normalizedProjectRoot(header.projectRoot) !==
           normalizedProjectRoot(this.project.projectRoot) ||
@@ -1182,7 +1199,8 @@ export class SessionManager {
         throw new Error('Foreign session identity');
       const stat = fs.statSync(file);
       const metadata: SessionMetadata = {
-        schemaVersion: 2,
+        schemaVersion: this.botId ? 3 : 2,
+        ...(header.botMeta ? { botMeta: header.botMeta } : {}),
         sessionSchemaVersion: first.value.schemaVersion,
         conversationId: header.conversationId,
         fileName: path.basename(file),

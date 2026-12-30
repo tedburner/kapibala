@@ -447,6 +447,7 @@ export class AgentSession {
       },
       () => this.conversationId,
       config.planOrigin,
+      config.nonInteractiveReadOnly,
     );
     this.permissionRules = config.permissionRules ?? [];
     this.resolvePermissionRuleEntries = config.resolvePermissionRuleEntries;

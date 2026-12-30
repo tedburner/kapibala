@@ -16,6 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { BotsSummaryBar } from './BotsSummaryBar';
 import { SwarmProgress } from './SwarmProgress';
 import type { HostLink } from './link';
 import {
@@ -817,6 +818,7 @@ export function SessionScreen({ link, hostId, hostName, subscribe, onBack }: Ses
             id={snapshot.subscriptionId}
             style={styles.swarmProgress}
           />
+          <BotsSummaryBar link={link} style={styles.swarmProgress} />
           {refreshState === 'stale' ? (
             <Pressable
               onPress={() => {

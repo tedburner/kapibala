@@ -218,11 +218,9 @@ export class SqliteMemoryIndex {
       if (wm && Number(wm.mtime_ms) === mtimeMs && Number(wm.byte_size) === stat.size) {
         continue;
       }
-      const { sessionId, title, branch, createdAt, updatedAt, archived, turns } = parseHistory(
-        fs.readFileSync(fullPath, 'utf8'),
-        historyId(file),
-        mtimeMs,
-      );
+      const parsed = parseHistory(fs.readFileSync(fullPath, 'utf8'), historyId(file), mtimeMs);
+      if (!parsed) continue;
+      const { sessionId, title, branch, createdAt, updatedAt, archived, turns } = parsed;
       delTurnsFts.run(sessionId);
       delTurns.run(sessionId);
       for (const turn of turns) {

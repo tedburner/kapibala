@@ -100,6 +100,8 @@ export const REMOTE_WINDOW_METHODS = [
   'session.detach',
   'session.history',
   'swarm.status',
+  'bots.list',
+  'bots.getSummary',
   'session.rename',
   'session.pin',
   'session.archive',

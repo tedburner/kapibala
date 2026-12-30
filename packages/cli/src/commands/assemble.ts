@@ -2,6 +2,7 @@ import { advisorCommand } from './advisor.js';
 import { agentsCommand } from './agents.js';
 import { archiveCommand } from './archive.js';
 import { balanceCommand } from './balance.js';
+import { botsCommand } from './bots.js';
 import { branchCommand } from './branch.js';
 import { btwCommand } from './btw.js';
 import type { CommandDefinition } from './catalog.js';
@@ -90,6 +91,7 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     todos: todosCommand,
     watches: watchesCommand,
     cron: cronCommand,
+    bots: botsCommand,
     review: reviewCommand,
     external: externalCommand,
     btw: btwCommand,

@@ -14,6 +14,7 @@ export interface WireSchema {
   maxItems?: number;
 }
 
+import { botRequests } from './bots.js';
 import { V0116_REQUEST_SCHEMAS } from './schema-v0116.js';
 import { V019_REQUEST_SCHEMAS } from './schema-v019.js';
 
@@ -219,6 +220,7 @@ export const REQUEST_SCHEMAS = {
   }),
   'boards/list': object(control),
   ...swarmRequests,
+  ...botRequests,
   'lsp/diagnosticsGet': object(control),
   'memory/indexStats': object(control),
   'memory/indexRebuild': object(control),

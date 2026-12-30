@@ -88,6 +88,8 @@ export interface SessionOptions {
   mode?: SessionMode;
   /** 非交互来源不能主动进入 Plan 或安装交互处理器。 */
   planOrigin?: import('../../capabilities/security/plan-mode.js').PlanModeOrigin;
+  /** 后台只读任务固定使用内置文件检索，切换模式和动态注册工具均不能解除。 */
+  nonInteractiveReadOnly?: boolean;
   permissionRules?: readonly PermissionRule[];
   /** 动态解析宿主级结构化权限规则（全局 + 已确认项目规则），支持修改后热重载。 */
   resolvePermissionRuleEntries?: () => readonly ScopedPermissionRuleEntry[];

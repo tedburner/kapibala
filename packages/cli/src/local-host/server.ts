@@ -47,6 +47,7 @@ import { RpcPeer } from '@kiturone/kapibala-host/transport';
 import type { LocalTransport } from '@kiturone/kapibala-host/transport';
 import { describeApproval } from './approval-description.js';
 import { RpcApprovalChannel } from './approval.js';
+import { LocalBotMethods, isBotMethod } from './bots.js';
 import { LocalHostError } from './errors.js';
 import { projectLiveEventsForClient } from './events.js';
 import {
@@ -288,6 +289,7 @@ function hasV016Capability(caps: ReadonlySet<string>): boolean {
 
 /** 双向服务入口；同一注册表服务多个连接，所有业务调用均先完成初始化。 */
 export class LocalHostServer {
+  private readonly botMethods = new LocalBotMethods();
   /** 固定协议清单包含可选能力。连接只能请求本机可执行的子集，缺少 SQLite 不影响基础会话。 */
   readonly capabilities: readonly string[] = Object.freeze(
     SERVER_CAPABILITIES.filter(
@@ -617,6 +619,13 @@ export class LocalHostServer {
       if (!initialized) throw new Error('UNAUTHORIZED');
       if (this.stopping && request.method !== 'ping' && request.method !== 'host/shutdown')
         throw new Error('SHUTTING_DOWN');
+      if (isBotMethod(request.method))
+        return this.botMethods.call(
+          request,
+          negotiatedCapabilities,
+          this.observability.logger,
+          this.options.homeDir,
+        );
       if (isSwarmRequest(request)) {
         requireCapability('swarm');
         const p = request.params;

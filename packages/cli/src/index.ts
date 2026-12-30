@@ -15,41 +15,41 @@ import {
   probeOsSandbox,
   resolveSessionProject,
 } from '@kiturone/kapibala';
-import { attachMcpToSession, resolveCliMcpOptions } from '@kiturone/kapibala-host/internal';
-import { CliModelBindings, parsePrimaryModelRole } from '@kiturone/kapibala-host/internal';
 import {
   API_KEY_ENV_NONE,
   BUILTIN_PROFILES,
-  isProjectTrusted,
-  loadSettings,
-  migrateGlobalSettingsCatalog,
-  resolveEffectiveApiKey,
-} from '@kiturone/kapibala-host/internal';
-import { getCliAgentRoots, getCliSkillOptions } from '@kiturone/kapibala-host/internal';
-import {
-  SessionApprovalHub,
-  createCliSubagentResumer,
-  createCliSubagentRunner,
-} from '@kiturone/kapibala-host/internal';
-import { readDelegationRequestEntries } from '@kiturone/kapibala-host/internal';
-import {
   BlobStore,
+  BotRuntime,
   CheckpointService,
+  CliModelBindings,
   ExecutionRootCoordinator,
   ExternalSessionService,
   HooksConfigService,
   HostObservabilityHub,
   PermissionsConfigService,
   ProjectMemoryStore,
+  SessionApprovalHub,
   WatchService,
   WorktreeService,
   attachHooksToSession,
+  attachMcpToSession,
   attachProjectTools,
+  createCliSubagentResumer,
+  createCliSubagentRunner,
   createDelegateExternalTool,
   createForkSkillLauncher,
   createWatchTools,
+  getCliAgentRoots,
+  getCliSkillOptions,
   importSkills,
+  isProjectTrusted,
+  loadSettings,
+  migrateGlobalSettingsCatalog,
+  parsePrimaryModelRole,
+  readDelegationRequestEntries,
   registerBuiltinTools,
+  resolveCliMcpOptions,
+  resolveEffectiveApiKey,
   scanImportableSkills,
 } from '@kiturone/kapibala-host/internal';
 import minimist from 'minimist';
@@ -641,7 +641,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             root,
           ),
       });
+      let bots: BotRuntime | undefined;
+      const botOptions = { homeDirectory, leaseCoordinator, logger: observability.logger };
       const commandContext: CommandContext = {
+        bots: () => {
+          bots ??= new BotRuntime(botOptions);
+          return bots;
+        },
         get session() {
           return active.session;
         },

@@ -28,14 +28,16 @@ import {
   type Board,
   type BoardActionResult,
   type BoardCard,
+  type BoardCardPatch,
   type BoardCardPriority,
   type BoardTodoReadiness,
   type BoardView,
   MAX_CARDS_PER_BOARD,
 } from './types.js';
+import { requiresV3 } from './v3.js';
 export { buildBoardTaskPrompt };
 
-const ledgerVersions = new WeakMap<BoardScheduler, 1 | 2>();
+const ledgerVersions = new WeakMap<BoardScheduler, 1 | 2 | 3>();
 
 /** Boards 四列看板服务端调度器。 */
 export class BoardScheduler {
@@ -94,6 +96,7 @@ export class BoardScheduler {
       if (!card && update.status === 'cancelled') return;
       const board = this.boards.find((b) => b.id === card?.boardId);
       if (!card || !board || board.projectKey !== update.projectKey) throw new Error('STALE_CARD');
+      if (requiresV3(card)) throw Error('BOARD_BINDING_REQUIRED');
       if (update.reserve && !card.swarmRunId) {
         if (countActiveWip(this.cards, board.id) >= board.parallel)
           throw new Error('SWARM_WIP_FULL');
@@ -189,7 +192,11 @@ export class BoardScheduler {
 
   deleteBoard(boardId: string): boolean {
     return this.mutate<boolean>(() => {
-      if (this.cards.some((c) => c.boardId === boardId && c.swarmRunId && c.column === 'doing'))
+      if (
+        this.cards.some(
+          (c) => c.boardId === boardId && (requiresV3(c) || (c.swarmRunId && c.column === 'doing')),
+        )
+      )
         return false;
       const before = this.boards.length;
       this.boards = this.boards.filter((b) => b.id !== boardId);
@@ -238,27 +245,13 @@ export class BoardScheduler {
   }
 
   /** 更新卡片元数据（标题、正文、草稿/待认领状态、优先级、依赖等）。 */
-  updateCard(
-    cardId: string,
-    patch: Partial<
-      Pick<
-        BoardCard,
-        | 'title'
-        | 'body'
-        | 'readiness'
-        | 'priority'
-        | 'tags'
-        | 'dependsOn'
-        | 'agent'
-        | 'useWorktree'
-        | 'order'
-      >
-    >,
-  ): BoardActionResult<BoardCard> {
+  updateCard(cardId: string, patch: BoardCardPatch): BoardActionResult<BoardCard> {
     return this.mutate<BoardActionResult<BoardCard>>(() => {
       const idx = this.cards.findIndex((c) => c.id === cardId);
       if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
       const current = this.cards[idx]!;
+      if (requiresV3(current))
+        return { ok: false, code: 'dispatch_unavailable', message: '请从负责人入口编辑' };
       const filteredDeps =
         patch.dependsOn !== undefined
           ? [...new Set(patch.dependsOn.filter((dep) => dep !== cardId))]
@@ -282,7 +275,11 @@ export class BoardScheduler {
   /** 删除卡片并自动清理其他卡片对它的 `dependsOn` 引用，避免永久死锁。 */
   deleteCard(cardId: string): boolean {
     return this.mutate<boolean>(() => {
-      if (this.cards.some((c) => c.id === cardId && c.swarmRunId && c.column === 'doing'))
+      if (
+        this.cards.some(
+          (c) => c.id === cardId && (requiresV3(c) || (c.swarmRunId && c.column === 'doing')),
+        )
+      )
         return false;
       const before = this.cards.length;
       this.cards = this.cards
@@ -332,6 +329,7 @@ export class BoardScheduler {
         return { ok: false as const, code, message };
       };
       if (card.swarmRunId) return reject('dispatch_unavailable', '请从原蜂群会话处理');
+      if (requiresV3(card)) return reject('dispatch_unavailable', '请从负责人入口派发');
       if (card.column !== (retry ? 'review' : 'todo'))
         return reject('invalid_column', '卡片状态已变化');
       if (!retry && card.readiness === 'draft' && !manual)
@@ -457,6 +455,7 @@ export class BoardScheduler {
       const card = this.cards[idx]!;
       if (
         card.column !== 'doing' ||
+        requiresV3(card) ||
         card.swarmRunId ||
         !card.sessionId ||
         card.runStatus === 'dispatched' ||
@@ -567,10 +566,7 @@ export class BoardScheduler {
     });
   }
 
-  /**
-   * 自动认领步进：仅当看板 `autoClaim === true` 且存在剩余 WIP 名额时，
-   * 一次至多派发 1 条最高优先级、非 `draft`、无未满足依赖、未曾失败阻塞的 `ready` 卡片。
-   */
+  /** 在剩余 WIP 内按优先级派发一条可由普通执行器认领的就绪卡。 */
   async tickAutoClaim(boardId: string): Promise<BoardCard | undefined> {
     this.refresh();
     const board = this.boards.find((b) => b.id === boardId);
@@ -582,6 +578,7 @@ export class BoardScheduler {
           c.boardId === board.id &&
           c.column === 'todo' &&
           c.readiness === 'ready' &&
+          !requiresV3(c) &&
           c.runStatus !== 'failed' &&
           this.getUnmetDependencies(c).length === 0,
       )

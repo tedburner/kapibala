@@ -4,6 +4,7 @@ import { useShellStore } from '../stores/index.js';
 import { BoardsStage } from '../surfaces/boards/BoardsStage.js';
 import { PlanApprovalCard } from '../surfaces/thread/PlanApprovalCard.js';
 import { LspDiagnosticsPanel } from '../surfaces/workbench/LspDiagnosticsPanel.js';
+import { BotsPanel } from './BotsPanel.js';
 import { SwarmDelivery, refreshSwarmDelivery } from './SwarmDelivery.js';
 import { HostRecoveryBanner, classifyErrorBannerKind, failureMessage } from './desktop-helpers.js';
 
@@ -26,7 +27,7 @@ export function ProjectPanel({
   open: (id: string) => void;
   modeChanged: (mode: NonNullable<View['mode']>) => void;
 }) {
-  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory'>();
+  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory' | 'bots'>();
   const [view, setView] = useState<View>();
   const [memory, setMemory] = useState<View['memory']>();
   const [error, setError] = useState('');
@@ -88,6 +89,11 @@ export function ProjectPanel({
   return (
     <div className="kpbl-no-drag shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 py-1 text-[var(--text-secondary)]">
       <nav aria-label="项目工具" className="flex items-center gap-2">
+        {api.bots && (
+          <button type="button" className={button} onClick={() => setPage('bots')}>
+            助手 Bots
+          </button>
+        )}
         <button type="button" className={button} onClick={() => setPage('boards')}>
           项目看板{board?.cards.some((c) => c.needsYou) ? ' · 待处理' : ''}
         </button>
@@ -137,7 +143,14 @@ export function ProjectPanel({
           >
             <div className="mb-2 flex items-center justify-between text-sm">
               <strong>
-                {page === 'memory' ? '记忆索引' : page === 'diagnostics' ? '代码诊断' : '任务管理'}
+                {
+                  {
+                    memory: '记忆索引',
+                    diagnostics: '代码诊断',
+                    boards: '任务管理',
+                    bots: '助手 Bots',
+                  }[page]
+                }
               </strong>
               {board && page === 'boards' && (
                 <label>
@@ -156,6 +169,7 @@ export function ProjectPanel({
               </button>
             </div>
             {error && <p role="alert">{error}</p>}
+            {page === 'bots' && <BotsPanel key={workspaceId} workspaceId={workspaceId} api={api} />}
             {page === 'boards' &&
               (board ? (
                 <BoardsStage

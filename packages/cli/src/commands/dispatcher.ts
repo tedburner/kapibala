@@ -21,6 +21,8 @@ import type { CommandDefinition } from './catalog.js';
  * `session` 始终是当前活动会话，切换后由宿主换新，处理器不得跨轮次缓存。
  */
 export interface CommandContext {
+  /** 仅由本机 REPL 显式注入，缺失时不得回退到全局用户目录。 */
+  bots?: () => import('@kiturone/kapibala-host/internal').BotRuntime;
   session: AgentSession;
   settings: UserSettings;
   /** 宿主接收命令结果与诊断；缺省保留文本模式 stdout/stderr，不影响秘密输入端口。 */

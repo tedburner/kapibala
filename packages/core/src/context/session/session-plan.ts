@@ -11,6 +11,7 @@ import {
 import type { Tool } from '../../capabilities/tools/index.js';
 import type { ToolRegistry } from '../../capabilities/tools/registry.js';
 import type { EventLogger } from '../../extensibility/logging/index.js';
+import { NonInteractiveReadOnlyGuard } from '../../runtime/bots/read-only.js';
 import { type SessionRecord, supportsSessionState } from '../session-store.js';
 import type { MessageStore } from '../store/index.js';
 
@@ -21,6 +22,7 @@ export class SessionPlan {
   private pending = Promise.resolve();
   private changed = false;
   private revision = 0;
+  private readonly guard?: NonInteractiveReadOnlyGuard;
   constructor(
     private tools: ToolRegistry,
     private store: MessageStore | undefined,
@@ -30,7 +32,10 @@ export class SessionPlan {
     private exitLegacy: () => void,
     private sessionId: () => string,
     private origin: PlanModeOrigin = 'interactive',
-  ) {}
+    nonInteractiveReadOnly = false,
+  ) {
+    if (nonInteractiveReadOnly) this.guard = new NonInteractiveReadOnlyGuard();
+  }
   get bound() {
     return this.registered !== undefined && this.tools.get('exit_plan_mode') === this.registered;
   }
@@ -45,6 +50,8 @@ export class SessionPlan {
         : 'default';
   }
   visible(tools: readonly Tool[], rules: readonly PermissionRule[]) {
+    const guard = this.guard;
+    if (guard) tools = tools.filter((tool) => guard.allows(tool));
     return resolveLoopVisibleTools(
       this.effective() === 'Plan'
         ? tools.filter((t) => this.tools.sourceOf(t.name) === 'builtin')
@@ -56,6 +63,12 @@ export class SessionPlan {
     );
   }
   deny(tool: Tool, input: Record<string, unknown>) {
+    if (this.guard && !this.guard.allows(tool))
+      return {
+        code: 'PERMISSION_DENIED',
+        message: '后台只读任务仅允许读取和检索项目文件',
+        retryPolicy: 'never' as const,
+      };
     if (this.effective() === 'Plan') {
       if (
         this.tools.sourceOf(tool.name) === 'builtin' &&

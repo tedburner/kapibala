@@ -3,7 +3,7 @@ import path from 'node:path';
 import { redactCommonSecrets } from '../redaction.js';
 import { extractTurnText } from './sqlite-schema.js';
 
-/** 时间戳只用于文件排序，正文、记录 ID 和归档均取自 SessionStore 的信封。保留旧扁平导入格式。 */
+/** 时间戳只用于文件排序，正文、记录 ID 和归档均取自 SessionStore 的信封。保留旧扁平导入格式；带 botMeta 的 Bot 私有会话直接跳过返回 null。 */
 export function parseHistory(raw: string, sessionId: string, mtimeMs: number) {
   let title = sessionId;
   let branch = '';
@@ -33,6 +33,7 @@ export function parseHistory(raw: string, sessionId: string, mtimeMs: number) {
     if (payload && typeof payload === 'object') {
       if (parsed.type === 'header') {
         if (payload.conversationId !== sessionId) throw new Error('SESSION_ID_MISMATCH');
+        if (payload.botMeta !== undefined) return null;
         if (typeof payload.gitBranch === 'string') branch = payload.gitBranch;
         if (typeof payload.createdAt === 'number') createdAt = payload.createdAt;
         continue;
@@ -108,9 +109,10 @@ export function textHistory(dir: string) {
     .flatMap((f) => {
       const file = path.join(dir, f);
       const stat = fs.lstatSync(file);
-      return stat.isFile()
-        ? [parseHistory(fs.readFileSync(file, 'utf8'), historyId(f), stat.mtimeMs)]
-        : [];
+      const parsed = stat.isFile()
+        ? parseHistory(fs.readFileSync(file, 'utf8'), historyId(f), stat.mtimeMs)
+        : null;
+      return parsed ? [parsed] : [];
     })
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }

@@ -73,6 +73,21 @@
     --color-border: var(--kpbl-line-default);
     --color-primary: var(--kpbl-control-solid);
     --color-primary-foreground: var(--kpbl-control-on-solid);
+    /* 工作台与面板语义别名（映射到 --kpbl-* 主令牌，自动随亮暗主题切换） */
+    --surface-canvas: var(--kpbl-bg-canvas);
+    --surface-panel: var(--kpbl-bg-surface);
+    --surface-elevated: var(--kpbl-bg-elevated);
+    --surface-hover: var(--kpbl-bg-subtle);
+    --surface-active: var(--kpbl-bg-active);
+    --border-subtle: var(--kpbl-line-subtle);
+    --border-default: var(--kpbl-line-default);
+    --text-primary: var(--kpbl-ink-default);
+    --text-secondary: var(--kpbl-ink-subtle);
+    --text-muted: var(--kpbl-ink-faint);
+    --accent-primary: var(--kpbl-control-solid);
+    --status-success: var(--kpbl-status-success);
+    --status-warning: var(--kpbl-status-warning);
+    --status-danger: var(--kpbl-status-danger);
 
     /* 圆角严格 5 档（017 §3.3） */
     --kpbl-r-xs: 4px;
