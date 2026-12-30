@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopAPI, Output, Params } from '../../shared/contracts.js';
+import { Badge, Button } from '../ui/index.js';
 import { Editor } from './BotEditor.js';
 import { BotSettingsExtras } from './BotSettingsExtras.js';
 
@@ -7,11 +8,11 @@ type Action = Params<'bots.workbench'>['action'];
 type View = Output<'bots.workbench'>;
 type Detail = NonNullable<View['detail']>;
 type Send = (action: Action) => Promise<boolean>;
-const button =
-  'rounded-md border border-[var(--border-subtle)] px-3 py-1.5 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-50';
+const button = 'kpbl-btn';
 const field =
-  'w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2 text-sm text-[var(--text-primary)]';
-const row = 'space-y-2 border-b border-[var(--border-subtle)] py-3 text-sm break-words';
+  'w-full rounded-[calc(var(--kpbl-r-sm)+2px)] border border-[var(--kpbl-line-default)] bg-[var(--kpbl-bg-canvas)] px-2.5 py-1.5 text-sm text-[var(--kpbl-ink-strong)] focus:border-[var(--kpbl-line-strong)] focus:bg-[var(--kpbl-bg-surface)] focus:outline-none';
+const row =
+  'space-y-2 rounded-[calc(var(--kpbl-r-md)+2px)] border border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] p-4 text-sm break-words shadow-[var(--kpbl-shadow-card)]';
 const labels = { active: '已启用', paused: '已暂停', archived: '已归档' };
 const tabs = ['对话', '收件箱', '任务', '定时巡检', '设置'] as const;
 const op = () => crypto.randomUUID();
@@ -65,17 +66,17 @@ export function BotsPanel({ api, workspaceId }: { api: DesktopAPI; workspaceId: 
     <div className="grid min-h-0 gap-4 text-sm text-[var(--text-primary)] sm:grid-cols-[13rem_minmax(0,1fr)]">
       <aside className="space-y-2">
         <div className="flex gap-2">
-          <button type="button" className={button} disabled={busy} onClick={() => create(true)}>
+          <Button size="sm" variant="solid" disabled={busy} onClick={() => create(true)}>
             新建助手
-          </button>
-          <button
-            type="button"
-            className={button}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             disabled={busy}
             onClick={() => void send({ type: 'read', botId: selected.current })}
           >
             刷新
-          </button>
+          </Button>
         </div>
         {view?.bots.map((b) => (
           <button
@@ -83,11 +84,11 @@ export function BotsPanel({ api, workspaceId }: { api: DesktopAPI; workspaceId: 
             key={b.botId}
             disabled={busy}
             aria-pressed={!creating && view.detail?.botId === b.botId}
-            className="flex w-full items-center gap-2 rounded-md p-2 text-left hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--surface-hover)]"
+            className="kpbl-vendor-item"
             onClick={() => void send({ type: 'read', botId: b.botId })}
           >
             <span className="min-w-0 flex-1 truncate">{b.name}</span>
-            <span className="text-xs text-[var(--text-secondary)]">{labels[b.status]}</span>
+            <Badge tone={b.status === 'active' ? 'success' : 'neutral'}>{labels[b.status]}</Badge>
           </button>
         ))}
       </aside>
@@ -145,34 +146,38 @@ function BotDetail({
   const pending = d.inbox.length + d.proposals.filter((x) => x.status === 'pending').length;
   return (
     <>
-      <header className="flex flex-wrap items-center gap-3">
-        <strong className="break-all">{d.name}</strong>
-        <span>
-          {labels[status]} · {d.maxMode}
-        </span>
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-[calc(var(--kpbl-r-md)+2px)] border border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] px-4 py-3 shadow-[var(--kpbl-shadow-card)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <strong className="break-all text-[var(--kpbl-text-base)] text-[var(--kpbl-ink-strong)]">
+            {d.name}
+          </strong>
+          <Badge tone={active ? 'success' : 'neutral'}>
+            {labels[status]} · {d.maxMode}
+          </Badge>
+        </div>
         {status !== 'archived' && (
-          <button
-            type="button"
-            className={button}
+          <Button
+            size="sm"
+            variant={active ? 'outline' : 'solid'}
             disabled={busy}
             onClick={() => change(active ? 'paused' : 'active')}
           >
             {active ? '暂停' : '启用'}
-          </button>
+          </Button>
         )}
       </header>
-      <nav className="flex flex-wrap gap-2" aria-label="助手工作台">
+      <nav className="flex flex-wrap gap-1.5" aria-label="助手工作台">
         {tabs.map((t) => (
-          <button
-            type="button"
+          <Button
             key={t}
-            className={`${button} aria-pressed:bg-[var(--surface-hover)]`}
+            size="sm"
+            variant={tab === t ? 'solid' : 'outline'}
             aria-pressed={tab === t}
             onClick={() => select(t)}
           >
             {t}
             {t === '收件箱' && pending > 0 ? ` · ${pending}` : ''}
-          </button>
+          </Button>
         ))}
       </nav>
       {tab === '对话' && (
@@ -414,29 +419,26 @@ function BotDetail({
             <Editor key={d.profileRevision} detail={d} templates={[]} send={send} busy={busy} />
             <BotSettingsExtras detail={d} exportedJson={exportedJson} busy={busy} send={send} />
             {archive ? (
-              <div className={row}>
-                归档后不能重新启用，确认归档？
-                <button
-                  type="button"
-                  className={button}
-                  disabled={busy}
-                  onClick={() => change('archived')}
-                >
-                  确认归档
-                </button>
-                <button type="button" className={button} onClick={() => confirm(false)}>
-                  取消
-                </button>
+              <div className={`${row} flex flex-wrap items-center justify-between gap-2`}>
+                <span>归档后不能重新启用，确认归档？</span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy}
+                    onClick={() => change('archived')}
+                  >
+                    确认归档
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => confirm(false)}>
+                    取消
+                  </Button>
+                </div>
               </div>
             ) : (
-              <button
-                type="button"
-                className={button}
-                disabled={busy}
-                onClick={() => confirm(true)}
-              >
+              <Button size="sm" variant="danger" disabled={busy} onClick={() => confirm(true)}>
                 归档助手
-              </button>
+              </Button>
             )}
           </>
         ))}

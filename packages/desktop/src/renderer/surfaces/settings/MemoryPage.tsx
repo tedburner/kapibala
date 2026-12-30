@@ -304,7 +304,7 @@ export function MemoryPage({
 
       <SettingSection
         title="主题笔记"
-        description="主题笔记常驻磁盘但不常驻主上下文，由 MEMORY.md 引用并按需读取；删除不可撤销。"
+        info="主题笔记常驻磁盘但不常驻主上下文，由 MEMORY.md 引用并按需读取；删除不可撤销。"
       >
         {!available ? (
           <EmptyState icon="note-pencil" title="暂无可用工作区上下文" />

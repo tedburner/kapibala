@@ -237,7 +237,7 @@ export function PermissionRulesSection({
   return (
     <SettingSection
       title={t('permissions.rules.title')}
-      description={t('permissions.rules.desc')}
+      info={t('permissions.rules.desc')}
       beforeRows={
         <>
           {showPendingBanner && projectStatus ? (

@@ -1,15 +1,19 @@
 import { useState } from 'react';
 import type { Output, Params } from '../../shared/contracts.js';
+import { Button, Select, SettingSection, TextArea, TextField } from '../ui/index.js';
 
 type Action = Params<'bots.workbench'>['action'];
 type View = Output<'bots.workbench'>;
 type Detail = NonNullable<View['detail']>;
 type Send = (action: Action) => Promise<boolean>;
-const button =
-  'rounded-md border border-[var(--border-subtle)] px-3 py-1.5 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-50';
-const field =
-  'w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2 text-sm text-[var(--text-primary)]';
+
 const op = () => crypto.randomUUID();
+const MODE_OPTIONS = [
+  { value: 'Plan' as const, label: 'Plan（仅只读巡检）' },
+  { value: 'Approval' as const, label: 'Approval（变更前确认）' },
+  { value: 'Auto' as const, label: 'Auto（工作区内自主）' },
+];
+
 /** 新建和编辑共享配置校验，模板只在新建时填入，不覆盖现有授权。 */
 export function Editor({
   templates,
@@ -24,9 +28,9 @@ export function Editor({
     maxMode: detail?.maxMode ?? 'Approval',
   });
   const [agent, setAgent] = useState('');
+
   return (
     <form
-      className="space-y-3"
       onSubmit={(e) => {
         e.preventDefault();
         const { name, soul, maxMode, slug } = draft;
@@ -53,73 +57,89 @@ export function Editor({
         );
       }}
     >
-      <strong>{detail ? '编辑职责' : '新建项目助手'}</strong>
-      {!detail && (
-        <>
-          <p>选择模板或填写职责。新助手只授权当前项目，创建后默认暂停。</p>
-          <div className="flex flex-wrap gap-2">
-            {templates.map((t) => (
-              <button type="button" className={button} key={t.slug} onClick={() => set(t)}>
-                {t.name}
-              </button>
-            ))}
-          </div>
-          <label className="block">
-            标识
-            <input
+      <SettingSection
+        title={detail ? '编辑职责' : '新建项目助手'}
+        info="巡检仅可读取文件并提交建议；记忆提议需手动采纳。新助手仅授权当前项目且默认暂停。"
+      >
+        <div className="kpbl-setting-body">
+          {!detail && templates.length > 0 && (
+            <div className="kpbl-field">
+              <span className="kpbl-field-label">快速起步模板</span>
+              <div className="flex flex-wrap gap-2">
+                {templates.map((t) => (
+                  <Button
+                    key={t.slug}
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => set(t)}
+                  >
+                    {t.name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="kpbl-form-grid-2">
+            {!detail && (
+              <TextField
+                label="标识"
+                required
+                mono
+                value={draft.slug}
+                disabled={busy}
+                placeholder="例如：ci-guard"
+                onValueChange={(slug) => set({ ...draft, slug })}
+              />
+            )}
+            <TextField
+              label="名称"
               required
-              className={field}
-              pattern="[a-z][a-z0-9\-]{0,47}"
-              placeholder="ci-review"
-              value={draft.slug}
-              onChange={(e) => set({ ...draft, slug: e.target.value })}
+              value={draft.name}
+              disabled={busy}
+              placeholder="例如：CI 守卫"
+              onValueChange={(name) => set({ ...draft, name })}
             />
-          </label>
-          <label className="block">
-            自定义 Agent（可选）
-            <input className={field} value={agent} onChange={(e) => setAgent(e.target.value)} />
-          </label>
-        </>
-      )}
-      <label className="block">
-        名称
-        <input
-          required
-          maxLength={128}
-          className={field}
-          value={draft.name}
-          onChange={(e) => set({ ...draft, name: e.target.value })}
-        />
-      </label>
-      <label className="block">
-        职责
-        <textarea
-          required
-          rows={5}
-          maxLength={25000}
-          className={field}
-          value={draft.soul}
-          onChange={(e) => set({ ...draft, soul: e.target.value })}
-        />
-      </label>
-      <label className="block">
-        权限上限
-        <select
-          className={field}
-          value={draft.maxMode}
-          onChange={(e) => set({ ...draft, maxMode: e.target.value as Detail['maxMode'] })}
-        >
-          {['Plan', 'Approval', 'Auto'].map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
-      </label>
-      <p className="text-xs text-[var(--text-secondary)]">
-        巡检仅可读取文件并提交建议。记忆提议需手动采纳。
-      </p>
-      <button type="submit" className={button} disabled={busy}>
-        {detail ? '保存修改' : '创建助手'}
-      </button>
+            {!detail && (
+              <TextField
+                label="派生自定义 Agent（可选）"
+                mono
+                value={agent}
+                disabled={busy}
+                placeholder="留空则独立创建"
+                onValueChange={setAgent}
+              />
+            )}
+            <div className="kpbl-field">
+              <span className="kpbl-field-label">权限上限</span>
+              <Select<Detail['maxMode']>
+                aria-label="权限上限"
+                value={draft.maxMode}
+                disabled={busy}
+                options={MODE_OPTIONS}
+                onValueChange={(maxMode) => set({ ...draft, maxMode })}
+              />
+            </div>
+          </div>
+
+          <TextArea
+            label="职责"
+            required
+            rows={5}
+            value={draft.soul}
+            disabled={busy}
+            placeholder="描述该助手的长期职责与边界"
+            onValueChange={(soul) => set({ ...draft, soul })}
+          />
+
+          <div className="kpbl-settings-actions">
+            <Button type="submit" variant="solid" disabled={busy}>
+              {detail ? '保存修改' : '创建助手'}
+            </Button>
+          </div>
+        </div>
+      </SettingSection>
     </form>
   );
 }

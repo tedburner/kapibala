@@ -155,7 +155,7 @@ export function VisionCatalogSections({
     <>
       <SettingSection
         title={isEn ? 'models.dev Model Catalog' : 'models.dev 模型目录'}
-        description={
+        info={
           isEn
             ? 'Sync context window, pricing, and vision capability metadata without overwriting your manual fields.'
             : '从 models.dev 同步上下文窗口、价格与视觉能力元数据，仅安全补全缺失项，不覆盖手动配置。'
@@ -167,7 +167,7 @@ export function VisionCatalogSections({
             disabled={hostDown || busy}
             onClick={() => void handleRefreshCatalog()}
           >
-            {isEn ? 'Refresh Now' : '刷新远端目录'}
+            {isEn ? 'Refresh Catalog' : '刷新目录'}
           </Button>
         }
       >
@@ -206,7 +206,7 @@ export function VisionCatalogSections({
                   disabled={hostDown || busy}
                   onClick={() => void handleApplySuggestions()}
                 >
-                  {isEn ? 'Apply Selected Suggestions' : '一键应用选定补全'}
+                  {isEn ? 'Apply Selected' : '应用所选'}
                 </Button>
               </div>
             </div>
@@ -216,7 +216,7 @@ export function VisionCatalogSections({
 
       <SettingSection
         title={isEn ? 'Vision Bridge' : 'Vision Bridge 视觉桥'}
-        description={
+        info={
           isEn
             ? 'Automatically transcribe images for text-only models using a configured vision model (with SHA-256 LRU cache).'
             : '为不支持视觉的纯文本模型前置转述图片内容（内置 SHA-256 哈希缓存），结果继续受隐私脱敏保护。'
@@ -311,7 +311,7 @@ export function VisionCatalogSections({
               disabled={hostDown || busy}
               onClick={() => void handleSaveVision()}
             >
-              {isEn ? 'Save Vision Bridge' : '保存视觉桥配置'}
+              {isEn ? 'Save' : '保存配置'}
             </Button>
           </div>
         </div>

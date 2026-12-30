@@ -43,6 +43,7 @@
     --kpbl-status-info-soft: color-mix(in oklab, #345666 11%, transparent);
 
     /* 遮罩与浮层投影 */
+    --kpbl-dark-edge: transparent;
     --kpbl-overlay-scrim: color-mix(in oklab, #141413 32%, transparent);
     --kpbl-shadow-card: 0 1px 2px color-mix(in oklab, #141413 5%, transparent), 0 4px 12px
       color-mix(in oklab, #141413 4%, transparent);
@@ -198,6 +199,7 @@
     --kpbl-status-info-soft: color-mix(in oklab, #89a8b5 15%, transparent);
 
     /* 遮罩与浮层投影 */
+    --kpbl-dark-edge: color-mix(in oklab, #ffffff 7%, transparent);
     --kpbl-overlay-scrim: color-mix(in oklab, #000000 58%, transparent);
     --kpbl-shadow-card: 0 1px 2px color-mix(in oklab, #000000 32%, transparent), 0 4px 12px
       color-mix(in oklab, #000000 18%, transparent);

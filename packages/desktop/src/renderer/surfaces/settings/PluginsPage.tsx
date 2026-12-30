@@ -107,7 +107,7 @@ export function PluginsPage({
 
           <SettingSection
             title={t('plugins.sectionTitle')}
-            description={t('plugins.sectionDesc')}
+            info={t('plugins.sectionDesc')}
             beforeRows={
               snapshot && !snapshot.projectTrusted && workspaceId ? (
                 <output className="kpbl-settings-banner" data-tone="warning">

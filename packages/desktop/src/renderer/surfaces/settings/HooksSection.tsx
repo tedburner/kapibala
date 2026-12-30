@@ -139,7 +139,7 @@ export function HooksSection({
   return (
     <SettingSection
       title={t('hooks.sectionTitle')}
-      description={t('hooks.sectionDesc')}
+      info={t('hooks.sectionDesc')}
       beforeRows={
         showPendingBanner && projectStatus ? (
           <section

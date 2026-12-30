@@ -106,7 +106,7 @@ export function PrivacyPage({ hostDown, report }: PrivacyPageProps) {
     <div className="kpbl-settings-stack" data-testid="settings-privacy-page">
       <SettingSection
         title={isEn ? 'Pre-Model Privacy Redaction' : '发模型前本地透明隐私脱敏'}
-        description={
+        info={
           isEn
             ? 'Replaces secrets and PII with deterministic per-session HMAC placeholders before sending to models, and restores them losslessly locally. Raw values stay in memory only.'
             : '在发往模型前将密钥与个人敏感信息替换为会话内确定性 HMAC 占位符（保住 Prompt Cache），响应流与工具参数自动无损回填；原值仅驻内存零落盘，异常严格 Fail-Closed 阻断。'
@@ -192,7 +192,7 @@ export function PrivacyPage({ hostDown, report }: PrivacyPageProps) {
 
       <SettingSection
         title={isEn ? 'Exceptions & Authorization' : '例外与授权'}
-        description={
+        info={
           isEn
             ? 'Control which trusted local models bypass redaction and whether raw images may be sent to Vision Bridge.'
             : '管理可信本地模型的免脱敏白名单，以及开启脱敏时是否允许视觉桥外发原始图片。'
@@ -250,7 +250,7 @@ export function PrivacyPage({ hostDown, report }: PrivacyPageProps) {
                   : '保存中…'
                 : isEn
                   ? 'Save Privacy Settings'
-                  : '保存隐私配置'}
+                  : '保存配置'}
             </Button>
           </div>
         </div>
@@ -258,7 +258,7 @@ export function PrivacyPage({ hostDown, report }: PrivacyPageProps) {
 
       <SettingSection
         title={isEn ? 'Offline Redaction Sandbox' : '离线脱敏与回填试测'}
-        description={
+        info={
           isEn
             ? 'Test your current rules locally with zero network requests.'
             : '完全在本地运行的脱敏与无损回填对照沙盒，不产生任何网络请求。'

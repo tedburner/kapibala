@@ -69,7 +69,7 @@ export function ExternalBuiltinSection({
   return (
     <SettingSection
       title="内置外部代理"
-      description="复用本机已安装的 CLI 工具与自有登录态；模型、推理档位与运行模式缓存在本地。"
+      info="复用本机已安装的 CLI 工具与自有登录态；模型、推理档位与运行模式缓存在本地。"
       actions={
         <Button
           variant="outline"

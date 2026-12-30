@@ -379,7 +379,7 @@ export function ArchivesPage({
 
       <SettingSection
         title="受管 Git Worktree"
-        description="并行隔离会话创建的独立分支工作树副本概览；已结束且无未合并改动的孤立副本可一键清理。"
+        info="并行隔离会话创建的独立分支工作树副本概览；已结束且无未合并改动的孤立副本可一键清理。"
         actions={
           <Button
             variant="outline"

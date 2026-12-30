@@ -135,14 +135,14 @@ export function ProjectPanel({
         />
       )}
       {page && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-8">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-[var(--kpbl-overlay-scrim)] p-6">
           <dialog
             open
             aria-label="项目工作台"
-            className="flex h-[80vh] w-full max-w-5xl flex-col overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4 shadow-xl"
+            className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-[var(--kpbl-r-lg)] border border-[var(--kpbl-line-default)] bg-[var(--kpbl-bg-canvas)] text-[var(--kpbl-ink-default)] shadow-[var(--kpbl-shadow-dialog)]"
           >
-            <div className="mb-2 flex items-center justify-between text-sm">
-              <strong>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] px-5 py-3 text-sm">
+              <strong className="text-[var(--kpbl-text-base)] font-semibold text-[var(--kpbl-ink-strong)]">
                 {
                   {
                     memory: '记忆索引',
@@ -152,167 +152,186 @@ export function ProjectPanel({
                   }[page]
                 }
               </strong>
-              {board && page === 'boards' && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={board.defaultWorktree}
-                    onChange={(e) =>
-                      void run({ type: 'settings', defaultWorktree: e.target.checked })
-                    }
-                  />{' '}
-                  使用独立 Git 工作树
-                </label>
-              )}
-              <button type="button" className={button} onClick={() => setPage(undefined)}>
-                关闭工作台
-              </button>
-            </div>
-            {error && <p role="alert">{error}</p>}
-            {page === 'bots' && <BotsPanel key={workspaceId} workspaceId={workspaceId} api={api} />}
-            {page === 'boards' &&
-              (board ? (
-                <BoardsStage
-                  {...board}
-                  onToggleAutoClaim={(autoClaim) => void run({ type: 'settings', autoClaim })}
-                  onChangeParallel={(parallel) => void run({ type: 'settings', parallel })}
-                  onCreateCard={(input) => void run({ type: 'create', ...input })}
-                  onToggleReadiness={(cardId, readiness) =>
-                    void run({ type: 'ready', cardId, readiness })
-                  }
-                  onClaimCard={(cardId) => void run({ type: 'claim', cardId })}
-                  onSwarm={
-                    sessionId && swarmScope
-                      ? async (cardId, template) => {
-                          if (busy) return;
-                          const token = ++revision.current;
-                          const scope = { workspaceId, sessionId, branchId: swarmScope.branchId };
-                          setBusy(true);
-                          setError('');
-                          try {
-                            const { run: current } = await api.run.swarm({
-                              ...scope,
-                              action: { kind: 'get' },
-                            });
-                            if (token !== revision.current) return;
-                            if (
-                              current &&
-                              !['ready_for_review', 'cancelled'].includes(current.status)
-                            ) {
-                              setError('当前分支已有蜂群任务，请先确认或取消已有计划。');
-                              return;
-                            }
-                            await api.run.swarm({
-                              ...scope,
-                              action: {
-                                kind: 'card',
-                                cardId,
-                                template,
-                                expected: current?.id ?? null,
-                              },
-                            });
-                            refreshSwarmDelivery();
-                            if (token === revision.current) {
-                              useShellStore
-                                .getState()
-                                .openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' });
-                              setPage(undefined);
-                            }
-                          } catch {
-                            if (token === revision.current)
-                              setError('蜂群预览未创建，请核对卡片、会话和项目状态。');
-                          } finally {
-                            if (token === revision.current) setBusy(false);
-                          }
-                        }
-                      : undefined
-                  }
-                  onAcceptCard={(cardId) => void run({ type: 'accept', cardId })}
-                  onRejectCard={async (cardId, feedback) => {
-                    const target = board.cards.find((c) => c.id === cardId);
-                    if (!target?.swarmRunId) return run({ type: 'reject', cardId, feedback });
-                    if (!sessionId || !swarmScope) {
-                      setError('请先打开原蜂群会话后再打回蜂群卡片。');
-                      return false;
-                    }
-                    if (busy) return false;
-                    const token = ++revision.current;
-                    const scope = { workspaceId, sessionId, branchId: swarmScope.branchId };
-                    setBusy(true);
-                    setError('');
-                    try {
-                      const { run: current } = await api.run.swarm({
-                        ...scope,
-                        action: { kind: 'get' },
-                      });
-                      if (token !== revision.current) return false;
-                      if (current && !['ready_for_review', 'cancelled'].includes(current.status)) {
-                        setError('当前分支已有蜂群任务，请先确认或取消已有计划。');
-                        return false;
+              <div className="flex items-center gap-3">
+                {board && page === 'boards' && (
+                  <label className="kpbl-check-row">
+                    <input
+                      type="checkbox"
+                      checked={board.defaultWorktree}
+                      onChange={(e) =>
+                        void run({ type: 'settings', defaultWorktree: e.target.checked })
                       }
-                      await api.run.swarm({
-                        ...scope,
-                        action: {
-                          kind: 'reworkCard',
-                          cardId,
-                          feedback,
-                          expected: current?.id ?? null,
-                        },
-                      });
-                      refreshSwarmDelivery();
-                      if (token === revision.current) {
-                        useShellStore
-                          .getState()
-                          .openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' });
-                        setPage(undefined);
-                      }
-                      return true;
-                    } catch {
-                      if (token === revision.current)
-                        setError('蜂群返工计划未创建，请核对卡片、会话和项目状态。');
-                      return false;
-                    } finally {
-                      if (token === revision.current) setBusy(false);
-                    }
-                  }}
-                  onOpenSession={(id) => {
-                    setPage(undefined);
-                    open(id);
-                  }}
-                />
-              ) : (
+                    />
+                    <span>使用独立 Git 工作树</span>
+                  </label>
+                )}
                 <button
                   type="button"
-                  className={button}
-                  disabled={busy || !view}
-                  onClick={() => void run({ type: 'createBoard', worktree: false })}
+                  className="kpbl-btn"
+                  data-variant="outline"
+                  data-size="sm"
+                  onClick={() => setPage(undefined)}
                 >
-                  创建项目看板
-                </button>
-              ))}
-            {page === 'diagnostics' && view && <LspDiagnosticsPanel {...view.diagnostics} />}
-            {page === 'memory' && (
-              <div className="space-y-4 text-sm">
-                <p>仅索引当前项目的会话和记忆笔记。重建会保留原始文件。</p>
-                {memory &&
-                  (memory.available ? (
-                    <p>
-                      {memory.sessionCount} 个会话 · {memory.turnCount} 条消息 · {memory.noteCount}{' '}
-                      篇笔记
-                    </p>
-                  ) : (
-                    <p>当前运行时使用文本检索，无法执行 SQL。</p>
-                  ))}
-                <button
-                  type="button"
-                  className={button}
-                  disabled={busy || !memory?.available}
-                  onClick={() => void run({ type: 'rebuild' })}
-                >
-                  重建索引
+                  关闭工作台
                 </button>
               </div>
-            )}
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto p-5">
+              {error && (
+                <p role="alert" className="kpbl-settings-error mb-3">
+                  {error}
+                </p>
+              )}
+              {page === 'bots' && (
+                <BotsPanel key={workspaceId} workspaceId={workspaceId} api={api} />
+              )}
+              {page === 'boards' &&
+                (board ? (
+                  <BoardsStage
+                    {...board}
+                    onToggleAutoClaim={(autoClaim) => void run({ type: 'settings', autoClaim })}
+                    onChangeParallel={(parallel) => void run({ type: 'settings', parallel })}
+                    onCreateCard={(input) => void run({ type: 'create', ...input })}
+                    onToggleReadiness={(cardId, readiness) =>
+                      void run({ type: 'ready', cardId, readiness })
+                    }
+                    onClaimCard={(cardId) => void run({ type: 'claim', cardId })}
+                    onSwarm={
+                      sessionId && swarmScope
+                        ? async (cardId, template) => {
+                            if (busy) return;
+                            const token = ++revision.current;
+                            const scope = { workspaceId, sessionId, branchId: swarmScope.branchId };
+                            setBusy(true);
+                            setError('');
+                            try {
+                              const { run: current } = await api.run.swarm({
+                                ...scope,
+                                action: { kind: 'get' },
+                              });
+                              if (token !== revision.current) return;
+                              if (
+                                current &&
+                                !['ready_for_review', 'cancelled'].includes(current.status)
+                              ) {
+                                setError('当前分支已有蜂群任务，请先确认或取消已有计划。');
+                                return;
+                              }
+                              await api.run.swarm({
+                                ...scope,
+                                action: {
+                                  kind: 'card',
+                                  cardId,
+                                  template,
+                                  expected: current?.id ?? null,
+                                },
+                              });
+                              refreshSwarmDelivery();
+                              if (token === revision.current) {
+                                useShellStore
+                                  .getState()
+                                  .openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' });
+                                setPage(undefined);
+                              }
+                            } catch {
+                              if (token === revision.current)
+                                setError('蜂群预览未创建，请核对卡片、会话和项目状态。');
+                            } finally {
+                              if (token === revision.current) setBusy(false);
+                            }
+                          }
+                        : undefined
+                    }
+                    onAcceptCard={(cardId) => void run({ type: 'accept', cardId })}
+                    onRejectCard={async (cardId, feedback) => {
+                      const target = board.cards.find((c) => c.id === cardId);
+                      if (!target?.swarmRunId) return run({ type: 'reject', cardId, feedback });
+                      if (!sessionId || !swarmScope) {
+                        setError('请先打开原蜂群会话后再打回蜂群卡片。');
+                        return false;
+                      }
+                      if (busy) return false;
+                      const token = ++revision.current;
+                      const scope = { workspaceId, sessionId, branchId: swarmScope.branchId };
+                      setBusy(true);
+                      setError('');
+                      try {
+                        const { run: current } = await api.run.swarm({
+                          ...scope,
+                          action: { kind: 'get' },
+                        });
+                        if (token !== revision.current) return false;
+                        if (
+                          current &&
+                          !['ready_for_review', 'cancelled'].includes(current.status)
+                        ) {
+                          setError('当前分支已有蜂群任务，请先确认或取消已有计划。');
+                          return false;
+                        }
+                        await api.run.swarm({
+                          ...scope,
+                          action: {
+                            kind: 'reworkCard',
+                            cardId,
+                            feedback,
+                            expected: current?.id ?? null,
+                          },
+                        });
+                        refreshSwarmDelivery();
+                        if (token === revision.current) {
+                          useShellStore
+                            .getState()
+                            .openWorkbenchTab(swarmScope.sessionKey, { kind: 'swarm' });
+                          setPage(undefined);
+                        }
+                        return true;
+                      } catch {
+                        if (token === revision.current)
+                          setError('蜂群返工计划未创建，请核对卡片、会话和项目状态。');
+                        return false;
+                      } finally {
+                        if (token === revision.current) setBusy(false);
+                      }
+                    }}
+                    onOpenSession={(id) => {
+                      setPage(undefined);
+                      open(id);
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={busy || !view}
+                    onClick={() => void run({ type: 'createBoard', worktree: false })}
+                  >
+                    创建项目看板
+                  </button>
+                ))}
+              {page === 'diagnostics' && view && <LspDiagnosticsPanel {...view.diagnostics} />}
+              {page === 'memory' && (
+                <div className="space-y-4 text-sm">
+                  <p>仅索引当前项目的会话和记忆笔记。重建会保留原始文件。</p>
+                  {memory &&
+                    (memory.available ? (
+                      <p>
+                        {memory.sessionCount} 个会话 · {memory.turnCount} 条消息 ·{' '}
+                        {memory.noteCount} 篇笔记
+                      </p>
+                    ) : (
+                      <p>当前运行时使用文本检索，无法执行 SQL。</p>
+                    ))}
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={busy || !memory?.available}
+                    onClick={() => void run({ type: 'rebuild' })}
+                  >
+                    重建索引
+                  </button>
+                </div>
+              )}
+            </div>
           </dialog>
         </div>
       )}

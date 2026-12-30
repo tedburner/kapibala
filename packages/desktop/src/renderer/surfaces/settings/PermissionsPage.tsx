@@ -183,7 +183,7 @@ export function PermissionsPage({
         </output>
       ) : null}
 
-      <SettingSection title={t('perm.defaultModeTitle')} description={t('perm.defaultModeDesc')}>
+      <SettingSection title={t('perm.defaultModeTitle')} info={t('perm.defaultModeDesc')}>
         <div
           role="radiogroup"
           aria-label={t('perm.defaultModeTitle')}
@@ -249,10 +249,7 @@ export function PermissionsPage({
         </div>
       </SettingSection>
 
-      <SettingSection
-        title={t('perm.sessionOverrideTitle')}
-        description={t('perm.sessionOverrideDesc')}
-      >
+      <SettingSection title={t('perm.sessionOverrideTitle')} info={t('perm.sessionOverrideDesc')}>
         <SettingRow
           title={
             <span className="kpbl-row-title-line">
@@ -292,10 +289,7 @@ export function PermissionsPage({
 
       <AutoReviewSettingsCard />
 
-      <SettingSection
-        title={t('perm.workspaceTrustTitle')}
-        description={t('perm.workspaceTrustDesc')}
-      >
+      <SettingSection title={t('perm.workspaceTrustTitle')} info={t('perm.workspaceTrustDesc')}>
         {resolvedSpaces.length === 0 ? (
           <SettingRow
             title={t('perm.workspaceTrustEmptyTitle')}
@@ -355,7 +349,7 @@ export function PermissionsPage({
         )}
       </SettingSection>
 
-      <SettingSection title={t('perm.protectedTitle')} description={t('perm.protectedDesc')}>
+      <SettingSection title={t('perm.protectedTitle')} info={t('perm.protectedDesc')}>
         {PROTECTED_BOUNDARIES.map((rule) => (
           <SettingRow
             key={rule.pattern}

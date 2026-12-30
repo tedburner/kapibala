@@ -83,6 +83,7 @@ export {
 export {
   EmptyState,
   type EmptyStateProps,
+  InfoTip,
   SettingRow,
   type SettingRowProps,
   SettingSection,
