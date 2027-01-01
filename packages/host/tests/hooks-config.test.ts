@@ -286,9 +286,9 @@ console.log(JSON.stringify({ additionalContext: 'injected-from-hook' }));`,
               },
               {
                 id: 'global-timeout',
-                // 300ms 在 Windows 上可能早于 PowerShell 拉起 node 子进程就开始强杀，
-                // 残留孤儿进程会占住项目目录导致清理 EPERM；给足启动窗口再验超时终止。
-                timeoutMs: 1_500,
+                // Windows 上 PowerShell 拉起 node 子进程常需 1.5s 以上，早于子进程就绪就开始强杀
+                // 会残留孤儿进程占住项目目录导致清理 EPERM；给足启动窗口再验超时终止。
+                timeoutMs: process.platform === 'win32' ? 3_000 : 1_500,
                 command: timeoutCmd,
               },
             ],
