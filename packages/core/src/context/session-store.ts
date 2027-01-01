@@ -60,6 +60,17 @@ export { assertClosedToolTransaction, isGlobalControlRecordType };
 
 /** 会话文件首条记录：身份与创建环境快照；conversationId 与文件名强绑定。 */
 export interface SessionHeader {
+  /** 受管助手会话的不可变创建身份，当前授权每轮由宿主重新校验。 */
+  botMeta?: {
+    botId: string;
+    role: 'home' | 'task' | 'patrol' | 'readonly_qa';
+    profileRevision: number;
+    memoryEpoch: number;
+    triggerId?: string;
+    initiator: string;
+    assignee: string;
+    approver?: string;
+  };
   conversationId: string;
   projectRoot: string;
   initialCwd: string;

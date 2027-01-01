@@ -1,13 +1,49 @@
-import { type ReactNode, useId } from 'react';
+import { type ReactNode, useId, useState } from 'react';
+import { useI18n } from '../i18n.js';
 import { Icon, type IconName } from './icon.js';
+import { AnchoredPopover } from './popover.js';
+
+/** 标题旁轻量信息提示浮层（借鉴 paseo `SettingsInfoTip`，收纳长段机制说明以保持首屏简洁）。 */
+export function InfoTip({
+  label,
+  content,
+}: {
+  readonly label: string;
+  readonly content: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <AnchoredPopover
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottom-start"
+      trigger={
+        <button
+          type="button"
+          className="kpbl-info-tip-btn"
+          aria-label={label}
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          i
+        </button>
+      }
+    >
+      <div className="kpbl-info-tip-body">{content}</div>
+    </AnchoredPopover>
+  );
+}
 
 /**
  * `SettingSection` 入参契约（017 §4 & §6.7）：
- * 采用单层 `--kpbl-line-default` 细框容器承载一组设置行，从结构上彻底杜绝「灰底套白卡」多层嵌套。
+ * 采用单层细框容器承载一组设置行，从结构上彻底杜绝「灰底套白卡」多层嵌套。
+ * 长段机制说明优先传 `info` 收纳至标题旁的 `ⓘ` 浮层，避免首屏文字堆积。
  */
 export interface SettingSectionProps {
   readonly title?: ReactNode;
   readonly description?: ReactNode;
+  /** 较长的机制说明，收纳到标题旁的 `ⓘ` 提示浮层中。 */
+  readonly info?: ReactNode;
   readonly actions?: ReactNode;
   /** 展开内容紧跟标题与操作按钮，和设置行容器并列以避免双层边框。 */
   readonly beforeRows?: ReactNode;
@@ -19,24 +55,38 @@ export interface SettingSectionProps {
 export function SettingSection({
   title,
   description,
+  info,
   actions,
   beforeRows,
   children,
   className,
 }: SettingSectionProps) {
+  const { t } = useI18n();
   const titleId = useId();
   return (
     <section
       aria-labelledby={title ? titleId : undefined}
       className={className ? `kpbl-setting-section ${className}` : 'kpbl-setting-section'}
     >
-      {title || description || actions ? (
+      {title || description || info || actions ? (
         <div className="kpbl-setting-section-head">
           <div className="min-w-0 flex-1">
             {title ? (
-              <h3 id={titleId} className="kpbl-setting-section-title">
-                {title}
-              </h3>
+              <div className="kpbl-setting-section-title-row">
+                <h3 id={titleId} className="kpbl-setting-section-title">
+                  {title}
+                </h3>
+                {info ? (
+                  <InfoTip
+                    label={
+                      typeof title === 'string'
+                        ? t('settings.info', { title })
+                        : t('settings.showInfo')
+                    }
+                    content={info}
+                  />
+                ) : null}
+              </div>
             ) : null}
             {description ? <p className="kpbl-setting-section-desc">{description}</p> : null}
           </div>

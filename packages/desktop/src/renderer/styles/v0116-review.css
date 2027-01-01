@@ -326,7 +326,7 @@
     padding: 1px 6px;
     border-radius: var(--kpbl-r-xs);
     background-color: var(--kpbl-bg-subtle);
-    color: var(--kpbl-pulse);
+    color: var(--kpbl-pulse-ink);
     font-family: var(--kpbl-font-mono);
     font-size: var(--kpbl-text-xs);
     cursor: pointer;

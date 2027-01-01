@@ -49,10 +49,7 @@ function isPidAlive(pid: number): boolean {
 }
 
 /**
- * 宿主本地 Cron 调度器（`CronService`）。
- *
- * 核心不变量：
- * - 存储于 `~/.kapibala/cron/{tasks.json,runs.jsonl}`，由 `withFileLockSync` + 原子写保护，绝不污染项目仓库；
+ * 本地 Cron 调度器用文件锁和原子写保护用户目录内的任务与运行记录。
  * - 跨进程主调度锁 `scheduler.lock` 采用 `O_EXCL` 原子创锁 + PID 存活探测 + 心跳超时接管 + `fencingToken`；
  * - 接管主锁时先扫描全部未终态（`queued`/`running`）运行记录，将失联记录统一收口为 `interrupted` 释放 single-flight；
  * - 同一 `taskId` 具备 single-flight 互斥；`runNow()` 独立于 Cron 节拍绝不修改 `nextRunAt` 或 `enabled`。
@@ -69,6 +66,7 @@ export class CronService {
   private tickTimer?: ReturnType<typeof setInterval>;
   private readonly activeTaskIds = new Set<string>();
   private readonly executor?: AutomationTaskExecutor;
+  private readonly tickBots?: (now: number) => Promise<void>;
   private readonly logger?: EventLogger;
 
   constructor(
@@ -77,6 +75,7 @@ export class CronService {
       readonly cronDir?: string;
       readonly hostId?: string;
       readonly executor?: AutomationTaskExecutor;
+      readonly tickBots?: (now: number) => Promise<void>;
       readonly logger?: EventLogger;
     } = {},
   ) {
@@ -88,6 +87,7 @@ export class CronService {
     this.lockFile = path.join(this.cronDir, 'scheduler.lock');
     this.hostId = options.hostId ?? `host_${randomUUID().slice(0, 8)}`;
     this.executor = options.executor;
+    this.tickBots = options.tickBots;
     this.logger = options.logger;
   }
 
@@ -418,6 +418,9 @@ export class CronService {
   async tick(now = Date.now()): Promise<void> {
     const tasks = this.listTasks();
     const dispatches: Promise<unknown>[] = [];
+    // Bot 任务仅由持锁进程扫描，独立队列损坏不能拖垮普通自动化。
+    if (this.holdsLock && this.tickBots)
+      dispatches.push(this.tickBots(now).catch(() => console.warn('[cron] BOT_SCHEDULER_FAILED')));
     for (const task of tasks) {
       if (!task.enabled || task.nextRunAt === undefined) continue;
       if (task.nextRunAt > now) continue;

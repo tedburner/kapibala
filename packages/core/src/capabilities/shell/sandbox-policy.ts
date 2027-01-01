@@ -125,6 +125,7 @@ export function buildDefaultDeniedReadPaths(
     path.join(home, '.kapibala', 'settings.json'),
     path.join(home, '.kapibala', 'cron'),
     path.join(home, '.kapibala', 'sessions'),
+    path.join(home, '.kapibala', 'bots'),
   ]);
   // 额外遮蔽 ~/.kapibala 下 auth* 凭据文件与非当前会话的其他 worktree 桶。
   const kapibalaDir = path.join(home, '.kapibala');

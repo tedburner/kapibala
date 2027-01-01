@@ -5,7 +5,6 @@ import {
   AgentRuntime,
   AgentSession,
   type ApprovalChannel,
-  type CanonicalMessage,
   type CreateBranchWithSummaryOptions,
   type EventLogger,
   type ImageBlock,
@@ -24,9 +23,9 @@ import {
   type SessionWorktreeBinding,
   WatchInbox,
   type WorkspaceLeaseCoordinator,
+  builtinTools,
   defaultUserInstructionFiles,
   formatCurrencyLedger,
-  formatImageTextPlaceholder,
   sanitizeSessionTitle,
 } from '@kiturone/kapibala';
 import {
@@ -35,7 +34,7 @@ import {
   createMcpPlugin,
 } from '@kiturone/kapibala-mcp';
 import { toWireErrorCode } from '../protocol/index.js';
-import type { JsonValue } from '../protocol/index.js';
+import type { BotSessionBinding } from './bots/binding.js';
 import {
   type CapturePreTurnResult,
   CheckpointError,
@@ -46,6 +45,7 @@ import { ContextInspector } from './context/index.js';
 import { listDelegationSessions, readDelegationRequestEntries } from './delegations.js';
 import { buildSessionEvidence } from './evidence.js';
 import { createForkSkillLauncher } from './fork-skill-launcher.js';
+import { publicHistory, resolveLocalTurnMeta } from './managed-history.js';
 import { resolveCliMcpOptions } from './mcp.js';
 import { BlobStore } from './media/index.js';
 import { ProjectMemoryStore } from './memory/store.js';
@@ -72,7 +72,6 @@ import { readPersistedSessionRecords } from './session-records.js';
 import { BUILTIN_PROFILES, type UserSettings, isProjectTrusted, loadSettings } from './settings.js';
 import { getCliSkillOptions, hasProjectSkills } from './skills.js';
 import { createCliSubagentResumer, createCliSubagentRunner } from './subagent-runner.js';
-import { formatToolDetail } from './ui/tool-presentation.js';
 
 import type {
   PresentationEvent,
@@ -107,29 +106,6 @@ import {
   verifyManagedWorktreeLink,
 } from './worktree/index.js';
 
-const NON_DEFAULT_ROLE_LABELS: Readonly<Record<string, string>> = {
-  planning: '规划',
-  execution: '执行',
-  fast: '快速',
-};
-
-function resolveLocalTurnMeta(
-  modelId: string,
-  modelRole: string | undefined,
-  settings: Pick<UserSettings, 'profiles'>,
-): ViewTurnMeta {
-  const matched =
-    settings.profiles.find((item) => item.id === modelId) ??
-    BUILTIN_PROFILES.find((item) => item.id === modelId);
-  const roleLabel =
-    modelRole && modelRole !== 'default' ? NON_DEFAULT_ROLE_LABELS[modelRole] : undefined;
-  return {
-    modelLabel: matched?.name ?? modelId,
-    ...(matched?.supportsThinking ? { effortLabel: '深度思考' } : {}),
-    ...(roleLabel ? { modeLabel: roleLabel } : {}),
-  };
-}
-
 /** 只读加载工作区生效的凭证供标题等非会话出口脱敏；配置不可读时退化为空集。 */
 export function loadCredentialSecrets(workspaceRoot: string, homeDir?: string): string[] {
   try {
@@ -140,24 +116,6 @@ export function loadCredentialSecrets(workspaceRoot: string, homeDir?: string): 
   } catch {
     return [];
   }
-}
-
-function publicHistory(history: CanonicalMessage[], redact: (text: string) => string): JsonValue[] {
-  return history.map((message, index) => ({
-    id: message.id ?? `legacy:${index}`,
-    role: message.role,
-    state: message.state ?? 'completed',
-    blocks: message.content.flatMap((block) => {
-      if (block.type === 'text') return [{ kind: 'text', text: redact(block.text) }];
-      if (block.type === 'thinking') return [{ kind: 'thinking', text: redact(block.thinking) }];
-      if (block.type === 'tool_result')
-        return [{ kind: 'tool_result', text: redact(formatToolDetail(block.content)) }];
-      if (block.type === 'tool_use') return [{ kind: 'tool_use', text: block.name }];
-      if (block.type === 'image')
-        return [{ kind: 'text', text: redact(formatImageTextPlaceholder(block)) }];
-      return [];
-    }),
-  }));
 }
 
 /** Node 宿主显式身份；不改变进程 cwd/HOME，不替调用方提升工作区根。 */
@@ -209,6 +167,8 @@ export interface ManagedSessionOptions {
   onAutoResume?(input: string, signal: AbortSignal): Promise<void>;
   /** 宿主强制拒绝的工具名列表（如自动化禁止自繁殖），自动注入会话及子代理权限规则。 */
   forcedDenyTools?: readonly string[];
+  /** 在能力装配前关闭执行类扩展，由内核对后台只读任务进行二次校验。 */
+  nonInteractiveReadOnly?: boolean;
 }
 
 /** 本次会话选择；仅空闲时应用，不持久化全局默认或自动提升权限。 */
@@ -399,7 +359,10 @@ function hasProjectMcpConfig(projectRoot: string): boolean {
   );
 }
 
-export async function createManagedSessionResources(options: ManagedSessionOptions) {
+export async function createManagedSessionResources(
+  options: ManagedSessionOptions,
+  bot?: BotSessionBinding,
+) {
   if (
     !path.isAbsolute(options.workspaceRoot) ||
     !path.isAbsolute(options.homeDirectory) ||
@@ -472,6 +435,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
   }
   // 会话历史与跨会话引用桶始终锚定在 `projectRoot`，避免受管工作树会话分裂成孤立空间。
   const manager = new SessionManager({
+    botId: bot?.meta.botId,
     workspaceRoot: projectRoot,
     homeDirectory,
     projectRootMode: 'exact',
@@ -502,7 +466,7 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     try {
       handle = conversationId
         ? await manager.open(conversationId, { autoUpgradeLegacy: true })
-        : await manager.create(options.worktree ? { worktree: options.worktree } : undefined);
+        : await manager.create({ worktree: options.worktree, botMeta: bot?.meta });
     } catch (error) {
       const code = toWireErrorCode(error);
       if (code === 'SESSION_BUSY' || code === 'SESSION_NOT_FOUND')
@@ -510,6 +474,13 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       throw error;
     }
     currentSessionId = handle.conversationId;
+    if (
+      bot &&
+      (handle.header.botMeta?.role !== bot.meta.role ||
+        handle.header.botMeta.botId !== bot.meta.botId ||
+        (bot.meta.role === 'home' && handle.header.worktree))
+    )
+      throw new ManagedHostError('BOT_SESSION_MISMATCH');
     const persistedWorktree: SessionWorktreeBinding | undefined =
       typeof handle.store.getWorktreeBinding === 'function'
         ? handle.store.getWorktreeBinding()
@@ -519,6 +490,8 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       : (persistedWorktree ?? options.worktree);
     let executionRoot: string;
     let worktreeMissing = false;
+    if (bot?.meta.role === 'home' && sessionWorktree)
+      throw new ManagedHostError('BOT_SESSION_MISMATCH');
     if (sessionWorktree) {
       if (fs.existsSync(sessionWorktree.worktreePath)) {
         if (
@@ -614,13 +587,16 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     });
     let memoryInjection: string | undefined;
     try {
-      memoryInjection = memoryStore.readInjectionSync();
+      memoryInjection = bot?.omitProject ? undefined : memoryStore.readInjectionSync();
     } catch {
       memoryInjection = undefined;
     }
+    if (bot) memoryInjection = [memoryInjection, bot.instructions].filter(Boolean).join('\n');
     session = new AgentSession({
+      omitProjectInstructions: bot?.omitProject,
       planOrigin: options.planOrigin,
-      userInstructionsPaths: defaultUserInstructionFiles(homeDirectory),
+      nonInteractiveReadOnly: options.nonInteractiveReadOnly,
+      userInstructionsPaths: bot ? [] : defaultUserInstructionFiles(homeDirectory),
       ...(memoryInjection ? { projectMemory: memoryInjection } : {}),
       loggingDirectory: path.join(homeDirectory, '.kapibala'),
       auditRecoveryDirectory: path.join(homeDirectory, '.kapibala/audit'),
@@ -632,13 +608,17 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       store: handle.store,
       conversationId: handle.conversationId,
       defaultProfile: models.defaultBinding.profile,
-      defaultProvider: models.defaultBinding.provider,
+      defaultProvider:
+        bot?.guard(models.defaultBinding.profile, models.defaultBinding.provider) ??
+        models.defaultBinding.provider,
       approvalChannel: rootApproval,
       ...(options.questionHandler ? { questionHandler: options.questionHandler } : {}),
       resolveImageBlob,
       stageImageBlob,
       leaseCoordinator: leases,
-      permissionRules: settings.permissionRules,
+      permissionRules: bot
+        ? [...bot.rules, ...(settings.permissionRules ?? [])]
+        : settings.permissionRules,
       resolvePermissionRuleEntries: () => permissionsConfig.getEffectiveScopedRules(),
       onPersistApprovalRule: async (scope, rule) => {
         await permissionsConfig.upsertRule(scope, rule);
@@ -648,27 +628,41 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         settings.profiles.find((p) => p.id === modelId)?.pricing ??
         BUILTIN_PROFILES.find((p) => p.id === modelId)?.pricing,
       mode:
+        bot?.mode ??
         persistedMode ??
         (settings.permissionMode === 'FullAccess'
           ? 'Approval'
           : (settings.permissionMode ?? 'Approval')),
-      skills: getCliSkillOptions(settings, {
-        cwd: root,
-        projectRoot,
-        homeDir: homeDirectory,
-        pluginLogger: observability.forDomain('host.plugin', handle.conversationId),
-        sessionId: handle.conversationId,
-      }),
+      skills:
+        bot || options.nonInteractiveReadOnly
+          ? undefined
+          : getCliSkillOptions(settings, {
+              cwd: root,
+              projectRoot,
+              homeDir: homeDirectory,
+              pluginLogger: observability.forDomain('host.plugin', handle.conversationId),
+              sessionId: handle.conversationId,
+            }),
       // Fork 技能与 CLI 共用两阶段事务：受理即返回，父提交后异步激活，桌面/本地宿主不再退化为不可用。
-      forkSkillLauncher: createForkSkillLauncher({
-        runtime: runtime!,
-        leaseCoordinator: leases,
-        sessionId: handle.conversationId,
-        workspaceRoot: root,
-        executionCwd: root,
-      }),
+      forkSkillLauncher:
+        bot || options.nonInteractiveReadOnly
+          ? undefined
+          : createForkSkillLauncher({
+              runtime: runtime!,
+              leaseCoordinator: leases,
+              sessionId: handle.conversationId,
+              workspaceRoot: root,
+              executionCwd: root,
+            }),
     });
-    if (!worktreeMissing) {
+    if (bot) {
+      if (worktreeMissing) throw new ManagedHostError('WORKTREE_MISSING');
+      for (const tool of bot.tools(handle.conversationId)) session.tools.register(tool);
+    } else if (options.nonInteractiveReadOnly) {
+      if (!worktreeMissing)
+        for (const tool of builtinTools)
+          if (['read_file', 'glob', 'grep'].includes(tool.name)) session.tools.register(tool);
+    } else if (!worktreeMissing) {
       attachManagedSessionCapabilities({
         boardScheduler: options.boardScheduler,
         activeBranch: handle.store.getActiveBranchId.bind(handle.store),
@@ -688,8 +682,9 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
         rootApproval,
       });
     }
-    models.attach(session);
+    models.attach(session, undefined, true, bot?.guard);
     const mcp = resolveCliMcpOptions({
+      noMcp: !!bot || options.nonInteractiveReadOnly,
       projectRoot,
       homeDir: homeDirectory,
       isProjectTrusted: trusted,
@@ -848,6 +843,12 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
     };
     const refresh = (configuration: ManagedSessionConfiguration = {}) => {
       assertIdle();
+      if (bot) {
+        if (Object.keys(configuration).length)
+          throw new ManagedHostError('BOT_CONFIGURATION_FROZEN');
+        bot.authorize();
+        return;
+      }
       const latest = loadSettings({ cwd: projectRoot, homeDir: homeDirectory });
       if (
         latest.pendingProject ||
@@ -1470,13 +1471,14 @@ export async function createManagedSessionResources(options: ManagedSessionOptio
       ...(options.onWatchEvent ? { onNotify: options.onWatchEvent } : {}),
     });
     watches = watchService;
-    if (!worktreeMissing) {
+    if (!bot && !worktreeMissing && !options.nonInteractiveReadOnly) {
       for (const tool of createWatchTools(watchService)) current.tools.register(tool);
     }
     // 等待持久化监视恢复完成再返回资源句柄，避免快速 dispose 与后台回读会话文件竞态。
-    await watchService.start().catch((error: unknown) => {
-      console.warn('[watch] failed to restore watch states for this session', error);
-    });
+    if (!bot && !options.nonInteractiveReadOnly)
+      await watchService.start().catch((error: unknown) => {
+        console.warn('[watch] failed to restore watch states for this session', error);
+      });
     const managed: ManagedHostSession = {
       conversationId: ownedHandle.conversationId,
       session: current,

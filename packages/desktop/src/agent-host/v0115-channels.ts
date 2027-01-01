@@ -1,6 +1,11 @@
 import { type EventLogger, SessionManager } from '@kiturone/kapibala';
 import { loadSettings } from '@kiturone/kapibala-host/host';
-import { createModelBinding, v0115HostApi } from '@kiturone/kapibala-host/internal';
+import {
+  BotRuntime,
+  createChannelBotInterceptor,
+  createModelBinding,
+  v0115HostApi,
+} from '@kiturone/kapibala-host/internal';
 
 /** 桌面端外部 IM 通道宿主上下文。 */
 export interface V0115ChannelBridgeContext {
@@ -99,9 +104,37 @@ export function getV0115ChannelManager(ctx: V0115ChannelBridgeContext) {
   const key = ctx.homeDir ?? '__default__';
   let mgr = channelManagers.get(key);
   if (!mgr) {
+    const bots = ctx.homeDir
+      ? new BotRuntime({ homeDirectory: ctx.homeDir, logger: ctx.logger })
+      : undefined;
     const created = new v0115HostApi.ChannelBridgeManager({
       homeDir: ctx.homeDir,
       logger: ctx.logger,
+      botInterceptor: bots
+        ? createChannelBotInterceptor(bots.channels, bots.router, (accepted, msg) => {
+            void bots
+              .dispatchChannel(accepted.botId, accepted.receipt)
+              .then(async (result) => {
+                // 外发回执前复核绑定仍有效且代次未变
+                const current = bots.channels.lookup(msg.channel, msg.chatId, msg.threadId);
+                if (
+                  current.kind !== 'bound_active' ||
+                  current.binding.bindingId !== accepted.binding.bindingId ||
+                  current.binding.bindingRevision !== accepted.binding.bindingRevision
+                ) {
+                  return;
+                }
+                const reply =
+                  result?.text?.trim() ||
+                  (result?.errorCode ? `执行未完成（${result.errorCode}）` : '');
+                if (!reply) return;
+                const replyTargetId =
+                  msg.channel === 'feishu' ? (msg.replyToMessageId ?? msg.messageId) : msg.threadId;
+                await created.replyToRoute(msg.channel, msg.chatId, reply, replyTargetId);
+              })
+              .catch(() => {});
+          })
+        : undefined,
       onBatch: async (routeKey, batch, signal) => {
         await executeChannelBatch(ctx, created, routeKey, batch, signal);
       },

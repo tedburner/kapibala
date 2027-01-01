@@ -30,13 +30,22 @@ export type ChannelBatchExecutor = (
 const MAX_DEDUP_IDS = 2_000;
 const MAX_ROUTES = 512;
 
+/** 外部 IM 通道消息在进入普通会话路由前的 Bot 绑定拦截钩子。 */
+export type ChannelBotInterceptor = (
+  msg: ChannelIncomingMessage,
+  config: ChannelRouterConfig,
+) =>
+  | { readonly routed: 'unbound' }
+  | { readonly routed: 'rejected'; readonly reason: string }
+  | { readonly routed: 'bot'; readonly routeKey: string };
+
 /**
  * 外部 IM 通道统一会话路由器（飞书 / Slack 共用）。
  *
  * 关键不变量：
  * 1. 按 `(channel, chatId, threadId)` 隔离独立会话，私聊仅放行 `ownerUserId`，群聊仅放行 `enabledChatIds`；
  * 2. 按真实 `botUserId` 静默忽略自身消息，且对其他机器人连续消息执行 5 条熔断（真人消息清零）；
- * 3. `messageId` 幂等去重；新消息到达运行中会话时递增取消代次并经串行屏障等旧轮停稳后合批续跑。
+ * 3. `messageId` 幂等去重；已绑定 Bot 的会话由 Bot 拦截器接管且不中断在途写任务；未绑定消息新到达运行中会话时递增取消代次并经串行屏障等旧轮停稳后合批续跑。
  */
 export class ChannelSessionRouter {
   private readonly seenMessageIds = new Set<string>();
@@ -46,6 +55,7 @@ export class ChannelSessionRouter {
     private readonly config: ChannelRouterConfig,
     private readonly executor: ChannelBatchExecutor,
     private readonly logger?: EventLogger,
+    private readonly botInterceptor?: ChannelBotInterceptor,
   ) {}
 
   /** 计算 `(channel, chatId, threadId)` 唯一会话键。 */
@@ -120,6 +130,15 @@ export class ChannelSessionRouter {
     const botId = this.config.botUserId.trim();
     if (botId && (msg.senderId === botId || msg.senderBotId === botId)) {
       return this.reject(msg, 'self_message');
+    }
+    if (this.botInterceptor) {
+      const decision = this.botInterceptor(msg, this.config);
+      if (decision.routed === 'rejected') {
+        return this.reject(msg, decision.reason);
+      }
+      if (decision.routed === 'bot') {
+        return { accepted: true, routeKey: decision.routeKey, generation: 0 };
+      }
     }
     // 先执行白名单鉴权再登记去重缓存，防止未授权消息洪泛挤掉合法会话的幂等记录。
     if (msg.isDirectMessage) {

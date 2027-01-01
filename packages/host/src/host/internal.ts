@@ -1,4 +1,3 @@
-/** 宿主层内部门面：供仓库内 CLI 与桌面 agent-host 消费的显式命名导出清单（严禁 `export *`）。 */
 export { EXPLICIT_SKILL_KICKOFF, buildTodoState, projectHistory } from './history-projection.js';
 export { buildSessionEvidence, type SessionEvidenceInput } from './evidence.js';
 export {
@@ -164,6 +163,7 @@ export {
   parseCiWatchTarget,
   pollGitHubCiStatus,
 } from './watch/ci-status.js';
+export { BotRuntime, createChannelBotInterceptor } from './bots/runtime.js';
 export {
   AUTOMATION_DENIED_TOOLS,
   type AutomationMessageSource,

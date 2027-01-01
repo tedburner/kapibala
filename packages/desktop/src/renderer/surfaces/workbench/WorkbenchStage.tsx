@@ -279,6 +279,7 @@ export function WorkbenchStage({
                       aria-controls={isSelected ? panelIdFor(tab.kind) : undefined}
                       tabIndex={isSelected || (!activeTab && isPinned) ? 0 : -1}
                       className="kpbl-workbench-tab"
+                      title={title}
                       onClick={() => selectTab(tab)}
                     >
                       <Icon name={WORKBENCH_TAB_ICONS[tab.kind]} size={14} />

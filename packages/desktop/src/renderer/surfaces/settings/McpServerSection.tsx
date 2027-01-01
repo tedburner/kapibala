@@ -67,7 +67,7 @@ export function McpServerSection({
   return (
     <SettingSection
       title="MCP 服务器"
-      description="全局配置位于 ~/.kapibala/mcp.json；项目级声明仅在受信工作区可编辑。实时连接状态在打开会话后显示。"
+      info="全局配置位于 ~/.kapibala/mcp.json；项目级声明仅在受信工作区可编辑。实时连接状态在打开会话后显示。"
       actions={
         <div className="kpbl-row-title-line">
           <Button
@@ -323,7 +323,7 @@ export function SkillsSection({
   return (
     <SettingSection
       title="技能（Skills）"
-      description="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具导入或远程安装。"
+      info="管理全局与工作区技能包的启停状态与解析诊断，支持从外部编码工具导入或远程安装。"
       actions={
         <>
           <Button

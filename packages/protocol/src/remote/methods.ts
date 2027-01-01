@@ -545,11 +545,9 @@ export const SessionEventPayload = z
   .strict();
 
 export const ApprovalRequestedEvent = z.object({ approval: RemoteApproval }).strict();
-
 export const ApprovalClosedEvent = z
   .object({ approvalId: z.uuid(), reason: z.enum(['resolved', 'timeout', 'aborted']) })
   .strict();
-
 export const RunChangedEvent = z.object({ receipt: RemoteRunReceipt }).strict();
 
 /** 远程方法名；主机白名单与访问端能力协商共用这一份字面量。 */
@@ -594,5 +592,7 @@ export const REMOTE_METHODS = Object.freeze({
   externalCancel: 'external.cancel',
   externalDelete: 'external.delete',
   externalQuota: 'external.quota',
+  botsList: 'bots.list',
+  botsGetSummary: 'bots.getSummary',
 } as const);
 export type RemoteMethodName = (typeof REMOTE_METHODS)[keyof typeof REMOTE_METHODS];

@@ -145,7 +145,7 @@ export function PoolVisionPage({ catalog, reloadCatalog, hostDown, report }: Poo
     <div className="kpbl-settings-stack" data-testid="settings-pool-vision-page">
       <SettingSection
         title={isEn ? 'Multi-Account Credential Pools' : '多账号额度池与自动故障转移'}
-        description={
+        info={
           isEn
             ? 'Configure multiple API keys per provider group for automatic failover and quota balancing.'
             : '为同一厂商配置多个 API Key 槽位，支持限流自动切换、冷却恢复与多账号额度均衡。'
@@ -157,7 +157,7 @@ export function PoolVisionPage({ catalog, reloadCatalog, hostDown, report }: Poo
             disabled={hostDown || busy}
             onClick={() => void handleQueryBalance(true)}
           >
-            {isEn ? 'Check Balance' : '查询当前厂商余额'}
+            {isEn ? 'Check Balance' : '查询余额'}
           </Button>
         }
       >
@@ -229,7 +229,7 @@ export function PoolVisionPage({ catalog, reloadCatalog, hostDown, report }: Poo
               disabled={hostDown || busy || !apiKey.trim()}
               onClick={() => void handleAddAccount()}
             >
-              {isEn ? 'Add Slot' : '添加账号槽位'}
+              {isEn ? 'Add Slot' : '添加槽位'}
             </Button>
           </div>
         </div>

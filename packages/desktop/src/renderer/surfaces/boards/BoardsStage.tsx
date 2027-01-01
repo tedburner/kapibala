@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { Badge, Button, Switch, TextArea, TextField } from '../../ui/index.js';
 
 /** 看板泳道枚举。 */
 export type UiBoardColumn = 'todo' | 'doing' | 'review' | 'done';
@@ -35,7 +36,11 @@ export interface BoardsStageProps {
   readonly cards: readonly UiBoardCard[];
   readonly onToggleAutoClaim: (enabled: boolean) => void;
   readonly onChangeParallel: (next: number) => void;
-  readonly onCreateCard: (input: { title: string; body: string; dispatchNow: boolean }) => void;
+  readonly onCreateCard: (input: {
+    title: string;
+    body: string;
+    dispatchNow: boolean;
+  }) => Promise<boolean>;
   readonly onToggleReadiness: (cardId: string, next: 'draft' | 'ready') => void;
   readonly onClaimCard: (cardId: string) => void;
   readonly onSwarm?: (cardId: string, template: 'research' | 'review') => void;
@@ -71,110 +76,119 @@ export function BoardsStage({
   const [composerText, setComposerText] = useState('');
   const [rejectDraftByCard, setRejectDraftByCard] = useState<Record<string, string>>({});
 
-  const submitComposer = (dispatchNow: boolean) => {
+  const [saving, setSaving] = useState(false);
+  /** 中文输入法确认候选词不提交。按钮和快捷键共用并发检查，失败时保留草稿。 */
+  const submitComposer = async (dispatchNow: boolean) => {
     const trimmed = composerText.trim();
-    if (!trimmed) return;
+    if (!trimmed || saving || (dispatchNow && availableWipSlots <= 0)) return;
     const [firstLine, ...rest] = trimmed.split('\n');
-    onCreateCard({
-      title: (firstLine ?? '').trim(),
-      body: rest.join('\n').trim(),
-      dispatchNow,
-    });
-    setComposerText('');
+    setSaving(true);
+    try {
+      const ok = await onCreateCard({
+        title: (firstLine ?? '').trim(),
+        body: rest.join('\n').trim(),
+        dispatchNow,
+      });
+      if (ok !== false) setComposerText((current) => (current === composerText ? '' : current));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div
-      className="flex h-full min-h-0 flex-col bg-[var(--surface-canvas)]"
-      data-testid="boards-stage"
-    >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
+    <div className="kpbl-board" data-testid="boards-stage">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] px-4 py-3">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{boardName}</h2>
-          <p className="text-xs text-[var(--text-tertiary)]">
+          <h2 className="text-[var(--kpbl-text-base)] font-semibold text-[var(--kpbl-ink-strong)]">
+            {boardName}
+          </h2>
+          <p className="text-[var(--kpbl-text-sm)] text-[var(--kpbl-ink-subtle)]">
             剩余并发名额：{availableWipSlots} / {parallel}
           </p>
         </div>
-        <div className="flex items-center gap-3 text-xs">
-          <label className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <input
-              type="checkbox"
-              checked={autoClaim}
-              onChange={(e) => onToggleAutoClaim(e.target.checked)}
-            />
-            自动认领
-          </label>
-          <div className="flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5">
-            <span className="text-[var(--text-tertiary)]">WIP</span>
-            <button
-              type="button"
-              className="px-1 text-[var(--text-primary)]"
+        <div className="flex items-center gap-3 text-[var(--kpbl-text-sm)]">
+          <Switch
+            size="sm"
+            label="自动认领"
+            checked={autoClaim}
+            onCheckedChange={onToggleAutoClaim}
+          />
+          <div className="flex items-center gap-1 rounded-[var(--kpbl-r-sm)] border border-[var(--kpbl-line-default)] bg-[var(--kpbl-bg-canvas)] px-2 py-0.5">
+            <span className="text-[var(--kpbl-ink-subtle)]">WIP</span>
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label="减少并发名额"
+              disabled={parallel <= 1}
               onClick={() => onChangeParallel(Math.max(1, parallel - 1))}
             >
               -
-            </button>
-            <span className="min-w-4 text-center font-mono text-[var(--text-primary)]">
+            </Button>
+            <span className="min-w-4 text-center font-mono text-[var(--kpbl-ink-strong)]">
               {parallel}
             </span>
-            <button
-              type="button"
-              className="px-1 text-[var(--text-primary)]"
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label="增加并发名额"
+              disabled={parallel >= 10}
               onClick={() => onChangeParallel(Math.min(10, parallel + 1))}
             >
               +
-            </button>
+            </Button>
           </div>
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-4 gap-3 overflow-x-auto p-4">
+      <div className="kpbl-board-lanes">
         {COLUMNS.map((col) => {
           const colCards = cards.filter((c) => c.column === col.id);
           return (
             <section
               key={col.id}
-              className="flex min-h-0 flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-2.5"
+              className="kpbl-board-lane"
+              aria-label={col.label}
               data-testid={`board-col-${col.id}`}
             >
-              <div className="mb-2 flex items-center justify-between px-1 text-xs font-medium text-[var(--text-secondary)]">
+              <div className="mb-2.5 flex items-center justify-between px-1 text-[var(--kpbl-text-sm)] font-medium text-[var(--kpbl-ink-subtle)]">
                 <span>{col.label}</span>
-                <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[11px]">
-                  {colCards.length}
-                </span>
+                <Badge tone="neutral">{colCards.length}</Badge>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+              <div className="kpbl-board-cards">
+                {colCards.length === 0 && <p className="kpbl-board-empty">暂无{col.label}任务</p>}
                 {colCards.map((card) => (
-                  <article
-                    key={card.id}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5 text-xs"
-                  >
+                  <article key={card.id} className="kpbl-board-card">
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-medium text-[var(--text-primary)]">{card.title}</h3>
-                      {card.needsYou ? (
-                        <span className="shrink-0 rounded bg-[var(--surface-panel)] px-1.5 py-0.5 text-[10px] text-[var(--status-warning)]">
-                          需介入
-                        </span>
-                      ) : null}
+                      <h3 className="font-medium text-[var(--kpbl-ink-strong)]">{card.title}</h3>
+                      {card.needsYou ? <Badge tone="warning">需介入</Badge> : null}
                     </div>
+                    {card.body && (
+                      <details className="kpbl-board-description">
+                        <summary>任务说明</summary>
+                        {card.body}
+                      </details>
+                    )}
                     {card.error ? (
-                      <p className="mt-1 text-[11px] text-[var(--status-danger)]">{card.error}</p>
+                      <p className="mt-1 text-[var(--kpbl-text-sm)] text-[var(--kpbl-status-danger)]">
+                        {card.error}
+                      </p>
                     ) : null}
                     {card.lastReply ? (
-                      <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                      <p className="mt-1 line-clamp-2 text-[var(--kpbl-text-sm)] text-[var(--kpbl-ink-subtle)]">
                         {card.lastReply}
                       </p>
                     ) : null}
                     {card.blockedByCount > 0 ? (
-                      <p className="mt-1 text-[11px] text-[var(--status-warning)]">
+                      <p className="mt-1 text-[var(--kpbl-text-sm)] text-[var(--kpbl-status-warning)]">
                         等待 {card.blockedByCount} 项前置依赖
                       </p>
                     ) : null}
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                       {col.id === 'todo' ? (
                         <>
-                          <button
-                            type="button"
-                            className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px]"
+                          <Button
+                            size="xs"
+                            variant="outline"
                             onClick={() =>
                               onToggleReadiness(
                                 card.id,
@@ -183,45 +197,44 @@ export function BoardsStage({
                             }
                           >
                             {card.readiness === 'draft' ? '草稿 → 标待认领' : '待认领'}
-                          </button>
-                          <button
-                            type="button"
-                            className="rounded bg-[var(--accent-primary)] px-2 py-0.5 text-[11px] text-white disabled:opacity-40"
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="solid"
                             disabled={availableWipSlots <= 0 || card.blockedByCount > 0}
                             onClick={() => onClaimCard(card.id)}
                           >
                             开始
-                          </button>
+                          </Button>
                           {onSwarm &&
                             card.readiness === 'ready' &&
                             (['research', 'review'] as const).map((template) => (
-                              <button
-                                type="button"
+                              <Button
                                 key={template}
+                                size="xs"
+                                variant="outline"
                                 disabled={availableWipSlots <= 0 || card.blockedByCount > 0}
-                                className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] disabled:opacity-40"
                                 onClick={() => onSwarm(card.id, template)}
                               >
                                 {template === 'research' ? '蜂群调研' : '蜂群审查'}
-                              </button>
+                              </Button>
                             ))}
                         </>
                       ) : null}
                       {card.sessionId && onOpenSession ? (
-                        <button
-                          type="button"
-                          className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px]"
+                        <Button
+                          size="xs"
+                          variant="outline"
                           onClick={() => onOpenSession(card.sessionId!)}
                         >
                           查看会话
-                        </button>
+                        </Button>
                       ) : null}
                       {col.id === 'review' ? (
-                        <div className="mt-1 flex w-full flex-col gap-1">
-                          <input
-                            type="text"
+                        <div className="mt-1 flex w-full flex-col gap-1.5">
+                          <TextField
+                            aria-label="打回修改意见"
                             placeholder="打回修改意见…"
-                            className="w-full rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2 py-1 text-[11px]"
                             value={rejectDraftByCard[card.id] ?? ''}
                             onChange={(e) =>
                               setRejectDraftByCard((prev) => ({
@@ -230,17 +243,13 @@ export function BoardsStage({
                               }))
                             }
                           />
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              className="rounded bg-[var(--status-success)] px-2 py-0.5 text-[11px] text-white"
-                              onClick={() => onAcceptCard(card.id)}
-                            >
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button size="xs" variant="solid" onClick={() => onAcceptCard(card.id)}>
                               验收通过
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded border border-[var(--border-default)] px-2 py-0.5 text-[11px]"
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
                               onClick={() => {
                                 const draft = rejectDraftByCard[card.id] ?? '';
                                 void Promise.resolve(onRejectCard(card.id, draft)).then((ok) => {
@@ -250,7 +259,7 @@ export function BoardsStage({
                               }}
                             >
                               {card.swarmRunId ? '打回生成返工计划' : '打回原会话'}
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       ) : null}
@@ -263,37 +272,48 @@ export function BoardsStage({
         })}
       </div>
 
-      <footer className="border-t border-[var(--border-subtle)] p-3">
-        <div className="flex items-end gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-2">
-          <textarea
+      <footer className="kpbl-board-footer">
+        <div className="kpbl-board-compose">
+          <TextArea
+            aria-label="新增看板任务"
+            containerClassName="kpbl-board-draft"
             rows={2}
-            placeholder="输入需求首行标题（Enter 记入草稿，⌘/Ctrl+Enter 标待认领并派发，Shift+Enter 换行）"
-            className="min-h-10 flex-1 resize-none bg-transparent px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
+            placeholder="输入需求首行标题，后续行填写说明"
             value={composerText}
             onChange={(e) => setComposerText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
                 e.preventDefault();
-                submitComposer(e.metaKey || e.ctrlKey);
+                void submitComposer(e.metaKey || e.ctrlKey);
               }
             }}
           />
-          <button
-            type="button"
-            className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
-            onClick={() => submitComposer(false)}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={saving || !composerText.trim()}
+            onClick={() => void submitComposer(false)}
           >
             存草稿
-          </button>
-          <button
-            type="button"
-            disabled={availableWipSlots <= 0}
-            className="rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-            onClick={() => submitComposer(true)}
+          </Button>
+          <Button
+            size="sm"
+            variant="solid"
+            disabled={saving || !composerText.trim() || availableWipSlots <= 0}
+            onClick={() => void submitComposer(true)}
           >
             立即派发
-          </button>
+          </Button>
         </div>
+        <p className="kpbl-field-hint">
+          Enter 存草稿 · Shift+Enter 换行 ·{' '}
+          {availableWipSlots > 0 ? 'Ctrl / ⌘ + Enter 立即派发' : '并发已满，可先存草稿'}
+        </p>
       </footer>
     </div>
   );

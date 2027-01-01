@@ -1,5 +1,11 @@
 export { observeRemoteSwarm, remoteSwarmLabel } from './swarm.js';
 export {
+  BotsStore,
+  observeRemoteBots,
+  type BotsChangeDelta,
+  type BotsMergeResult,
+} from './bots.js';
+export {
   GTD_BUCKET_ORDER,
   projectGtdBucket,
   projectGtdBuckets,

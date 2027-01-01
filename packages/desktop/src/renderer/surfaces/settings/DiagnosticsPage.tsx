@@ -130,7 +130,7 @@ export function DiagnosticsPage({
     <div className="kpbl-settings-stack">
       <SettingSection
         title="宿主实例与控制协议"
-        description="渲染层与独立 Utility Process（Agent Host）通过有界双通道通信，不持有任何 Node 原生权限。"
+        info="渲染层与独立 Utility Process（Agent Host）通过有界双通道通信，不持有任何 Node 原生权限。"
       >
         <SettingRow
           title={
@@ -199,7 +199,7 @@ export function DiagnosticsPage({
 
       <SettingSection
         title="活跃运行资源摘要"
-        description="实时反映当前宿主进程内的会话句柄预算、后台监视器、子代理与保活终端负载。"
+        info="实时反映当前宿主进程内的会话句柄预算、后台监视器、子代理与保活终端负载。"
       >
         <SettingRow
           title="会话句柄与在途运行"
@@ -253,7 +253,7 @@ export function DiagnosticsPage({
 
       <SettingSection
         title="诊断导出与进程退出"
-        description="导出的 JSON 仅包含脱敏后的版本与计数摘要，绝不包含 API Key、路径或对话历史。"
+        info="导出的 JSON 仅包含脱敏后的版本与计数摘要，绝不包含 API Key、路径或对话历史。"
       >
         <SettingRow
           title="复制应用诊断信息"

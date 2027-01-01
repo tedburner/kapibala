@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { BOT_LOG_FIELDS } from './bot-fields.js';
 
 /** 事件严重度；`debug` / `trace` 仅在 `StructuredLogger` 显式开启 `debug` 时写入运行通道，审计通道不受级别开关抑制。 */
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
@@ -50,6 +51,8 @@ export const LOG_DOMAINS = [
   'host.security',
   'host.browser',
   'host.boards',
+  'host.bots',
+  'host.bots.trigger',
   'host.swarm',
   'host.memory.index',
   'desktop.main',
@@ -266,6 +269,7 @@ export const SAFE_FIELDS_BY_DOMAIN: Readonly<Record<string, readonly string[]>> 
   'host.memory': ['memoryLines', 'memoryBytes', 'pathDigest'],
   'host.memory.index': ['sessionsIndexed', 'turnsIndexed', 'reason', 'durationMs'],
   'host.boards': ['boardId', 'cardId', 'reason', 'wipCount'],
+  ...BOT_LOG_FIELDS,
   'host.swarm': ['runId', 'reason', 'count', 'status'],
   'desktop.boards': ['boardId', 'cardId', 'reason'],
   'host.insights': ['insightsAttemptId', 'count'],

@@ -97,6 +97,79 @@ describe('Wire v2 logs capability & RPC endpoints', () => {
     await expect(client.getLogStats()).rejects.toThrow(/PROTOCOL_MISMATCH/);
   });
 
+  it('Bot 方法按连接协商，禁止伪造来源、漏出私有字段和跨能力写板', async () => {
+    const homeDir = makeTempDir('kpbl-wire-bots-');
+    const old = await createPair({ homeDir, capabilities: ['sessions'] });
+    await expect(old.client.call('bots/list', {})).rejects.toThrow('CAPABILITY_REQUIRED');
+    const { client } = await createPair({ homeDir, capabilities: ['bots'] });
+    const draft = { slug: 'ci', name: 'CI', soul: 'review' };
+    const p = await client.call('bots/create', { operationId: 'new', draft });
+    expect(p).toMatchObject({ status: 'paused', profileRevision: 1 });
+    const { botId } = p;
+    expect(await client.call('bots/create', { operationId: 'new', draft })).toEqual(p);
+    expect(await client.call('bots/list', {})).toEqual({
+      items: [
+        {
+          botId,
+          slug: 'ci',
+          name: 'CI',
+          profileRevision: 1,
+          memoryEpoch: p.memoryEpoch,
+          status: 'paused',
+        },
+      ],
+      more: false,
+    });
+    expect(await client.call('bots/get', { botId })).toEqual(p);
+    expect(await client.call('bots/export', { botId })).not.toHaveProperty('botId');
+    await expect(
+      client.call('bots/trigger', {
+        botId,
+        actor: 'owner',
+        prompt: 'bad',
+        action: 'home',
+        operationId: 'fake',
+      } as never),
+    ).rejects.toThrow();
+    await expect(
+      client.call('boards/claim', {
+        botId,
+        projectKey: 'fake',
+        cardId: 'fake',
+        updatedAt: 1,
+        operationId: 'claim',
+      }),
+    ).rejects.toThrow('CAPABILITY_REQUIRED');
+    await expect(
+      client.call('bots/inbox/acceptToBoard', {
+        botId,
+        itemId: 'i',
+        boardId: 'b',
+        contentDigest: 'd',
+        action: 'draft',
+        operationId: 'accept',
+      }),
+    ).rejects.toThrow('CAPABILITY_REQUIRED');
+    expect(await client.call('bots/triggers/list', { botId })).toEqual({ items: [], more: false });
+    expect(
+      (
+        await client.call('bots/setStatus', {
+          botId,
+          revision: 1,
+          operationId: 'start',
+          status: 'active',
+        })
+      ).status,
+    ).toBe('active');
+    await expect(
+      client.call('bots/update', {
+        botId,
+        revision: 1,
+        operationId: 'edit',
+        patch: { name: 'new' },
+      }),
+    ).rejects.toThrow('BOT_REVISION_CONFLICT');
+  });
   it('queries filtered logs and storage stats end-to-end via LocalClient helpers', async () => {
     const homeDir = makeTempDir('kpbl-wire-logs-e2e-');
     const { client, server } = await createPair({

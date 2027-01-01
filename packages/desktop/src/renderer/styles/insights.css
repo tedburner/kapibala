@@ -98,16 +98,16 @@
     background-color: var(--kpbl-bg-subtle);
   }
   .kpbl-insights-heat-cell[data-level="1"] {
-    background-color: color-mix(in oklab, var(--kpbl-pulse) 22%, transparent);
+    background-color: color-mix(in oklab, var(--kpbl-chart-heat) 22%, transparent);
   }
   .kpbl-insights-heat-cell[data-level="2"] {
-    background-color: color-mix(in oklab, var(--kpbl-pulse) 42%, transparent);
+    background-color: color-mix(in oklab, var(--kpbl-chart-heat) 42%, transparent);
   }
   .kpbl-insights-heat-cell[data-level="3"] {
-    background-color: color-mix(in oklab, var(--kpbl-pulse) 66%, transparent);
+    background-color: color-mix(in oklab, var(--kpbl-chart-heat) 66%, transparent);
   }
   .kpbl-insights-heat-cell[data-level="4"] {
-    background-color: color-mix(in oklab, var(--kpbl-pulse) 90%, transparent);
+    background-color: color-mix(in oklab, var(--kpbl-chart-heat) 90%, transparent);
   }
   .kpbl-insights-heat-axis {
     display: flex;
@@ -146,7 +146,7 @@
     display: block;
     height: 100%;
     border-radius: var(--kpbl-r-full);
-    background-color: var(--kpbl-pulse);
+    background-color: var(--kpbl-chart-heat);
   }
   .kpbl-insights-bar[data-tone="success"] {
     background-color: var(--kpbl-status-success);

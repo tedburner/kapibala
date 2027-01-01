@@ -14,7 +14,7 @@ export function LspPage({ workspaceId }: LspPageProps) {
     <div className="kpbl-settings-stack">
       <SettingSection
         title={english ? 'Language servers' : '语言服务器'}
-        description={
+        info={
           english
             ? 'Enabled language servers report errors and warnings after an agent edits a file.'
             : '启用的语言服务器会在智能体修改文件后报告错误和警告。'

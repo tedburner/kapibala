@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useI18n } from '../../i18n.js';
 import { Button, Icon, SearchField, Segmented, TextField } from '../../ui/index.js';
 
 type PickerViewFilter = 'all' | 'selected';
@@ -34,6 +35,7 @@ export function ModelChipPicker({
   onChangeSelected,
   onAddManualModel,
 }: ModelChipPickerProps) {
+  const { t } = useI18n();
   const [filterMode, setFilterMode] = useState<PickerViewFilter>('all');
   const [query, setQuery] = useState('');
   const [manualInput, setManualInput] = useState('');
@@ -99,16 +101,16 @@ export function ModelChipPicker({
 
   return (
     <fieldset className="kpbl-model-picker">
-      <legend className="kpbl-sr-only">模型多选列表</legend>
+      <legend className="kpbl-sr-only">{t('providers.picker')}</legend>
       <div className="kpbl-model-picker-bar">
         <Segmented<PickerViewFilter>
           size="sm"
-          aria-label="模型筛选视图"
+          aria-label={t('providers.filterView')}
           value={filterMode}
           onValueChange={setFilterMode}
           options={[
-            { value: 'all', label: `全部 (${allModels.length})` },
-            { value: 'selected', label: `仅已选 (${selectedSet.size})` },
+            { value: 'all', label: t('providers.all', { count: allModels.length }) },
+            { value: 'selected', label: t('providers.selected', { count: selectedSet.size }) },
           ]}
         />
         <div className="kpbl-model-picker-actions">
@@ -118,7 +120,7 @@ export function ModelChipPicker({
             disabled={disabled || visibleModels.length === 0}
             onClick={selectAllVisible}
           >
-            全选
+            {t('providers.selectAll')}
           </Button>
           <Button
             variant="outline"
@@ -126,15 +128,15 @@ export function ModelChipPicker({
             disabled={disabled || visibleModels.length === 0 || selectedSet.size === 0}
             onClick={clearAllVisible}
           >
-            全不选
+            {t('providers.deselectAll')}
           </Button>
         </div>
       </div>
 
       {allModels.length > 8 ? (
         <SearchField
-          aria-label="筛选模型"
-          placeholder="筛选模型 ID…"
+          aria-label={t('providers.filter')}
+          placeholder={t('providers.filterHint')}
           value={query}
           disabled={disabled}
           onValueChange={setQuery}
@@ -144,7 +146,7 @@ export function ModelChipPicker({
       <div className="kpbl-model-chip-grid">
         {visibleModels.length === 0 ? (
           <span className="kpbl-field-hint">
-            {filterMode === 'selected' ? '当前尚未勾选任何模型。' : '没有匹配的模型。'}
+            {filterMode === 'selected' ? t('providers.noneSelected') : t('providers.noMatch')}
           </span>
         ) : (
           visibleModels.map((modelId) => {
@@ -163,7 +165,9 @@ export function ModelChipPicker({
               >
                 {isSelected ? <Icon name="check" size={12} /> : null}
                 <span className="kpbl-model-chip-label">{modelId}</span>
-                {willDisable ? <span className="kpbl-model-chip-note">将停用</span> : null}
+                {willDisable ? (
+                  <span className="kpbl-model-chip-note">{t('providers.willDisable')}</span>
+                ) : null}
               </button>
             );
           })
@@ -173,8 +177,8 @@ export function ModelChipPicker({
       <div className="kpbl-model-picker-manual">
         <TextField
           mono
-          aria-label="添加模型 ID"
-          placeholder="添加模型 ID…"
+          aria-label={t('providers.addId')}
+          placeholder={t('providers.addIdHint')}
           value={manualInput}
           disabled={disabled}
           containerClassName="kpbl-model-picker-manual-field"
@@ -192,7 +196,7 @@ export function ModelChipPicker({
           disabled={disabled || !manualInput.trim()}
           onClick={commitManualModel}
         >
-          添加模型
+          {t('providers.addModel')}
         </Button>
       </div>
 
@@ -202,10 +206,10 @@ export function ModelChipPicker({
         </p>
       ) : (
         <p className="kpbl-field-hint">
-          已选 {selectedSet.size} 个模型
+          {t('providers.count', { count: selectedSet.size })}
           {willDisableCount > 0
-            ? `；取消勾选的 ${willDisableCount} 个已有模型将在保存后仅停用（保留在服务商列表，从输入框隐藏）。`
-            : '；保存后将在输入框模型选择器中全部可选。'}
+            ? t('providers.disabling', { count: willDisableCount })
+            : t('providers.afterSave')}
         </p>
       )}
     </fieldset>

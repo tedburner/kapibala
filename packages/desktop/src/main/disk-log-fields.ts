@@ -125,6 +125,12 @@ export const DISK_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'connectionDigest',
   'remoteMethod',
   'reasonCode',
+  'botId',
+  'triggerId',
+  'profileRevision',
+  'memoryEpoch',
+  'sourceKind',
+  'amount',
   'grantGeneration',
   // desktop
   'errorName',

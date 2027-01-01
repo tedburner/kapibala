@@ -2,6 +2,8 @@ import { readSessionSwarm } from '@kiturone/kapibala-host/internal';
 import {
   OperationGetParams,
   REMOTE_LIMITS,
+  RemoteBotsGetSummaryParams,
+  RemoteBotsListParams,
   RemoteSwarmParams,
   RemoteSwarmResult,
   RunCancelParams,
@@ -13,6 +15,7 @@ import {
   SessionRenameParams,
 } from '@kiturone/kapibala-protocol/remote';
 import type { z } from 'zod';
+import { getRemoteBotSummary, listRemoteBots } from './bots.js';
 import { resolveTurnBinding } from './catalog.js';
 import type { RemoteCallContext } from './host-endpoint.js';
 import { toRemoteReceipt } from './projection.js';
@@ -70,6 +73,10 @@ export function registerRemoteLifecycleMethods(
         : null,
     });
   });
+  reg('bots.list', RemoteBotsListParams, (_c, _p, key) => listRemoteBots(ctx.host, key));
+  reg('bots.getSummary', RemoteBotsGetSummaryParams, (_c, p, key) =>
+    getRemoteBotSummary(ctx.host, key, p.botId),
+  );
   reg('session.rename', SessionRenameParams, (_c, p, key) => renameRemoteSession(ctx, p, key));
   reg('session.pin', SessionPinParams, (_c, p, key) => pinRemoteSession(ctx, p, key));
   reg('session.delete', SessionDeleteParams, (_c, p, key) => deleteRemoteSession(ctx, p, key));

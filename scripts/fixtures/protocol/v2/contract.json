@@ -29,12 +29,33 @@
     "queue_steer",
     "plan_mode",
     "boards",
+    "bots",
+    "boards_write",
     "swarm",
     "lsp_query",
     "sqlite_memory_index"
   ],
   "errors": [
     "PROTOCOL_MISMATCH",
+    "CAPABILITY_REQUIRED",
+    "BOT_NOT_FOUND",
+    "BOT_ACCESS_DENIED",
+    "BOT_PAUSED",
+    "BOT_ARCHIVED",
+    "BOT_CONFIG_INVALID",
+    "BOT_REVISION_CONFLICT",
+    "BOT_SLUG_CONFLICT",
+    "BOT_BUSY",
+    "BOT_AGENT_CHANGED",
+    "BOT_AGENT_UNAVAILABLE",
+    "BOT_PROJECT_DENIED",
+    "BOT_INBOX_STALE",
+    "BOT_SCHEDULE_DISABLED",
+    "BOT_QUEUE_FULL",
+    "BOARD_IMPORT_CONFLICT",
+    "BOARD_PREVIEW_STALE",
+    "BOARD_WIP_FULL",
+    "STALE_CARD",
     "UNAUTHORIZED",
     "SESSION_BUSY",
     "CONTROL_REQUIRED",
@@ -421,7 +442,38 @@
     "automation/list",
     "automation/runNow",
     "automation/update",
+    "boards/claim",
+    "boards/get",
+    "boards/import",
+    "boards/importPreview",
     "boards/list",
+    "boards/rebind",
+    "bots/channels/bind",
+    "bots/channels/unbind",
+    "bots/create",
+    "bots/export",
+    "bots/get",
+    "bots/homeFeed",
+    "bots/homeSession",
+    "bots/import",
+    "bots/importPreview",
+    "bots/inbox/acceptToBoard",
+    "bots/inbox/dismiss",
+    "bots/inbox/list",
+    "bots/list",
+    "bots/memory/list",
+    "bots/memory/proposals",
+    "bots/memory/resolveProposal",
+    "bots/memory/revert",
+    "bots/schedules/list",
+    "bots/schedules/remove",
+    "bots/schedules/save",
+    "bots/setStatus",
+    "bots/templates",
+    "bots/trigger",
+    "bots/triggers/cancel",
+    "bots/triggers/list",
+    "bots/update",
     "checkpoint/diff",
     "checkpoint/list",
     "checkpoint/restore",
@@ -1068,6 +1120,84 @@
       "required": ["id"],
       "type": "object"
     },
+    "boards/claim": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cardId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["operationId", "projectKey", "botId", "cardId", "updatedAt"],
+      "type": "object"
+    },
+    "boards/get": {
+      "additionalProperties": false,
+      "properties": {
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["projectKey"],
+      "type": "object"
+    },
+    "boards/import": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "projectKey", "digest"],
+      "type": "object"
+    },
+    "boards/importPreview": {
+      "additionalProperties": false,
+      "properties": {
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["projectKey"],
+      "type": "object"
+    },
     "boards/list": {
       "additionalProperties": false,
       "properties": {
@@ -1088,6 +1218,1057 @@
         }
       },
       "required": ["sessionId", "streamEpoch", "controlEpoch"],
+      "type": "object"
+    },
+    "boards/rebind": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cardId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["operationId", "projectKey", "botId", "cardId", "updatedAt"],
+      "type": "object"
+    },
+    "bots/channels/bind": {
+      "additionalProperties": false,
+      "properties": {
+        "allowNonOwnerReadonly": {
+          "type": "boolean"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "channel": {
+          "enum": ["feishu", "slack"],
+          "type": "string"
+        },
+        "chatId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "mode": {
+          "enum": ["readonly_qa", "task_trigger"],
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetProjectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "operationId",
+        "botId",
+        "revision",
+        "channel",
+        "chatId",
+        "targetProjectKey",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "bots/channels/unbind": {
+      "additionalProperties": false,
+      "properties": {
+        "bindingId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["operationId", "botId", "revision", "bindingId"],
+      "type": "object"
+    },
+    "bots/create": {
+      "additionalProperties": false,
+      "properties": {
+        "draft": {
+          "additionalProperties": false,
+          "properties": {
+            "allowedProjectKeys": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "allowedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "baseAgentId": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "dailyBudget": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "minimum": 0.000001,
+                  "type": "number"
+                },
+                "currency": {
+                  "enum": ["USD", "CNY"],
+                  "type": "string"
+                },
+                "onUnknownPrice": {
+                  "enum": ["block", "warn_only"],
+                  "type": "string"
+                }
+              },
+              "required": ["amount", "currency", "onUnknownPrice"],
+              "type": "object"
+            },
+            "deniedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "description": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "effort": {
+              "enum": ["low", "medium", "high"],
+              "type": "string"
+            },
+            "maxMode": {
+              "enum": ["Plan", "Approval", "Auto"],
+              "type": "string"
+            },
+            "modelProfileId": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "skillIds": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "slug": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "soul": {
+              "maxLength": 25000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["name", "soul", "slug"],
+          "type": "object"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "draft"],
+      "type": "object"
+    },
+    "bots/export": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/get": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/homeFeed": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/homeSession": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/import": {
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "slug": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "template": {
+          "additionalProperties": false,
+          "properties": {
+            "allowedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "dailyBudget": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "minimum": 0.000001,
+                  "type": "number"
+                },
+                "currency": {
+                  "enum": ["USD", "CNY"],
+                  "type": "string"
+                },
+                "onUnknownPrice": {
+                  "enum": ["block", "warn_only"],
+                  "type": "string"
+                }
+              },
+              "required": ["amount", "currency", "onUnknownPrice"],
+              "type": "object"
+            },
+            "deniedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "description": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "effort": {
+              "enum": ["low", "medium", "high"],
+              "type": "string"
+            },
+            "maxMode": {
+              "enum": ["Plan", "Approval", "Auto"],
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "schemaVersion": {
+              "enum": [1],
+              "type": "integer"
+            },
+            "skillIds": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "soul": {
+              "maxLength": 25000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["name", "soul", "schemaVersion"],
+          "type": "object"
+        }
+      },
+      "required": ["operationId", "slug", "template"],
+      "type": "object"
+    },
+    "bots/importPreview": {
+      "additionalProperties": false,
+      "properties": {
+        "template": {
+          "additionalProperties": false,
+          "properties": {
+            "allowedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "dailyBudget": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "minimum": 0.000001,
+                  "type": "number"
+                },
+                "currency": {
+                  "enum": ["USD", "CNY"],
+                  "type": "string"
+                },
+                "onUnknownPrice": {
+                  "enum": ["block", "warn_only"],
+                  "type": "string"
+                }
+              },
+              "required": ["amount", "currency", "onUnknownPrice"],
+              "type": "object"
+            },
+            "deniedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "description": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "effort": {
+              "enum": ["low", "medium", "high"],
+              "type": "string"
+            },
+            "maxMode": {
+              "enum": ["Plan", "Approval", "Auto"],
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "schemaVersion": {
+              "enum": [1],
+              "type": "integer"
+            },
+            "skillIds": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "soul": {
+              "maxLength": 25000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["name", "soul", "schemaVersion"],
+          "type": "object"
+        }
+      },
+      "required": ["template"],
+      "type": "object"
+    },
+    "bots/inbox/acceptToBoard": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": ["draft", "start"],
+          "type": "string"
+        },
+        "boardId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "contentDigest": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "itemId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "itemId", "contentDigest", "boardId", "action"],
+      "type": "object"
+    },
+    "bots/inbox/dismiss": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "contentDigest": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "itemId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "itemId", "contentDigest"],
+      "type": "object"
+    },
+    "bots/inbox/list": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/list": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "bots/memory/list": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/memory/proposals": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/memory/resolveProposal": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "decision": {
+          "enum": ["apply", "reject"],
+          "type": "string"
+        },
+        "edited": {
+          "maxLength": 256000,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "proposalId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "proposalId", "decision"],
+      "type": "object"
+    },
+    "bots/memory/revert": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "proposalId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "proposalId"],
+      "type": "object"
+    },
+    "bots/schedules/list": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/schedules/remove": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "taskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "revision", "taskId"],
+      "type": "object"
+    },
+    "bots/schedules/save": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "current": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["id", "revision"],
+          "type": "object"
+        },
+        "draft": {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "expression": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "projectKey": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "prompt": {
+              "maxLength": 256000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["name", "projectKey", "prompt", "expression", "enabled"],
+          "type": "object"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "draft"],
+      "type": "object"
+    },
+    "bots/setStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "enum": ["active", "paused", "archived"],
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "revision", "status"],
+      "type": "object"
+    },
+    "bots/templates": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "bots/trigger": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": ["home"],
+              "type": "string"
+            },
+            "botId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "operationId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "prompt": {
+              "maxLength": 256000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["operationId", "botId", "prompt", "action"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": ["task", "patrol"],
+              "type": "string"
+            },
+            "botId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "operationId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "projectKey": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "prompt": {
+              "maxLength": 256000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["operationId", "botId", "prompt", "projectKey", "action"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": ["cron_test"],
+              "type": "string"
+            },
+            "botId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "operationId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "taskId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": ["operationId", "botId", "action", "taskId"],
+          "type": "object"
+        }
+      ]
+    },
+    "bots/triggers/cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "triggerId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["operationId", "botId", "triggerId"],
+      "type": "object"
+    },
+    "bots/triggers/list": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["botId"],
+      "type": "object"
+    },
+    "bots/update": {
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "patch": {
+          "additionalProperties": false,
+          "properties": {
+            "allowedProjectKeys": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "allowedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "baseAgentId": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "dailyBudget": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "minimum": 0.000001,
+                  "type": "number"
+                },
+                "currency": {
+                  "enum": ["USD", "CNY"],
+                  "type": "string"
+                },
+                "onUnknownPrice": {
+                  "enum": ["block", "warn_only"],
+                  "type": "string"
+                }
+              },
+              "required": ["amount", "currency", "onUnknownPrice"],
+              "type": "object"
+            },
+            "deniedTools": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "description": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "effort": {
+              "enum": ["low", "medium", "high"],
+              "type": "string"
+            },
+            "maxMode": {
+              "enum": ["Plan", "Approval", "Auto"],
+              "type": "string"
+            },
+            "modelProfileId": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "skillIds": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "soul": {
+              "maxLength": 25000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["operationId", "botId", "revision", "patch"],
       "type": "object"
     },
     "checkpoint/diff": {
@@ -3829,7 +5010,38 @@
     "automation/list": ["automation/list"],
     "automation/runNow": ["automation/runNow"],
     "automation/update": ["automation/update"],
+    "boards/claim": ["boards/claim"],
+    "boards/get": ["boards/get"],
+    "boards/import": ["boards/import"],
+    "boards/importPreview": ["boards/importPreview"],
     "boards/list": ["boards/list"],
+    "boards/rebind": ["boards/rebind"],
+    "bots/channels/bind": ["bots/channels/bind"],
+    "bots/channels/unbind": ["bots/channels/unbind"],
+    "bots/create": ["bots/create"],
+    "bots/export": ["bots/export"],
+    "bots/get": ["bots/get"],
+    "bots/homeFeed": ["bots/homeFeed"],
+    "bots/homeSession": ["bots/homeSession"],
+    "bots/import": ["bots/import"],
+    "bots/importPreview": ["bots/importPreview"],
+    "bots/inbox/acceptToBoard": ["bots/inbox/acceptToBoard"],
+    "bots/inbox/dismiss": ["bots/inbox/dismiss"],
+    "bots/inbox/list": ["bots/inbox/list"],
+    "bots/list": ["bots/list"],
+    "bots/memory/list": ["bots/memory/list"],
+    "bots/memory/proposals": ["bots/memory/proposals"],
+    "bots/memory/resolveProposal": ["bots/memory/resolveProposal"],
+    "bots/memory/revert": ["bots/memory/revert"],
+    "bots/schedules/list": ["bots/schedules/list"],
+    "bots/schedules/remove": ["bots/schedules/remove"],
+    "bots/schedules/save": ["bots/schedules/save"],
+    "bots/setStatus": ["bots/setStatus"],
+    "bots/templates": ["bots/templates"],
+    "bots/trigger": ["bots/trigger"],
+    "bots/triggers/cancel": ["bots/triggers/cancel"],
+    "bots/triggers/list": ["bots/triggers/list"],
+    "bots/update": ["bots/update"],
     "checkpoint/diff": ["checkpoint/diff"],
     "checkpoint/list": ["checkpoint/list"],
     "checkpoint/restore": ["checkpoint/restore"],
@@ -4688,6 +5900,194 @@
       "required": ["task"],
       "type": "object"
     },
+    "boards/claim": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelRequested": {
+          "type": "boolean"
+        },
+        "errorCode": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receivedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceKind": {
+          "enum": ["manual", "cron", "board", "channel"],
+          "type": "string"
+        },
+        "status": {
+          "enum": ["queued", "running", "cancelled", "failed", "succeeded", "interrupted"],
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 256000,
+          "type": "string"
+        },
+        "triggerId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "triggerId",
+        "sourceKind",
+        "status",
+        "profileRevision",
+        "receivedAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "boards/get": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cards": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "assigneeLabel": {
+                      "maxLength": 256000,
+                      "type": "string"
+                    },
+                    "bindingState": {
+                      "enum": ["unbound_bot"],
+                      "type": "string"
+                    },
+                    "column": {
+                      "enum": ["todo", "doing", "review", "done"],
+                      "type": "string"
+                    },
+                    "id": {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "readiness": {
+                      "enum": ["draft", "ready"],
+                      "type": "string"
+                    },
+                    "title": {
+                      "maxLength": 256000,
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["id", "title", "updatedAt", "column", "readiness"],
+                  "type": "object"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 256000,
+                "type": "string"
+              }
+            },
+            "required": ["id", "name", "cards"],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": ["items"],
+      "type": "object"
+    },
+    "boards/import": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["added", "updated"],
+      "type": "object"
+    },
+    "boards/importPreview": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 5000,
+          "type": "array"
+        },
+        "conflicts": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 5000,
+          "type": "array"
+        },
+        "digest": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updated": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 5000,
+          "type": "array"
+        }
+      },
+      "required": ["digest", "added", "updated", "conflicts"],
+      "type": "object"
+    },
     "boards/list": {
       "additionalProperties": false,
       "properties": {
@@ -4717,6 +6117,1733 @@
         }
       },
       "required": ["items"],
+      "type": "object"
+    },
+    "boards/rebind": {
+      "additionalProperties": false,
+      "properties": {
+        "cardId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["cardId", "updatedAt"],
+      "type": "object"
+    },
+    "bots/channels/bind": {
+      "additionalProperties": false,
+      "properties": {
+        "allowNonOwnerReadonly": {
+          "type": "boolean"
+        },
+        "bindingId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "bindingRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "channel": {
+          "enum": ["feishu", "slack"],
+          "type": "string"
+        },
+        "chatId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": ["readonly_qa", "task_trigger"],
+          "type": "string"
+        },
+        "targetProjectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "bindingId",
+        "channel",
+        "chatId",
+        "targetProjectKey",
+        "mode",
+        "allowNonOwnerReadonly",
+        "bindingRevision",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "bots/channels/unbind": {
+      "additionalProperties": false,
+      "properties": {
+        "bindingId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["bindingId"],
+      "type": "object"
+    },
+    "bots/create": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedProjectKeys": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "baseAgentId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createdAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "homeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "memoryEpoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelProfileId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "slug": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": ["active", "paused", "archived"],
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "soul",
+        "botId",
+        "slug",
+        "status",
+        "profileRevision",
+        "memoryEpoch",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "bots/export": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "schemaVersion": {
+          "enum": [1],
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["name", "soul", "schemaVersion"],
+      "type": "object"
+    },
+    "bots/get": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedProjectKeys": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "baseAgentId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createdAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "homeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "memoryEpoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelProfileId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "slug": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": ["active", "paused", "archived"],
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "soul",
+        "botId",
+        "slug",
+        "status",
+        "profileRevision",
+        "memoryEpoch",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "bots/homeFeed": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "projectKey": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "runId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sessionId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "status": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "summary": {
+                "maxLength": 256000,
+                "type": "string"
+              },
+              "updatedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["runId", "projectKey", "status", "summary", "updatedAt"],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": ["items", "more"],
+      "type": "object"
+    },
+    "bots/homeSession": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "bots/import": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedProjectKeys": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "baseAgentId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createdAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "homeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "memoryEpoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelProfileId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "slug": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": ["active", "paused", "archived"],
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "soul",
+        "botId",
+        "slug",
+        "status",
+        "profileRevision",
+        "memoryEpoch",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "bots/importPreview": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "schemaVersion": {
+          "enum": [1],
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["name", "soul", "schemaVersion"],
+      "type": "object"
+    },
+    "bots/inbox/acceptToBoard": {
+      "additionalProperties": false,
+      "properties": {
+        "cardId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "triggerId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["cardId"],
+      "type": "object"
+    },
+    "bots/inbox/dismiss": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["itemId"],
+      "type": "object"
+    },
+    "bots/inbox/list": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "contentDigest": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "itemId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "enum": ["patrol_suggestion", "needs_attention"],
+                "type": "string"
+              },
+              "linkedCardId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "observationCount": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "projectKey": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "status": {
+                "enum": ["pending", "accepted", "dismissed", "superseded"],
+                "type": "string"
+              },
+              "summary": {
+                "maxLength": 256000,
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "updatedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "itemId",
+              "projectKey",
+              "contentDigest",
+              "kind",
+              "title",
+              "summary",
+              "status",
+              "observationCount",
+              "updatedAt"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": ["items", "more"],
+      "type": "object"
+    },
+    "bots/list": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "botId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "memoryEpoch": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "profileRevision": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slug": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "status": {
+                "enum": ["active", "paused", "archived"],
+                "type": "string"
+              }
+            },
+            "required": ["botId", "slug", "name", "status", "profileRevision", "memoryEpoch"],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": ["items", "more"],
+      "type": "object"
+    },
+    "bots/memory/list": {
+      "additionalProperties": false,
+      "properties": {
+        "markdown": {
+          "maxLength": 256000,
+          "type": "string"
+        }
+      },
+      "required": ["markdown"],
+      "type": "object"
+    },
+    "bots/memory/proposals": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "createdAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "projectKey": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "proposalId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "proposedMarkdown": {
+                "maxLength": 256000,
+                "type": "string"
+              },
+              "rationale": {
+                "maxLength": 256000,
+                "type": "string"
+              },
+              "status": {
+                "enum": ["pending", "applied", "rejected", "reverted"],
+                "type": "string"
+              },
+              "targetFile": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "proposalId",
+              "targetFile",
+              "proposedMarkdown",
+              "rationale",
+              "status",
+              "createdAt"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": ["items", "more"],
+      "type": "object"
+    },
+    "bots/memory/resolveProposal": {
+      "additionalProperties": false,
+      "properties": {
+        "proposalId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["proposalId"],
+      "type": "object"
+    },
+    "bots/memory/revert": {
+      "additionalProperties": false,
+      "properties": {
+        "proposalId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["proposalId"],
+      "type": "object"
+    },
+    "bots/schedules/list": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "expression": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "nextRunAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "projectKey": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "prompt": {
+                "maxLength": 256000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "revision": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "suspendedByBot": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "projectKey",
+              "prompt",
+              "expression",
+              "enabled",
+              "id",
+              "revision",
+              "suspendedByBot"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": ["items", "more"],
+      "type": "object"
+    },
+    "bots/schedules/remove": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "bots/schedules/save": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "expression": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "nextRunAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prompt": {
+          "maxLength": 256000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suspendedByBot": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "projectKey",
+        "prompt",
+        "expression",
+        "enabled",
+        "id",
+        "revision",
+        "suspendedByBot"
+      ],
+      "type": "object"
+    },
+    "bots/setStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedProjectKeys": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "baseAgentId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createdAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "homeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "memoryEpoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelProfileId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "slug": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": ["active", "paused", "archived"],
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "soul",
+        "botId",
+        "slug",
+        "status",
+        "profileRevision",
+        "memoryEpoch",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "bots/templates": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "allowedProjectKeys": {
+                "items": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "type": "array"
+              },
+              "allowedTools": {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "type": "array"
+              },
+              "baseAgentId": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "dailyBudget": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "minimum": 0.000001,
+                    "type": "number"
+                  },
+                  "currency": {
+                    "enum": ["USD", "CNY"],
+                    "type": "string"
+                  },
+                  "onUnknownPrice": {
+                    "enum": ["block", "warn_only"],
+                    "type": "string"
+                  }
+                },
+                "required": ["amount", "currency", "onUnknownPrice"],
+                "type": "object"
+              },
+              "deniedTools": {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "type": "array"
+              },
+              "description": {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              "effort": {
+                "enum": ["low", "medium", "high"],
+                "type": "string"
+              },
+              "maxMode": {
+                "enum": ["Plan", "Approval", "Auto"],
+                "type": "string"
+              },
+              "modelProfileId": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "skillIds": {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "type": "array"
+              },
+              "slug": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "soul": {
+                "maxLength": 25000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["name", "soul", "slug"],
+            "type": "object"
+          },
+          "maxItems": 128,
+          "type": "array"
+        }
+      },
+      "required": ["items"],
+      "type": "object"
+    },
+    "bots/trigger": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelRequested": {
+          "type": "boolean"
+        },
+        "errorCode": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receivedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceKind": {
+          "enum": ["manual", "cron", "board", "channel"],
+          "type": "string"
+        },
+        "status": {
+          "enum": ["queued", "running", "cancelled", "failed", "succeeded", "interrupted"],
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 256000,
+          "type": "string"
+        },
+        "triggerId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "triggerId",
+        "sourceKind",
+        "status",
+        "profileRevision",
+        "receivedAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "bots/triggers/cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelRequested": {
+          "type": "boolean"
+        },
+        "errorCode": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receivedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceKind": {
+          "enum": ["manual", "cron", "board", "channel"],
+          "type": "string"
+        },
+        "status": {
+          "enum": ["queued", "running", "cancelled", "failed", "succeeded", "interrupted"],
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 256000,
+          "type": "string"
+        },
+        "triggerId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "triggerId",
+        "sourceKind",
+        "status",
+        "profileRevision",
+        "receivedAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "bots/triggers/list": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cancelRequested": {
+                "type": "boolean"
+              },
+              "errorCode": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "profileRevision": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "receivedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "runId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sessionId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sourceKind": {
+                "enum": ["manual", "cron", "board", "channel"],
+                "type": "string"
+              },
+              "status": {
+                "enum": ["queued", "running", "cancelled", "failed", "succeeded", "interrupted"],
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 256000,
+                "type": "string"
+              },
+              "triggerId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "updatedAt": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "triggerId",
+              "sourceKind",
+              "status",
+              "profileRevision",
+              "receivedAt",
+              "updatedAt"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": ["items", "more"],
+      "type": "object"
+    },
+    "bots/update": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedProjectKeys": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "allowedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "baseAgentId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "botId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createdAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dailyBudget": {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "minimum": 0.000001,
+              "type": "number"
+            },
+            "currency": {
+              "enum": ["USD", "CNY"],
+              "type": "string"
+            },
+            "onUnknownPrice": {
+              "enum": ["block", "warn_only"],
+              "type": "string"
+            }
+          },
+          "required": ["amount", "currency", "onUnknownPrice"],
+          "type": "object"
+        },
+        "deniedTools": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "effort": {
+          "enum": ["low", "medium", "high"],
+          "type": "string"
+        },
+        "homeSessionId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxMode": {
+          "enum": ["Plan", "Approval", "Auto"],
+          "type": "string"
+        },
+        "memoryEpoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelProfileId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profileRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skillIds": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "slug": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "soul": {
+          "maxLength": 25000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": ["active", "paused", "archived"],
+          "type": "string"
+        },
+        "updatedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "soul",
+        "botId",
+        "slug",
+        "status",
+        "profileRevision",
+        "memoryEpoch",
+        "createdAt",
+        "updatedAt"
+      ],
       "type": "object"
     },
     "checkpoint/diff": {

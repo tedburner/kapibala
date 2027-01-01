@@ -6,9 +6,9 @@ const program = String.raw`
 const {DatabaseSync}=require('node:sqlite');
 require('node:fs').writeSync(1,'R');
 const {file,sql,maxRows,maxBytes}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-const db=new DatabaseSync(file,{readOnly:true});
+const db=new DatabaseSync(file,{readOnly:true,timeout:500});
 try{
- db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
+ db.exec('PRAGMA busy_timeout=500; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
  const rows=[];
  let bytes=2,truncated=false;
  for(const row of db.prepare(sql).iterate()){
@@ -73,7 +73,7 @@ export function runSql(
       deadline = setTimeout(() => {
         timedOut = true;
         child.kill('SIGKILL');
-      }, 500);
+      }, 1500);
       child.stdout?.on('data', (chunk: string) => {
         if (chunk.endsWith('\n')) clearTimeout(deadline);
       });

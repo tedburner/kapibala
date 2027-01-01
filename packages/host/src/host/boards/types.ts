@@ -1,4 +1,5 @@
 import type { EventLogger } from '@kiturone/kapibala';
+import type { AssigneeRef, ExecutionSpec } from '../bots/types.js';
 import type { BoardsStore } from './store.js';
 /**
  * @fileoverview Boards 四列看板自动调度的数据契约、状态枚举与可执行拒绝码。
@@ -27,6 +28,19 @@ export interface BoardCardHistoryEvent {
 
 /** 看板任务卡片实体。 */
 export interface BoardCard {
+  readonly assignee?: AssigneeRef;
+  readonly executionSpec?: ExecutionSpec;
+  readonly sourceKey?: string;
+  readonly sourceInboxItemId?: string;
+  readonly bindingState?: 'unbound_bot';
+  readonly assigneeLabel?: string;
+  readonly sharedOrigin?: {
+    boardId: string;
+    cardId: string;
+    digest: string;
+    ownership: string;
+    localDigest: string;
+  };
   readonly id: string;
   readonly boardId: string;
   readonly title: string;
@@ -64,8 +78,25 @@ export interface BoardCard {
   readonly history: readonly BoardCardHistoryEvent[];
 }
 
+/** 普通卡片补丁不接收派发身份、执行者绑定及共享来源。 */
+export type BoardCardPatch = Partial<
+  Pick<
+    BoardCard,
+    | 'title'
+    | 'body'
+    | 'readiness'
+    | 'priority'
+    | 'tags'
+    | 'dependsOn'
+    | 'agent'
+    | 'useWorktree'
+    | 'order'
+  >
+>;
+
 /** 看板实体。 */
 export interface Board {
+  readonly imported?: boolean;
   readonly id: string;
   readonly name: string;
   readonly projectKey: string;
@@ -94,9 +125,9 @@ export interface BoardView {
   };
 }
 
-/** v2 含蜂群绑定，旧宿主必须拒绝解释该账本。 */
+/** v2 含蜂群绑定，v3 含负责人或共享来源，旧宿主必须拒绝解释新账本。 */
 export interface BoardsLedgerFile {
-  readonly version: 1 | 2;
+  readonly version: 1 | 2 | 3;
   readonly boards: readonly Board[];
   readonly cards: readonly BoardCard[];
 }

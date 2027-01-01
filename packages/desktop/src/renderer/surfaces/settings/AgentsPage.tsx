@@ -177,7 +177,7 @@ export function AgentsPage({
     <div className="kpbl-settings-stack">
       <SettingSection
         title="自定义代理（Custom Agents）"
-        description="按 4 层优先级扫描 `.kapibala/agents`、`.agents/agents`、全局代理目录与已激活插件包；项目代理需项目信任后才可用。"
+        info="按 4 层优先级扫描 `.kapibala/agents`、`.agents/agents`、全局代理目录与已激活插件包；项目代理需项目信任后才可用。"
         actions={
           <Button
             variant="outline"

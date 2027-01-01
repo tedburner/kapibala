@@ -260,6 +260,9 @@ export class RemoteHostEndpoint {
           ...(this.methods.has('timeline.subscribe') ? ['timeline'] : []),
           ...(this.methods.has('external.attach') ? ['external_delta'] : []),
           ...(this.methods.has('swarm.status') ? ['swarm_read'] : []),
+          ...(this.methods.has('bots.list') && this.methods.has('bots.getSummary')
+            ? ['bots_read']
+            : []),
         ],
         methods: this.methods.names(),
       };

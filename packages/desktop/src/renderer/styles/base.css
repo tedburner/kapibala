@@ -93,7 +93,7 @@
       textarea,
       select
     ):focus-visible {
-    outline: 2px solid var(--kpbl-line-strong);
+    outline: 2px solid var(--kpbl-focus);
     outline-offset: 2px;
   }
 

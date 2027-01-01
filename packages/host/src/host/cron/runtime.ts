@@ -22,6 +22,7 @@ export type AutomationSessionFactory = (input: {
   readonly worktree?: SessionWorktreeBinding;
   readonly process: 'daemon';
   readonly forcedDenyTools: readonly string[];
+  readonly nonInteractiveReadOnly: boolean;
   readonly initialProfileId?: string;
 }) => Promise<{
   readonly conversationId: string;
@@ -120,11 +121,13 @@ export function createDefaultAutomationExecutor(
             ...(worktree ? { worktree } : {}),
             process: 'daemon',
             forcedDenyTools: deniedTools,
+            nonInteractiveReadOnly: task.mode === 'Plan',
             ...(task.modelProfileId ? { initialProfileId: task.modelProfileId } : {}),
           });
           sessionId = managed.conversationId;
           try {
-            await managed.configure({ mode: task.mode });
+            // 只读边界在装配时固定，不能调用仅用于交互审核的 Plan 切换。
+            await managed.configure({ mode: task.mode === 'Plan' ? 'Approval' : task.mode });
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), task.timeoutMs);
             timer.unref?.();
@@ -178,7 +181,15 @@ export class CronHostRuntime {
   readonly service: CronService;
 
   constructor(options: CronHostRuntimeOptions = {}) {
+    const homeDirectory = options.homeDirectory ?? os.homedir();
+    let bots: import('../bots/runtime.js').BotRuntime | undefined;
     this.service = new CronService({
+      tickBots: async (now) => {
+        if (!fs.existsSync(path.join(homeDirectory, '.kapibala', 'bots'))) return;
+        const { BotRuntime } = await import('../bots/runtime.js');
+        bots ??= new BotRuntime({ homeDirectory, logger: options.logger });
+        await bots.tick(now);
+      },
       homeDirectory: options.homeDirectory,
       logger: options.logger,
       executor: createDefaultAutomationExecutor(options),

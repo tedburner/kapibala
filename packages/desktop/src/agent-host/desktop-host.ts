@@ -31,6 +31,7 @@ import {
 } from '@kiturone/kapibala-host/host';
 // 启动任务文本与技能导入门面只在宿主内部约定里共享：投影与直发两处必须同一个常量。
 import {
+  BotRuntime,
   CheckpointService,
   EXPLICIT_SKILL_KICKOFF,
   ExecutionRootCoordinator,
@@ -58,6 +59,7 @@ import { buildExternalDelta } from '../shared/external-delta.js';
 import { isRemoteAudit } from '../shared/remote-audit.js';
 import { splitRows } from '../shared/split-rows.js';
 import type { Lane } from '../shared/wire-peer.js';
+import { desktopBots } from './bots.js';
 import { BrowserBinding } from './browser-binding.js';
 import { DesktopCollaborationBridge } from './collaboration-bridge.js';
 import { handleDesktopConfigRpc } from './config-handlers.js';
@@ -183,6 +185,7 @@ import { V0118HostController } from './v0118-host-handlers.js';
 
 /** 单 utility Host 的资源所有者；所有父子会话显式共享同一个工作区租约协调器。 */
 export class DesktopHost {
+  private bots?: BotRuntime;
   readonly workspaces: Workspaces;
   readonly observability: HostObservabilityHub;
   readonly settings: SettingsService;
@@ -416,6 +419,14 @@ export class DesktopHost {
       grants: this.remoteGrants,
       history: new RemoteHistory(this.workspaces),
       external: this.external,
+      bots: () => {
+        this.bots ??= new BotRuntime({
+          homeDirectory: this.workspaces.home,
+          leaseCoordinator: this.kernel.leases,
+          logger: this.observability.logger,
+        });
+        return this.bots;
+      },
       renameSession: (workspaceId, conversationId, title) =>
         this.renameConversation(workspaceId, conversationId, title),
       pinSession: (workspaceId, conversationId, pinned) =>
@@ -1029,6 +1040,20 @@ export class DesktopHost {
         throw new Error('FORBIDDEN');
       case 'run.steer':
         return this.v0118.handleRunSteer(this.validatedParams(method, params));
+      case 'bots.workbench': {
+        const p = this.validatedParams(method, params);
+        const { root } = this.workspaces.get(p.workspaceId, true);
+        this.bots ??= new BotRuntime({
+          homeDirectory: this.workspaces.home,
+          leaseCoordinator: this.kernel.leases,
+          logger: this.observability.logger,
+        });
+        const view = await desktopBots(this.bots, root, p.action);
+        this.workspaces.get(p.workspaceId, true);
+        if (p.action.type !== 'read')
+          await this.notify({ type: 'project.changed', workspaceId: p.workspaceId }, 'control');
+        return view;
+      }
       case 'project.tools':
         return this.v0119.handle(this.validatedParams(method, params));
       case 'gtd.getState':

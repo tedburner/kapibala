@@ -86,7 +86,7 @@ export function ExternalCustomSection({
   return (
     <SettingSection
       title="自定义与社区 ACP 代理"
-      description="通过标准输入输出（stdio NDJSON）接入任意兼容 Agent Client Protocol 的本机命令。"
+      info="通过标准输入输出（stdio NDJSON）接入任意兼容 Agent Client Protocol 的本机命令。"
       actions={
         <div className="kpbl-row-title-line">
           <Button

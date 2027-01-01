@@ -12,6 +12,7 @@ import {
   swarmPlan,
 } from '@kiturone/kapibala';
 import type { BoardScheduler } from '../boards/scheduler.js';
+import type { FrozenBotMemberSnapshot } from '../bots/swarm.js';
 import { redactCommonSecrets } from '../redaction.js';
 import { withFileLockSync } from '../resource/file-lock.js';
 import type { SwarmApplication } from './application.js';
@@ -69,6 +70,7 @@ export interface SwarmRecord {
   bindings?: PreviewOptions['bindings'];
   models?: Record<string, string>;
   modelDigest?: string;
+  botSnapshots?: Record<string, FrozenBotMemberSnapshot>;
   syncPending?: boolean;
   root?: { cardId: string; revision: string; reserved?: boolean };
   agents: Record<string, string>;
@@ -101,6 +103,7 @@ export class SwarmService {
       planner?: ReturnType<typeof planner>;
       models?: (plan: SwarmPlan, bindings?: PreviewOptions['bindings']) => Record<string, string>;
       modelDigest?: (plan: SwarmPlan, bindings?: PreviewOptions['bindings']) => string | undefined;
+      verifyBotSnapshot?: (snapshot: FrozenBotMemberSnapshot) => void;
       isolation?: SwarmIsolation;
       boards?: BoardScheduler;
       logger?: EventLogger;
@@ -458,6 +461,9 @@ export class SwarmService {
   }
 
   private assertModelUnchanged(run: SwarmRecord) {
+    if (run.botSnapshots && this.options.verifyBotSnapshot) {
+      for (const snap of Object.values(run.botSnapshots)) this.options.verifyBotSnapshot(snap);
+    }
     if (!run.modelDigest || !this.options.modelDigest) return;
     if (this.options.modelDigest(run.state.plan, run.bindings) !== run.modelDigest)
       throw new Error('SWARM_MODEL_CHANGED');

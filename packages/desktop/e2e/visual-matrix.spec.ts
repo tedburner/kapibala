@@ -59,6 +59,22 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
   const app = await launchDesktop({ args: [path.resolve('.')], env });
   const page = await firstWindow(app);
   const measurements: unknown[] = [];
+  // 可访问名称和 title 都会保留原文，需检查标签本身及换行后所在按钮是否真的容得下。
+  async function checkSettingsLabels(settings: Locator) {
+    const labels = settings.locator('.kpbl-settings-tab-label');
+    await expect(labels.first()).toBeVisible();
+    const clipped = await labels.evaluateAll((nodes) =>
+      nodes
+        .filter((label) => {
+          const tab = label.closest('[role="tab"]')!;
+          return [label, tab].some(
+            (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+          );
+        })
+        .map((label) => label.textContent),
+    );
+    expect.soft(clipped, '最小窗口下设置导航应完整显示，可换行').toEqual([]);
+  }
   async function checkSurface(surface: Locator, name: string, expectedMaxWidth?: number) {
     await expect(surface).toBeVisible();
     await expect
@@ -144,6 +160,9 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       path: path.join(artifacts, 'sidebar-light-1280.png'),
       animations: 'disabled',
     });
+    // 创建项目对话框关闭后，先等操作恢复，避免把按钮由禁用变为可用计入主题过渡。
+    await expect(page.getByRole('button', { name: /会话空间：|选择空间/ })).toBeEnabled();
+    await expect(page.getByRole('button', { name: /会话模式/ })).toBeEnabled();
     const themeFrames = await measureThemeSwitchFrames(page, async () => {
       await page.evaluate(() => window.kapibala.preferences.update('dark'));
       await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
@@ -260,6 +279,7 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       await inlineRail.getByRole('button', { name: '打开设置', exact: true }).click();
       const settingsZh = page.getByRole('region', { name: '设置中心', exact: true });
       await expect(settingsZh).toBeVisible();
+      await checkSettingsLabels(settingsZh);
       await settingsZh.getByRole('combobox', { name: '界面语言', exact: true }).click();
       await page.getByRole('option', { name: 'English', exact: true }).click();
       const settingsEn = page.getByRole('region', { name: 'Settings Center', exact: true });
@@ -267,10 +287,71 @@ test('全局浮层密度在常规、最窄、最低和最小窗口下保持边�
       await checkSurface(settingsEn, 'en-settings-general-800-600');
       await settingsEn.getByRole('tab', { name: 'Models & Providers', exact: true }).click();
       await checkSurface(settingsEn, 'en-settings-providers-800-600');
+      await checkSettingsLabels(settingsEn);
+      // 仅核对隔离目录中的内置服务商和控件，用户命名的模型允许保留中文。
+      const toolbar = settingsEn.locator('.kpbl-providers-toolbar');
+      const search = toolbar.getByRole('searchbox');
+      const vendors = settingsEn.locator('.kpbl-vendor-list');
+      await expect(vendors.getByText('OpenAI', { exact: true })).toBeVisible();
+      expect.soft(await search.getAttribute('placeholder')).toMatch(/search/i);
+      expect.soft(await search.getAttribute('aria-label')).toMatch(/search/i);
+      expect.soft(await toolbar.getByRole('button').innerText()).toMatch(/add|new/i);
+      expect.soft(await vendors.textContent()).not.toMatch(/\p{Script=Han}/u);
+      const credentials = settingsEn
+        .locator('.kpbl-vendor-detail .kpbl-setting-section-head')
+        .first();
+      expect.soft(await credentials.innerText()).not.toMatch(/\p{Script=Han}/u);
+      const back = settingsEn.locator('.kpbl-settings-back-btn svg');
+      expect.soft((await back.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(12);
+      const custom = vendors.getByText('Custom endpoints', { exact: true });
+      expect
+        .soft(await custom.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeLessThanOrEqual(1);
       await page.screenshot({
         path: path.join(artifacts, 'settings-en-800-600.png'),
         animations: 'disabled',
       });
+      await page.evaluate(() => window.kapibala.preferences.update('dark'));
+      await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+      await page.screenshot({
+        path: path.join(artifacts, 'settings-en-dark-800-600.png'),
+        animations: 'disabled',
+      });
+      await page.evaluate(() => window.kapibala.preferences.update('light'));
+      await expect(page.locator('html')).toHaveAttribute('data-mode', 'light');
+      // 缩放改变 CSS 视口，验证真实导航和内容区，而非仅检查禁止溢出的外壳。
+      const originalZoom = await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].webContents.getZoomFactor(),
+      );
+      const initialWidth = await page.evaluate(() => innerWidth);
+      for (const factor of [1.25, 1.5, 1]) {
+        await app.evaluate(
+          ({ BrowserWindow }, zoom) =>
+            BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(zoom),
+          originalZoom * factor,
+        );
+        await expect
+          .poll(async () =>
+            Math.abs((await page.evaluate(() => innerWidth)) - initialWidth / factor),
+          )
+          .toBeLessThan(2);
+        if (factor === 1) continue;
+        await checkSettingsLabels(settingsEn);
+        const main = settingsEn.locator('.kpbl-settings-main');
+        expect
+          .soft(await main.evaluate((el) => el.scrollWidth - el.clientWidth))
+          .toBeLessThanOrEqual(1);
+        // DevTools 在非 1 倍缩放下会裁切右下角，直接读取窗口的完整像素。
+        const captured = await app.evaluate(async ({ BrowserWindow }) =>
+          (await BrowserWindow.getAllWindows()[0].webContents.capturePage())
+            .toPNG()
+            .toString('base64'),
+        );
+        fs.writeFileSync(
+          path.join(artifacts, `settings-en-zoom-${factor}.png`),
+          Buffer.from(captured, 'base64'),
+        );
+      }
       await settingsEn.getByRole('button', { name: 'Back to Workspace', exact: true }).click();
       await expect(inlineRail).toBeVisible();
       await inlineRail.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();

@@ -4,7 +4,11 @@ import path from 'node:path';
 import type { EventLogger } from '@kiturone/kapibala';
 import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
 import { FeishuBridgeClient, decodeFeishuProtoFrame, encodeFeishuProtoFrame } from './feishu.js';
-import { type ChannelBatchExecutor, ChannelSessionRouter } from './session-router.js';
+import {
+  type ChannelBatchExecutor,
+  type ChannelBotInterceptor,
+  ChannelSessionRouter,
+} from './session-router.js';
 import { SlackSocketBridgeClient } from './slack.js';
 import type { ChannelKind } from './types.js';
 
@@ -157,6 +161,7 @@ export class ChannelBridgeManager {
       readonly logger?: EventLogger;
       readonly fetchImpl?: typeof fetch;
       readonly onBatch: ChannelBatchExecutor;
+      readonly botInterceptor?: ChannelBotInterceptor;
     },
   ) {}
 
@@ -221,6 +226,7 @@ export class ChannelBridgeManager {
         },
         this.options.onBatch,
         this.options.logger,
+        this.options.botInterceptor,
       );
       this.feishuRouter = router;
       this.feishuClient = new FeishuBridgeClient(
@@ -243,6 +249,7 @@ export class ChannelBridgeManager {
         },
         this.options.onBatch,
         this.options.logger,
+        this.options.botInterceptor,
       );
       this.slackRouter = router;
       this.slackClient = new SlackSocketBridgeClient(

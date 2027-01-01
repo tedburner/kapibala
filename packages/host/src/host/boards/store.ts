@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
 import type { Board, BoardCard, BoardsLedgerFile } from './types.js';
+import { requiresV3, sharedAssignee, sharedText, validateBindings } from './v3.js';
 
 /** 构造参数。 */
 export interface BoardsStoreOptions {
@@ -48,9 +49,10 @@ export function serializeSharedBoardsJson(
         .filter((c) => c.boardId === board.id)
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
         .map((c) => ({
-          agent: c.agent ?? null,
-          ...(c.swarmRunId ? { execution: 'swarm' } : {}),
-          body: c.body,
+          agent: requiresV3(c) ? null : (c.agent ?? null),
+          ...sharedAssignee(c),
+          ...(c.swarmRunId || c.executionSpec?.kind === 'swarm' ? { execution: 'swarm' } : {}),
+          body: sharedText(c.body),
           column: c.column,
           createdAt: c.createdAt,
           dependsOn: [...c.dependsOn].sort(),
@@ -60,8 +62,8 @@ export function serializeSharedBoardsJson(
           priority: c.priority,
           readiness: c.readiness,
           startedAt: c.startedAt ?? null,
-          tags: [...c.tags].sort(),
-          title: c.title,
+          tags: c.tags.map(sharedText).sort(),
+          title: sharedText(c.title),
           updatedAt: c.updatedAt,
           useWorktree: c.useWorktree ?? null,
         }));
@@ -72,16 +74,16 @@ export function serializeSharedBoardsJson(
         defaultAgent: board.defaultAgent,
         defaultWorktree: board.defaultWorktree,
         id: board.id,
-        name: board.name,
+        name: sharedText(board.name),
         parallel: board.parallel,
         updatedAt: board.updatedAt,
       };
     });
-  const version = sharedBoards.some((board) =>
-    board.cards.some((card) => card.execution === 'swarm'),
-  )
-    ? 2
-    : 1;
+  const version = sharedBoards.some((b) => b.cards.some((c) => c.assigneeKind))
+    ? 3
+    : sharedBoards.some((board) => board.cards.some((card) => card.execution === 'swarm'))
+      ? 2
+      : 1;
   return `${JSON.stringify({ version, boards: sharedBoards }, null, 2)}\n`;
 }
 
@@ -102,13 +104,19 @@ export class BoardsStore {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<BoardsLedgerFile>;
       if (
-        (parsed.version !== 1 && parsed.version !== 2) ||
+        (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) ||
         !Array.isArray(parsed.boards) ||
         !Array.isArray(parsed.cards)
       ) {
         throw new Error('BOARD_LEDGER_INVALID');
       }
-      return { version: parsed.version, boards: parsed.boards, cards: parsed.cards };
+      const ledger = {
+        version: parsed.version,
+        boards: parsed.boards,
+        cards: parsed.cards,
+      } as BoardsLedgerFile;
+      validateBindings(ledger);
+      return ledger;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         throw new Error('BOARD_LEDGER_UNREADABLE');
@@ -129,15 +137,28 @@ export class BoardsStore {
   /** 仅限已持有项目锁的调用者。上一次共享的最后一块板也需要同步清空。 */
   commit(ledger: BoardsLedgerFile): void {
     const previous = this.load();
+    if (previous.version === 3 && ledger.version !== 3) throw Error('BOARD_LEDGER_STALE');
+    if (ledger.cards.some(requiresV3)) ledger = { ...ledger, version: 3 };
+    validateBindings(ledger);
+    const migrating = ledger.version === 3 && previous.version !== 3;
+    if (
+      migrating &&
+      previous.cards.some(
+        (c) => c.column === 'doing' || ['running', 'dispatched'].includes(c.runStatus),
+      )
+    )
+      throw Error('BOT_BOARD_BUSY');
     const upgrading =
+      ledger.version !== 3 &&
       previous.version === 1 &&
       (ledger.version === 2 || ledger.cards.some((card) => card.swarmRunId));
-    if (previous.version === 2 || upgrading) {
+    if (ledger.version !== 3 && (previous.version === 2 || upgrading)) {
       if (upgrading && previous.cards.some((c) => c.column === 'doing' && !c.swarmRunId))
         throw new Error('SWARM_BOARD_BUSY');
       ledger = { ...ledger, version: 2 };
     }
     const syncedRoots = new Set<string>();
+    const pending = new Map<string, string>();
     for (const board of [...previous.boards, ...ledger.boards]) {
       if (
         board.syncToProject &&
@@ -156,26 +177,28 @@ export class BoardsStore {
       );
       const boardIds = new Set(rootBoards.map((b) => b.id));
       const rootCards = ledger.cards.filter((c) => boardIds.has(c.boardId));
-      if (!rootBoards.length) {
-        const old = previous.boards.filter(
-          (b) => b.syncToProject && fs.realpathSync.native(b.workspaceRoot) === root,
-        );
-        const dest = path.join(targetDir, 'boards.json');
-        if (
-          !fs.existsSync(dest) ||
-          fs.readFileSync(dest, 'utf8') !== serializeSharedBoardsJson(old, previous.cards)
-        )
-          continue;
-      }
-      writeTextFileAtomic(
-        path.join(targetDir, 'boards.json'),
-        serializeSharedBoardsJson(rootBoards, rootCards),
+      const old = previous.boards.filter(
+        (b) => b.syncToProject && fs.realpathSync.native(b.workspaceRoot) === root,
       );
+      const dest = path.join(targetDir, 'boards.json');
+      if (fs.lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink())
+        throw Error('BOARD_SYNC_PATH_DENIED');
+      const current = fs.existsSync(dest) ? fs.readFileSync(dest, 'utf8') : undefined;
+      const desired = serializeSharedBoardsJson(rootBoards, rootCards);
+      if (current === desired) continue;
+      if (
+        old.length
+          ? current !== serializeSharedBoardsJson(old, previous.cards)
+          : current !== undefined && current !== serializeSharedBoardsJson([], [])
+      )
+        throw Error('BOARD_SYNC_CONFLICT');
+      pending.set(dest, desired);
     }
-    if (upgrading) {
-      const backup = `${this.filePath}.v1.backup`;
+    if (upgrading || migrating) {
+      const backup = `${this.filePath}.v${previous.version}.backup`;
       writeTextFileAtomic(backup, JSON.stringify(previous));
     }
+    for (const [dest, desired] of pending) writeTextFileAtomic(dest, desired);
     writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
   }
 }

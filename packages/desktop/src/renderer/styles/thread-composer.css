@@ -267,11 +267,12 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-start;
-    gap: var(--kpbl-space-2);
+    gap: var(--kpbl-space-1) var(--kpbl-space-2);
     min-height: var(--kpbl-control-xs);
   }
 
   .kpbl-turn-actions {
+    min-width: 0;
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
@@ -380,7 +381,13 @@
     }
   }
 
+  .kpbl-turn-actions:focus-within {
+    transition-duration: 0s;
+  }
+
   .kpbl-turn-meta {
+    min-width: 0;
+    overflow-wrap: anywhere;
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
@@ -804,7 +811,8 @@
   }
 
   .kpbl-omni-card:focus-within {
-    border-color: var(--kpbl-line-strong);
+    border-color: var(--kpbl-focus);
+    box-shadow: 0 0 0 3px var(--kpbl-bg-subtle), var(--kpbl-shadow-card);
   }
 
   .kpbl-omni-chips {
@@ -816,7 +824,8 @@
 
   .kpbl-ref-chip {
     display: inline-flex;
-    max-width: 240px;
+    min-width: 0;
+    max-width: min(100%, 240px);
     height: var(--kpbl-control-xs);
     align-items: center;
     gap: 4px;
@@ -867,11 +876,11 @@
     align-items: center;
     gap: var(--kpbl-space-1);
     overflow-x: auto;
-    scrollbar-width: none;
+    scrollbar-width: thin;
   }
 
-  .kpbl-omni-controls::-webkit-scrollbar {
-    display: none;
+  .kpbl-omni-controls .kpbl-btn:focus-visible {
+    outline-offset: -2px;
   }
 
   .kpbl-omni-controls > * {
@@ -941,7 +950,7 @@
 
   .kpbl-queued-label {
     flex: none;
-    color: var(--kpbl-pulse);
+    color: var(--kpbl-pulse-ink);
     font-weight: 600;
   }
 

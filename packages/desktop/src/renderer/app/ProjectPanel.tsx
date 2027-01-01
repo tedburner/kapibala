@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DesktopAPI, Output, Params } from '../../shared/contracts.js';
+import { useI18n } from '../i18n.js';
 import { useShellStore } from '../stores/index.js';
 import { BoardsStage } from '../surfaces/boards/BoardsStage.js';
 import { PlanApprovalCard } from '../surfaces/thread/PlanApprovalCard.js';
 import { LspDiagnosticsPanel } from '../surfaces/workbench/LspDiagnosticsPanel.js';
+import { Button, Switch } from '../ui/index.js';
+import { BotsPanel } from './BotsPanel.js';
 import { SwarmDelivery, refreshSwarmDelivery } from './SwarmDelivery.js';
 import { HostRecoveryBanner, classifyErrorBannerKind, failureMessage } from './desktop-helpers.js';
 
@@ -26,7 +29,8 @@ export function ProjectPanel({
   open: (id: string) => void;
   modeChanged: (mode: NonNullable<View['mode']>) => void;
 }) {
-  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory'>();
+  const { t } = useI18n();
+  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory' | 'bots'>();
   const [view, setView] = useState<View>();
   const [memory, setMemory] = useState<View['memory']>();
   const [error, setError] = useState('');
@@ -74,10 +78,27 @@ export function ProjectPanel({
       off();
     };
   }, [api, workspaceId, sessionId, run]);
+  // 原生模态层隔离背景快捷键与 Tab 顺序，项目切换或关闭时把焦点还给入口。
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const openPanel = (button: HTMLButtonElement, next: NonNullable<typeof page>) => {
+    opener.current = button;
+    setPage(next);
+  };
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!page) {
+      opener.current?.focus({ preventScroll: true });
+      opener.current = null;
+      return;
+    }
+    if (!node) return;
+    node.showModal();
+    return () => node.close();
+  }, [page]);
   if (!api.projectTools) return null;
   const board = view?.board;
   const plan = view?.plan;
-  const button = 'rounded-md px-2 py-1 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-50';
   const review = (
     decision: 'approve' | 'revise' | 'cancel',
     feedback?: string,
@@ -86,24 +107,47 @@ export function ProjectPanel({
     plan &&
     void run({ type: 'review', decision, feedback, revisedPlan, requestId: plan.requestId });
   return (
-    <div className="kpbl-no-drag shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 py-1 text-[var(--text-secondary)]">
-      <nav aria-label="项目工具" className="flex items-center gap-2">
-        <button type="button" className={button} onClick={() => setPage('boards')}>
-          项目看板{board?.cards.some((c) => c.needsYou) ? ' · 待处理' : ''}
-        </button>
-        <button type="button" className={button} onClick={() => setPage('diagnostics')}>
-          代码诊断{view?.diagnostics.errorCount ? ` · ${view.diagnostics.errorCount}` : ''}
-        </button>
-        <button
-          type="button"
-          className={button}
-          onClick={() => {
-            setPage('memory');
+    <div className="kpbl-no-drag kpbl-project-strip">
+      <nav aria-label={t('projectPanel.tools')} className="kpbl-project-tools">
+        {api.bots && (
+          <Button
+            size="sm"
+            variant="ghost"
+            leadingIcon="brain"
+            onClick={(event) => openPanel(event.currentTarget, 'bots')}
+          >
+            {t('projectPanel.bots')}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          leadingIcon="clipboard-text"
+          onClick={(event) => openPanel(event.currentTarget, 'boards')}
+        >
+          {t('projectPanel.boards')}
+          {board?.cards.some((c) => c.needsYou) ? ` · ${t('projectPanel.pending')}` : ''}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          leadingIcon="pulse"
+          onClick={(event) => openPanel(event.currentTarget, 'diagnostics')}
+        >
+          {t('projectPanel.diagnostics')}
+          {view?.diagnostics.errorCount ? ` · ${view.diagnostics.errorCount}` : ''}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          leadingIcon="note-pencil"
+          onClick={(event) => {
+            openPanel(event.currentTarget, 'memory');
             void run({ type: 'stats' });
           }}
         >
-          记忆索引
-        </button>
+          {t('projectPanel.memory')}
+        </Button>
       </nav>
       {sessionId && swarmScope && (
         <SwarmDelivery
@@ -129,40 +173,53 @@ export function ProjectPanel({
         />
       )}
       {page && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-8">
-          <dialog
-            open
-            aria-label="项目工作台"
-            className="flex h-[80vh] w-full max-w-5xl flex-col overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4 shadow-xl"
-          >
-            <div className="mb-2 flex items-center justify-between text-sm">
-              <strong>
-                {page === 'memory' ? '记忆索引' : page === 'diagnostics' ? '代码诊断' : '任务管理'}
-              </strong>
+        <dialog
+          ref={dialog}
+          aria-label={t('projectPanel.dialog')}
+          className="kpbl-project-dialog"
+          onCancel={() => setPage(undefined)}
+        >
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--kpbl-line-subtle)] bg-[var(--kpbl-bg-surface)] px-5 py-3 text-sm">
+            <strong className="text-[var(--kpbl-text-base)] font-semibold text-[var(--kpbl-ink-strong)]">
+              {
+                {
+                  memory: t('projectPanel.memory'),
+                  diagnostics: t('projectPanel.diagnostics'),
+                  boards: t('projectPanel.tasks'),
+                  bots: t('projectPanel.bots'),
+                }[page]
+              }
+            </strong>
+            <div className="flex items-center gap-3">
               {board && page === 'boards' && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={board.defaultWorktree}
-                    onChange={(e) =>
-                      void run({ type: 'settings', defaultWorktree: e.target.checked })
-                    }
-                  />{' '}
-                  使用独立 Git 工作树
-                </label>
+                <Switch
+                  size="sm"
+                  label={t('projectPanel.tree')}
+                  checked={board.defaultWorktree}
+                  onCheckedChange={(defaultWorktree) =>
+                    void run({ type: 'settings', defaultWorktree })
+                  }
+                />
               )}
-              <button type="button" className={button} onClick={() => setPage(undefined)}>
-                关闭工作台
-              </button>
+              <Button size="sm" variant="outline" onClick={() => setPage(undefined)}>
+                {t('projectPanel.close')}
+              </Button>
             </div>
-            {error && <p role="alert">{error}</p>}
+          </div>
+          <div className="kpbl-project-content" data-page={page}>
+            {error && (
+              <p role="alert" className="kpbl-settings-error mb-3">
+                {error}
+              </p>
+            )}
+            {page === 'bots' && <BotsPanel key={workspaceId} workspaceId={workspaceId} api={api} />}
             {page === 'boards' &&
               (board ? (
                 <BoardsStage
                   {...board}
                   onToggleAutoClaim={(autoClaim) => void run({ type: 'settings', autoClaim })}
                   onChangeParallel={(parallel) => void run({ type: 'settings', parallel })}
-                  onCreateCard={(input) => void run({ type: 'create', ...input })}
+                  onCreateCard={(input) => run({ type: 'create', ...input })}
                   onToggleReadiness={(cardId, readiness) =>
                     void run({ type: 'ready', cardId, readiness })
                   }
@@ -267,14 +324,15 @@ export function ProjectPanel({
                   }}
                 />
               ) : (
-                <button
-                  type="button"
-                  className={button}
+                <Button
+                  size="sm"
+                  variant="solid"
+                  leadingIcon="plus"
                   disabled={busy || !view}
                   onClick={() => void run({ type: 'createBoard', worktree: false })}
                 >
-                  创建项目看板
-                </button>
+                  创建{t('projectPanel.boards')}
+                </Button>
               ))}
             {page === 'diagnostics' && view && <LspDiagnosticsPanel {...view.diagnostics} />}
             {page === 'memory' && (
@@ -289,18 +347,18 @@ export function ProjectPanel({
                   ) : (
                     <p>当前运行时使用文本检索，无法执行 SQL。</p>
                   ))}
-                <button
-                  type="button"
-                  className={button}
+                <Button
+                  size="sm"
+                  variant="outline"
                   disabled={busy || !memory?.available}
                   onClick={() => void run({ type: 'rebuild' })}
                 >
                   重建索引
-                </button>
+                </Button>
               </div>
             )}
-          </dialog>
-        </div>
+          </div>
+        </dialog>
       )}
     </div>
   );

@@ -202,7 +202,7 @@ export function ChannelsPage({ hostDown, report }: ChannelsPageProps) {
     <div className="kpbl-settings-stack" data-testid="settings-channels-page">
       <SettingSection
         title={isEn ? 'Feishu / Lark Bot' : '飞书 / Lark 机器人'}
-        description={
+        info={
           isEn
             ? 'Outbound WebSocket long connection with zero public URL exposure. Credentials are stored locally with 0600 permissions.'
             : '官方出站长连接（零公网 URL 暴露）；凭据仅存本机 0600 权限文件，不回显明文密钥。'
@@ -296,7 +296,7 @@ export function ChannelsPage({ hostDown, report }: ChannelsPageProps) {
 
       <SettingSection
         title={isEn ? 'Slack Bot (Socket Mode)' : 'Slack 机器人（Socket Mode）'}
-        description={
+        info={
           isEn
             ? 'Socket Mode outbound connection requiring both Bot Token and App-Level Token.'
             : '基于 Socket Mode 的零公网暴露连接，需要配置 Bot Token 与 App-Level Token。'

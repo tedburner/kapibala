@@ -1,5 +1,6 @@
 import { PRIMARY_MODEL_ROLES, ROUTABLE_MODEL_ROLES } from '@kiturone/kapibala-host/internal';
 import { isInteractiveTerminal } from '../input-coordinator.js';
+import { BOTS_COMMAND_DEFINITION } from './bots.js';
 import { validateBranchCommandArgs } from './branch.js';
 import { validateCheckpointsCommandArgs } from './checkpoints.js';
 import { CRON_COMMAND_DEFINITION } from './cron.js';
@@ -43,12 +44,10 @@ const integer = (args: string[], maximum = Number.MAX_SAFE_INTEGER) =>
       Number(args[0]) > maximum))
     ? '参数必须为范围内的正整数'
     : undefined;
-const settings = (args: string[]) =>
-  !args.length ||
-  (args[0] === 'setup' && args.length === 1) ||
-  (args[0] === 'default' && args.length === 2)
-    ? undefined
-    : '使用 setup 或 default <id>';
+function settings(args: string[]) {
+  if (!args.length || (args[0] === 'setup' && args.length === 1)) return;
+  if (args[0] !== 'default' || args.length !== 2) return '使用 setup 或 default <id>';
+}
 // /model 的参数白名单：无参、key [id]、setup、set-default <id>、route <主任务角色>、
 // 显式角色绑定 <角色> <id>，以及裸 <id> 直切。
 const model = (args: string[]) =>
@@ -631,6 +630,7 @@ export const COMMAND_CATALOG: readonly CommandDefinition[] = [
     validate: validateExternalCommandArgs,
   },
   CRON_COMMAND_DEFINITION,
+  BOTS_COMMAND_DEFINITION,
   REVIEW_COMMAND_DEFINITION,
   ...V0115_COMMAND_DEFINITIONS,
   {

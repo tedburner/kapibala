@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { botParams, botResult } from './bots-contracts.js';
 import {
   type V0114DesktopApiExtension,
   V0114_PARAMS,
@@ -1616,6 +1617,7 @@ export const PARAMS = {
   ...V0116_PARAMS,
   ...V0118_PARAM_SCHEMAS,
   'project.tools': projectRequest,
+  'bots.workbench': botParams,
   'preferences.read': empty,
   'preferences.update': preferencesPatch,
   'workspace.openDefault': empty,
@@ -2617,6 +2619,7 @@ export const RESULTS = {
   ...V0116_RESULTS,
   ...V0118_RESULT_SCHEMAS,
   'project.tools': projectView,
+  'bots.workbench': botResult,
   'preferences.read': DesktopPreferencesSchema,
   'preferences.update': empty,
   'workspace.openDefault': workspace,
@@ -3112,6 +3115,7 @@ export type DesktopAPI = V019DesktopApiExtension &
   V0116DesktopApiExtension &
   V0118DesktopApiExtension & {
     projectTools?(params: Params<'project.tools'>): Promise<Output<'project.tools'>>;
+    bots?(params: Params<'bots.workbench'>): Promise<Output<'bots.workbench'>>;
     /** 首帧仅返回 Main 验证来源后的主题枚举，不访问文件或提供同步业务调用。 */
     initialTheme(): 'light' | 'dark';
     ready(): Promise<void>;
@@ -3430,14 +3434,9 @@ export type DesktopAPI = V019DesktopApiExtension &
     onEvent(listener: (event: Notification) => void | Promise<void>): () => void;
   };
 export { encodedBytes } from './encoding.js';
+const DATA_LANE_RE =
+  /^(?:presentation\.(?:chunk|event)|session\.(?:runtime|inspection)Changed|external\.delta|terminal\.data)$/;
 /** 每跳遵守同一业务分类；后台摘要和观察正文不能占用独立停止容量。 */
 export function notificationLane(type: Notification['type']): 'data' | 'control' {
-  return type === 'presentation.chunk' ||
-    type === 'presentation.event' ||
-    type === 'session.runtimeChanged' ||
-    type === 'session.inspectionChanged' ||
-    type === 'external.delta' ||
-    type === 'terminal.data'
-    ? 'data'
-    : 'control';
+  return DATA_LANE_RE.test(type) ? 'data' : 'control';
 }

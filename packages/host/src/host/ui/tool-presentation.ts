@@ -255,6 +255,8 @@ export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
     chip: (input) => stringInput(input, 'title') || undefined,
   },
   board_list: { label: '查看看板', verb: '查看' },
+  bot_submit_patrol_suggestion: { label: '提交巡检建议', verb: '提交' },
+  bot_propose_memory: { label: '提议记忆', verb: '提议' },
   board_add: {
     label: '新增看板卡片',
     verb: '新增',
