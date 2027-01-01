@@ -1,6 +1,6 @@
 {
   "name": "@kiturone/kapibala-desktop",
-  "version": "0.1.20",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Kapibala Electron 测试构建",
