@@ -57,6 +57,47 @@ it('收件箱确认校验摘要，跨进程重试不重复建卡，未完成卡�
   expect(r.inbox.list(botId)).toHaveLength(1);
   expect(s.deleteCard(result.cardId)).toBe(false);
 });
+it('看板 workspaceRoot 为符号链接或路径别名时仍可与受管 Bot 正常匹配建卡', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-bot-alias-'));
+  dirs.push(home);
+  const root = path.join(home, 'real-root');
+  const alias = path.join(home, 'alias-root');
+  fs.mkdirSync(root);
+  fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  trustProject(createUserSettingsSkeleton(), root, { homeDir: home });
+  const r = new BotRuntime({ homeDirectory: home });
+  const projectKey = r.projectKey(root);
+  const { botId } = r.profiles.create('init', {
+    name: 'CI',
+    slug: 'ci-alias',
+    soul: 'review',
+    allowedProjectKeys: [projectKey],
+  });
+  r.profiles.setStatus('start', botId, 1, 'active');
+  const store = new BoardsStore({ homeDirectory: home, projectKey });
+  const s = new BoardScheduler({ store });
+  // 模拟 macOS /var 符号链接或 Windows 8.3 短路径：看板记录的是未规范化的别名路径。
+  const board = s.createBoard({ name: 'AliasBoard', workspaceRoot: alias, projectKey });
+  if (!board.ok) throw Error(board.message);
+  const boardId = board.value.board.id;
+  const item = r.store.transact((tx) =>
+    r.inbox.submit(
+      tx,
+      { botId, projectKey, taskId: 'cron', sourceSessionId: 'session', sourceRunId: 'run' },
+      { stableIssueId: 'alias-check', title: 'Alias', summary: 'private' },
+    ),
+  );
+  const result = r.inbox.acceptDraft(
+    'accept-alias',
+    botId,
+    item.itemId,
+    item.contentDigest,
+    boardId,
+  );
+  expect(result.cardId).toBeTruthy();
+  expect(r.boards.list(projectKey)).toHaveLength(1);
+  expect(r.boards.assigned(projectKey, botId)).toHaveLength(1);
+});
 afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });

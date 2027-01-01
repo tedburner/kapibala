@@ -6,8 +6,10 @@ const {workerData:d,parentPort}=require('node:worker_threads');
 import(d.entry).then(({SqliteMemoryIndex})=>{
 const index=new SqliteMemoryIndex(d.source);
 const start=Date.now();
-try{parentPort.postMessage({value:index[d.method](...d.args),duration:Date.now()-start})}
+let value;
+try{value=index[d.method](...d.args)}
 finally{index.close()}
+parentPort.postMessage({value,duration:Date.now()-start});
 });
 `;
 

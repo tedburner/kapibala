@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { countActiveWip } from '../boards/helpers.js';
 import { BoardsStore } from '../boards/store.js';
 import type { BoardCard } from '../boards/types.js';
+import { sameWorkspaceRoot } from './boards.js';
 import { loadBot } from './identity.js';
 import type { BotStore } from './store.js';
 import type { BotRequest, BotTriggerRouter } from './trigger-router.js';
@@ -41,7 +42,10 @@ export class BotDispatch {
         const ledger = store.load();
         const c = ledger.cards.find((x) => x.id === cardId);
         const board = ledger.boards.find(
-          (x) => x.id === c?.boardId && x.workspaceRoot === root && x.projectKey === projectKey,
+          (x) =>
+            x.id === c?.boardId &&
+            sameWorkspaceRoot(x.workspaceRoot, root) &&
+            x.projectKey === projectKey,
         );
         if (
           !c ||
@@ -128,7 +132,7 @@ export class BotDispatch {
     const { store, root } = this.project(key);
     const ledger = store.load();
     const b = ledger.boards.find(
-      (x) => x.id === s.boardId && x.projectKey === key && x.workspaceRoot === root,
+      (x) => x.id === s.boardId && x.projectKey === key && sameWorkspaceRoot(x.workspaceRoot, root),
     );
     const c = ledger.cards.find(
       (x) => x.id === s.cardId && x.boardId === s.boardId && x.dispatchId === s.dispatchId,

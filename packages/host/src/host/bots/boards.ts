@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import { buildNewBoardCard } from '../boards/helpers.js';
 import { planSharedImport } from '../boards/shared.js';
 import { BoardsStore } from '../boards/store.js';
@@ -16,6 +17,19 @@ function match(cards: readonly BoardCard[], origin: Origin) {
       c.sourceKey === origin.sourceKey &&
       c.column !== 'done',
   );
+}
+
+/**
+ * 按物理规范路径比对工作区根目录，兼容 macOS `/var` 符号链接与 Windows 8.3 短路径。
+ * 任一路径不存在或无法解析时返回 `false`，不回退到词法拼接以维持信任边界。
+ */
+export function sameWorkspaceRoot(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return fs.realpathSync.native(a) === fs.realpathSync.native(b);
+  } catch {
+    return false;
+  }
 }
 
 /** 调用时已持有 Bot 锁，项目锁内只读写本地账本，绝不等待异步执行。 */
@@ -39,7 +53,7 @@ export class BotBoards {
     const ledger = store.load();
     const boards = new Set(
       ledger.boards
-        .filter((b) => b.workspaceRoot === root && b.projectKey === projectKey)
+        .filter((b) => sameWorkspaceRoot(b.workspaceRoot, root) && b.projectKey === projectKey)
         .map((b) => b.id),
     );
     return ledger.cards
@@ -56,7 +70,7 @@ export class BotBoards {
     const { store, root } = this.store(projectKey);
     const ledger = store.load();
     return ledger.boards
-      .filter((b) => b.projectKey === projectKey && b.workspaceRoot === root)
+      .filter((b) => b.projectKey === projectKey && sameWorkspaceRoot(b.workspaceRoot, root))
       .map((b) => ({
         id: b.id,
         name: b.name,
@@ -107,7 +121,10 @@ export class BotBoards {
           c.sessionId ||
           c.swarmRunId ||
           !ledger.boards.some(
-            (b) => b.id === c.boardId && b.projectKey === projectKey && b.workspaceRoot === root,
+            (b) =>
+              b.id === c.boardId &&
+              b.projectKey === projectKey &&
+              sameWorkspaceRoot(b.workspaceRoot, root),
           )
         )
           throw Error('STALE_CARD');
@@ -131,7 +148,10 @@ export class BotBoards {
     return store.transaction(() => {
       const ledger = store.load();
       const board = ledger.boards.find(
-        (b) => b.id === boardId && b.projectKey === item.projectKey && b.workspaceRoot === root,
+        (b) =>
+          b.id === boardId &&
+          b.projectKey === item.projectKey &&
+          sameWorkspaceRoot(b.workspaceRoot, root),
       );
       if (!board) throw Error('BOARD_NOT_FOUND');
       const existing = match(ledger.cards, item);

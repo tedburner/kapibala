@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { computeNextRunAt } from '../cron/schedule.js';
+import { sameWorkspaceRoot } from './boards.js';
 import { loadBot } from './identity.js';
 import type { BotStore, BotTransaction } from './store.js';
 import type { BotRequest, BotTriggerRouter } from './trigger-router.js';
@@ -136,8 +137,10 @@ export class BotSchedules {
     )
       return false;
     const t = read(tx).find((x) => x.id === s.taskId && x.botId === r.botId);
+    const root = t ? this.root(t.projectKey) : undefined;
     return (
       !!t &&
+      !!root &&
       t.enabled &&
       !t.suspendedByBot &&
       t.patrolMode &&
@@ -145,7 +148,7 @@ export class BotSchedules {
       t.revision === s.scheduleRevision &&
       r.prompt === t.prompt &&
       r.targetProjectKey === t.projectKey &&
-      this.root(t.projectKey) === t.workspaceRoot &&
+      sameWorkspaceRoot(root, t.workspaceRoot) &&
       (s.kind !== 'cron' || s.readOnlyPatrol)
     );
   }
