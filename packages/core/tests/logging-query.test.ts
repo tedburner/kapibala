@@ -68,6 +68,8 @@ describe('M1.1 Core logging domains, SAFE_FIELDS & query engine', () => {
       'host.boards',
       'host.bots',
       'host.bots.trigger',
+      'host.teams',
+      'host.teams.chat',
       'host.swarm',
       'host.memory.index',
       'desktop.main',

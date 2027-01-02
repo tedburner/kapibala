@@ -1,5 +1,6 @@
 import { v0115HostApi } from '@kiturone/kapibala-host/internal';
 import type { CommandDefinition } from './catalog.js';
+import { TEAMS_COMMAND_DEFINITION } from './teams.js';
 
 const { parseAdvisorInput, parseHandoffInput } = v0115HostApi;
 
@@ -44,6 +45,7 @@ export function validateHistoryImportArgs(args: string[]): string | undefined {
 
 /** v0.1.15 新增协作流与余额查询斜杠命令定义集合。 */
 export const V0115_COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
+  TEAMS_COMMAND_DEFINITION,
   {
     name: 'btw',
     interactionLevel: 'none',

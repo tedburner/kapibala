@@ -12,10 +12,10 @@ type Origin = Pick<BotInboxItem, 'projectKey' | 'botId' | 'sourceKey'>;
 function match(cards: readonly BoardCard[], origin: Origin) {
   return cards.find(
     (c) =>
-      c.assignee?.kind === 'bot' &&
-      c.assignee.botId === origin.botId &&
       c.sourceKey === origin.sourceKey &&
-      c.column !== 'done',
+      c.column !== 'done' &&
+      ((c.assignee?.kind === 'bot' && c.assignee.botId === origin.botId) ||
+        (Boolean(c.sourceInboxItemId) && c.assignee?.kind === 'team')),
   );
 }
 
@@ -81,7 +81,7 @@ export class BotBoards {
             title,
             updatedAt,
             column,
-            bindingState,
+            bindingState: bindingState === 'unbound_bot' ? 'unbound_bot' : undefined,
             assigneeLabel,
             readiness,
           })),
@@ -120,6 +120,9 @@ export class BotBoards {
           c.dispatchId ||
           c.sessionId ||
           c.swarmRunId ||
+          c.bindingState === 'unbound_team' ||
+          c.assignee?.kind === 'team' ||
+          c.freezeState?.freezing ||
           !ledger.boards.some(
             (b) =>
               b.id === c.boardId &&

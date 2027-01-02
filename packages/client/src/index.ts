@@ -5,6 +5,7 @@ export {
   type BotsChangeDelta,
   type BotsMergeResult,
 } from './bots.js';
+export { TeamsStore } from './teams.js';
 export {
   GTD_BUCKET_ORDER,
   projectGtdBucket,

@@ -1,10 +1,11 @@
 import type { AutomationTask } from '../cron/types.js';
 
-/** 跨版本责任人引用；v0.2.0 写入器仅产出 user / agent / bot，运行时拒绝 team 和未知分支。 */
+/** 跨版本责任人引用；v0.2.2 正式启用 team 分支。 */
 export type AssigneeRef =
   | { readonly kind: 'user' }
   | { readonly kind: 'agent'; readonly agentId: string }
-  | { readonly kind: 'bot'; readonly botId: string };
+  | { readonly kind: 'bot'; readonly botId: string }
+  | { readonly kind: 'team'; readonly teamId: string };
 
 /** Swarm 成员来源：表达用户选取的来源，派发时再解析为 §3.7 的不可变快照。 */
 export type MemberSource =

@@ -132,6 +132,16 @@ export const DISK_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'sourceKind',
   'amount',
   'grantGeneration',
+  // host.teams & host.teams.chat
+  'teamId',
+  'threadId',
+  'rootRequestId',
+  'seq',
+  'revision',
+  'memberHash',
+  'dispatchMode',
+  'handoffDepth',
+  'attemptRequestId',
   // desktop
   'errorName',
   'componentStackDigest',

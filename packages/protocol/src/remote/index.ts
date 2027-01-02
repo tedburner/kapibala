@@ -164,6 +164,14 @@ export {
   RemoteBotsListParams,
   RemoteBotsListResult,
 } from './bots.js';
+export {
+  RemoteTeamSummary,
+  RemoteTeamsChangedEvent,
+  RemoteTeamsGetSummaryParams,
+  RemoteTeamsGetSummaryResult,
+  RemoteTeamsListParams,
+  RemoteTeamsListResult,
+} from './teams.js';
 /** 本端声明的能力：只列已实现的方法，未交付能力不出现在协商结果里。 */
 export const REMOTE_CAPABILITIES = Object.freeze({
   version: REMOTE_CONTRACT_VERSION,
@@ -174,6 +182,7 @@ export const REMOTE_CAPABILITIES = Object.freeze({
     'multi_route',
     'swarm_read',
     'bots_read',
+    'teams_read',
   ],
   methods: [
     'remote.capabilities',
@@ -195,6 +204,8 @@ export const REMOTE_CAPABILITIES = Object.freeze({
     'swarm.status',
     'bots.list',
     'bots.getSummary',
+    'teams.list',
+    'teams.getSummary',
     'session.rename',
     'session.pin',
     'session.archive',

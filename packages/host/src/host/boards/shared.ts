@@ -39,7 +39,8 @@ export function planSharedImport(root: string, projectKey: string, ledger: Board
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) invalid();
   const raw = fs.readFileSync(file, 'utf8');
   const source = record(JSON.parse(raw));
-  if (source.version !== 1 && source.version !== 2 && source.version !== 3) invalid();
+  if (source.version !== 1 && source.version !== 2 && source.version !== 3 && source.version !== 4)
+    invalid();
   const boards = [...ledger.boards];
   const cards = [...ledger.cards];
   const seen = new Set<string>();
@@ -85,8 +86,9 @@ export function planSharedImport(root: string, projectKey: string, ledger: Board
       const kind = c.assigneeKind;
       if (
         kind !== undefined &&
-        (source.version !== 3 ||
-          !['agent', 'user', 'bot'].includes(String(kind)) ||
+        ((source.version !== 3 && source.version !== 4) ||
+          (kind === 'team' && source.version !== 4) ||
+          !['agent', 'user', 'bot', 'team'].includes(String(kind)) ||
           typeof kind !== 'string')
       )
         invalid();
@@ -124,8 +126,14 @@ export function planSharedImport(root: string, projectKey: string, ledger: Board
         }
       }
       const same = old?.sharedOrigin?.ownership === ownership;
-      const unbound =
-        !same && (kind === 'bot' || old?.assignee?.kind === 'bot' || !!old?.bindingState);
+      const unboundTeam =
+        !same &&
+        (kind === 'team' || old?.assignee?.kind === 'team' || old?.bindingState === 'unbound_team');
+      const unboundBot =
+        !same &&
+        !unboundTeam &&
+        (kind === 'bot' || old?.assignee?.kind === 'bot' || !!old?.bindingState);
+      const unbound = unboundTeam || unboundBot;
       const card: BoardCard = {
         ...(old ??
           buildNewBoardCard(
@@ -139,7 +147,13 @@ export function planSharedImport(root: string, projectKey: string, ledger: Board
         readiness: 'draft',
         updatedAt: Math.max(now, (old?.updatedAt ?? 0) + 1),
         assignee: same ? old?.assignee : unbound ? undefined : { kind: 'user' },
-        bindingState: same ? old?.bindingState : unbound ? 'unbound_bot' : undefined,
+        bindingState: same
+          ? old?.bindingState
+          : unboundTeam
+            ? 'unbound_team'
+            : unboundBot
+              ? 'unbound_bot'
+              : undefined,
         assigneeLabel: same ? old?.assigneeLabel : label,
         executionSpec: c.execution === 'swarm' ? { kind: 'swarm' } : { kind: 'single' },
       };

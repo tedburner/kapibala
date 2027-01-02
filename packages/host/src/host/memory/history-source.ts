@@ -33,7 +33,7 @@ export function parseHistory(raw: string, sessionId: string, mtimeMs: number) {
     if (payload && typeof payload === 'object') {
       if (parsed.type === 'header') {
         if (payload.conversationId !== sessionId) throw new Error('SESSION_ID_MISMATCH');
-        if (payload.botMeta !== undefined) return null;
+        if (payload.botMeta !== undefined || payload.teamMeta !== undefined) return null;
         if (typeof payload.gitBranch === 'string') branch = payload.gitBranch;
         if (typeof payload.createdAt === 'number') createdAt = payload.createdAt;
         continue;

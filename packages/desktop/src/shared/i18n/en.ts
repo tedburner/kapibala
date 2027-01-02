@@ -7,6 +7,7 @@ import type { TranslationKey } from './zh-CN.js';
 export const EN_MESSAGES = {
   'projectPanel.tools': 'Project tools',
   'projectPanel.bots': 'Bots',
+  'projectPanel.teams': 'Teams',
   'projectPanel.boards': 'Board',
   'projectPanel.pending': 'Needs attention',
   'projectPanel.diagnostics': 'Diagnostics',

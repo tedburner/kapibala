@@ -263,6 +263,9 @@ export class RemoteHostEndpoint {
           ...(this.methods.has('bots.list') && this.methods.has('bots.getSummary')
             ? ['bots_read']
             : []),
+          ...(this.methods.has('teams.list') && this.methods.has('teams.getSummary')
+            ? ['teams_read']
+            : []),
         ],
         methods: this.methods.names(),
       };

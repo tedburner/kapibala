@@ -5980,7 +5980,7 @@
                       "type": "string"
                     },
                     "bindingState": {
-                      "enum": ["unbound_bot"],
+                      "enum": ["unbound_bot", "unbound_team"],
                       "type": "string"
                     },
                     "column": {

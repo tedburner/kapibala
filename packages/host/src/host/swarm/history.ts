@@ -57,7 +57,12 @@ export class SwarmHistory {
     if (!stat.isFile() || stat.nlink !== 1) throw new Error('SWARM_INVALID_SNAPSHOT');
     const run = JSON.parse(fs.readFileSync(target, 'utf8')) as SwarmRecord;
     if (
-      run.version !== 1 ||
+      (run.version !== 1 && run.version !== 2) ||
+      (run.version === 2 &&
+        (!run.teamOrigin ||
+          !/^team_[a-f0-9-]{36}$/.test(run.teamOrigin.teamId) ||
+          !Number.isSafeInteger(run.teamOrigin.teamRevision) ||
+          run.teamOrigin.teamRevision < 1)) ||
       !idPattern.test(run.id) ||
       (id !== undefined && run.id !== id) ||
       !Array.isArray(run.state?.posts) ||

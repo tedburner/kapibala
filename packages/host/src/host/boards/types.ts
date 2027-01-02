@@ -20,10 +20,26 @@ export type BoardCardPriority = 'low' | 'medium' | 'high';
 /** 单条卡片状态流转历史事件（单卡上限 40 条）。 */
 export interface BoardCardHistoryEvent {
   readonly at: number;
-  readonly event: 'created' | 'moved' | 'started' | 'submitted' | 'rejected' | 'error' | 'archived';
+  readonly event:
+    | 'created'
+    | 'moved'
+    | 'started'
+    | 'submitted'
+    | 'rejected'
+    | 'error'
+    | 'archived'
+    | 'reassigned';
   readonly from?: BoardColumn;
   readonly to?: BoardColumn;
   readonly note?: string;
+}
+
+/** 改派两阶段冻结态：锁内标记 freezing 立即阻断新派发与迟到回调。 */
+export interface BoardCardFreezeState {
+  readonly freezing: boolean;
+  readonly freezeGeneration: number;
+  readonly previousDispatchId?: string;
+  readonly targetAssignee?: AssigneeRef;
 }
 
 /** 看板任务卡片实体。 */
@@ -32,8 +48,13 @@ export interface BoardCard {
   readonly executionSpec?: ExecutionSpec;
   readonly sourceKey?: string;
   readonly sourceInboxItemId?: string;
-  readonly bindingState?: 'unbound_bot';
+  readonly bindingState?: 'unbound_bot' | 'unbound_team';
   readonly assigneeLabel?: string;
+  /** 负责人归属代次：每次改派递增，阻断旧派发越代回调。 */
+  readonly assignmentRevision?: number;
+  readonly freezeState?: BoardCardFreezeState;
+  /** 群聊冻结上下文快照引用（仅存受管目录，严禁导出至项目共享看板）。 */
+  readonly originSnapshotId?: string;
   readonly sharedOrigin?: {
     boardId: string;
     cardId: string;
@@ -125,9 +146,9 @@ export interface BoardView {
   };
 }
 
-/** v2 含蜂群绑定，v3 含负责人或共享来源，旧宿主必须拒绝解释新账本。 */
+/** v2 含蜂群绑定，v3 含 Bot 负责人或共享来源，v4 含 Team 负责人或改派代次；旧宿主必拒读。 */
 export interface BoardsLedgerFile {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4;
   readonly boards: readonly Board[];
   readonly cards: readonly BoardCard[];
 }

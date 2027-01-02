@@ -7,12 +7,19 @@
  * - 禁止将用户主目录或文件系统根目录作为项目共享同步目标。
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { withFileLockSync, writeTextFileAtomic } from '../resource/file-lock.js';
 import type { Board, BoardCard, BoardsLedgerFile } from './types.js';
-import { requiresV3, sharedAssignee, sharedText, validateBindings } from './v3.js';
+import {
+  requiredLedgerVersion,
+  requiresV3,
+  sharedAssignee,
+  sharedText,
+  validateBindings,
+} from './v3.js';
 
 /** 构造参数。 */
 export interface BoardsStoreOptions {
@@ -79,11 +86,13 @@ export function serializeSharedBoardsJson(
         updatedAt: board.updatedAt,
       };
     });
-  const version = sharedBoards.some((b) => b.cards.some((c) => c.assigneeKind))
-    ? 3
-    : sharedBoards.some((board) => board.cards.some((card) => card.execution === 'swarm'))
-      ? 2
-      : 1;
+  const version = sharedBoards.some((b) => b.cards.some((c) => c.assigneeKind === 'team'))
+    ? 4
+    : sharedBoards.some((b) => b.cards.some((c) => c.assigneeKind))
+      ? 3
+      : sharedBoards.some((board) => board.cards.some((card) => card.execution === 'swarm'))
+        ? 2
+        : 1;
   return `${JSON.stringify({ version, boards: sharedBoards }, null, 2)}\n`;
 }
 
@@ -104,7 +113,10 @@ export class BoardsStore {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<BoardsLedgerFile>;
       if (
-        (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) ||
+        (parsed.version !== 1 &&
+          parsed.version !== 2 &&
+          parsed.version !== 3 &&
+          parsed.version !== 4) ||
         !Array.isArray(parsed.boards) ||
         !Array.isArray(parsed.cards)
       ) {
@@ -137,26 +149,27 @@ export class BoardsStore {
   /** 仅限已持有项目锁的调用者。上一次共享的最后一块板也需要同步清空。 */
   commit(ledger: BoardsLedgerFile): void {
     const previous = this.load();
-    if (previous.version === 3 && ledger.version !== 3) throw Error('BOARD_LEDGER_STALE');
-    if (ledger.cards.some(requiresV3)) ledger = { ...ledger, version: 3 };
+    if (previous.version === 4 && ledger.version < 4) throw Error('BOARD_LEDGER_STALE');
+    if (previous.version === 3 && ledger.version < 3) throw Error('BOARD_LEDGER_STALE');
+    const nextVersion = requiredLedgerVersion(previous.version, ledger);
+    ledger = { ...ledger, version: nextVersion };
     validateBindings(ledger);
-    const migrating = ledger.version === 3 && previous.version !== 3;
+    const migrating = nextVersion > previous.version && nextVersion >= 3;
+    const freezingIds = new Set(
+      ledger.cards.filter((c) => c.freezeState?.freezing).map((c) => c.id),
+    );
     if (
       migrating &&
       previous.cards.some(
-        (c) => c.column === 'doing' || ['running', 'dispatched'].includes(c.runStatus),
+        (c) =>
+          !(nextVersion === 4 && freezingIds.has(c.id)) &&
+          (c.column === 'doing' || ['running', 'dispatched'].includes(c.runStatus)),
       )
     )
       throw Error('BOT_BOARD_BUSY');
-    const upgrading =
-      ledger.version !== 3 &&
-      previous.version === 1 &&
-      (ledger.version === 2 || ledger.cards.some((card) => card.swarmRunId));
-    if (ledger.version !== 3 && (previous.version === 2 || upgrading)) {
-      if (upgrading && previous.cards.some((c) => c.column === 'doing' && !c.swarmRunId))
-        throw new Error('SWARM_BOARD_BUSY');
-      ledger = { ...ledger, version: 2 };
-    }
+    const upgrading = nextVersion === 2 && previous.version === 1;
+    if (upgrading && previous.cards.some((c) => c.column === 'doing' && !c.swarmRunId))
+      throw new Error('SWARM_BOARD_BUSY');
     const syncedRoots = new Set<string>();
     const pending = new Map<string, string>();
     for (const board of [...previous.boards, ...ledger.boards]) {
@@ -167,6 +180,11 @@ export class BoardsStore {
         syncedRoots.add(fs.realpathSync.native(board.workspaceRoot));
       }
     }
+    const syncStateFile = `${this.filePath}.sync-state.json`;
+    const syncState: Record<string, string> = fs.existsSync(syncStateFile)
+      ? JSON.parse(fs.readFileSync(syncStateFile, 'utf8'))
+      : {};
+    const sha = (s: string) => createHash('sha256').update(s).digest('hex');
     for (const root of syncedRoots) {
       const targetDir = path.join(root, '.kapibala');
       fs.mkdirSync(targetDir, { recursive: true });
@@ -186,19 +204,34 @@ export class BoardsStore {
       const current = fs.existsSync(dest) ? fs.readFileSync(dest, 'utf8') : undefined;
       const desired = serializeSharedBoardsJson(rootBoards, rootCards);
       if (current === desired) continue;
+      const lastSynced = syncState[root];
+      const matchesLastSynced =
+        (lastSynced === 'MISSING' && current === undefined) ||
+        (current !== undefined && lastSynced === sha(current));
       if (
-        old.length
+        !matchesLastSynced &&
+        (old.length
           ? current !== serializeSharedBoardsJson(old, previous.cards)
-          : current !== undefined && current !== serializeSharedBoardsJson([], [])
+          : current !== undefined && current !== serializeSharedBoardsJson([], []))
       )
         throw Error('BOARD_SYNC_CONFLICT');
       pending.set(dest, desired);
+      if (!syncState[root]) syncState[root] = current === undefined ? 'MISSING' : sha(current);
     }
     if (upgrading || migrating) {
       const backup = `${this.filePath}.v${previous.version}.backup`;
       writeTextFileAtomic(backup, JSON.stringify(previous));
     }
-    for (const [dest, desired] of pending) writeTextFileAtomic(dest, desired);
+    if (pending.size > 0 && Object.keys(syncState).length > 0) {
+      writeTextFileAtomic(syncStateFile, JSON.stringify(syncState));
+    }
+    // 先原子提交权威账本，再写入项目共享投影并更新成功摘要，支持首次迁移投影失败后幂等重试
     writeTextFileAtomic(this.filePath, `${JSON.stringify(ledger, null, 2)}\n`);
+    for (const [dest, desired] of pending) {
+      writeTextFileAtomic(dest, desired);
+      const root = path.dirname(path.dirname(dest));
+      syncState[root] = sha(desired);
+    }
+    if (pending.size > 0) writeTextFileAtomic(syncStateFile, JSON.stringify(syncState));
   }
 }

@@ -1,5 +1,9 @@
 import type { EventLogger } from '@kiturone/kapibala';
-import type { BotRuntime, ExternalSessionService } from '@kiturone/kapibala-host/internal';
+import type {
+  BotRuntime,
+  ExternalSessionService,
+  TeamRuntime,
+} from '@kiturone/kapibala-host/internal';
 import type { PresentationEvent } from '@kiturone/kapibala-host/view-model';
 import type { Output } from '../../shared/contracts.js';
 import type { RemoteHostEvent, RemoteTransport } from '../../shared/remote-contracts.js';
@@ -27,6 +31,8 @@ export interface RemoteServiceHost {
   readonly external?: ExternalSessionService;
   /** 可选 Bot 运行时提供方；用于 `bots_read` 远端只读摘要投影。 */
   readonly bots?: () => BotRuntime;
+  /** 可选 Team 运行时提供方；用于 `teams_read` 远端只读摘要投影。 */
+  readonly teams?: () => TeamRuntime;
   /** 可选原生会话重命名入口；缺省时回退到 `UNSUPPORTED_METHOD`。 */
   readonly renameSession?: (
     workspaceId: string,

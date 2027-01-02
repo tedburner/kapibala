@@ -22,6 +22,7 @@ export interface PreviewOptions {
   tokens: number;
   budget?: SwarmBudget;
   bindings?: SwarmBindings;
+  teamOrigin?: SwarmRecord['teamOrigin'];
 }
 
 /** 启动前两阶段预留根卡：先持久化预留意图再调看板，仅在确认未绑定时回滚标记。 */
@@ -200,7 +201,11 @@ export function reworkBoardCard(
     swarmPlan(goal, resolvedTemplate),
     { cardId: card.id, revision: swarmCardRevision(card) },
     undefined,
-    { expected, tokens: 0 },
+    {
+      expected,
+      tokens: 0,
+      ...(prior?.id === previousRunId && prior.teamOrigin ? { teamOrigin: prior.teamOrigin } : {}),
+    },
   );
 }
 
@@ -226,6 +231,7 @@ export function revisePreview(
     tokens: current.tokens,
     budget: budget ?? current.budget,
     bindings: current.bindings,
+    ...(current.teamOrigin ? { teamOrigin: current.teamOrigin } : {}),
   });
 }
 
@@ -267,7 +273,8 @@ export function createPreview(
     history.save(prior);
   }
   return {
-    version: 1,
+    version: proposal?.teamOrigin ? 2 : 1,
+    ...(proposal?.teamOrigin ? { teamOrigin: proposal.teamOrigin } : {}),
     id: randomUUID(),
     root,
     createdAt: now,

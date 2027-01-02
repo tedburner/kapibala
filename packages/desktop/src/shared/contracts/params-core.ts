@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { botParams } from '../bots-contracts.js';
 import { workspaceSortSchema } from '../observations.js';
 import { swarmRequest } from '../swarm-contracts.js';
+import { teamParams } from '../teams-contracts.js';
 import { V0118_PARAM_SCHEMAS } from './browser-steer.js';
 import { V0115_PARAMS } from './channels-privacy.js';
 import { V019_PARAMS } from './cron-sandbox.js';
@@ -42,6 +43,7 @@ export const PARAMS_CORE = {
   ...V0118_PARAM_SCHEMAS,
   'project.tools': projectRequest,
   'bots.workbench': botParams,
+  'teams.workbench': teamParams,
   'preferences.read': empty,
   'preferences.update': preferencesPatch,
   'workspace.openDefault': empty,

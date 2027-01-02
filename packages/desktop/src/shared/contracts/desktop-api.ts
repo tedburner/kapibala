@@ -16,6 +16,7 @@ export type DesktopAPI = V019DesktopApiExtension &
   V0118DesktopApiExtension & {
     projectTools?(params: Params<'project.tools'>): Promise<Output<'project.tools'>>;
     bots?(params: Params<'bots.workbench'>): Promise<Output<'bots.workbench'>>;
+    teams?(params: Params<'teams.workbench'>): Promise<Output<'teams.workbench'>>;
     /** 首帧仅返回 Main 验证来源后的主题枚举，不访问文件或提供同步业务调用。 */
     initialTheme(): 'light' | 'dark';
     ready(): Promise<void>;

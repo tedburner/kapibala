@@ -102,6 +102,8 @@ export const REMOTE_WINDOW_METHODS = [
   'swarm.status',
   'bots.list',
   'bots.getSummary',
+  'teams.list',
+  'teams.getSummary',
   'session.rename',
   'session.pin',
   'session.archive',

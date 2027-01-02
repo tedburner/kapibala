@@ -380,6 +380,7 @@ const api: DesktopAPI = {
   ...createV0118PreloadApi(call),
   projectTools: (params) => call('project.tools', params),
   bots: (params) => call('bots.workbench', params),
+  teams: (params) => call('teams.workbench', params),
   checkpoint: {
     list: (params) => call('checkpoint.list', params),
     diff: (params) => call('checkpoint.diff', params),

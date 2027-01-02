@@ -10,11 +10,7 @@ import {
   RemoteSnapshot,
 } from './view.js';
 
-/**
- * 首版远程方法表：方法名、请求与结果一一对应。
- * 前置约束：输入输出都走运行时校验；未知字段默认拒绝，避免两端对同一字段名给出不同含义。
- * 设计取舍：请求与结果分开声明，主机只按本表分发，新增能力必须同时出现在这里和主机白名单。
- */
+/** 首版远程方法表：输入输出均走严格运行时校验，未知字段默认拒绝，主机只按本表分发。 */
 const id = z.string().min(1).max(256);
 const workspaceId = id;
 const subscriptionId = z.uuid();
@@ -594,5 +590,7 @@ export const REMOTE_METHODS = Object.freeze({
   externalQuota: 'external.quota',
   botsList: 'bots.list',
   botsGetSummary: 'bots.getSummary',
+  teamsList: 'teams.list',
+  teamsGetSummary: 'teams.getSummary',
 } as const);
 export type RemoteMethodName = (typeof REMOTE_METHODS)[keyof typeof REMOTE_METHODS];
