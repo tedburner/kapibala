@@ -320,8 +320,9 @@
     transform: translateX(14px);
   }
 
-  /* ---------- Segmented ---------- */
+  /* ---------- Segmented（带独立滑动指示层，首帧与减弱动态零过渡） ---------- */
   .kpbl-segmented {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 2px;
@@ -331,7 +332,31 @@
     background-color: var(--kpbl-bg-subtle);
   }
 
+  .kpbl-segmented-indicator {
+    position: absolute;
+    inset: 2px 0;
+    z-index: 0;
+    clip-path: inset(0 var(--kpbl-seg-r, 100%) 0 var(--kpbl-seg-l, 0px) round var(--kpbl-r-xs));
+    background-color: var(--kpbl-bg-elevated);
+    box-shadow: var(--kpbl-shadow-popover);
+    pointer-events: none;
+  }
+
+  .kpbl-segmented-indicator[data-ready="true"] {
+    transition-property: clip-path;
+    transition-duration: 240ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .kpbl-segmented-indicator[data-ready="true"] {
+      transition-duration: 0ms;
+    }
+  }
+
   .kpbl-segmented-item {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     height: var(--kpbl-control-xs);
     align-items: center;
@@ -359,6 +384,11 @@
     background-color: var(--kpbl-bg-elevated);
     color: var(--kpbl-ink-strong);
     box-shadow: var(--kpbl-shadow-popover);
+  }
+
+  .kpbl-segmented[data-sliding="true"] .kpbl-segmented-item[aria-checked="true"] {
+    background-color: transparent;
+    box-shadow: none;
   }
 
   .kpbl-segmented-item:disabled {
@@ -959,6 +989,16 @@
     background-color: var(--kpbl-bg-surface);
   }
 
+  .kpbl-split-pane[data-dragging="true"] {
+    user-select: none;
+    cursor: col-resize;
+  }
+
+  .kpbl-split-pane[data-dragging="true"] .kpbl-split-left,
+  .kpbl-split-pane[data-dragging="true"] .kpbl-split-right {
+    transition-duration: 0ms;
+  }
+
   .kpbl-split-pane[data-open="true"] .kpbl-split-left {
     min-width: var(--kpbl-pane-left-min);
   }
@@ -1004,6 +1044,16 @@
 
   /* 最小窗口门禁（800px – 1023px）：右工作台自动转为覆盖浮层（017 §2.2）。 */
   @media (max-width: 1023.98px) {
+    .kpbl-split-pane[data-dragging="true"] {
+      user-select: none;
+      cursor: col-resize;
+    }
+
+    .kpbl-split-pane[data-dragging="true"] .kpbl-split-left,
+    .kpbl-split-pane[data-dragging="true"] .kpbl-split-right {
+      transition-duration: 0ms;
+    }
+
     .kpbl-split-pane[data-open="true"] .kpbl-split-left {
       min-width: 0;
     }

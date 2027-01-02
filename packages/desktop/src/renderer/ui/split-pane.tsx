@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  useEffect,
   useRef,
   useState,
 } from 'react';
@@ -78,6 +79,10 @@ export function SplitPane({
   className,
 }: SplitPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const separatorRef = useRef<HTMLDivElement | null>(null);
+  const dragOriginRatioRef = useRef<number | null>(null);
+  const dragMovedRef = useRef(false);
+  const dragPointerIdRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const containerWidth = containerRef.current?.clientWidth;
@@ -94,6 +99,9 @@ export function SplitPane({
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    dragOriginRatioRef.current = ratio;
+    dragMovedRef.current = false;
+    dragPointerIdRef.current = event.pointerId;
     event.currentTarget.setPointerCapture(event.pointerId);
     setDragging(true);
   };
@@ -102,19 +110,62 @@ export function SplitPane({
     if (!dragging || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
+    dragMovedRef.current = true;
     const rightWidth = rect.right - event.clientX;
     commitRatio(rightWidth / rect.width);
   };
+
+  const cancelDrag = (restore = true) => {
+    const pointerId = dragPointerIdRef.current;
+    if (pointerId !== null && separatorRef.current?.hasPointerCapture(pointerId)) {
+      separatorRef.current.releasePointerCapture(pointerId);
+    }
+    const origin = dragOriginRatioRef.current;
+    const moved = dragMovedRef.current;
+    dragPointerIdRef.current = null;
+    dragOriginRatioRef.current = null;
+    dragMovedRef.current = false;
+    setDragging(false);
+    if (restore && moved && origin !== null) onRatioChange?.(origin);
+  };
+
+  const showRight = rightOpen && Boolean(right);
+
+  useEffect(() => {
+    if (!showRight && dragging) {
+      cancelDrag(false);
+    }
+  });
+
+  useEffect(() => {
+    if (!dragging || typeof window === 'undefined') return undefined;
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDrag(true);
+    };
+    window.addEventListener('keydown', onWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true);
+  });
 
   const stopDragging = (event: PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    dragPointerIdRef.current = null;
+    dragOriginRatioRef.current = null;
+    dragMovedRef.current = false;
     setDragging(false);
   };
 
   const handleSeparatorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && dragging) {
+      event.preventDefault();
+      cancelDrag(true);
+      return;
+    }
     const step = event.shiftKey ? 0.05 : 0.02;
     if (event.key === 'ArrowLeft') {
       /* 分隔条向左移动 = 扩大右侧工作台占比。 */
@@ -135,7 +186,6 @@ export function SplitPane({
     }
   };
 
-  const showRight = rightOpen && Boolean(right);
   const rightStyle = {
     '--kpbl-split-right-width': `${(clamped * 100).toFixed(2)}%`,
   } as CSSProperties;
@@ -144,12 +194,14 @@ export function SplitPane({
     <div
       ref={containerRef}
       data-open={showRight ? 'true' : 'false'}
+      data-dragging={dragging ? 'true' : undefined}
       className={className ? `kpbl-split-pane ${className}` : 'kpbl-split-pane'}
     >
       <div className="kpbl-split-left">{left}</div>
       {showRight ? (
         <>
           <div
+            ref={separatorRef}
             role="separator"
             tabIndex={0}
             aria-orientation="vertical"
@@ -162,7 +214,10 @@ export function SplitPane({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={stopDragging}
-            onPointerCancel={stopDragging}
+            onPointerCancel={() => cancelDrag(true)}
+            onLostPointerCapture={() => {
+              if (dragging) cancelDrag(false);
+            }}
             onDoubleClick={() => commitRatio(defaultRatio)}
             onKeyDown={handleSeparatorKeyDown}
           />

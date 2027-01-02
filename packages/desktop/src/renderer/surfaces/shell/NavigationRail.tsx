@@ -1,12 +1,12 @@
 import type { GtdLedgerEntry } from '@kiturone/kapibala-client';
-import { useState } from 'react';
 import { useI18n } from '../../i18n.js';
-import type {
-  InboxItem,
-  WorkspaceHierarchyNode,
-  WorkspaceHierarchyView,
-  WorkspaceHistoryPage,
-  WorkspaceSpace,
+import {
+  type InboxItem,
+  type WorkspaceHierarchyNode,
+  type WorkspaceHierarchyView,
+  type WorkspaceHistoryPage,
+  type WorkspaceSpace,
+  useShellStore,
 } from '../../stores/index.js';
 import { BrandMark, Button, IconButton, Segmented, StatusDot } from '../../ui/index.js';
 import { type GtdSidebarItem, GtdSidebarView } from './GtdSidebarView.js';
@@ -115,8 +115,14 @@ export function NavigationRail({
   onOpenSplitSession,
 }: NavigationRailProps) {
   const { locale, t } = useI18n();
-  const [railViewMode, setRailViewMode] = useState<'tree' | 'gtd'>('tree');
-  const liveGtd = useLiveGtdSidebar({ hierarchies, inboxItems, active: railViewMode === 'gtd' });
+  const isCollapsed = collapsed && !drawerMode;
+  const railViewMode = useShellStore((s) => s.railViewMode);
+  const setRailViewMode = useShellStore((s) => s.setRailViewMode);
+  const liveGtd = useLiveGtdSidebar({
+    hierarchies,
+    inboxItems,
+    active: !isCollapsed && railViewMode === 'gtd',
+  });
   const resolvedGtdItems = gtdItems ?? liveGtd.items;
   const resolvedGtdLedger = gtdLedger ?? liveGtd.ledger;
   const handleSelectGtdSession = (sessionId: string) => {
@@ -131,7 +137,6 @@ export function NavigationRail({
     }
   };
   const handlePatchGtdLedger = onPatchGtdLedger ?? liveGtd.patchLedger;
-  const isCollapsed = collapsed && !drawerMode;
   const isMac = platform === 'darwin';
   const modSymbol = isMac ? '⌘' : 'Ctrl+';
   const hasWaitingApproval = inboxItems.some((item) => item.status === 'waiting_approval');
@@ -337,7 +342,7 @@ export function NavigationRail({
       ) : null}
 
       <div className="kpbl-rail-scroll">
-        {resolvedGtdItems.length > 0 ? (
+        {resolvedGtdItems.length > 0 || railViewMode === 'gtd' ? (
           <div className="px-2 pb-1.5">
             <Segmented<'tree' | 'gtd'>
               aria-label={locale === 'en' ? 'Sidebar view mode' : '侧栏视图模式'}
@@ -351,16 +356,22 @@ export function NavigationRail({
           </div>
         ) : null}
         {railViewMode === 'gtd' && liveGtd.error ? <span role="alert">{liveGtd.error}</span> : null}
-        {railViewMode === 'gtd' && resolvedGtdItems.length > 0 ? (
-          <GtdSidebarView
-            items={resolvedGtdItems}
-            ledger={resolvedGtdLedger}
-            activeSessionId={activeSessionKey}
-            isEn={locale === 'en'}
-            onSelectSession={handleSelectGtdSession}
-            onPatchLedger={handlePatchGtdLedger}
-            onOpenSplit={onOpenSplitSession}
-          />
+        {railViewMode === 'gtd' ? (
+          resolvedGtdItems.length > 0 ? (
+            <GtdSidebarView
+              items={resolvedGtdItems}
+              ledger={resolvedGtdLedger}
+              activeSessionId={activeSessionKey}
+              isEn={locale === 'en'}
+              onSelectSession={handleSelectGtdSession}
+              onPatchLedger={handlePatchGtdLedger}
+              onOpenSplit={onOpenSplitSession}
+            />
+          ) : (
+            <p className="kpbl-rail-empty">
+              {locale === 'en' ? 'No pending inbox items.' : '当前暂无待办事项。'}
+            </p>
+          )
         ) : (
           <>
             <InboxSection

@@ -1,4 +1,13 @@
-import { type KeyboardEvent, type ReactNode, useRef } from 'react';
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Icon, type IconName } from './icon.js';
 
 /** `Segmented` 单个互斥选项描述。 */
@@ -24,9 +33,18 @@ export interface SegmentedProps<T extends string> {
   readonly className?: string;
 }
 
+interface IndicatorGeometry {
+  readonly left: number;
+  readonly right: number;
+  readonly ready: boolean;
+}
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 /**
  * 单选分段控制器原语：当前选中项维持 `tabIndex={0}`，其余项为 `-1`；
- * 左右/上下方向键直接跳过禁用项完成焦点迁移与即时选中。
+ * 左右/上下方向键直接跳过禁用项完成焦点迁移与即时选中；
+ * 选中底色由独立滑动指示层承接（`prefers-reduced-motion` 或首帧无过渡直达，不触发正文重排）。
  */
 export function Segmented<T extends string>({
   value,
@@ -37,7 +55,11 @@ export function Segmented<T extends string>({
   disabled = false,
   className,
 }: SegmentedProps<T>) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const mountedRef = useRef(false);
+  const [indicator, setIndicator] = useState<IndicatorGeometry | null>(null);
+
   const enabledIndices = options
     .map((option, index) => (!disabled && !option.disabled ? index : -1))
     .filter((index) => index >= 0);
@@ -47,6 +69,36 @@ export function Segmented<T extends string>({
     selectedIndex >= 0 && !options[selectedIndex]?.disabled
       ? selectedIndex
       : (enabledIndices[0] ?? -1);
+
+  const measureIndicator = useCallback(() => {
+    const container = containerRef.current;
+    const activeButton = selectedIndex >= 0 ? itemRefs.current[selectedIndex] : null;
+    if (
+      !container ||
+      !activeButton ||
+      activeButton.offsetWidth <= 0 ||
+      container.clientWidth <= 0
+    ) {
+      setIndicator(null);
+      return;
+    }
+    const left = activeButton.offsetLeft;
+    const right = Math.max(0, container.clientWidth - left - activeButton.offsetWidth);
+    setIndicator((prev) => {
+      if (prev && prev.left === left && prev.right === right) return prev;
+      return { left, right, ready: mountedRef.current };
+    });
+    mountedRef.current = true;
+  }, [selectedIndex]);
+
+  useIsomorphicLayoutEffect(() => {
+    measureIndicator();
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => measureIndicator());
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [measureIndicator, options]);
 
   const moveSelection = (targetPos: number) => {
     const targetIndex = enabledIndices[targetPos];
@@ -77,14 +129,31 @@ export function Segmented<T extends string>({
     }
   };
 
+  const indicatorStyle = indicator
+    ? ({
+        '--kpbl-seg-l': `${indicator.left}px`,
+        '--kpbl-seg-r': `${indicator.right}px`,
+      } as CSSProperties)
+    : undefined;
+
   return (
     <div
+      ref={containerRef}
       role="radiogroup"
       aria-label={ariaLabel}
       data-size={size}
+      data-sliding={indicator ? 'true' : undefined}
       className={className ? `kpbl-segmented ${className}` : 'kpbl-segmented'}
       onKeyDown={handleKeyDown}
     >
+      {indicator ? (
+        <span
+          aria-hidden="true"
+          data-ready={indicator.ready ? 'true' : 'false'}
+          className="kpbl-segmented-indicator"
+          style={indicatorStyle}
+        />
+      ) : null}
       {options.map((option, index) => {
         const isSelected = option.value === value;
         const isItemDisabled = disabled || Boolean(option.disabled);

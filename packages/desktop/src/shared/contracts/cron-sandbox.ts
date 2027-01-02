@@ -3,14 +3,14 @@ import type {
   RemoteRelayProbeResult,
   RemoteSharingPatch,
   RemoteStatus,
-} from './remote-contracts.js';
+} from '../remote-contracts.js';
 import type {
   RemoteHostList,
   RemotePhaseListener,
   RemoteWindowBinding,
   RemoteWindowMessage,
   RemoteWindowMethod,
-} from './remote-window.js';
+} from '../remote-window.js';
 
 const empty = z.object({}).strict();
 

@@ -8,8 +8,8 @@ import type {
   BrowserDiagnosticsSnapshot,
   BrowserStateSnapshot,
   BrowserViewportPreset,
-} from './cdp-browser.js';
-import type { PickedPreviewElement } from './preview-picker.js';
+} from '../cdp-browser.js';
+import type { PickedPreviewElement } from '../preview-picker.js';
 
 const id = z.string().min(1).max(128);
 const session = z.object({ workspaceId: id, sessionId: id }).strict();

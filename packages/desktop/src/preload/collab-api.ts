@@ -1,6 +1,6 @@
 import { webUtils } from 'electron';
-import type { V0116DesktopApiExtension } from '../shared/contracts-v0116.js';
 import type { DesktopAPI, Method, Output, Params } from '../shared/contracts.js';
+import type { V0116DesktopApiExtension } from '../shared/contracts/cross-project-collab.js';
 
 type RpcCaller = <M extends Method>(method: M, params: Params<M>) => Promise<Output<M>>;
 

@@ -12,12 +12,12 @@ import {
   resolveEffectiveApiKey,
   v0115HostApi,
 } from '@kiturone/kapibala-host/internal';
-import { type Method, PARAMS, type Params } from '../shared/contracts.js';
+import { type Method, PARAMS, type Params } from '../../shared/contracts.js';
 import {
   getV0115ChannelManager,
   startV0115ChannelBridges,
   stopV0115ChannelBridges,
-} from './v0115-channels.js';
+} from './channel-bridge.js';
 
 export { startV0115ChannelBridges, stopV0115ChannelBridges };
 

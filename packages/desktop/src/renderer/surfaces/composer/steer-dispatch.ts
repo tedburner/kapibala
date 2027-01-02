@@ -4,7 +4,7 @@
 
 import type { ViewImageAttachment } from '@kiturone/kapibala-host/view-model';
 import { create } from 'zustand';
-import { resolveSteerTarget } from '../../../shared/v0118-contracts.js';
+import { resolveSteerTarget } from '../../../shared/contracts/browser-steer.js';
 import { type QueuedFollowUp, type ReferenceChip, useSessionStore } from '../../stores/index.js';
 import type { CollaborationIntentDraft } from './CollaborationIntentBar.js';
 

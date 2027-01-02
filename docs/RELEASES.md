@@ -15,7 +15,7 @@
 > 2026-12-26 **v0.1.17 发布**：彻底清零 `v0.1.16` 审查与跨项目引用缺陷（D1–D7，事故 I-05）；交付跨端 `ThreadStateLedger` 与 60ms 流式合流、桌面流式 Markdown 增量封口渲染、侧栏 GTD 六桶多代理分诊收件箱与独立稀疏账本、双栏分屏容器、排队消息重排/Steer 控件以及两层式 AI 审批风险守卫（`Auto-Review`）与权限页离线试测沙盒（见 [设计 028](design/028-v0.1.17-version-design.md) 与 [发布说明](releases/v0.1.17.md)）。
 > 2026-12-27 **v0.1.18 发布**：完成 `v0.1.17` 底座端到端接线收口（`Auto-Review` 实时审批 + Layer 2 只读副模型 + 时间线徽标、双栏分屏拖拽/菜单与独立订阅、`AgentLoop` 运行中 `Steer` 注入、GTD 持久化与桌面 `DesktopLedgerBridge` 流式合流），并交付基于 Electron `WebContentsView` + CDP 1.3 的**内嵌 CDP 浏览器面板**（四层 SSRF 守卫、Console/Network 脱敏环形缓冲、视口仿真、一键截图入草稿、元素拾取及 6 个受控 `browser_*` Agent 工具，见 [设计 029](design/029-v0.1.18-version-design.md) 与 [发布说明](releases/v0.1.18.md)）。
 > **v0.1.19** 支持在执行前审批计划，从项目看板派发和验收任务，并在桌面查看代码诊断和重建历史索引。详见[发布说明](releases/v0.1.19.md)。
-> [v0.1.20 蜂群协作](releases/v0.1.20.md) 已发布。**下一阶段**在 [v0.2.0](design/032-v0.2.0-version-design.md) 引入长期助手 Bots，随后在 v0.2.1 组建固定团队 Teams。三个版本共用看板、会话和协作运行时。
+> [v0.1.20 蜂群协作](releases/v0.1.20.md)与 [v0.2.0 长期助手 Bots](releases/v0.2.0.md)已发布。**当前阶段（v0.2.1）**聚焦[架构减负、领域收口与桌面工作台重塑](design/033-v0.2.1-version-design.md)，消灭历史版本地层与超级巨石文件、收敛桌面信息架构与设置中心；原定固定团队 `Teams` 顺延至 `v0.2.2`。
 
 ---
 

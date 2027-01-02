@@ -40,6 +40,9 @@ export interface CommandPaletteProps {
   readonly onSelectSession?: (node: WorkspaceHierarchyNode) => void;
   readonly onLaunchExternalHarness?: (harnessId: string) => void;
   readonly onNewConversation?: () => void;
+  readonly onOpenInbox?: () => void;
+  readonly onOpenAutomations?: () => void;
+  readonly onOpenInsights?: () => void;
   readonly onToggleRail?: () => void;
   readonly onToggleWorkbench?: () => void;
   readonly onOpenSettingsTab?: (tab: SettingsTabId) => void;
@@ -80,6 +83,9 @@ export function CommandPalette({
   onSelectSession,
   onLaunchExternalHarness,
   onNewConversation,
+  onOpenInbox,
+  onOpenAutomations,
+  onOpenInsights,
   onToggleRail,
   onToggleWorkbench,
   onOpenSettingsTab,
@@ -189,6 +195,39 @@ export function CommandPalette({
         onSelect: onToggleWorkbench,
       });
     }
+    if (onOpenInbox) {
+      entries.push({
+        id: 'cmd:open-inbox',
+        group: t('palette.groupActions'),
+        label: locale === 'en' ? 'Inbox' : '待办收件箱',
+        icon: 'archive',
+        compact: true,
+        keywords: 'inbox gtd triage waiting approval 收件箱 待办 分诊',
+        onSelect: onOpenInbox,
+      });
+    }
+    if (onOpenAutomations) {
+      entries.push({
+        id: 'cmd:open-automations',
+        group: t('palette.groupActions'),
+        label: t('rail.automationsLabel'),
+        icon: 'alarm',
+        compact: true,
+        keywords: 'automations cron schedule tasks 自动化 定时任务 巡检',
+        onSelect: onOpenAutomations,
+      });
+    }
+    if (onOpenInsights) {
+      entries.push({
+        id: 'cmd:open-insights',
+        group: t('palette.groupActions'),
+        label: t('rail.insightsLabel'),
+        icon: 'pulse',
+        compact: true,
+        keywords: 'insights stats usage cost tokens 洞察 统计 费用 用量',
+        onSelect: onOpenInsights,
+      });
+    }
     if (onToggleRail) {
       entries.push({
         id: 'cmd:toggle-rail',
@@ -225,6 +264,9 @@ export function CommandPalette({
     mod,
     onLaunchExternalHarness,
     onNewConversation,
+    onOpenInbox,
+    onOpenAutomations,
+    onOpenInsights,
     onOpenSettingsTab,
     onSelectSession,
     onToggleRail,

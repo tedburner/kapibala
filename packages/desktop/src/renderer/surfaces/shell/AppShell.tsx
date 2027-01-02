@@ -38,10 +38,7 @@ export {
   type ShortcutKeyEventLike,
 };
 
-/**
- * `AppShell` 入参契约（017 §2）：
- * 工作区组合 `NavigationRail`、主对话/启动台与可选右侧工作台；设置由主舞台独占窗口宽度。
- */
+/** `AppShell` 入参契约：工作区组合导航轨、主舞台与可选右侧工作台；设置由主舞台独占窗口宽度。 */
 export interface AppShellProps {
   readonly platform?: 'darwin' | 'win32' | 'linux';
   readonly initialViewportWidth?: number;
@@ -433,6 +430,9 @@ export function AppShell({
           useShellStore.getState().returnToWorkspace();
           onNewConversation();
         }}
+        onOpenInbox={() => useShellStore.getState().openInboxView(viewportWidth)}
+        onOpenAutomations={onOpenAutomations}
+        onOpenInsights={onOpenInsights}
         onToggleRail={
           showRail ? () => useShellStore.getState().toggleRail(viewportWidth) : undefined
         }

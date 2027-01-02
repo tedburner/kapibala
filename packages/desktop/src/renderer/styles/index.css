@@ -9,13 +9,14 @@
 @import "./shiki.css";
 @import "./workbench.css";
 @import "./shell.css";
-@import "./thread-composer.css";
+@import "./thread.css";
+@import "./composer.css";
 @import "./workbench-tabs.css";
 @import "./context-tab.css";
 @import "./swarm.css";
 @import "./settings.css";
 @import "./project-tools.css";
-@import "./settings-v0115.css";
+@import "./settings-channels-privacy.css";
 @import "./settings-dialogs.css";
 @import "./insights.css";
 @import "./settings-rail.css";
@@ -24,7 +25,7 @@
 @import "./settings-remote.css";
 @import "./diagnostics.css";
 @import "./remote-window.css";
-@import "./v0116-review.css";
+@import "./workbench-review.css";
 
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 @source '../../node_modules/streamdown/dist';

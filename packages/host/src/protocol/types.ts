@@ -6,8 +6,8 @@ export type JsonValue =
   | string
   | JsonValue[]
   | { [key: string]: JsonValue };
-export * from './types-v019.js';
-export * from './types-v0116.js';
+export * from './types-automation.js';
+export * from './types-collab.js';
 /**
  * 初始化报价；凭证只用于本地认证，不得进入日志或历史。
  * `protocolVersion` 为整数代际，服务端严格相等校验；新增能力通过 `capabilities` 协商。
@@ -827,9 +827,9 @@ export type RequestParams = {
     resolution: WireQuestionResolution;
   };
   'approval/request': ApprovalPrompt;
-  'reference/candidates': import('./types-v0116.js').WireReferenceCandidatesParams;
-  'reference/search': import('./types-v0116.js').WireReferenceSearchParams;
-  'reference/read': import('./types-v0116.js').WireReferenceReadParams;
+  'reference/candidates': import('./types-collab.js').WireReferenceCandidatesParams;
+  'reference/search': import('./types-collab.js').WireReferenceSearchParams;
+  'reference/read': import('./types-collab.js').WireReferenceReadParams;
   'checkpoint/list': { sessionId: string; external?: boolean };
   'checkpoint/diff': {
     sessionId: string;
@@ -992,9 +992,9 @@ export type RequestParams = {
   'lsp/approve': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'lsp/revoke': { sessionId?: string; workspaceRoot?: string; languageId: string };
   'host/shutdown': Record<string, never>;
-} & import('./types-v019.js').V019RequestParams &
-  import('./types-v0116.js').V0116RequestParams &
-  import('./v0118.js').QueueRequests &
+} & import('./types-automation.js').V019RequestParams &
+  import('./types-collab.js').V0116RequestParams &
+  import('./queue-gtd.js').QueueRequests &
   import('./project.js').ProjectRequests;
 
 /** 本地协议传输的日志严重度。 */
@@ -1253,7 +1253,7 @@ export type WireNotification =
   | {
       jsonrpc: '2.0';
       method: 'collaboration/updated';
-      params: import('./types-v0116.js').WireCollaborationUpdateEvent;
+      params: import('./types-collab.js').WireCollaborationUpdateEvent;
     };
 
 /** 分帧器和客户端只消费已经过边界校验的消息。 */

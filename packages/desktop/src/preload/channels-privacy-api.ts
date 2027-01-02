@@ -1,5 +1,5 @@
-import type { V0115DesktopApiExtension } from '../shared/contracts-v0115.js';
 import type { Method, Output, Params } from '../shared/contracts.js';
+import type { V0115DesktopApiExtension } from '../shared/contracts/channels-privacy.js';
 
 type RpcCaller = <M extends Method>(method: M, params: Params<M>) => Promise<Output<M>>;
 

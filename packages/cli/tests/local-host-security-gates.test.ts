@@ -7,9 +7,9 @@ import { loadSettings, trustProject } from '@kiturone/kapibala-host/internal';
 import { PROTOCOL_VERSION } from '@kiturone/kapibala-host/protocol';
 import { createStdioTransport } from '@kiturone/kapibala-host/transport';
 import { afterEach, describe, expect, it } from 'vitest';
+import { handleV019LocalRpc } from '../src/local-host/routes/cron-oauth.js';
 import { LocalHostServer } from '../src/local-host/server.js';
 import type { SessionResources } from '../src/local-host/types.js';
-import { handleV019LocalRpc } from '../src/local-host/v019.js';
 
 const tempDirs: string[] = [];
 
@@ -303,6 +303,47 @@ it('只有持有当前控制权且 runId 一致的连接能向活动运行纠偏
     finish();
     await observer.close();
     await controller.close();
+    await server.shutdown();
+  }
+});
+
+it('同批连续发送 host/shutdown 与 run/start 时同步进入停机并拒绝后到运行', async () => {
+  const homeDir = makeTempDir('kpbl-shutdown-home-');
+  const workspaceRoot = makeTempDir('kpbl-shutdown-ws-');
+  trustProject(loadSettings({ homeDir }).settings, workspaceRoot, { homeDir });
+  let runStarted = false;
+  const server = new LocalHostServer({
+    homeDir,
+    create: async (): Promise<SessionResources> => ({
+      conversationId: 'conv-shutdown-order',
+      history: () => [],
+      async *run() {
+        runStarted = true;
+        yield { type: 'text_delta', text: 'unexpected' };
+      },
+      dispose: async () => {},
+    }),
+  });
+  const conn = await connectClient(server, server.capabilities);
+  try {
+    const { sessionId } = await conn.client.call('session/create', { workspaceRoot });
+    const { streamEpoch, controlEpoch } = await conn.client.call('session/attach', {
+      sessionId,
+      mode: 'control',
+    });
+    const shutdownTask = conn.client.call('host/shutdown', {});
+    const runTask = conn.client.call('run/start', {
+      sessionId,
+      streamEpoch,
+      controlEpoch,
+      clientOperationId: 'op-after-shutdown',
+      input: 'should-not-start',
+    });
+    await expect(shutdownTask).resolves.toEqual({ stopped: true });
+    await expect(runTask).rejects.toThrow(/SHUTTING_DOWN/);
+    expect(runStarted).toBe(false);
+  } finally {
+    await conn.close();
     await server.shutdown();
   }
 });

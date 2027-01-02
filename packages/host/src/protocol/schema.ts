@@ -15,8 +15,8 @@ export interface WireSchema {
 }
 
 import { botRequests } from './bots.js';
-import { V0116_REQUEST_SCHEMAS } from './schema-v0116.js';
-import { V019_REQUEST_SCHEMAS } from './schema-v019.js';
+import { V019_REQUEST_SCHEMAS } from './schema-automation.js';
+import { V0116_REQUEST_SCHEMAS } from './schema-collab.js';
 
 const string = { type: 'string', minLength: 1, maxLength: 1_048_576 } as const;
 const id = { ...string, maxLength: 256 } as const;

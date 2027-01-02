@@ -280,7 +280,6 @@
   .kpbl-context-window-seg {
     display: block;
     height: 100%;
-    transition: width var(--kpbl-duration-panel) var(--kpbl-ease-standard);
   }
 
   .kpbl-context-legend-grid {
@@ -325,6 +324,7 @@
     background-color: var(--kpbl-bg-canvas);
     border: 1px solid var(--kpbl-line-subtle);
     overflow-x: auto;
+    scroll-snap-type: x proximity;
   }
 
   .kpbl-context-trend-col {
@@ -337,6 +337,7 @@
     flex: 1 1 36px;
     height: 100%;
     padding-bottom: 6px;
+    scroll-snap-align: start;
   }
 
   .kpbl-context-trend-val {
@@ -362,7 +363,6 @@
     display: block;
     width: 100%;
     border-radius: var(--kpbl-r-xs) var(--kpbl-r-xs) 0 0;
-    transition: height var(--kpbl-duration-panel) var(--kpbl-ease-standard);
   }
 
   .kpbl-context-trend-label {

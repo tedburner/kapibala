@@ -8,9 +8,9 @@ import {
 } from '@kiturone/kapibala-host/host';
 import { v0116HostApi } from '@kiturone/kapibala-host/internal';
 import type { Output, Params } from '../shared/contracts.js';
+import { DesktopV0119Service } from './handlers/project-boards.js';
 import type { DesktopSessionKernel } from './session-kernel/session-kernel.js';
 import type { Slot } from './session-kernel/types.js';
-import { DesktopV0119Service } from './v0119-service.js';
 import type { Workspaces } from './workspaces.js';
 
 type View = Output<'project.tools'>;

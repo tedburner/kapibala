@@ -6,7 +6,7 @@
 
 import type { EventLogger } from '@kiturone/kapibala';
 import { loadSettings, mutateGlobalSettings, v0117HostApi } from '@kiturone/kapibala-host/internal';
-import type { Output, Params } from '../shared/contracts.js';
+import type { Output, Params } from '../../shared/contracts.js';
 
 /** v0.1.18 宿主处理器上下文窄接口。 */
 export interface V0118HostContext {

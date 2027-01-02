@@ -16,7 +16,7 @@ import {
   startSharedCronService,
 } from '@kiturone/kapibala-host/internal';
 import type { z } from 'zod';
-import { V019_PARAMS } from '../shared/contracts-v019.js';
+import { V019_PARAMS } from '../../shared/contracts/cron-sandbox.js';
 
 function projectRun(run: AutomationRunRecord) {
   return {
