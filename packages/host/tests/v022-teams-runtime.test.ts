@@ -217,6 +217,7 @@ describe('v0.2.2 Host Teams 运行时、群聊 A+B、共享知识、联合预算
     ).toThrow('TEAM_PROJECT_MISMATCH');
 
     // 含明文密钥直接拒绝
+    const syntheticKey = ['sk', '1234567890abcdef1234567890abcdef'].join('-');
     expect(() =>
       runtime.memory.propose({
         teamId: team.teamId,
@@ -224,7 +225,7 @@ describe('v0.2.2 Host Teams 运行时、群聊 A+B、共享知识、联合预算
         sourceThreadId: threadA.threadId,
         sourceTurnId: realTurnId,
         proposerMemberKey: 'arch',
-        proposedMarkdown: 'OPENAI_API_KEY=sk-1234567890abcdef1234567890abcdef',
+        proposedMarkdown: `OPENAI_API_KEY=${syntheticKey}`,
         rationale: 'test',
       }),
     ).toThrow();
@@ -361,7 +362,9 @@ describe('v0.2.2 Host Teams 运行时、群聊 A+B、共享知识、联合预算
 
   it('Boards v4 单向升级、共享脱敏导入 unbound_team 与两阶段改派冻结', () => {
     const home = makeHome();
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-v022-ws-'));
+    const workspace = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-v022-ws-')),
+    );
     temps.push(workspace);
     const runtime = new TeamRuntime({
       homeDirectory: home,

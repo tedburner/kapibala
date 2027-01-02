@@ -343,7 +343,9 @@ describe('v0.2.2 Codex 审查回归验证套件', () => {
 
   it('BoardsStore 首次冻结 doing 卡可安全升级 v4、sync-state 防误报冲突，且快照可一键生成看板卡与蜂群计划', async () => {
     const home = makeHome();
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-v022-bws-'));
+    const workspace = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'kpbl-v022-bws-')),
+    );
     temps.push(workspace);
     const rt = new TeamRuntime({
       homeDirectory: home,
