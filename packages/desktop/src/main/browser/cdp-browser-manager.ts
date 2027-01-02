@@ -11,8 +11,11 @@ import { z } from 'zod';
 import { guardBrowserNavigationUrl, redactBrowserText } from '../../shared/cdp-browser.js';
 import { BROWSER_IPC, type BrowserStateSnapshot } from '../../shared/cdp-browser.js';
 import type { Method, Output, Params } from '../../shared/contracts.js';
-import { V0118_PARAM_SCHEMAS } from '../../shared/v0118-contracts.js';
-import { browserBoundsSchema, browserViewportSchema } from '../../shared/v0118-contracts.js';
+import { V0118_PARAM_SCHEMAS } from '../../shared/contracts/browser-steer.js';
+import {
+  browserBoundsSchema,
+  browserViewportSchema,
+} from '../../shared/contracts/browser-steer.js';
 import type { BlockedNavigationInfo } from './cdp-security-guard.js';
 import { CdpSessionBridge } from './cdp-session-bridge.js';
 

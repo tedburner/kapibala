@@ -16,8 +16,8 @@ import {
   type BrowserViewportPreset,
 } from '../shared/cdp-browser.js';
 import type { Method, Output, Params } from '../shared/contracts.js';
+import type { V0118DesktopApiExtension } from '../shared/contracts/browser-steer.js';
 import type { PickedPreviewElement } from '../shared/preview-picker.js';
-import type { V0118DesktopApiExtension } from '../shared/v0118-contracts.js';
 
 type RpcCaller = <M extends Method>(method: M, params: Params<M>) => Promise<Output<M>>;
 

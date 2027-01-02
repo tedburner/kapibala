@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { EventLogger } from '@kiturone/kapibala';
 import { afterEach, describe, expect, it } from 'vitest';
-import { handleV0115DesktopRpc } from '../src/agent-host/v0115-handlers.js';
-import { V0115_PARAMS } from '../src/shared/contracts-v0115.js';
+import { handleV0115DesktopRpc } from '../src/agent-host/handlers/channels-privacy.js';
+import { V0115_PARAMS } from '../src/shared/contracts/channels-privacy.js';
 
 const tempDirs: string[] = [];
 

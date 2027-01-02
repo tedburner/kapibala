@@ -4,7 +4,7 @@ import type {
   WireAutomationTask,
   WireMcpOAuthStatus,
   WireSandboxStatus,
-} from './types-v019.js';
+} from './types-automation.js';
 
 const text = { type: 'string' } as const;
 const id = { type: 'string', minLength: 1, maxLength: 256 } as const;

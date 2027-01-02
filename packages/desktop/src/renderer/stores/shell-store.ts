@@ -15,7 +15,7 @@ import {
   derivePreviewDocument,
 } from './workbench-model.js';
 
-/* 工作台模型从本模块原样转出，保持既有直接引用 `shell-store.js` 的消费者与测试不破。 */
+/** 导出工作台模型，保持既有消费者零破坏。 */
 export {
   CONTEXT_TAB_ID,
   DEFAULT_SESSION_WORKBENCH_STATE,
@@ -62,6 +62,7 @@ export interface ShellStoreState {
   readonly activeHostId: string | null;
   readonly settingsTab: SettingsTabId;
   readonly railOpen: boolean;
+  readonly railViewMode: 'tree' | 'gtd';
   readonly narrowRailDrawerOpen: boolean;
   readonly commandPaletteOpen: boolean;
   readonly workbenchBySession: Readonly<Record<string, SessionWorkbenchState>>;
@@ -76,6 +77,8 @@ export interface ShellStoreState {
   toggleSettings: (tab?: SettingsTabId) => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   setRailOpen: (open: boolean) => void;
+  setRailViewMode: (mode: 'tree' | 'gtd') => void;
+  openInboxView: (viewportWidth?: number) => void;
   setNarrowRailDrawerOpen: (open: boolean) => void;
   toggleRail: (viewportWidth?: number) => void;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -108,15 +111,14 @@ export function selectSessionWorkbench(
   return state.workbenchBySession[sessionKey] ?? DEFAULT_SESSION_WORKBENCH_STATE;
 }
 
-/**
- * 创建隔离的 `ShellStore` 实例：支持在 Node 单测中按用例独立构造，避免跨用例状态串扰。
- */
+/** 创建隔离的 `ShellStore` 实例，支持单测独立构造。 */
 export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOpen'>>) {
   return create<ShellStoreState>((set, get) => ({
     activeSurface: 'workspace',
     activeHostId: null,
     settingsTab: 'general',
     railOpen: initial?.railOpen ?? true,
+    railViewMode: 'tree',
     narrowRailDrawerOpen: false,
     commandPaletteOpen: false,
     workbenchBySession: {},
@@ -167,9 +169,15 @@ export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOp
     setSettingsTab: (tab) => set({ activeSurface: 'settings', settingsTab: tab }),
 
     setRailOpen: (open) => set({ railOpen: open }),
-
+    setRailViewMode: (mode) => set({ railViewMode: mode }),
+    openInboxView: (w) =>
+      set({
+        activeSurface: 'workspace',
+        railViewMode: 'gtd',
+        commandPaletteOpen: false,
+        ...(w !== undefined && w < 1024 ? { narrowRailDrawerOpen: true } : { railOpen: true }),
+      }),
     setNarrowRailDrawerOpen: (open) => set({ narrowRailDrawerOpen: open }),
-
     toggleRail: (viewportWidth) =>
       set((state) =>
         viewportWidth !== undefined && viewportWidth < 1024
@@ -178,9 +186,7 @@ export function createShellStore(initial?: Partial<Pick<ShellStoreState, 'railOp
       ),
 
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
-
     toggleCommandPalette: () => set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
-
     openWorkbenchTab: (sessionKey, input) => {
       if (!sessionKey) return;
       set((state) => {

@@ -111,49 +111,47 @@ import {
 /** 宿主全局并发活跃外部子进程硬上限。 */
 export const MAX_ACTIVE_EXTERNAL_PROCESSES = 4;
 /** 流式文本/思考 chunk 合并推送窗口（50ms），避免高频单字符增量淹没 IPC。 */
-const STREAM_COALESCE_MS = 50;
+import { prepareAndLaunchPrompt } from './prompt-launcher.js';
+import {
+  type LiveSessionSlot,
+  type OpeningReservation,
+  armIdleTimer,
+  buildLiveSnapshot,
+  cancelAllSlotApprovals,
+  clearIdleTimer,
+  clearSlotTimers,
+  emitSnapshotImmediate,
+  finishSlot,
+  flushSlotImmediate,
+  notifyListChanged,
+  persistSlotArchive,
+  pushSlotNotice,
+  spawnAndBindSlot,
+  updateSlotRecord,
+  updateSlotRecordSafe,
+} from './slot-runtime.js';
+import {
+  canContinueRecord,
+  computeRecordDiffSummary,
+  ensureProcessCapacity,
+  ensureWorkspaceNotRunning,
+  inspectContext,
+  recordExecutionRootOf,
+  recordProjectRootOf,
+  requireDriver,
+  requireEnabledHarnessDefinition,
+  requireHarnessDefinition,
+  requireTrustedRecord,
+  requireTrustedWorkspace,
+  resolveTrustedOpenTarget,
+  toViewSession,
+  verifyExpectedWorkspace,
+} from './trust-projection.js';
+
 /** 外部审批请求默认到期时间（120 秒；到期自动按取消拒绝，绝不自动放行）。 */
 const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
 /** 空闲外部子进程自动回收时间（30 分钟；回收后保留会话记录与只读展示快照）。 */
 const DEFAULT_IDLE_REAP_MS = 30 * 60_000;
-/** 运行期单会话保留的诊断通知条数上限，防高频异常告警无限增长突破单帧预算。 */
-const MAX_LIVE_NOTICES = 32;
-
-interface LiveApprovalEntry {
-  readonly requestId: string;
-  readonly view: ViewExternalApproval;
-  readonly timer: ReturnType<typeof setTimeout>;
-  readonly respond: (decision: ExternalApprovalDecision) => void;
-}
-
-interface OpeningReservation {
-  readonly projectRoot: string;
-  readonly executionRoot: string;
-  readonly title: string;
-  readonly abort: AbortController;
-  readonly settled: Promise<void>;
-  readonly slot: LiveSessionSlot;
-}
-
-interface LiveSessionSlot {
-  record: ExternalSessionRecord;
-  handle: ExternalDriverSessionHandle;
-  readonly projector: ExternalTranscriptProjector;
-  readonly approvals: Map<string, LiveApprovalEntry>;
-  readonly notices: ViewNotice[];
-  configOptions?: readonly ViewExternalConfigOption[];
-  operation?: ViewOperation;
-  sequence: number;
-  coalesceTimer?: ReturnType<typeof setTimeout>;
-  idleTimer?: ReturnType<typeof setTimeout>;
-  configuring?: boolean;
-  /** 提示词已进入启动门禁（等待执行锁或读取检查点）但尚未切换为 `running` 态时的同步互斥标记。 */
-  launching?: boolean;
-  closing?: Promise<void>;
-  truncatedArchive: boolean;
-  readonly secrets: readonly string[];
-  activeTurnBaseline?: ExternalActiveTurnBaseline;
-}
 
 /**
  * `ExternalSessionService` 构造参数。
@@ -204,32 +202,29 @@ export interface ExternalSessionServiceOptions {
  * 4. 解耦「有界只读展示快照归档」与「`resumable` + `configDigest` 连续性恢复门禁」。
  */
 export class ExternalSessionService {
-  private readonly homeDir: string;
-  private readonly registry: ExternalSessionRegistry;
-  private readonly drivers: Partial<Record<ExternalTransportKind, ExternalHarnessDriver>>;
+  readonly homeDir: string;
+  readonly registry: ExternalSessionRegistry;
+  readonly drivers: Partial<Record<ExternalTransportKind, ExternalHarnessDriver>>;
   private readonly probeCache = new Map<string, ViewExternalHarnessProbe>();
   private readonly quotaQueries = new Map<string, Promise<ViewQuotaResult>>();
-  private readonly liveSlots = new Map<string, LiveSessionSlot>();
-  private readonly openingSessions = new Map<string, OpeningReservation>();
+  readonly liveSlots = new Map<string, LiveSessionSlot>();
+  readonly openingSessions = new Map<string, OpeningReservation>();
   private readonly activeProbes = new Set<{
     readonly abort: AbortController;
     readonly promise: Promise<unknown>;
   }>();
-  private readonly listSubscribers = new Set<(workspaceRoot?: string) => void>();
-  private readonly sessionSubscribers = new Map<
-    string,
-    Set<(snapshot: ViewExternalSnapshot) => void>
-  >();
-  private readonly approvalTimeoutMs: number;
-  private readonly idleTimeoutMs: number;
-  private readonly maxActiveProcesses: number;
-  private readonly checkpoints?: CheckpointService;
-  private readonly coordinator?: ExecutionRootCoordinator;
-  private readonly worktreesRoot: string;
-  private readonly harnessCache: HarnessResolutionCache;
-  private disposed = false;
+  readonly listSubscribers = new Set<(workspaceRoot?: string) => void>();
+  readonly sessionSubscribers = new Map<string, Set<(snapshot: ViewExternalSnapshot) => void>>();
+  readonly approvalTimeoutMs: number;
+  readonly idleTimeoutMs: number;
+  readonly maxActiveProcesses: number;
+  readonly checkpoints?: CheckpointService;
+  readonly coordinator?: ExecutionRootCoordinator;
+  readonly worktreesRoot: string;
+  readonly harnessCache: HarnessResolutionCache;
+  disposed = false;
 
-  constructor(private readonly options: ExternalSessionServiceOptions = {}) {
+  constructor(readonly options: ExternalSessionServiceOptions = {}) {
     this.homeDir = options.homeDir ?? os.homedir();
     this.registry = new ExternalSessionRegistry({ homeDir: this.homeDir });
     this.harnessCache = new HarnessResolutionCache(this.homeDir, options.hostEnv);
@@ -272,7 +267,7 @@ export class ExternalSessionService {
     return pids;
   }
 
-  private async logExternal(
+  async logExternal(
     level: LogLevel,
     event: string,
     sessionId: string,
@@ -292,7 +287,7 @@ export class ExternalSessionService {
     }
   }
 
-  private async auditExternal(
+  async auditExternal(
     event: string,
     sessionId: string,
     fields: Record<string, unknown>,
@@ -357,7 +352,7 @@ export class ExternalSessionService {
    */
   async queryQuota(harnessId: string): Promise<ViewQuotaResult> {
     if (this.disposed) return { status: 'failed' };
-    const definition = this.requireHarnessDefinition(harnessId);
+    const definition = requireHarnessDefinition(this, harnessId);
     const adapter = findExternalQuotaAdapter(definition);
     if (!definition.enabled || !adapter) return { status: 'unsupported' };
 
@@ -412,7 +407,7 @@ export class ExternalSessionService {
     this.probeCache.delete(id);
     deleteHarnessConfigCache(this.homeDir, id);
     this.reconcileLiveSlotsForHarness(id);
-    this.notifyListChanged();
+    notifyListChanged(this);
     return this.listHarnesses().harnesses;
   }
 
@@ -423,7 +418,7 @@ export class ExternalSessionService {
     this.probeCache.delete(id);
     deleteHarnessConfigCache(this.homeDir, id);
     this.reconcileLiveSlotsForHarness(id);
-    this.notifyListChanged();
+    notifyListChanged(this);
     return this.listHarnesses().harnesses;
   }
 
@@ -432,7 +427,7 @@ export class ExternalSessionService {
     toggleExternalHarness(id, enabled, { homeDir: this.homeDir });
     this.invalidateHarnessMapCache();
     this.reconcileLiveSlotsForHarness(id);
-    this.notifyListChanged();
+    notifyListChanged(this);
     return this.listHarnesses().harnesses;
   }
 
@@ -444,7 +439,7 @@ export class ExternalSessionService {
     this.probeCache.delete(trimmedId);
     deleteHarnessConfigCache(this.homeDir, trimmedId);
     this.reconcileLiveSlotsForHarness(trimmedId);
-    this.notifyListChanged();
+    notifyListChanged(this);
     return this.listHarnesses().harnesses;
   }
 
@@ -455,7 +450,7 @@ export class ExternalSessionService {
     this.probeCache.delete(id);
     deleteHarnessConfigCache(this.homeDir, id);
     this.reconcileLiveSlotsForHarness(id);
-    this.notifyListChanged();
+    notifyListChanged(this);
     return this.listHarnesses().harnesses;
   }
 
@@ -474,14 +469,14 @@ export class ExternalSessionService {
     }
     let probeCwd: string;
     if (workspaceRoot) {
-      probeCwd = this.requireTrustedWorkspace(workspaceRoot);
+      probeCwd = requireTrustedWorkspace(this, workspaceRoot);
     } else {
       // 未指定工作区时使用受管空目录而非系统根临时目录，防外部代理全盘扫描海量临时文件拖慢探测。
       probeCwd = path.join(getExternalStateDirPath(this.homeDir), 'probe-cwd');
       fs.mkdirSync(probeCwd, { recursive: true, mode: 0o700 });
     }
 
-    const def = typeof target === 'string' ? this.requireHarnessDefinition(target) : target;
+    const def = typeof target === 'string' ? requireHarnessDefinition(this, target) : target;
     const driver = this.drivers[def.transport];
     if (!driver) {
       const unsupported: ViewExternalHarnessProbe = {
@@ -557,7 +552,7 @@ export class ExternalSessionService {
     const checkTrusted = (root: string): string | null => {
       if (trustedCache.has(root)) return trustedCache.get(root)!;
       try {
-        const native = this.requireTrustedWorkspace(root);
+        const native = requireTrustedWorkspace(this, root);
         trustedCache.set(root, native);
         return native;
       } catch {
@@ -566,14 +561,14 @@ export class ExternalSessionService {
       }
     };
     const isRecordAllowed = (rec: ExternalSessionRecord): boolean => {
-      const projectRoot = this.recordProjectRootOf(rec);
+      const projectRoot = recordProjectRootOf(this, rec);
       const trustedProject = checkTrusted(projectRoot);
       if (!trustedProject) return false;
       if (!rec.worktree) {
         return checkTrusted(rec.workspaceRoot) !== null;
       }
       try {
-        this.requireTrustedRecord(rec, {
+        requireTrustedRecord(this, rec, {
           allowRemovedWorktreeForReadOnly: true,
           trustedProjectRoot: trustedProject,
         });
@@ -583,14 +578,14 @@ export class ExternalSessionService {
       }
     };
     if (workspaceRoot) {
-      const nativeRoot = this.requireTrustedWorkspace(workspaceRoot);
+      const nativeRoot = requireTrustedWorkspace(this, workspaceRoot);
       trustedCache.set(workspaceRoot, nativeRoot);
       trustedCache.set(nativeRoot, nativeRoot);
       const records = this.registry.listRecords(nativeRoot, options);
-      return records.filter(isRecordAllowed).map((rec) => this.toViewSession(rec, harnessMap));
+      return records.filter(isRecordAllowed).map((rec) => toViewSession(this, rec, harnessMap));
     }
     const records = this.registry.listRecords(undefined, options);
-    return records.filter(isRecordAllowed).map((rec) => this.toViewSession(rec, harnessMap));
+    return records.filter(isRecordAllowed).map((rec) => toViewSession(this, rec, harnessMap));
   }
 
   /** 支持精确会话 ID 或唯一前缀解析（方便 CLI `/external show <前缀>` 交互）。 */
@@ -601,7 +596,7 @@ export class ExternalSessionService {
     }
     const exact = this.registry.getRecord(trimmed);
     if (exact) {
-      this.verifyExpectedWorkspace(this.recordProjectRootOf(exact), workspaceRoot);
+      verifyExpectedWorkspace(this, recordProjectRootOf(this, exact), workspaceRoot);
       return trimmed;
     }
     const candidates = this.registry
@@ -622,23 +617,23 @@ export class ExternalSessionService {
     const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
     const live = this.liveSlots.get(resolvedId);
     if (live) {
-      this.requireTrustedRecord(live.record);
-      this.verifyExpectedWorkspace(this.recordProjectRootOf(live.record), expectedWorkspaceRoot);
-      return this.buildLiveSnapshot(live);
+      requireTrustedRecord(this, live.record);
+      verifyExpectedWorkspace(this, recordProjectRootOf(this, live.record), expectedWorkspaceRoot);
+      return buildLiveSnapshot(this, live);
     }
     const record = this.registry.getRecord(resolvedId);
     if (!record) {
       throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部会话 '${sessionId}'`);
     }
-    const { projectRoot: nativeRoot } = this.requireTrustedRecord(record, {
+    const { projectRoot: nativeRoot } = requireTrustedRecord(this, record, {
       allowRemovedWorktreeForReadOnly: true,
     });
-    this.verifyExpectedWorkspace(nativeRoot, expectedWorkspaceRoot);
+    verifyExpectedWorkspace(this, nativeRoot, expectedWorkspaceRoot);
     const archive = this.registry.readArchive(resolvedId);
     const harnessMap = this.buildResolvedHarnessMap();
     const currentDef = harnessMap.get(record.harnessId);
     const secrets = this.collectSecrets(nativeRoot, currentDef);
-    const viewSession = this.toViewSession(record, harnessMap);
+    const viewSession = toViewSession(this, record, harnessMap);
     const configCache = viewSession.canContinue ? readHarnessConfigCache(this.homeDir) : undefined;
     const cached = pickCachedHarnessConfigOptions(
       configCache,
@@ -681,15 +676,15 @@ export class ExternalSessionService {
       projectRoot: nativeProjectRoot,
       executionRoot: nativeExecutionRoot,
       worktree: normalizedWorktree,
-    } = this.resolveTrustedOpenTarget(input.projectRoot, input.workspaceRoot, input.worktree);
+    } = resolveTrustedOpenTarget(this, input.projectRoot, input.workspaceRoot, input.worktree);
     this.coordinator?.assertNotFenced(nativeExecutionRoot);
     if (input.requireIdleWorkspace) {
-      this.ensureWorkspaceNotRunning(nativeExecutionRoot, '');
+      ensureWorkspaceNotRunning(this, nativeExecutionRoot, '');
     }
-    const def = this.requireEnabledHarnessDefinition(input.harnessId);
-    this.ensureProcessCapacity();
+    const def = requireEnabledHarnessDefinition(this, input.harnessId);
+    ensureProcessCapacity(this);
 
-    const driver = this.requireDriver(def.transport);
+    const driver = requireDriver(this, def.transport);
     const id = `ext_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const now = Date.now();
     const configDigest = computeHarnessConfigDigest(def);
@@ -739,7 +734,7 @@ export class ExternalSessionService {
           .catch(() => undefined)
       : Promise.resolve(undefined);
     const [slot] = await Promise.all([
-      this.spawnAndBindSlot({
+      spawnAndBindSlot(this, {
         record: initialRecord,
         def,
         driver,
@@ -749,8 +744,8 @@ export class ExternalSessionService {
       }),
       warmupCheckpoint,
     ]);
-    if (!slot.closing) this.armIdleTimer(slot);
-    this.flushSlotImmediate(slot);
+    if (!slot.closing) armIdleTimer(this, slot);
+    flushSlotImmediate(this, slot);
     await this.logExternal('info', 'external.session_opened', slot.record.id, {
       harnessId: slot.record.harnessId,
       driverKind: slot.record.transport,
@@ -758,7 +753,7 @@ export class ExternalSessionService {
       pid: slot.handle.pid ?? null,
       status: slot.record.status,
     });
-    return this.buildLiveSnapshot(slot);
+    return buildLiveSnapshot(this, slot);
   }
 
   /**
@@ -785,9 +780,10 @@ export class ExternalSessionService {
     const resolvedId = this.resolveSessionId(input.sessionId, input.expectedWorkspaceRoot);
     let slot = this.liveSlots.get(resolvedId);
     if (slot) {
-      this.requireTrustedRecord(slot.record);
-      this.verifyExpectedWorkspace(
-        this.recordProjectRootOf(slot.record),
+      requireTrustedRecord(this, slot.record);
+      verifyExpectedWorkspace(
+        this,
+        recordProjectRootOf(this, slot.record),
         input.expectedWorkspaceRoot,
       );
       if (slot.closing || slot.configuring || slot.launching || slot.record.status !== 'idle') {
@@ -796,7 +792,7 @@ export class ExternalSessionService {
           '当前外部代理正在运行或正在切换配置，请等待完成后再试',
         );
       }
-      const currentDef = this.requireEnabledHarnessDefinition(slot.record.harnessId);
+      const currentDef = requireEnabledHarnessDefinition(this, slot.record.harnessId);
       if (computeHarnessConfigDigest(currentDef) !== slot.record.configDigest) {
         await this.closeSession(resolvedId).catch(() => {});
         slot = undefined;
@@ -808,8 +804,8 @@ export class ExternalSessionService {
         input.expectedWorkspaceRoot,
         '当前为外部代理只读历史归档，无法切换配置',
       );
-      const driver = this.requireDriver(def.transport);
-      slot = await this.spawnAndBindSlot({
+      const driver = requireDriver(this, def.transport);
+      slot = await spawnAndBindSlot(this, {
         record,
         def,
         driver,
@@ -841,7 +837,7 @@ export class ExternalSessionService {
     }
 
     activeSlot.configuring = true;
-    this.clearIdleTimer(activeSlot);
+    clearIdleTimer(this, activeSlot);
     try {
       const updated = await setConfigFn.call(
         activeSlot.handle,
@@ -868,7 +864,7 @@ export class ExternalSessionService {
         input.category === 'model' &&
         updated.thoughtLevelLabel === undefined &&
         (!refreshedThoughtOpt || refreshedThoughtOpt.options.length === 0);
-      this.updateSlotRecordSafe(activeSlot, {
+      updateSlotRecordSafe(this, activeSlot, {
         ...(updated.modelLabel !== undefined ? { modelLabel: updated.modelLabel } : {}),
         ...(updated.modeLabel !== undefined ? { modeLabel: updated.modeLabel } : {}),
         ...(updated.thoughtLevelLabel !== undefined
@@ -877,8 +873,8 @@ export class ExternalSessionService {
             ? { thoughtLevelLabel: undefined }
             : {}),
       });
-      this.flushSlotImmediate(activeSlot);
-      return this.buildLiveSnapshot(activeSlot);
+      flushSlotImmediate(this, activeSlot);
+      return buildLiveSnapshot(this, activeSlot);
     } finally {
       activeSlot.configuring = false;
       if (
@@ -886,7 +882,7 @@ export class ExternalSessionService {
         this.liveSlots.get(resolvedId) === activeSlot &&
         activeSlot.record.status === 'idle'
       ) {
-        this.armIdleTimer(activeSlot);
+        armIdleTimer(this, activeSlot);
       }
     }
   }
@@ -978,371 +974,15 @@ export class ExternalSessionService {
     return completion;
   }
 
-  private async prepareAndLaunchPrompt(
-    input: ExternalPromptInput,
-    signal?: AbortSignal,
-  ): Promise<{
-    readonly initialSnapshot: ViewExternalSnapshot;
-    readonly completion: Promise<ViewExternalSnapshot>;
-  }> {
-    if (this.disposed) {
-      throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话服务已关闭');
-    }
-    const resolvedId = this.resolveSessionId(input.sessionId, input.expectedWorkspaceRoot);
-    const promptText = input.text.trim();
-    if (!promptText) {
-      throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', '发送给外部代理的任务内容不能为空');
-    }
-
-    let slot = this.liveSlots.get(resolvedId);
-    if (slot) {
-      this.requireTrustedRecord(slot.record);
-      this.verifyExpectedWorkspace(
-        this.recordProjectRootOf(slot.record),
-        input.expectedWorkspaceRoot,
-      );
-      if (slot.closing || slot.configuring || slot.launching || slot.record.status !== 'idle') {
-        throw new ExternalHarnessError(
-          'EXTERNAL_SESSION_BUSY',
-          '当前外部会话正在执行或等待审批，不能并发发送新轮次',
-        );
-      }
-      const currentDef = this.requireEnabledHarnessDefinition(slot.record.harnessId);
-      if (computeHarnessConfigDigest(currentDef) !== slot.record.configDigest) {
-        await this.closeSession(resolvedId).catch(() => {});
-        slot = undefined;
-      }
-    }
-    if (!slot) {
-      const { record, def, nativeResumeExec } = this.prepareResume(
-        resolvedId,
-        input.expectedWorkspaceRoot,
-        '当前为外部代理只读历史归档（代理不支持恢复或启动配置已变更），如需继续请新建外部会话',
-      );
-      this.coordinator?.assertNotFenced(nativeResumeExec);
-      this.ensureWorkspaceNotRunning(nativeResumeExec, resolvedId);
-
-      const resumeConfig: ExternalConfigSelection[] = [];
-      if (input.configOverrides?.modelId?.trim()) {
-        resumeConfig.push({ category: 'model', value: input.configOverrides.modelId.trim() });
-      }
-      if (input.configOverrides?.thoughtLevel?.trim()) {
-        resumeConfig.push({
-          category: 'thought_level',
-          value: input.configOverrides.thoughtLevel.trim(),
-        });
-      }
-      if (input.configOverrides?.modeId?.trim()) {
-        resumeConfig.push({ category: 'mode', value: input.configOverrides.modeId.trim() });
-      }
-      const driver = this.requireDriver(def.transport);
-      slot = await this.spawnAndBindSlot({
-        record,
-        def,
-        driver,
-        resume: true,
-        ...(resumeConfig.length > 0 ? { initialConfig: resumeConfig } : {}),
-        signal,
-      });
-    } else if (input.configOverrides) {
-      await this.applyPromptConfigOverrides(slot, input.configOverrides, signal);
-    }
-
-    if (this.disposed) {
-      throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话服务已关闭');
-    }
-    const { projectRoot: activeProjectRoot, executionRoot: activeExecutionRoot } =
-      this.requireTrustedRecord(slot.record);
-    this.verifyExpectedWorkspace(activeProjectRoot, input.expectedWorkspaceRoot);
-    if (slot.closing || slot.configuring || slot.launching || slot.record.status !== 'idle') {
-      throw new ExternalHarnessError(
-        'EXTERNAL_SESSION_BUSY',
-        '当前外部会话正在执行或等待审批，不能并发发送新轮次',
-      );
-    }
-    this.coordinator?.assertNotFenced(activeExecutionRoot);
-    this.ensureWorkspaceNotRunning(activeExecutionRoot, resolvedId);
-
-    const activeSlot = slot;
-    if (activeSlot.closing || this.liveSlots.get(resolvedId) !== activeSlot) {
-      throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话已关闭');
-    }
-    // 同步占坑，防止等待执行锁或检查点列举期间第二个并发 prompt / setSessionConfig / restore 闯入。
-    activeSlot.launching = true;
-    this.clearIdleTimer(activeSlot);
-
-    let coordHandle: ExecutionRunHandle | undefined;
-    try {
-      coordHandle = this.coordinator
-        ? await this.coordinator.acquireMutatingLease({
-            executionRoot: activeExecutionRoot,
-            ownerId: activeSlot.record.id,
-            kind: 'external',
-            signal,
-          })
-        : undefined;
-      if (this.disposed || activeSlot.closing || this.liveSlots.get(resolvedId) !== activeSlot) {
-        throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话已关闭');
-      }
-      if (activeSlot.configuring || activeSlot.record.status !== 'idle') {
-        throw new ExternalHarnessError(
-          'EXTERNAL_SESSION_BUSY',
-          '当前外部会话正在执行或等待审批，不能并发发送新轮次',
-        );
-      }
-      const overlappingNonQueuedRun = this.coordinator
-        ?.listActiveRuns(activeExecutionRoot)
-        .find((item) => item.runId !== coordHandle?.runId);
-      if (overlappingNonQueuedRun) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_WORKSPACE_BUSY',
-          '同一工作目录仍有运行中的本地任务，请等待其完成后再发送',
-        );
-      }
-
-      let turnOrdinal = activeSlot.record.turnCount ?? 0;
-      if (this.checkpoints) {
-        try {
-          const existingCheckpoints = await this.checkpoints.listCheckpoints({
-            projectRoot: activeProjectRoot,
-            executionRoot: activeExecutionRoot,
-            sessionId: activeSlot.record.id,
-          });
-          if (existingCheckpoints.length > 0) {
-            const maxExisting = Math.max(...existingCheckpoints.map((item) => item.ordinal));
-            turnOrdinal = Math.max(turnOrdinal, maxExisting + 1);
-          }
-        } catch {
-          /* 检查点列举异常不阻塞外部对话主路径 */
-        }
-      }
-
-      // 仅在未设置自定义标题且首轮尚无历史消息时，以脱敏后的首轮用户输入更新标题
-      const updatedTitle =
-        !activeSlot.record.customTitle && activeSlot.projector.getMessages().length === 0
-          ? (sanitizeDisplayText(redactText(promptText, activeSlot.secrets), 80) ??
-            activeSlot.record.title)
-          : activeSlot.record.title;
-
-      const resolvedRefs = await resolveExternalPromptReferences(this.sessionOpsCtx(), {
-        sessionId: activeSlot.record.id,
-        currentProjectRoot: activeProjectRoot,
-        userPrompt: promptText,
-        handoffContext: input.handoff?.context,
-        references: input.references,
-        secrets: activeSlot.secrets,
-      });
-      const displayText = resolvedRefs.displayPrompt;
-      const wirePromptText = resolvedRefs.wirePromptText;
-      const referenceLabels = resolvedRefs.displayReferences.map((item) =>
-        item.kind === 'file'
-          ? `@${item.label}${item.projectDisplayName ? ` (${item.projectDisplayName})` : ''}`
-          : `@${item.label}${item.projectDisplayName ? ` (${item.projectDisplayName})` : ''}`,
-      );
-      activeSlot.projector.beginUserTurn(displayText, input.handoff?.fromTitle, {
-        expectedEchoText: wirePromptText,
-        ...(referenceLabels.length > 0 ? { referenceLabels } : {}),
-      });
-      const frozenTurnMeta = this.buildSlotTurnMeta(activeSlot);
-      const opId = `extop_${randomUUID().slice(0, 8)}`;
-      activeSlot.operation = { id: opId, phase: 'running' };
-      this.options.onDelta?.({
-        sessionId: activeSlot.record.id,
-        turnId: opId,
-        kind: 'user_message',
-        messageId: `${opId}:user`,
-        text: redactText(promptText, activeSlot.secrets),
-      });
-      activeSlot.launching = false;
-      this.updateSlotRecord(activeSlot, {
-        title: updatedTitle,
-        status: 'running',
-        turnCount: turnOrdinal + 1,
-        lastError: undefined,
-      });
-      this.flushSlotImmediate(activeSlot);
-      const initialSnapshot = this.buildLiveSnapshot(activeSlot);
-
-      let postTurnEndTree: string | undefined;
-      const finalizePostTurnCheckpoint = async (
-        startTree?: string,
-        startCommitOid?: string,
-      ): Promise<ViewDiffSummary | undefined> => {
-        if (!this.checkpoints || !startTree) return activeSlot.record.diffSummary;
-        try {
-          const rec = await this.checkpoints.capturePostTurn({
-            projectRoot: activeProjectRoot,
-            executionRoot: activeExecutionRoot,
-            sessionId: activeSlot.record.id,
-            ordinal: turnOrdinal,
-            startTree,
-            ...(startCommitOid ? { startCommitOid } : {}),
-            label: updatedTitle,
-          });
-          postTurnEndTree = rec?.endTree;
-          return await this.computeRecordDiffSummary(activeSlot.record);
-        } catch {
-          return activeSlot.record.diffSummary;
-        }
-      };
-
-      const completion = (async (): Promise<ViewExternalSnapshot> => {
-        let preTurnStartTree: string | undefined;
-        let preTurnStartCommitOid: string | undefined;
-        try {
-          if (this.checkpoints) {
-            const preRes = await this.checkpoints
-              .capturePreTurn({
-                projectRoot: activeProjectRoot,
-                executionRoot: activeExecutionRoot,
-                sessionId: activeSlot.record.id,
-                ordinal: turnOrdinal,
-                signal,
-              })
-              .catch(() => undefined);
-            if (preRes?.captured) {
-              preTurnStartTree = preRes.startTree;
-              preTurnStartCommitOid = preRes.commitOid;
-              activeSlot.activeTurnBaseline = {
-                turnId: opId,
-                ordinal: turnOrdinal,
-                startTree: preRes.startTree,
-                skippedUntrackedFiles: preRes.skippedUntrackedFiles ?? [],
-              };
-            }
-          }
-          const turnRes = await activeSlot.handle.prompt(wirePromptText, signal);
-          const nextDiffSummary = await finalizePostTurnCheckpoint(
-            preTurnStartTree,
-            preTurnStartCommitOid,
-          );
-          if (activeSlot.closing) {
-            await activeSlot.closing;
-            if (nextDiffSummary !== undefined) {
-              this.updateSlotRecordSafe(activeSlot, { diffSummary: nextDiffSummary });
-            }
-            return this.buildLiveSnapshot(activeSlot);
-          }
-          if (this.liveSlots.get(resolvedId) !== activeSlot)
-            return this.buildLiveSnapshot(activeSlot);
-          this.cancelAllSlotApprovals(activeSlot);
-          const settledTurnMeta = this.buildSlotTurnMeta(activeSlot) ?? frozenTurnMeta;
-          const status = turnRes.stopReason === 'cancelled' ? 'aborted' : 'completed';
-          if (status === 'aborted') activeSlot.projector.interruptTurn(settledTurnMeta);
-          else activeSlot.projector.completeTurn(turnRes.usage, settledTurnMeta);
-          activeSlot.operation = { id: opId, phase: 'idle', result: status };
-          this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, status));
-          const assistantReply = extractLastAssistantReplyText(activeSlot.projector.getMessages());
-          void Promise.resolve(
-            input.onTurnSettled?.({
-              status,
-              turnId: opId,
-              baselineTree: preTurnStartTree,
-              snapshotTree: postTurnEndTree,
-              skippedUntrackedFiles: activeSlot.activeTurnBaseline?.skippedUntrackedFiles,
-              ...(assistantReply ? { assistantReply } : {}),
-            }),
-          ).catch(() => {});
-
-          if (turnRes.processTerminated) {
-            if (nextDiffSummary !== undefined) {
-              activeSlot.record = { ...activeSlot.record, diffSummary: nextDiffSummary };
-            }
-            this.finishSlot(activeSlot, { status: 'ended' });
-          } else {
-            this.updateSlotRecord(activeSlot, {
-              status: 'idle',
-              ...(nextDiffSummary !== undefined ? { diffSummary: nextDiffSummary } : {}),
-            });
-            this.persistSlotArchive(activeSlot);
-            this.armIdleTimer(activeSlot);
-            this.flushSlotImmediate(activeSlot);
-            if (turnRes.stopReason === 'completed') {
-              this.options.onAttentionEvent?.({
-                kind: 'turn_completed',
-                session: this.toViewSession(activeSlot.record),
-              });
-            }
-          }
-          return this.getSnapshot(activeSlot.record.id);
-        } catch (err) {
-          const nextDiffSummary = await finalizePostTurnCheckpoint(
-            preTurnStartTree,
-            preTurnStartCommitOid,
-          );
-          if (activeSlot.closing) {
-            await activeSlot.closing;
-            if (nextDiffSummary !== undefined) {
-              this.updateSlotRecordSafe(activeSlot, { diffSummary: nextDiffSummary });
-            }
-            return this.buildLiveSnapshot(activeSlot);
-          }
-          const sanitizedErr = this.redactErrorInstance(err, activeSlot.secrets);
-          if (this.liveSlots.get(resolvedId) !== activeSlot) throw sanitizedErr;
-          this.cancelAllSlotApprovals(activeSlot);
-          activeSlot.projector.interruptTurn(this.buildSlotTurnMeta(activeSlot) ?? frozenTurnMeta);
-          const safeErr =
-            sanitizeDisplayText(
-              redactText(err instanceof Error ? err.message : String(err), activeSlot.secrets),
-              300,
-            ) ?? '执行失败';
-          activeSlot.operation = { id: opId, phase: 'idle', result: 'failed' };
-          this.options.onDelta?.(makeTurnSettledDelta(activeSlot.record.id, opId, 'failed'));
-          void Promise.resolve(
-            input.onTurnSettled?.({
-              status: 'failed',
-              turnId: opId,
-              baselineTree: preTurnStartTree,
-              snapshotTree: postTurnEndTree,
-            }),
-          ).catch(() => {});
-          this.pushSlotNotice(activeSlot, {
-            id: `notice-${randomUUID().slice(0, 8)}`,
-            level: 'error',
-            text: safeErr,
-          });
-          if (err instanceof ExternalHarnessError && err.processTerminated) {
-            if (nextDiffSummary !== undefined) {
-              activeSlot.record = { ...activeSlot.record, diffSummary: nextDiffSummary };
-            }
-            this.finishSlot(activeSlot, { status: 'failed', lastError: safeErr });
-          } else {
-            this.updateSlotRecord(activeSlot, {
-              status: 'idle',
-              lastError: safeErr,
-              ...(nextDiffSummary !== undefined ? { diffSummary: nextDiffSummary } : {}),
-            });
-            this.persistSlotArchive(activeSlot);
-            this.armIdleTimer(activeSlot);
-            this.flushSlotImmediate(activeSlot);
-          }
-          this.options.onAttentionEvent?.({
-            kind: 'turn_failed',
-            session: this.toViewSession(activeSlot.record),
-          });
-          throw sanitizedErr;
-        } finally {
-          activeSlot.activeTurnBaseline = undefined;
-          coordHandle?.release();
-        }
-      })();
-
-      return { initialSnapshot, completion };
-    } catch (launchErr) {
-      activeSlot.launching = false;
-      coordHandle?.release();
-      if (
-        !activeSlot.closing &&
-        activeSlot.record.status === 'idle' &&
-        this.liveSlots.get(resolvedId) === activeSlot
-      ) {
-        this.armIdleTimer(activeSlot);
-      }
-      throw launchErr;
-    }
+  private prepareAndLaunchPrompt(input: ExternalPromptInput, signal?: AbortSignal) {
+    return prepareAndLaunchPrompt(this, input, signal);
   }
 
-  /** 回复指定外部会话中的挂起人工审批请求；未知选项抛错且不销毁原挂起审批单。 */
+  /** 为外部代理会话生成优雅降级的只读上下文探针视图。 */
+  inspectContext(sessionId: string): ViewContextInspection {
+    return inspectContext(this, sessionId);
+  }
+
   async approveSession(input: {
     readonly sessionId: string;
     readonly approvalId: string;
@@ -1355,9 +995,10 @@ export class ExternalSessionService {
     if (!slot || slot.closing) {
       throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '外部会话已关闭，审批单已失效');
     }
-    this.requireTrustedRecord(slot.record);
-    this.verifyExpectedWorkspace(
-      this.recordProjectRootOf(slot.record),
+    requireTrustedRecord(this, slot.record);
+    verifyExpectedWorkspace(
+      this,
+      recordProjectRootOf(this, slot.record),
       input.expectedWorkspaceRoot,
     );
 
@@ -1385,12 +1026,12 @@ export class ExternalSessionService {
     const finalizeSlot = () => {
       if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
         const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
-        this.updateSlotRecord(slot, { status: nextStatus });
+        updateSlotRecord(this, slot, { status: nextStatus });
         if (nextStatus === 'idle') {
-          this.armIdleTimer(slot);
+          armIdleTimer(this, slot);
         }
       }
-      this.flushSlotImmediate(slot);
+      flushSlotImmediate(this, slot);
     };
 
     try {
@@ -1433,13 +1074,13 @@ export class ExternalSessionService {
     const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
     const opening = this.openingSessions.get(resolvedId);
     if (opening) {
-      this.verifyExpectedWorkspace(opening.projectRoot, expectedWorkspaceRoot);
+      verifyExpectedWorkspace(this, opening.projectRoot, expectedWorkspaceRoot);
       opening.abort.abort();
       return;
     }
     const slot = this.liveSlots.get(resolvedId);
     if (!slot) return;
-    this.verifyExpectedWorkspace(this.recordProjectRootOf(slot.record), expectedWorkspaceRoot);
+    verifyExpectedWorkspace(this, recordProjectRootOf(this, slot.record), expectedWorkspaceRoot);
     if (slot.closing) return;
     if (
       slot.record.status !== 'running' &&
@@ -1448,12 +1089,12 @@ export class ExternalSessionService {
     ) {
       return;
     }
-    this.cancelAllSlotApprovals(slot);
+    cancelAllSlotApprovals(this, slot);
     if (slot.operation) {
       slot.operation = { ...slot.operation, phase: 'cancelling' };
     }
-    this.updateSlotRecord(slot, { status: 'cancelling' });
-    this.flushSlotImmediate(slot);
+    updateSlotRecord(this, slot, { status: 'cancelling' });
+    flushSlotImmediate(this, slot);
     await slot.handle.cancel();
   }
 
@@ -1462,7 +1103,7 @@ export class ExternalSessionService {
     const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
     const opening = this.openingSessions.get(resolvedId);
     if (opening) {
-      this.verifyExpectedWorkspace(opening.projectRoot, expectedWorkspaceRoot);
+      verifyExpectedWorkspace(this, opening.projectRoot, expectedWorkspaceRoot);
       opening.abort.abort();
       await opening.settled;
       return;
@@ -1471,23 +1112,23 @@ export class ExternalSessionService {
     if (!slot) {
       const rec = this.registry.getRecord(resolvedId);
       if (rec) {
-        this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), expectedWorkspaceRoot);
+        verifyExpectedWorkspace(this, recordProjectRootOf(this, rec), expectedWorkspaceRoot);
         if (rec.owner) {
           throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话由另一个宿主持有');
         }
       }
       return;
     }
-    this.verifyExpectedWorkspace(this.recordProjectRootOf(slot.record), expectedWorkspaceRoot);
+    verifyExpectedWorkspace(this, recordProjectRootOf(this, slot.record), expectedWorkspaceRoot);
 
     slot.closing ??= Promise.resolve()
       .then(async () => {
-        this.clearSlotTimers(slot);
-        this.cancelAllSlotApprovals(slot);
+        clearSlotTimers(this, slot);
+        cancelAllSlotApprovals(this, slot);
         await slot.handle.close();
         slot.projector.interruptTurn();
         slot.operation = undefined;
-        this.finishSlot(slot, { status: 'ended', lastError: undefined });
+        finishSlot(this, slot, { status: 'ended', lastError: undefined });
         await this.logExternal('info', 'external.session_closed', slot.record.id, {
           harnessId: slot.record.harnessId,
           driverKind: slot.record.transport,
@@ -1516,10 +1157,10 @@ export class ExternalSessionService {
     const resolvedId = this.resolveSessionId(sessionId, expectedWorkspaceRoot);
     const slot = this.liveSlots.get(resolvedId);
     if (!slot) return undefined;
-    this.verifyExpectedWorkspace(this.recordProjectRootOf(slot.record), expectedWorkspaceRoot);
+    verifyExpectedWorkspace(this, recordProjectRootOf(this, slot.record), expectedWorkspaceRoot);
     return slot.activeTurnBaseline;
   }
-  private sessionOpsCtx(): ExternalSessionOpsContext {
+  sessionOpsCtx(): ExternalSessionOpsContext {
     return {
       homeDir: this.homeDir,
       registry: this.registry,
@@ -1528,19 +1169,19 @@ export class ExternalSessionService {
       maxActiveProcesses: this.maxActiveProcesses,
       logger: this.options.eventLogger,
       resolveSessionId: this.resolveSessionId.bind(this),
-      verifyWorkspace: (rec, r) => this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), r),
+      verifyWorkspace: (rec, r) => verifyExpectedWorkspace(this, recordProjectRootOf(this, rec), r),
       checkpoints: this.checkpoints,
-      requireTrustedRecord: (rec, opts) => this.requireTrustedRecord(rec, opts),
+      requireTrustedRecord: (rec, opts) => requireTrustedRecord(this, rec, opts),
       collectSecrets: (root, harnessId) =>
         this.collectSecrets(
           root,
           harnessId ? this.buildResolvedHarnessMap().get(harnessId) : undefined,
         ),
-      updateSlotRecord: (slot, patch) => this.updateSlotRecord(slot as LiveSessionSlot, patch),
-      flushSlotImmediate: (slot) => this.flushSlotImmediate(slot as LiveSessionSlot),
+      updateSlotRecord: (slot, patch) => updateSlotRecord(this, slot as LiveSessionSlot, patch),
+      flushSlotImmediate: (slot) => flushSlotImmediate(this, slot as LiveSessionSlot),
       closeSession: this.closeSession.bind(this),
       notifyListChanged: (rec) =>
-        this.notifyListChanged(rec ? this.recordProjectRootOf(rec) : undefined),
+        notifyListChanged(this, rec ? recordProjectRootOf(this, rec) : undefined),
     };
   }
 
@@ -1559,10 +1200,10 @@ export class ExternalSessionService {
       closeSession: this.closeSession.bind(this),
       resolveSessionId: this.resolveSessionId.bind(this),
       verifyWorkspace: (rec: ExternalSessionRecord, r?: string) =>
-        this.verifyExpectedWorkspace(this.recordProjectRootOf(rec), r),
+        verifyExpectedWorkspace(this, recordProjectRootOf(this, rec), r),
       logger: this.options.eventLogger,
       notifyChanged: (rec?: ExternalSessionRecord) =>
-        this.notifyListChanged(rec ? this.recordProjectRootOf(rec) : undefined),
+        notifyListChanged(this, rec ? recordProjectRootOf(this, rec) : undefined),
       clearSubscribers: (sid: string) => void this.sessionSubscribers.delete(sid),
     };
   }
@@ -1609,8 +1250,8 @@ export class ExternalSessionService {
         `未找到外部会话 '${input.sessionId}'`,
       );
     }
-    const { projectRoot, executionRoot } = this.requireTrustedRecord(record);
-    this.verifyExpectedWorkspace(projectRoot, input.expectedWorkspaceRoot);
+    const { projectRoot, executionRoot } = requireTrustedRecord(this, record);
+    verifyExpectedWorkspace(this, projectRoot, input.expectedWorkspaceRoot);
     if (record.archived)
       throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', '请先取消归档再回滚文件');
     this.coordinator?.assertNotFenced(executionRoot);
@@ -1638,10 +1279,10 @@ export class ExternalSessionService {
         ...(input.signal ? { signal: input.signal } : {}),
       });
       if (res.status === 'restored') {
-        const nextDiffSummary = await this.computeRecordDiffSummary(record);
+        const nextDiffSummary = await computeRecordDiffSummary(this, record);
         if (live) {
-          this.updateSlotRecordSafe(live, { diffSummary: nextDiffSummary });
-          this.flushSlotImmediate(live);
+          updateSlotRecordSafe(this, live, { diffSummary: nextDiffSummary });
+          flushSlotImmediate(this, live);
         } else {
           try {
             this.registry.upsertRecord({
@@ -1652,7 +1293,7 @@ export class ExternalSessionService {
           } catch {
             /* ignore */
           }
-          this.notifyListChanged(projectRoot);
+          notifyListChanged(this, projectRoot);
         }
       }
       return res;
@@ -1713,7 +1354,7 @@ export class ExternalSessionService {
   }
 
   /** 握手恢复前重新验证物理目录、所有权及驱动配置。全程同步，避免并发请求跨过准入检查。 */
-  private prepareResume(
+  prepareResume(
     resolvedId: string,
     expectedWorkspaceRoot: string | undefined,
     readOnlyMessage: string,
@@ -1728,27 +1369,27 @@ export class ExternalSessionService {
     if (!record) {
       throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部会话 '${resolvedId}'`);
     }
-    const { executionRoot: nativeResumeExec } = this.requireTrustedRecord(record);
+    const { executionRoot: nativeResumeExec } = requireTrustedRecord(this, record);
     if (normalizeProjectRoot(nativeResumeExec) !== normalizeProjectRoot(record.workspaceRoot)) {
       throw new ExternalHarnessError(
         'EXTERNAL_UNTRUSTED_WORKSPACE',
         `工作区目录物理身份已变更，拒绝恢复外部会话 '${resolvedId}'`,
       );
     }
-    this.verifyExpectedWorkspace(this.recordProjectRootOf(record), expectedWorkspaceRoot);
+    verifyExpectedWorkspace(this, recordProjectRootOf(this, record), expectedWorkspaceRoot);
     if (record.owner) {
       throw new ExternalHarnessError('EXTERNAL_SESSION_BUSY', '外部会话由另一个宿主持有');
     }
-    const def = this.requireEnabledHarnessDefinition(record.harnessId);
-    if (!this.canContinueRecord(record)) {
+    const def = requireEnabledHarnessDefinition(this, record.harnessId);
+    if (!canContinueRecord(this, record)) {
       throw new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', readOnlyMessage);
     }
 
-    this.ensureProcessCapacity();
+    ensureProcessCapacity(this);
     return { record, def, nativeResumeExec };
   }
 
-  private redactErrorInstance(err: unknown, secrets: readonly string[]): Error {
+  redactErrorInstance(err: unknown, secrets: readonly string[]): Error {
     if (err instanceof ExternalHarnessError) {
       const safeMsg = redactText(err.message, secrets);
       const safePublic = redactText(err.safeMessage, secrets);
@@ -1767,7 +1408,7 @@ export class ExternalSessionService {
     return new ExternalHarnessError('EXTERNAL_PROTOCOL_ERROR', redactText(rawMsg, secrets));
   }
 
-  private collectSecrets(workspaceRoot: string, def?: ExternalHarnessDefinition): string[] {
+  collectSecrets(workspaceRoot: string, def?: ExternalHarnessDefinition): string[] {
     const base = loadCredentialSecrets(workspaceRoot, this.homeDir);
     const forwarded = resolveForwardedEnvSecrets(
       def?.envFrom,
@@ -1777,672 +1418,11 @@ export class ExternalSessionService {
     return forwarded.length > 0 ? [...new Set([...base, ...forwarded])] : base;
   }
 
-  private async spawnAndBindSlot(params: {
-    readonly record: ExternalSessionRecord;
-    readonly def: ExternalHarnessDefinition;
-    readonly driver: ExternalHarnessDriver;
-    readonly secrets?: readonly string[];
-    readonly resume?: boolean;
-    readonly initialConfig?: readonly ExternalConfigSelection[];
-    readonly signal?: AbortSignal;
-  }): Promise<LiveSessionSlot> {
-    if (this.liveSlots.has(params.record.id) || this.openingSessions.has(params.record.id)) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_SESSION_BUSY',
-        '当前外部会话已在启动或已存在活跃进程',
-      );
-    }
-
-    const secrets =
-      params.secrets ?? this.collectSecrets(this.recordProjectRootOf(params.record), params.def);
-    const projector = new ExternalTranscriptProjector(params.record.id, secrets);
-    const claimed = this.registry.upsertRecord(
-      { ...params.record, status: 'starting', updatedAt: Date.now() },
-      params.resume,
-    );
-    const existingArchive = params.resume ? this.registry.readArchive(claimed.id) : undefined;
-    if (existingArchive?.messages.length) {
-      projector.replaceMessages(existingArchive.messages, existingArchive.truncated);
-    }
-    if (existingArchive?.plan?.items.length) {
-      projector.applyEvent({ type: 'plan_updated', items: existingArchive.plan.items });
-    }
-
-    const slot: LiveSessionSlot = {
-      record: claimed,
-      handle: undefined as unknown as ExternalDriverSessionHandle,
-      projector,
-      approvals: new Map(),
-      notices: existingArchive?.notices ? [...existingArchive.notices] : [],
-      sequence: 0,
-      truncatedArchive: Boolean(existingArchive?.truncated),
-      secrets,
-    };
-
-    const openingAbort = new AbortController();
-    const onParentAbort = (): void => {
-      openingAbort.abort();
-    };
-    if (params.signal?.aborted) {
-      openingAbort.abort();
-    } else {
-      params.signal?.addEventListener('abort', onParentAbort, { once: true });
-    }
-
-    let settleOpening!: () => void;
-    const settled = new Promise<void>((resolve) => {
-      settleOpening = resolve;
-    });
-    this.openingSessions.set(params.record.id, {
-      projectRoot: this.recordProjectRootOf(params.record),
-      executionRoot: this.recordExecutionRootOf(params.record),
-      title: params.record.title,
-      abort: openingAbort,
-      settled,
-      slot,
-    });
-    this.notifyListChanged(this.recordProjectRootOf(claimed));
-
-    try {
-      const opened = await params.driver.open({
-        def: params.def,
-        workspaceRoot: this.recordExecutionRootOf(params.record),
-        ...(params.resume && claimed.nativeSessionId
-          ? { nativeSessionId: claimed.nativeSessionId }
-          : {}),
-        ...(!params.resume && params.initialConfig?.length
-          ? { initialConfig: params.initialConfig }
-          : {}),
-        signal: openingAbort.signal,
-        onEvent: (event) => this.handleDriverEvent(slot, event),
-      });
-      slot.handle = opened.handle;
-
-      if (this.disposed || openingAbort.signal.aborted) {
-        throw new ExternalHarnessError('EXTERNAL_ABORTED', '外部会话启动已取消');
-      }
-
-      if (
-        !existingArchive?.messages.length &&
-        opened.replayedMessages &&
-        opened.replayedMessages.length > 0
-      ) {
-        slot.projector.replaceMessages(opened.replayedMessages);
-      }
-      if (opened.configOptions && opened.configOptions.length > 0) {
-        slot.configOptions = opened.configOptions;
-        mergeHarnessConfigCache(
-          this.homeDir,
-          params.def.id,
-          params.record.configDigest,
-          opened.configOptions,
-        );
-      }
-
-      const updatedRecord: ExternalSessionRecord = {
-        ...slot.record,
-        status: 'idle',
-        ...(opened.nativeSessionId
-          ? { nativeSessionId: opened.nativeSessionId }
-          : slot.record.nativeSessionId
-            ? { nativeSessionId: slot.record.nativeSessionId }
-            : {}),
-        resumable: Boolean(opened.resumable || slot.record.resumable),
-        ...(opened.modelLabel
-          ? { modelLabel: opened.modelLabel }
-          : slot.record.modelLabel
-            ? { modelLabel: slot.record.modelLabel }
-            : {}),
-        ...(opened.modeLabel
-          ? { modeLabel: opened.modeLabel }
-          : slot.record.modeLabel
-            ? { modeLabel: slot.record.modeLabel }
-            : {}),
-        ...(opened.thoughtLevelLabel
-          ? { thoughtLevelLabel: opened.thoughtLevelLabel }
-          : slot.record.thoughtLevelLabel
-            ? { thoughtLevelLabel: slot.record.thoughtLevelLabel }
-            : {}),
-        updatedAt: Date.now(),
-      };
-      slot.record = this.registry.upsertRecord(updatedRecord);
-      this.liveSlots.set(updatedRecord.id, slot);
-      return slot;
-    } catch (err) {
-      await slot.handle?.close().catch(() => {});
-      this.clearSlotTimers(slot);
-      this.cancelAllSlotApprovals(slot);
-      const aborted = openingAbort.signal.aborted;
-      const rawErr = err instanceof Error ? err.message : String(err);
-      if (
-        !params.resume &&
-        slot.projector.getMessages().length === 0 &&
-        !this.registry.hasArchive(claimed.id)
-      ) {
-        try {
-          this.registry.deleteRecord(claimed.id);
-        } catch {
-          /* ignore cleanup failure */
-        }
-      } else {
-        this.updateSlotRecordSafe(slot, {
-          status: aborted ? 'ended' : 'failed',
-          lastError: aborted ? undefined : sanitizeDisplayText(redactText(rawErr, secrets), 300),
-        });
-      }
-      this.notifyListChanged(this.recordProjectRootOf(claimed));
-      throw this.redactErrorInstance(err, secrets);
-    } finally {
-      params.signal?.removeEventListener('abort', onParentAbort);
-      this.openingSessions.delete(params.record.id);
-      settleOpening();
-    }
-  }
-
-  private handleDriverEvent(slot: LiveSessionSlot, event: ExternalEvent): void {
-    if (
-      slot.closing ||
-      (this.liveSlots.get(slot.record.id) !== slot &&
-        this.openingSessions.get(slot.record.id)?.slot !== slot)
-    ) {
-      if (event.type === 'approval_requested') event.respond({ outcome: 'cancelled' });
-      return;
-    }
-    if (this.options.onDelta && slot.operation) {
-      const turnId = slot.operation.id;
-      const delta = mapExternalEventToDelta(
-        { sessionId: slot.record.id, turnId, messageId: `${turnId}:assistant` },
-        event,
-      );
-      if (delta) {
-        this.options.onDelta(sanitizeExternalDelta(delta, (t) => redactText(t, slot.secrets)));
-      }
-    }
-    switch (event.type) {
-      case 'text_delta':
-      case 'thought_delta':
-      case 'user_delta': {
-        slot.projector.applyEvent(event);
-        if (slot.projector.wasTruncated()) {
-          slot.truncatedArchive = true;
-        }
-        this.scheduleCoalescedFlush(slot);
-        return;
-      }
-      case 'tool_upsert': {
-        slot.projector.applyEvent(event);
-        if (slot.projector.wasTruncated()) {
-          slot.truncatedArchive = true;
-        }
-        // 运行中工具的增量输出合并走 50ms 节流窗口，避免高频 outputDelta 淹没 IPC；开始与终态仍即时推送。
-        if (event.tool.status === 'running' && event.tool.result !== undefined) {
-          this.scheduleCoalescedFlush(slot);
-        } else {
-          this.emitSnapshotImmediate(slot);
-        }
-        return;
-      }
-      case 'plan_updated': {
-        slot.projector.applyEvent(event);
-        if (slot.projector.wasTruncated()) {
-          slot.truncatedArchive = true;
-        }
-        this.emitSnapshotImmediate(slot);
-        return;
-      }
-      case 'config_updated': {
-        if (event.configOptions && event.configOptions.length > 0) {
-          slot.configOptions = event.configOptions;
-          mergeHarnessConfigCache(
-            this.homeDir,
-            slot.record.harnessId,
-            slot.record.configDigest,
-            event.configOptions,
-          );
-        }
-        this.updateSlotRecordSafe(slot, {
-          ...(event.nativeSessionId ? { nativeSessionId: event.nativeSessionId } : {}),
-          ...(event.resumable !== undefined ? { resumable: event.resumable } : {}),
-          ...(event.modelLabel ? { modelLabel: event.modelLabel } : {}),
-          ...(event.modeLabel ? { modeLabel: event.modeLabel } : {}),
-          ...(event.thoughtLevelLabel ? { thoughtLevelLabel: event.thoughtLevelLabel } : {}),
-        });
-        this.flushSlotImmediate(slot);
-        return;
-      }
-      case 'approval_cancelled': {
-        let removed = false;
-        for (const [aprId, entry] of slot.approvals) {
-          if (entry.requestId === event.requestId) {
-            clearTimeout(entry.timer);
-            slot.approvals.delete(aprId);
-            removed = true;
-          }
-        }
-        if (removed) {
-          if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
-            const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
-            this.updateSlotRecordSafe(slot, { status: nextStatus });
-            if (nextStatus === 'idle') {
-              this.armIdleTimer(slot);
-            }
-          }
-          this.flushSlotImmediate(slot);
-        }
-        return;
-      }
-      case 'approval_requested': {
-        if (
-          slot.closing ||
-          slot.record.status === 'cancelling' ||
-          slot.operation?.phase !== 'running'
-        ) {
-          event.respond({ outcome: 'cancelled' });
-          return;
-        }
-        const approvalId = `extapr_${randomUUID().slice(0, 12)}`;
-        const expiresAt = Date.now() + this.approvalTimeoutMs;
-        const view: ViewExternalApproval = {
-          approvalId,
-          sessionId: slot.record.id,
-          toolCallId: event.toolCallId.slice(0, 256) || 'tool',
-          toolTitle: redactText(event.toolTitle, slot.secrets),
-          ...(event.target ? { target: redactText(event.target, slot.secrets) } : {}),
-          ...(event.warning ? { warning: redactText(event.warning, slot.secrets) } : {}),
-          options: event.options.map((o) => ({
-            optionId: o.optionId,
-            label: redactText(o.label, slot.secrets),
-            kind: o.kind,
-          })),
-          expiresAt,
-        };
-
-        const timer = setTimeout(() => {
-          if (!slot.approvals.has(approvalId)) return;
-          slot.approvals.delete(approvalId);
-          void this.auditExternal('external.approval_decided', slot.record.id, {
-            harnessId: slot.record.harnessId,
-            driverKind: slot.record.transport,
-            decision: 'deny',
-            decisionSource: 'timeout',
-            approvalChoice: 'cancel',
-          }).catch(() => {});
-          event.respond({ outcome: 'cancelled' });
-          this.pushSlotNotice(slot, {
-            id: `notice-${randomUUID().slice(0, 8)}`,
-            level: 'warning',
-            text: `外部审批「${view.toolTitle}」已超时（${Math.round(this.approvalTimeoutMs / 1000)}s），已自动按取消拒绝`,
-          });
-          if (slot.approvals.size === 0 && slot.record.status === 'waiting_approval') {
-            const nextStatus = slot.operation?.phase === 'running' ? 'running' : 'idle';
-            this.updateSlotRecordSafe(slot, { status: nextStatus });
-            if (nextStatus === 'idle') {
-              this.armIdleTimer(slot);
-            }
-          }
-          this.flushSlotImmediate(slot);
-        }, this.approvalTimeoutMs);
-        timer.unref?.();
-
-        slot.approvals.set(approvalId, {
-          requestId: event.requestId,
-          view,
-          timer,
-          respond: event.respond,
-        });
-        this.updateSlotRecordSafe(slot, { status: 'waiting_approval' });
-        this.flushSlotImmediate(slot);
-        this.options.onAttentionEvent?.({
-          kind: 'approval_requested',
-          session: this.toViewSession(slot.record),
-        });
-        return;
-      }
-      case 'diagnostic': {
-        if (event.level === 'warning' || event.level === 'error') {
-          this.pushSlotNotice(slot, {
-            id: `notice-${randomUUID().slice(0, 8)}`,
-            level: event.level,
-            text: redactText(event.text, slot.secrets),
-          });
-          this.emitSnapshotImmediate(slot);
-        }
-        return;
-      }
-      case 'closed': {
-        if (this.liveSlots.get(slot.record.id) !== slot) return;
-        const running = slot.operation?.phase === 'running';
-        slot.projector.interruptTurn();
-        slot.operation = undefined;
-        const crashed =
-          running || event.signal !== null || (event.code !== 0 && event.code !== null);
-        const errTail = event.stderrTail
-          ? sanitizeDisplayText(redactText(event.stderrTail, slot.secrets), 240)
-          : undefined;
-        const fallbackCrashMsg = event.signal
-          ? `外部代理进程因信号 ${event.signal} 终止`
-          : '外部代理进程已异常退出';
-        this.finishSlot(slot, {
-          status: crashed ? 'failed' : 'ended',
-          lastError: crashed ? (errTail ?? fallbackCrashMsg) : undefined,
-        });
-        void this.logExternal(
-          crashed ? 'error' : 'info',
-          crashed ? 'external.session_failed' : 'external.session_closed',
-          slot.record.id,
-          {
-            harnessId: slot.record.harnessId,
-            driverKind: slot.record.transport,
-            exitCode: event.code,
-            signal: event.signal ?? null,
-            status: crashed ? 'failed' : 'ended',
-          },
-        );
-        if (running)
-          this.options.onAttentionEvent?.({
-            kind: 'turn_failed',
-            session: this.toViewSession(slot.record),
-          });
-        return;
-      }
-    }
-  }
-
-  private pushSlotNotice(slot: LiveSessionSlot, notice: ViewNotice): void {
-    slot.notices.push(notice);
-    if (slot.notices.length > MAX_LIVE_NOTICES) {
-      slot.notices.splice(0, slot.notices.length - MAX_LIVE_NOTICES);
-    }
-  }
-
-  private scheduleCoalescedFlush(slot: LiveSessionSlot): void {
-    if (slot.coalesceTimer !== undefined) return;
-    slot.coalesceTimer = setTimeout(() => {
-      slot.coalesceTimer = undefined;
-      this.emitSnapshot(slot);
-    }, STREAM_COALESCE_MS);
-    slot.coalesceTimer.unref?.();
-  }
-
-  private emitSnapshotImmediate(slot: LiveSessionSlot): void {
-    clearTimeout(slot.coalesceTimer);
-    slot.coalesceTimer = undefined;
-    this.emitSnapshot(slot);
-  }
-
-  private flushSlotImmediate(slot: LiveSessionSlot): void {
-    this.emitSnapshotImmediate(slot);
-    this.notifyListChanged(this.recordProjectRootOf(slot.record));
-  }
-
-  private emitSnapshot(slot: LiveSessionSlot): void {
-    slot.sequence += 1;
-    const listeners = this.sessionSubscribers.get(slot.record.id);
-    if (!listeners || listeners.size === 0) return;
-    const snap = this.buildLiveSnapshot(slot);
-    for (const listener of listeners) {
-      try {
-        listener(snap);
-      } catch {
-        /* 隔离订阅者异常 */
-      }
-    }
-  }
-
-  private notifyListChanged(workspaceRoot?: string): void {
-    for (const listener of this.listSubscribers) {
-      try {
-        listener(workspaceRoot);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  private armIdleTimer(slot: LiveSessionSlot): void {
-    this.clearIdleTimer(slot);
-    if (this.idleTimeoutMs <= 0) return;
-    slot.idleTimer = setTimeout(() => {
-      slot.idleTimer = undefined;
-      if (slot.record.status === 'idle' && slot.approvals.size === 0) {
-        void this.closeSession(slot.record.id).catch(() => {});
-      }
-    }, this.idleTimeoutMs);
-    slot.idleTimer.unref?.();
-  }
-
-  private clearIdleTimer(slot: LiveSessionSlot): void {
-    clearTimeout(slot.idleTimer);
-    slot.idleTimer = undefined;
-  }
-
-  private clearSlotTimers(slot: LiveSessionSlot): void {
-    this.clearIdleTimer(slot);
-    clearTimeout(slot.coalesceTimer);
-    slot.coalesceTimer = undefined;
-  }
-
-  private cancelAllSlotApprovals(slot: LiveSessionSlot): void {
-    for (const [id, entry] of slot.approvals) {
-      slot.approvals.delete(id);
-      clearTimeout(entry.timer);
-      entry.respond({ outcome: 'cancelled' });
-    }
-  }
-
-  private persistSlotArchive(slot: LiveSessionSlot): void {
-    try {
-      const alreadyTruncated = slot.truncatedArchive || slot.projector.wasTruncated();
-      const { truncated } = this.registry.saveArchive(
-        slot.record.id,
-        {
-          messages: slot.projector.getMessages(),
-          plan: slot.projector.getPlan(),
-          notices: slot.notices,
-          alreadyTruncated,
-        },
-        slot.secrets,
-      );
-      if (truncated) {
-        slot.truncatedArchive = true;
-      }
-    } catch {
-      /* 快照写盘失败不阻断会话收口 */
-    }
-  }
-
-  private updateSlotRecord(
-    slot: LiveSessionSlot,
-    patch: Partial<Omit<ExternalSessionRecord, 'id' | 'createdAt'>>,
-  ): void {
-    const next: ExternalSessionRecord = {
-      ...slot.record,
-      ...patch,
-      updatedAt: Date.now(),
-    };
-    slot.record = this.registry.upsertRecord(next);
-  }
-
-  private updateSlotRecordSafe(
-    slot: LiveSessionSlot,
-    patch: Partial<Omit<ExternalSessionRecord, 'id' | 'createdAt'>>,
-  ): void {
-    try {
-      this.updateSlotRecord(slot, patch);
-    } catch {
-      slot.record = {
-        ...slot.record,
-        ...patch,
-        updatedAt: Date.now(),
-      };
-    }
-  }
-
-  /** 子进程已收口后先归档，再释放持久归属；`finally` 保证即便磁盘短暂忙也不将死槽滞留在 `liveSlots`。 */
-  private finishSlot(
-    slot: LiveSessionSlot,
-    patch: { readonly status: 'ended' | 'failed'; readonly lastError?: string },
-  ): void {
-    this.clearSlotTimers(slot);
-    this.cancelAllSlotApprovals(slot);
-    this.persistSlotArchive(slot);
-    try {
-      this.updateSlotRecordSafe(slot, patch);
-    } finally {
-      this.liveSlots.delete(slot.record.id);
-      this.options.onSessionClosed?.(slot.record.id);
-      this.flushSlotImmediate(slot);
-    }
-  }
-
-  private buildSlotTurnMeta(slot: LiveSessionSlot): ViewTurnMeta {
-    const rawModel = slot.record.modelLabel?.trim();
-    let compactModel = rawModel;
-    if (rawModel) {
-      const candidates = [
-        `${slot.record.harnessId.toLowerCase()}/`,
-        `${slot.record.harnessName.toLowerCase().replace(/\s+/g, '')}/`,
-      ];
-      for (const prefix of candidates) {
-        if (rawModel.toLowerCase().startsWith(prefix) && rawModel.length > prefix.length) {
-          compactModel = rawModel.slice(prefix.length);
-          break;
-        }
-      }
-    }
-    const modeOpt = slot.configOptions?.find((opt) => opt.category === 'mode');
-    const matchedMode = modeOpt?.options.find(
-      (c) => c.name === slot.record.modeLabel || c.value === slot.record.modeLabel,
-    );
-    const modeCheck = (matchedMode?.value ?? slot.record.modeLabel ?? '').trim();
-    const nonDefaultMode =
-      slot.record.modeLabel &&
-      modeCheck &&
-      !/^(build|code|ask|default|standard|auto|workspacewrite|workspace-write)$/i.test(modeCheck)
-        ? slot.record.modeLabel
-        : undefined;
-    return {
-      agentName: slot.record.harnessName,
-      ...(compactModel ? { modelLabel: compactModel } : {}),
-      ...(slot.record.thoughtLevelLabel ? { effortLabel: slot.record.thoughtLevelLabel } : {}),
-      ...(nonDefaultMode ? { modeLabel: nonDefaultMode } : {}),
-    };
-  }
-
-  private async applyPromptConfigOverrides(
-    slot: LiveSessionSlot,
-    overrides: {
-      readonly modelId?: string;
-      readonly modeId?: string;
-      readonly thoughtLevel?: string;
-    },
-    signal?: AbortSignal,
-  ): Promise<void> {
-    const setConfigFn = slot.handle.setConfigOption;
-    if (!setConfigFn) return;
-
-    const desired: { category: ViewExternalConfigCategory; value: string }[] = [];
-    if (overrides.modelId?.trim()) {
-      const currentVal = slot.configOptions?.find((o) => o.category === 'model')?.currentValue;
-      if (currentVal !== overrides.modelId.trim()) {
-        desired.push({ category: 'model', value: overrides.modelId.trim() });
-      }
-    }
-    if (overrides.thoughtLevel?.trim()) {
-      const currentVal = slot.configOptions?.find(
-        (o) => o.category === 'thought_level',
-      )?.currentValue;
-      if (currentVal !== overrides.thoughtLevel.trim()) {
-        desired.push({ category: 'thought_level', value: overrides.thoughtLevel.trim() });
-      }
-    }
-    if (overrides.modeId?.trim()) {
-      const currentVal = slot.configOptions?.find((o) => o.category === 'mode')?.currentValue;
-      if (currentVal !== overrides.modeId.trim()) {
-        desired.push({ category: 'mode', value: overrides.modeId.trim() });
-      }
-    }
-    if (desired.length === 0) return;
-
-    slot.configuring = true;
-    this.clearIdleTimer(slot);
-    try {
-      for (const step of desired) {
-        // 若先切换了模型，再次核对新模型下是否确实暴露该类别配置项（例如切到无 effort 变体的模型时跳过残留档位）
-        const activeOpt = slot.configOptions?.find((o) => o.category === step.category);
-        if (step.category === 'thought_level' && slot.configOptions && !activeOpt) {
-          continue;
-        }
-        const configId = activeOpt?.id ?? step.category;
-        const updated = await setConfigFn.call(
-          slot.handle,
-          { configId, category: step.category, value: step.value },
-          signal,
-        );
-        if (updated.configOptions && updated.configOptions.length > 0) {
-          slot.configOptions = updated.configOptions;
-          mergeHarnessConfigCache(
-            this.homeDir,
-            slot.record.harnessId,
-            slot.record.configDigest,
-            updated.configOptions,
-          );
-        }
-        const refreshedThoughtOpt = updated.configOptions?.find(
-          (opt) => opt.category === 'thought_level',
-        );
-        const clearStaleThought =
-          step.category === 'model' &&
-          updated.thoughtLevelLabel === undefined &&
-          (!refreshedThoughtOpt || refreshedThoughtOpt.options.length === 0);
-        this.updateSlotRecordSafe(slot, {
-          ...(updated.modelLabel !== undefined ? { modelLabel: updated.modelLabel } : {}),
-          ...(updated.modeLabel !== undefined ? { modeLabel: updated.modeLabel } : {}),
-          ...(updated.thoughtLevelLabel !== undefined
-            ? { thoughtLevelLabel: updated.thoughtLevelLabel }
-            : clearStaleThought
-              ? { thoughtLevelLabel: undefined }
-              : {}),
-        });
-      }
-    } finally {
-      slot.configuring = false;
-      if (
-        !slot.closing &&
-        !slot.launching &&
-        slot.record.status === 'idle' &&
-        this.liveSlots.get(slot.record.id) === slot
-      ) {
-        this.armIdleTimer(slot);
-      }
-    }
-  }
-
-  private buildLiveSnapshot(slot: LiveSessionSlot): ViewExternalSnapshot {
-    const truncated = slot.truncatedArchive || slot.projector.wasTruncated();
-    const viewSession = this.toViewSession(slot.record, this.buildResolvedHarnessMap());
-    return {
-      session: viewSession,
-      sequence: slot.sequence,
-      ...(truncated ? { truncatedArchive: true } : {}),
-      messages: slot.projector.getMessages(),
-      ...(slot.operation ? { operation: slot.operation } : {}),
-      approvals: [...slot.approvals.values()].map((a) => a.view),
-      ...(slot.projector.getPlan() ? { plan: slot.projector.getPlan() } : {}),
-      notices: [...slot.notices],
-      ...(slot.configOptions && slot.configOptions.length > 0
-        ? { configOptions: slot.configOptions }
-        : {}),
-      ...(viewSession.worktree ? { worktree: viewSession.worktree } : {}),
-      ...(viewSession.diffSummary ? { diffSummary: viewSession.diffSummary } : {}),
-    };
-  }
-
   private invalidateHarnessMapCache(): void {
     this.harnessCache.invalidate();
   }
 
-  private buildResolvedHarnessMap(): ReadonlyMap<string, ExternalHarnessDefinition> {
+  buildResolvedHarnessMap(): ReadonlyMap<string, ExternalHarnessDefinition> {
     return this.harnessCache.getMap();
   }
 
@@ -2464,358 +1444,5 @@ export class ExternalSessionService {
         }
       }
     }
-  }
-
-  private canContinueRecord(
-    record: ExternalSessionRecord,
-    harnessMap?: ReadonlyMap<string, ExternalHarnessDefinition>,
-  ): boolean {
-    if (record.archived) return false;
-    const def = harnessMap
-      ? harnessMap.get(record.harnessId)
-      : this.buildResolvedHarnessMap().get(record.harnessId);
-    if (!def || !def.enabled) return false;
-    if (!this.drivers[def.transport]) return false;
-    if (computeHarnessConfigDigest(def) !== record.configDigest) return false;
-
-    const live = this.liveSlots.get(record.id);
-    if (live) return !live.closing;
-    if (record.owner) return false;
-    if (record.worktree) {
-      const projectRoot = this.recordProjectRootOf(record);
-      if (
-        !fs.existsSync(record.worktree.worktreePath) ||
-        !verifyManagedWorktreeLink({
-          worktreesRoot: this.worktreesRoot,
-          projectRoot,
-          worktreePath: record.worktree.worktreePath,
-        })
-      ) {
-        return false;
-      }
-    }
-    return Boolean(record.resumable && record.nativeSessionId);
-  }
-
-  private toViewSession(
-    record: ExternalSessionRecord,
-    harnessMap?: ReadonlyMap<string, ExternalHarnessDefinition>,
-  ): ViewExternalSession {
-    const live = this.liveSlots.get(record.id);
-    const effective = live ? live.record : record;
-    return buildViewExternalSession({
-      record: effective,
-      canContinue: this.canContinueRecord(effective, harnessMap),
-      hasArchive: Boolean(
-        (live && live.projector.getMessages().length > 0) || this.registry.hasArchive(effective.id),
-      ),
-      pendingApprovalCount: live ? live.approvals.size : 0,
-    });
-  }
-
-  private recordProjectRootOf(
-    record: Pick<ExternalSessionRecord, 'projectRoot' | 'workspaceRoot' | 'worktree'>,
-  ): string {
-    return record.projectRoot ?? record.worktree?.projectRoot ?? record.workspaceRoot;
-  }
-
-  private recordExecutionRootOf(
-    record: Pick<ExternalSessionRecord, 'workspaceRoot' | 'worktree'>,
-  ): string {
-    return record.worktree?.worktreePath ?? record.workspaceRoot;
-  }
-
-  private async computeRecordDiffSummary(
-    record: Pick<ExternalSessionRecord, 'id' | 'projectRoot' | 'workspaceRoot' | 'worktree'>,
-  ): Promise<ViewDiffSummary | undefined> {
-    if (!this.checkpoints) return undefined;
-    const projectRoot = this.recordProjectRootOf(record);
-    const executionRoot = this.recordExecutionRootOf(record);
-    const records: readonly CheckpointRecord[] = await this.checkpoints.listCheckpoints({
-      projectRoot,
-      executionRoot,
-      sessionId: record.id,
-    });
-    if (records.length === 0) return { additions: 0, deletions: 0 };
-    if (records.length === 1) {
-      return { additions: records[0]!.additions, deletions: records[0]!.deletions };
-    }
-    const totalChanged = records.reduce((sum, item) => sum + item.changedFiles.length, 0);
-    if (totalChanged === 0) return { additions: 0, deletions: 0 };
-    const diffRes = await this.checkpoints.diff({
-      projectRoot,
-      executionRoot,
-      sessionId: record.id,
-    });
-    if (!diffRes.available) return undefined;
-    return { additions: diffRes.additions, deletions: diffRes.deletions };
-  }
-
-  private resolveTrustedOpenTarget(
-    projectRootInput: string | undefined,
-    workspaceRootInput: string,
-    worktreeInput: SessionWorktreeBinding | undefined,
-  ): {
-    readonly projectRoot: string;
-    readonly executionRoot: string;
-    readonly worktree?: SessionWorktreeBinding;
-  } {
-    if (!worktreeInput) {
-      const trustedExec = this.requireTrustedWorkspace(workspaceRootInput);
-      const trustedProject = projectRootInput
-        ? this.requireTrustedWorkspace(projectRootInput)
-        : trustedExec;
-      if (normalizeProjectRoot(trustedProject) !== normalizeProjectRoot(trustedExec)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_CONFIG_INVALID',
-          '未提供受管工作树绑定时，projectRoot 与 workspaceRoot 必须指向同一物理目录',
-        );
-      }
-      return { projectRoot: trustedProject, executionRoot: trustedExec };
-    }
-
-    const trustedProject = this.requireTrustedWorkspace(
-      projectRootInput ?? worktreeInput.projectRoot,
-    );
-    if (normalizeProjectRoot(worktreeInput.projectRoot) !== normalizeProjectRoot(trustedProject)) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        '受管工作树绑定的 projectRoot 与目标项目根不匹配',
-      );
-    }
-    const linkOk = verifyManagedWorktreeLink({
-      worktreesRoot: this.worktreesRoot,
-      projectRoot: trustedProject,
-      worktreePath: worktreeInput.worktreePath,
-    });
-    if (!linkOk) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        `受管工作树 '${worktreeInput.worktreePath}' 未通过四步双向 Git 回链校验`,
-      );
-    }
-    const canonicalWorktreePath = fs.realpathSync.native(worktreeInput.worktreePath);
-    if (workspaceRootInput) {
-      if (!path.isAbsolute(workspaceRootInput)) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_UNTRUSTED_WORKSPACE',
-          '必须提供绝对路径的工作区根目录',
-        );
-      }
-      let canonicalWorkspaceInput: string;
-      try {
-        canonicalWorkspaceInput = fs.realpathSync.native(workspaceRootInput);
-      } catch {
-        throw new ExternalHarnessError(
-          'EXTERNAL_UNTRUSTED_WORKSPACE',
-          `工作区目录不存在或无法解析物理身份: '${workspaceRootInput}'`,
-        );
-      }
-      const inputNorm = normalizeProjectRoot(canonicalWorkspaceInput);
-      if (
-        inputNorm !== normalizeProjectRoot(trustedProject) &&
-        inputNorm !== normalizeProjectRoot(canonicalWorktreePath)
-      ) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_CONFIG_INVALID',
-          'workspaceRoot 必须匹配所属主项目根或受管工作树路径',
-        );
-      }
-    }
-    return {
-      projectRoot: trustedProject,
-      executionRoot: canonicalWorktreePath,
-      worktree: {
-        ...worktreeInput,
-        projectRoot: trustedProject,
-        worktreePath: canonicalWorktreePath,
-      },
-    };
-  }
-
-  private requireTrustedRecord(
-    record: Pick<ExternalSessionRecord, 'projectRoot' | 'workspaceRoot' | 'worktree'>,
-    options?: {
-      readonly allowRemovedWorktreeForReadOnly?: boolean;
-      readonly trustedProjectRoot?: string;
-    },
-  ): { readonly projectRoot: string; readonly executionRoot: string } {
-    const trustedProject =
-      options?.trustedProjectRoot ?? this.requireTrustedWorkspace(this.recordProjectRootOf(record));
-    if (!record.worktree) {
-      const trustedExec = this.requireTrustedWorkspace(record.workspaceRoot);
-      return { projectRoot: trustedProject, executionRoot: trustedExec };
-    }
-    if (
-      normalizeProjectRoot(record.worktree.projectRoot) !== normalizeProjectRoot(trustedProject)
-    ) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        '外部会话绑定的工作树项目根与当前信任根不匹配',
-      );
-    }
-    const rawExecPath = record.worktree.worktreePath;
-    if (!fs.existsSync(rawExecPath)) {
-      if (options?.allowRemovedWorktreeForReadOnly) {
-        return { projectRoot: trustedProject, executionRoot: rawExecPath };
-      }
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        `受管工作树目录已不存在: '${rawExecPath}'`,
-      );
-    }
-    const linkOk = verifyManagedWorktreeLink({
-      worktreesRoot: this.worktreesRoot,
-      projectRoot: trustedProject,
-      worktreePath: rawExecPath,
-    });
-    if (!linkOk) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        `受管工作树 '${rawExecPath}' 双向 Git 回链校验失败，拒绝继承项目信任`,
-      );
-    }
-    return {
-      projectRoot: trustedProject,
-      executionRoot: fs.realpathSync.native(rawExecPath),
-    };
-  }
-
-  private verifyExpectedWorkspace(
-    recordWorkspaceRoot: string,
-    expectedWorkspaceRoot?: string,
-  ): void {
-    if (!expectedWorkspaceRoot) return;
-    const expectedNative = this.requireTrustedWorkspace(expectedWorkspaceRoot);
-    if (normalizeProjectRoot(recordWorkspaceRoot) !== normalizeProjectRoot(expectedNative)) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_CONFIG_INVALID',
-        `外部会话不属于当前工作区 '${expectedNative}'`,
-      );
-    }
-  }
-
-  private requireTrustedWorkspace(workspaceRoot: string): string {
-    if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        '必须提供绝对路径的工作区根目录',
-      );
-    }
-    let nativeRoot: string;
-    try {
-      nativeRoot = fs.realpathSync.native(workspaceRoot);
-      if (!fs.statSync(nativeRoot).isDirectory()) {
-        throw new Error('NOT_DIRECTORY');
-      }
-    } catch {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        `工作区目录不存在或无法解析物理身份: '${workspaceRoot}'`,
-      );
-    }
-    const trusted = this.options.isWorkspaceTrusted
-      ? this.options.isWorkspaceTrusted(nativeRoot)
-      : isProjectTrusted(
-          loadSettings({ cwd: nativeRoot, homeDir: this.homeDir, includeProject: false }).settings,
-          nativeRoot,
-        );
-    if (!trusted) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_UNTRUSTED_WORKSPACE',
-        `工作区 '${nativeRoot}' 尚未被信任，拒绝执行外部代理`,
-      );
-    }
-    return nativeRoot;
-  }
-
-  private requireHarnessDefinition(id: string): ExternalHarnessDefinition {
-    const hit = listResolvedExternalHarnesses({
-      homeDir: this.homeDir,
-      hostEnv: this.options.hostEnv,
-    }).find((item) => item.definition.id === id);
-    if (!hit) {
-      throw new ExternalHarnessError('EXTERNAL_CONFIG_INVALID', `未找到外部代理 '${id}'`);
-    }
-    return hit.definition;
-  }
-
-  private requireEnabledHarnessDefinition(id: string): ExternalHarnessDefinition {
-    const def = this.requireHarnessDefinition(id);
-    if (!def.enabled) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_HARNESS_DISABLED',
-        `外部代理 '${def.name}' 当前已停用，请先在设置中启用`,
-      );
-    }
-    return def;
-  }
-
-  private requireDriver(transport: ExternalTransportKind): ExternalHarnessDriver {
-    const driver = this.drivers[transport];
-    if (!driver) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_PROTOCOL_ERROR',
-        `外部代理传输驱动 '${transport}' 暂不可用`,
-      );
-    }
-    return driver;
-  }
-
-  private ensureProcessCapacity(): void {
-    if (this.liveSlots.size + this.openingSessions.size >= this.maxActiveProcesses) {
-      throw new ExternalHarnessError(
-        'EXTERNAL_CAPACITY',
-        `并发活跃外部代理进程数已达上限（${this.maxActiveProcesses} 个），请先关闭空闲外部会话`,
-      );
-    }
-  }
-
-  private ensureWorkspaceNotRunning(executionRoot: string, currentSessionId: string): void {
-    const targetNorm = normalizeProjectRoot(executionRoot);
-    for (const [id, opening] of this.openingSessions) {
-      if (id === currentSessionId) continue;
-      if (normalizeProjectRoot(opening.executionRoot) !== targetNorm) continue;
-      throw new ExternalHarnessError(
-        'EXTERNAL_WORKSPACE_BUSY',
-        `同一工作目录已有正在启动的外部代理会话（${opening.title}），请等待其完成或取消后再试`,
-      );
-    }
-    for (const [id, slot] of this.liveSlots) {
-      if (id === currentSessionId) continue;
-      if (normalizeProjectRoot(this.recordExecutionRootOf(slot.record)) !== targetNorm) continue;
-      if (
-        slot.launching ||
-        slot.record.status === 'starting' ||
-        slot.record.status === 'running' ||
-        slot.record.status === 'waiting_approval' ||
-        slot.record.status === 'cancelling'
-      ) {
-        throw new ExternalHarnessError(
-          'EXTERNAL_WORKSPACE_BUSY',
-          `同一工作目录已有运行中的外部代理会话（${slot.record.title}），请等待其完成或取消后再试`,
-        );
-      }
-    }
-  }
-
-  /**
-   * 为外部代理会话生成优雅降级的只读上下文探针视图（不伪造外部未公开的系统提示词与工具 Schema）。
-   */
-  inspectContext(sessionId: string): ViewContextInspection {
-    const snap = this.getSnapshot(sessionId);
-    const record =
-      this.liveSlots.get(snap.session.id)?.record ?? this.registry.getRecord(snap.session.id);
-    const projectRoot = record
-      ? this.recordProjectRootOf(record)
-      : (snap.session.worktree?.projectRoot ?? snap.session.workspaceRoot);
-    const secrets = loadCredentialSecrets(projectRoot, this.homeDir);
-    return inspectExternalSessionContext({
-      sessionId: snap.session.id,
-      harnessName: snap.session.harnessName,
-      modelLabel: snap.session.modelLabel,
-      messages: snap.messages,
-      redact: (text) => redactText(text, secrets),
-    });
   }
 }

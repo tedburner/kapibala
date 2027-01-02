@@ -2,13 +2,13 @@
  * @fileoverview Protocol v2 v0.1.16 响应与通知 Schema 切片。
  */
 
-import { wireCollaborationAgentRefSchema, wireCollaborationTargetSchema } from './schema-v0116.js';
+import { wireCollaborationAgentRefSchema, wireCollaborationTargetSchema } from './schema-collab.js';
 import type { WireSchema } from './schema.js';
 import type {
   WireCollaborationReviewReport,
   WireCollaborationRun,
   WireFileReferenceSnippet,
-} from './types-v0116.js';
+} from './types-collab.js';
 
 const text = { type: 'string' } as const;
 const id = { type: 'string', minLength: 1, maxLength: 256 } as const;

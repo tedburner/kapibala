@@ -22,7 +22,8 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const rendererDir = path.resolve(currentDir, '../src/renderer');
 const threadDir = path.join(rendererDir, 'surfaces/thread');
 const composerDir = path.join(rendererDir, 'surfaces/composer');
-const threadComposerCssPath = path.join(rendererDir, 'styles/thread-composer.css');
+const threadCssPath = path.join(rendererDir, 'styles/thread.css');
+const composerCssPath = path.join(rendererDir, 'styles/composer.css');
 
 interface LoadedThreadModule {
   readonly SessionStage: FunctionComponent<Record<string, unknown>>;
@@ -883,15 +884,20 @@ describe('M4 静态架构防线：单文件 <= 450 行、零硬编码色值、�
       expect(/export\s+\*\s+from/.test(source), `${label} 使用了禁用的 export *`).toBe(false);
     }
 
-    const cssSource = fs.readFileSync(threadComposerCssPath, 'utf8');
-    expect(
-      /#(?:[0-9a-fA-F]{3}){1,2}\b|\b(?:rgb|hsl|oklch)a?\(/.test(cssSource),
-      'thread-composer.css 包含硬编码颜色字面量',
-    ).toBe(false);
-    expect(
-      /transition-all|transition:\s*all|@keyframes|\banimate-[a-z]|!important/.test(cssSource),
-      'thread-composer.css 包含违禁动效或 !important',
-    ).toBe(false);
+    for (const [cssLabel, cssPath] of [
+      ['thread.css', threadCssPath],
+      ['composer.css', composerCssPath],
+    ] as const) {
+      const cssSource = fs.readFileSync(cssPath, 'utf8');
+      expect(
+        /#(?:[0-9a-fA-F]{3}){1,2}\b|\b(?:rgb|hsl|oklch)a?\(/.test(cssSource),
+        `${cssLabel} 包含硬编码颜色字面量`,
+      ).toBe(false);
+      expect(
+        /transition-all|transition:\s*all|@keyframes|\banimate-[a-z]|!important/.test(cssSource),
+        `${cssLabel} 包含违禁动效或 !important`,
+      ).toBe(false);
+    }
   });
 });
 

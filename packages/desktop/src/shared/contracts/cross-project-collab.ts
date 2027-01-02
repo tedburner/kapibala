@@ -14,7 +14,7 @@ import {
   collaborationReviewReportSchema,
   collaborationRunSchema,
   collaborationTargetInputSchema,
-} from './contracts-v0116-collab.js';
+} from './collab-review-dto.js';
 
 export {
   type DesktopCollaborationAgentRef,
@@ -38,7 +38,7 @@ export {
   collaborationUpdateEventSchema,
   collaborationUpdatedNotificationSchema,
   inlineCollaborationIntentSchema,
-} from './contracts-v0116-collab.js';
+} from './collab-review-dto.js';
 
 const id = z.string().min(1).max(256);
 const text = z.string().max(100_000);

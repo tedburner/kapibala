@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HostObservabilityHub } from '@kiturone/kapibala-host/host';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DesktopV0119Service } from '../src/agent-host/v0119-service.js';
+import { DesktopV0119Service } from '../src/agent-host/handlers/project-boards.js';
 
 const tempDirs: string[] = [];
 

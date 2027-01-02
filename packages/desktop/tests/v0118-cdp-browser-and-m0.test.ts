@@ -13,7 +13,7 @@ import {
   redactBrowserText,
   sanitizeBrowserUrlForDisplay,
 } from '../src/shared/cdp-browser.js';
-import { resolveSteerTarget } from '../src/shared/v0118-contracts.js';
+import { resolveSteerTarget } from '../src/shared/contracts/browser-steer.js';
 
 describe('v0.1.18 CDP 浏览器安全守卫、脱敏缓冲与 M0 接线', () => {
   it('严格放行本机回环开发端口，拦截私网、云元数据 IP、file:// 与宿主自身端口', () => {

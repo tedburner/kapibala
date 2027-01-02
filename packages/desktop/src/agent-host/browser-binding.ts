@@ -1,7 +1,7 @@
 import type { EventLogger } from '@kiturone/kapibala';
 import { v0117HostApi } from '@kiturone/kapibala-host/internal';
 import type { Output, Params } from '../shared/contracts.js';
-import { resolveSteerTarget } from '../shared/v0118-contracts.js';
+import { resolveSteerTarget } from '../shared/contracts/browser-steer.js';
 import type { Slot } from './session-kernel/types.js';
 
 /** 仅由 Main 控制端口绑定已打开的本地会话，冻结的工具快照也必须逐次复核文档代次。 */

@@ -13,9 +13,12 @@ import type {
   RemoteWindowPhase,
 } from '../shared/remote-window.js';
 import { RpcEndpoint } from '../shared/rpc.js';
-import { createV0115PreloadApi } from './v0115-api.js';
-import { createV0116CollaborationPreloadApi, createV0116ReferencePreloadApi } from './v0116-api.js';
-import { createV0118PreloadApi } from './v0118-api.js';
+import { createV0118PreloadApi } from './browser-steer-api.js';
+import { createV0115PreloadApi } from './channels-privacy-api.js';
+import {
+  createV0116CollaborationPreloadApi,
+  createV0116ReferencePreloadApi,
+} from './collab-api.js';
 
 const bootstrapTheme: unknown = ipcRenderer.sendSync('kpbl:bootstrap-theme');
 const initialMode = bootstrapTheme === 'dark' ? 'dark' : 'light';
@@ -29,12 +32,8 @@ const ready = new Promise<void>((resolve, reject) => {
   rejectReady = reject;
 });
 void ready.catch(() => {});
-// 冷启动窗口给主进程留足余量：要 spawn agent-host 子进程并完成工作区初始化才能回传握手。
-// 本兜底只封顶「连接端口始终未投递也没有任何故障」的病态情形；真实失败由主进程随连接端口
-// 投递 host.unavailable（见 main 的 connect()），到达后立即终止 ready 等待，不拖到这里。
-// 注意：Windows CI 安装副本 smoke 的稳定失败并非启动慢，而是 8.3 短名里的 ~ 被 pathToFileURL
-// 编码成 %7E、与 Chromium 帧 URL 的字面 ~ 不等，kpbl:ready 守卫静默拒绝、连接端口永不投递
-// （见 main/url.ts 的 normalizeUrl）；放宽超时不是该失败的修复。
+// 冷启动窗口封顶「端口始终未投递且无故障」的病态情形；真实故障经 host.unavailable 立即终止等待。
+// Windows 8.3 短名 `~` 编码差异由 main/url.ts 的 normalizeUrl 统一处理。
 let requested = false;
 let timeout: ReturnType<typeof setTimeout>;
 /**
