@@ -1,6 +1,6 @@
 {
   "name": "@kiturone/kapibala-cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Interactive CLI for Kapibala (kpbl)",
   "license": "MIT",
   "author": "tedburner",
