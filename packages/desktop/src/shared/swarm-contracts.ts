@@ -81,7 +81,7 @@ const task = z.strictObject({
   childSessionId: key.optional(),
   agent: key.optional(),
   model: key.optional(),
-  role: z.enum(['worker', 'verifier']),
+  role: z.enum(['worker', 'verifier', 'stage_reviewer']),
   brief: z.string().max(2000),
   phase: z.enum(['pending', 'active', 'parked', 'submitted', 'failed']),
   dependsOn: z.array(member).max(6),

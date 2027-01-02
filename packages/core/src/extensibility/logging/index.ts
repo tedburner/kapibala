@@ -53,6 +53,8 @@ export const LOG_DOMAINS = [
   'host.boards',
   'host.bots',
   'host.bots.trigger',
+  'host.teams',
+  'host.teams.chat',
   'host.swarm',
   'host.memory.index',
   'desktop.main',

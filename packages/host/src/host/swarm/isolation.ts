@@ -120,8 +120,8 @@ export class SwarmIsolation {
       throw new Error('SWARM_WRITE_DENIED');
   }
 
-  /** 主仓可保留不相干的本地修改，预览中的执行环境只包含已提交内容。 */
-  async baseline(files: string[]): Promise<SwarmBaseline> {
+  /** 主仓可保留不相干的本地修改，预览中的执行环境只包含已提交内容；支持传入自定义写者成员名映射。 */
+  async baseline(files: string[], memberNames?: readonly string[]): Promise<SwarmBaseline> {
     this.check();
     if (
       !files.length ||
@@ -153,14 +153,17 @@ export class SwarmIsolation {
       ref: (await git(root, 'rev-parse', '--abbrev-ref', 'HEAD')).trim(),
       targets: files.map((file, i) => ({
         path: file,
-        member: `worker-${i + 1}`,
+        member: memberNames?.[i] ?? `worker-${i + 1}`,
         hash: digest(read(root, file)),
       })),
     };
   }
 
   private async recheck(base: SwarmBaseline) {
-    const latest = await this.baseline(base.targets.map((t) => t.path));
+    const latest = await this.baseline(
+      base.targets.map((t) => t.path),
+      base.targets.map((t) => t.member),
+    );
     if (JSON.stringify(latest) !== JSON.stringify(base)) throw new Error('SWARM_BASE_CHANGED');
   }
 
@@ -186,9 +189,9 @@ export class SwarmIsolation {
     inputs: string[] = [],
   ) {
     const root = this.root(base, ref);
-    const targets = base.targets.filter(
-      (t) => ref.member === 'verifier' || t.member === ref.member,
-    );
+    const isReviewer =
+      ref.member === 'verifier' || !base.targets.some((t) => t.member === ref.member);
+    const targets = base.targets.filter((t) => isReviewer || t.member === ref.member);
     const diff = await this.trees.diff(ref.id);
     if (
       diff.truncated ||
@@ -253,7 +256,7 @@ export class SwarmIsolation {
   async prepare(run: SwarmRecord, claim: SwarmClaim, signal: AbortSignal) {
     const base = run.isolation!;
     await this.recheck(base);
-    const verifying = claim.role === 'verifier';
+    const verifying = claim.role === 'verifier' || claim.role === 'stage_reviewer';
     const target = base.targets.find((t) => t.member === claim.member);
     if (!target && !verifying) throw new Error('SWARM_MISSING_TARGET');
     const previous = run.artifacts
@@ -364,7 +367,8 @@ export class SwarmIsolation {
 
   /** 先在组合工作树中确认文件存在，避免输入错误消费预览或锁死测试选择。 */
   assertTestFile(run: SwarmRecord, digest: string, file: string) {
-    const artifact = run.artifacts?.find((a) => a.member === 'verifier' && a.digest === digest);
+    const verifierMember = run.state.tasks.find((t) => t.role === 'verifier')?.member ?? 'verifier';
+    const artifact = run.artifacts?.find((a) => a.member === verifierMember && a.digest === digest);
     if (!artifact || !run.isolation) throw new Error('SWARM_ARTIFACT_CHANGED');
     regular(this.root(run.isolation, artifact), file);
   }

@@ -180,7 +180,7 @@ const card = object(
     title: body,
     updatedAt: count,
     column: oneOf('todo', 'doing', 'review', 'done'),
-    bindingState: oneOf('unbound_bot'),
+    bindingState: oneOf('unbound_bot', 'unbound_team'),
     assigneeLabel: body,
     readiness: oneOf('draft', 'ready'),
   },

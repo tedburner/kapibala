@@ -50,6 +50,7 @@ export class BotDispatch {
         if (
           !c ||
           !board ||
+          c.freezeState?.freezing ||
           c.assignee?.kind !== 'bot' ||
           c.assignee.botId !== botId ||
           c.bindingState ||
@@ -141,6 +142,7 @@ export class BotDispatch {
       !b ||
       !c ||
       c.column !== 'doing' ||
+      c.freezeState?.freezing ||
       c.assignee?.kind !== 'bot' ||
       c.assignee.botId !== request.botId ||
       c.bindingState ||
@@ -166,7 +168,13 @@ export class BotDispatch {
           x.dispatchId === s.dispatchId &&
           x.column === 'doing',
       );
-      if (!card || card.assignee?.kind !== 'bot' || card.assignee.botId !== request.botId) return;
+      if (
+        !card ||
+        card.freezeState?.freezing ||
+        card.assignee?.kind !== 'bot' ||
+        card.assignee.botId !== request.botId
+      )
+        return;
       const settled: BoardCard = {
         ...card,
         sessionId: success ? sessionId : undefined,

@@ -56,6 +56,7 @@ import minimist from 'minimist';
 import { ActiveSessionController } from './active-session.js';
 import { createDefaultCommandDispatcher } from './commands/assemble.js';
 import type { CommandContext } from './commands/dispatcher.js';
+import { createCliTeamAccessors } from './commands/teams.js';
 import { runDoctorCommand } from './doctor.js';
 import { buildCliHelpText, parseCliArgv } from './help.js';
 import { CliInputCoordinator } from './input-coordinator.js';
@@ -641,13 +642,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             root,
           ),
       });
-      let bots: BotRuntime | undefined;
-      const botOptions = { homeDirectory, leaseCoordinator, logger: observability.logger };
       const commandContext: CommandContext = {
-        bots: () => {
-          bots ??= new BotRuntime(botOptions);
-          return bots;
-        },
+        ...createCliTeamAccessors(homeDirectory, leaseCoordinator, observability.logger),
         get session() {
           return active.session;
         },

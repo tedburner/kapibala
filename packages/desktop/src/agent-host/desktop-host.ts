@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { SessionLock, type SessionManager } from '@kiturone/kapibala';
+import { SessionLock, type SessionManager, resolveSessionProject } from '@kiturone/kapibala';
 import type { createDefaultCommandDispatcher } from '@kiturone/kapibala-cli/commands';
 import {
   BlobStore,
@@ -14,6 +14,7 @@ import {
   ExternalSessionService,
   HooksConfigService,
   PermissionsConfigService,
+  TeamRuntime,
   WorktreeService,
 } from '@kiturone/kapibala-host/internal';
 import { OperationLedger } from '../daemon/operation-ledger.js';
@@ -52,6 +53,7 @@ import { Workspaces } from './workspaces.js';
 
 export class DesktopHost {
   bots?: BotRuntime;
+  teams?: TeamRuntime;
   readonly workspaces: Workspaces;
   readonly observability: HostObservabilityHub;
   readonly settings: SettingsService;
@@ -293,6 +295,7 @@ export class DesktopHost {
         });
         return this.bots;
       },
+      teams: () => this.ensureTeams(),
       renameSession: (workspaceId, conversationId, title) =>
         historyOps.renameConversation(this, workspaceId, conversationId, title),
       pinSession: (workspaceId, conversationId, pinned) =>
@@ -420,6 +423,7 @@ export class DesktopHost {
       method.startsWith('split.') ||
       method.startsWith('browser.') ||
       method === 'bots.workbench' ||
+      method === 'teams.workbench' ||
       method === 'project.tools' ||
       method.startsWith('gtd.') ||
       method === 'settings.getAutoReview' ||
@@ -519,6 +523,50 @@ export class DesktopHost {
     operations: number;
   } {
     return this.kernel.counts();
+  }
+
+  /** 懒加载本机固定团队运行时并桥接变更事件至远端只读摘要推送。 */
+  ensureTeams(): TeamRuntime {
+    if (!this.teams) {
+      this.teams = new TeamRuntime({
+        homeDirectory: this.workspaces.home,
+        isProjectTrusted: (pk) =>
+          this.workspaces.list().some((ws) => {
+            try {
+              return (
+                resolveSessionProject(this.workspaces.get(ws.id, true).root, 'exact').projectKey ===
+                pk
+              );
+            } catch {
+              return false;
+            }
+          }),
+        isBotActive: (botId) => {
+          try {
+            this.bots ??= new BotRuntime({
+              homeDirectory: this.workspaces.home,
+              leaseCoordinator: this.kernel.leases,
+              logger: this.observability.logger,
+            });
+            return this.bots.profiles.get(botId).status === 'active';
+          } catch {
+            return false;
+          }
+        },
+        isBotAllowedInProject: (botId, pk) => {
+          try {
+            const bot = this.bots?.profiles.get(botId);
+            return Boolean(bot && bot.status === 'active' && bot.allowedProjectKeys.includes(pk));
+          } catch {
+            return false;
+          }
+        },
+        useDefaultExecutors: true,
+        logger: this.observability.logger,
+      });
+      this.teams.onChanged((ev) => this.remoteService.teamsChanged(ev.teamId, ev.projectKey));
+    }
+    return this.teams;
   }
 
   /** 列出指定工作区下的受管 Git Worktree 及占用状态。 */

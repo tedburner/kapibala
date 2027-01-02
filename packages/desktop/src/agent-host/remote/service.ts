@@ -33,10 +33,10 @@ import {
   ensureRemoteSlot,
   projectSubscriptionEvents,
 } from './subscription.js';
+import { isRemoteTeamChangeVisible } from './teams.js';
 import { subscribeRemoteTimeline } from './timeline-peer.js';
 import { registerRemoteWorkbenchMethods } from './workbench.js';
 import { RemoteWrites } from './writes.js';
-
 export type { RemoteServiceHost } from './subscription.js';
 
 /**
@@ -512,6 +512,18 @@ export class RemoteService {
         workspaceId,
         revision,
       });
+    }
+  }
+
+  private readonly teamsRevisionByConn = new Map<string, number>();
+
+  /** 向具备该 Team 变更来源项目授权的远端连接推送严格脱敏的 RemoteTeamsChangedEvent（按连接独立递增序号，杜绝跨项目侧信道）。 */
+  teamsChanged(teamId: string, projectKey?: string): void {
+    for (const [connectionId, record] of this.connections) {
+      if (!isRemoteTeamChangeVisible(this.host, record.deviceKey, teamId, projectKey)) continue;
+      const revision = (this.teamsRevisionByConn.get(connectionId) ?? 0) + 1;
+      this.teamsRevisionByConn.set(connectionId, revision);
+      this.emitTo(connectionId, REMOTE_EVENTS.teamsChanged, null, { revision });
     }
   }
 

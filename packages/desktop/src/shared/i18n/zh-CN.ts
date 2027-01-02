@@ -5,6 +5,7 @@
 export const ZH_CN_MESSAGES = {
   'projectPanel.tools': '项目工具',
   'projectPanel.bots': '助手 Bots',
+  'projectPanel.teams': '团队 Teams',
   'projectPanel.boards': '项目看板',
   'projectPanel.pending': '待处理',
   'projectPanel.diagnostics': '代码诊断',

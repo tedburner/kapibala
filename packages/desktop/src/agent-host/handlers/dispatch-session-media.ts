@@ -5,6 +5,7 @@ import type { Method } from '../../shared/contracts.js';
 import { splitRows } from '../../shared/split-rows.js';
 import { desktopBots } from '../bots.js';
 import type { DesktopHost } from '../desktop-host.js';
+import { desktopTeams } from '../teams.js';
 import {
   branchConversationWithSummary,
   regenerate,
@@ -298,6 +299,15 @@ export async function dispatchSessionMediaRpc(
         logger: host.observability.logger,
       });
       const view = await desktopBots(host.bots, root, p.action);
+      host.workspaces.get(p.workspaceId, true);
+      if (p.action.type !== 'read')
+        await host.notify({ type: 'project.changed', workspaceId: p.workspaceId }, 'control');
+      return view;
+    }
+    case 'teams.workbench': {
+      const p = host.validatedParams(method, params);
+      const { root } = host.workspaces.get(p.workspaceId, true);
+      const view = await desktopTeams(host.ensureTeams(), root, p.action);
       host.workspaces.get(p.workspaceId, true);
       if (p.action.type !== 'read')
         await host.notify({ type: 'project.changed', workspaceId: p.workspaceId }, 'control');

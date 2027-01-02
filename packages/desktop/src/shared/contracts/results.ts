@@ -6,6 +6,7 @@ import {
   RuntimeSnapshotSchema,
 } from '../observations.js';
 import { swarmResponse } from '../swarm-contracts.js';
+import { teamResult } from '../teams-contracts.js';
 import { V0118_RESULT_SCHEMAS } from './browser-steer.js';
 import { V0115_RESULTS } from './channels-privacy.js';
 import { V019_RESULTS } from './cron-sandbox.js';
@@ -111,6 +112,7 @@ export const RESULTS = {
   ...V0118_RESULT_SCHEMAS,
   'project.tools': projectView,
   'bots.workbench': botResult,
+  'teams.workbench': teamResult,
   'preferences.read': DesktopPreferencesSchema,
   'preferences.update': empty,
   'workspace.openDefault': workspace,

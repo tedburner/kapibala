@@ -27,6 +27,14 @@ export type {
   HostAutoReviewServiceOptions,
 } from './security/index.js';
 
+export { BoardsStore } from './boards/store.js';
+export {
+  TeamRuntime,
+  createDefaultTeamRuntimeExecutors,
+  createTeamChatModelExecutor,
+  createTeamTriageModelRouter,
+} from './teams/index.js';
+
 /** v0.1.17/v0.1.18 宿主扩展能力统一门面（GTD 账本、Auto-Review 守卫与受控 CDP 浏览器桥接）。 */
 export const v0117HostApi = {
   GtdLedgerService,

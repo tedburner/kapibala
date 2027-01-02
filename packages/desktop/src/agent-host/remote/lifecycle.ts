@@ -6,6 +6,8 @@ import {
   RemoteBotsListParams,
   RemoteSwarmParams,
   RemoteSwarmResult,
+  RemoteTeamsGetSummaryParams,
+  RemoteTeamsListParams,
   RunCancelParams,
   SessionCreateParams,
   SessionDeleteParams,
@@ -26,6 +28,7 @@ import {
   projectSessionItem,
   receiptScope,
 } from './subscription.js';
+import { getRemoteTeamSummary, listRemoteTeams } from './teams.js';
 
 /** 远程原生会话生命周期操作（创建、取消、重命名、置顶、删除）的公共上下文。 */
 export interface RemoteLifecycleContext {
@@ -76,6 +79,10 @@ export function registerRemoteLifecycleMethods(
   reg('bots.list', RemoteBotsListParams, (_c, _p, key) => listRemoteBots(ctx.host, key));
   reg('bots.getSummary', RemoteBotsGetSummaryParams, (_c, p, key) =>
     getRemoteBotSummary(ctx.host, key, p.botId),
+  );
+  reg('teams.list', RemoteTeamsListParams, (_c, _p, key) => listRemoteTeams(ctx.host, key));
+  reg('teams.getSummary', RemoteTeamsGetSummaryParams, (_c, p, key) =>
+    getRemoteTeamSummary(ctx.host, key, p.teamId),
   );
   reg('session.rename', SessionRenameParams, (_c, p, key) => renameRemoteSession(ctx, p, key));
   reg('session.pin', SessionPinParams, (_c, p, key) => pinRemoteSession(ctx, p, key));

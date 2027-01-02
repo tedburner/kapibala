@@ -80,6 +80,7 @@ export * from './capabilities/prompt/index.js';
 export * from './runtime/loop/index.js';
 export * from './runtime/agent/index.js';
 export * from './runtime/swarm/index.js';
+export * from './runtime/teams/index.js';
 export * from './runtime/process/index.js';
 export * from './runtime/watch/index.js';
 export * from './context/session/index.js';

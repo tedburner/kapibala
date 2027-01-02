@@ -71,6 +71,16 @@ export interface SessionHeader {
     assignee: string;
     approver?: string;
   };
+  /** 固定团队群聊专用隔离身份，禁止被普通会话恢复、全文检索或远端通用接口访问。 */
+  teamMeta?: {
+    teamId: string;
+    threadId: string;
+    memberKey: string;
+    botId?: string;
+    turnId: string;
+    teamRevision: number;
+    role: 'team_chat';
+  };
   conversationId: string;
   projectRoot: string;
   initialCwd: string;

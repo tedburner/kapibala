@@ -2,7 +2,7 @@
 export interface SwarmTask {
   id: string;
   member: string;
-  role: 'worker' | 'verifier';
+  role: 'worker' | 'stage_reviewer' | 'verifier';
   brief: string;
   dependsOn: string[];
 }
@@ -131,7 +131,7 @@ export function createSwarm(input: SwarmPlan): SwarmState {
       !key(t.id) ||
       !key(t.member) ||
       ['user', 'coordinator', 'all', 'monitor'].includes(t.member) ||
-      !['worker', 'verifier'].includes(t.role) ||
+      !['worker', 'stage_reviewer', 'verifier'].includes(t.role) ||
       !valid(t.brief, 2000) ||
       !unique(t.dependsOn)
     )
@@ -258,8 +258,9 @@ export function finishSwarmTask(run: SwarmState, claim: SwarmClaim, reply: Swarm
     typeof reply.text !== 'string' ||
     !reply.text.trim() ||
     reply.text.length > 16000 ||
-    (reply.kind === 'submit' && t.role !== 'worker') ||
-    ((reply.kind === 'approve' || reply.kind === 'reject') && t.role !== 'verifier') ||
+    (reply.kind === 'submit' && t.role !== 'worker' && t.role !== 'stage_reviewer') ||
+    (reply.kind === 'approve' && t.role !== 'verifier') ||
+    (reply.kind === 'reject' && t.role !== 'verifier' && t.role !== 'stage_reviewer') ||
     ('to' in reply && (!target || target === t || target.role !== 'worker')) ||
     (reply.kind === 'ask' &&
       (t.role !== 'worker' ||

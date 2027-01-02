@@ -257,6 +257,8 @@ export const BUILTIN_TOOL_DISPLAY: Record<string, ToolDisplay> = {
   board_list: { label: '查看看板', verb: '查看' },
   bot_submit_patrol_suggestion: { label: '提交巡检建议', verb: '提交' },
   bot_propose_memory: { label: '提议记忆', verb: '提议' },
+  team_propose_memory: { label: '提议团队知识', verb: '提议' },
+  team_suggest_handoff: { label: '建议团队转交执行', verb: '建议' },
   board_add: {
     label: '新增看板卡片',
     verb: '新增',

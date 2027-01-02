@@ -34,11 +34,9 @@ import {
   type BoardView,
   MAX_CARDS_PER_BOARD,
 } from './types.js';
-import { requiresV3 } from './v3.js';
+import { requiresV3, requiresV4 } from './v3.js';
 export { buildBoardTaskPrompt };
-
-const ledgerVersions = new WeakMap<BoardScheduler, 1 | 2 | 3>();
-
+const ledgerVersions = new WeakMap<BoardScheduler, 1 | 2 | 3 | 4>();
 /** Boards 四列看板服务端调度器。 */
 export class BoardScheduler {
   private readonly store: BoardsStore;
@@ -96,7 +94,8 @@ export class BoardScheduler {
       if (!card && update.status === 'cancelled') return;
       const board = this.boards.find((b) => b.id === card?.boardId);
       if (!card || !board || board.projectKey !== update.projectKey) throw new Error('STALE_CARD');
-      if (requiresV3(card)) throw Error('BOARD_BINDING_REQUIRED');
+      if (card.freezeState?.freezing || requiresV3(card) || requiresV4(card))
+        throw Error('BOARD_BINDING_REQUIRED');
       if (update.reserve && !card.swarmRunId) {
         if (countActiveWip(this.cards, board.id) >= board.parallel)
           throw new Error('SWARM_WIP_FULL');
@@ -194,7 +193,9 @@ export class BoardScheduler {
     return this.mutate<boolean>(() => {
       if (
         this.cards.some(
-          (c) => c.boardId === boardId && (requiresV3(c) || (c.swarmRunId && c.column === 'doing')),
+          (c) =>
+            c.boardId === boardId &&
+            (requiresV3(c) || c.freezeState?.freezing || (c.swarmRunId && c.column === 'doing')),
         )
       )
         return false;
@@ -224,13 +225,12 @@ export class BoardScheduler {
       if (!board)
         return { ok: false, code: 'board_not_found', message: `看板不存在: ${input.boardId}` };
       const boardCards = this.cards.filter((c) => c.boardId === board.id);
-      if (boardCards.length >= MAX_CARDS_PER_BOARD) {
+      if (boardCards.length >= MAX_CARDS_PER_BOARD)
         return {
           ok: false,
           code: 'wip_full',
           message: `单板卡片数量已达上限 ${MAX_CARDS_PER_BOARD}`,
         };
-      }
       const card = buildNewBoardCard(
         board.id,
         boardCards,
@@ -250,19 +250,18 @@ export class BoardScheduler {
       const idx = this.cards.findIndex((c) => c.id === cardId);
       if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
       const current = this.cards[idx]!;
-      if (requiresV3(current))
+      if (requiresV3(current) || current.freezeState?.freezing)
         return { ok: false, code: 'dispatch_unavailable', message: '请从负责人入口编辑' };
       const filteredDeps =
         patch.dependsOn !== undefined
           ? [...new Set(patch.dependsOn.filter((dep) => dep !== cardId))]
           : undefined;
-      if (filteredDeps && hasDependencyCycle(this.cards, cardId, filteredDeps)) {
+      if (filteredDeps && hasDependencyCycle(this.cards, cardId, filteredDeps))
         return {
           ok: false,
           code: 'blocked_by_dependency',
           message: '检测到循环依赖（A → B → A），已拒绝保存',
         };
-      }
       if (current.column !== 'todo')
         return { ok: false, code: 'invalid_column', message: '只能更新待办卡片' };
       const updated = applyBoardCardPatch(current, patch, filteredDeps, this.now());
@@ -271,13 +270,14 @@ export class BoardScheduler {
       return { ok: true, value: updated };
     });
   }
-
   /** 删除卡片并自动清理其他卡片对它的 `dependsOn` 引用，避免永久死锁。 */
   deleteCard(cardId: string): boolean {
     return this.mutate<boolean>(() => {
       if (
         this.cards.some(
-          (c) => c.id === cardId && (requiresV3(c) || (c.swarmRunId && c.column === 'doing')),
+          (c) =>
+            c.id === cardId &&
+            (requiresV3(c) || c.freezeState?.freezing || (c.swarmRunId && c.column === 'doing')),
         )
       )
         return false;
@@ -329,7 +329,9 @@ export class BoardScheduler {
         return { ok: false as const, code, message };
       };
       if (card.swarmRunId) return reject('dispatch_unavailable', '请从原蜂群会话处理');
-      if (requiresV3(card)) return reject('dispatch_unavailable', '请从负责人入口派发');
+      if (card.freezeState?.freezing) return reject('dispatch_unavailable', '卡片正在改派冻结中');
+      if (requiresV3(card) || requiresV4(card))
+        return reject('dispatch_unavailable', '请从负责人入口派发');
       if (card.column !== (retry ? 'review' : 'todo'))
         return reject('invalid_column', '卡片状态已变化');
       if (!retry && card.readiness === 'draft' && !manual)
@@ -390,7 +392,8 @@ export class BoardScheduler {
       const result = this.mutate<BoardActionResult<BoardCard>>(() => {
         const i = this.cards.findIndex((c) => c.id === cardId && c.dispatchId === dispatchId);
         const current = this.cards[i];
-        if (!current) return { ok: false, code: 'card_not_found', message: '原派发已失效' };
+        if (!current || current.freezeState?.freezing)
+          return { ok: false, code: 'card_not_found', message: '原派发已失效' };
         const at = this.now();
         const message = '派发失败，请检查工作树和会话配置';
         const next: BoardCard = failed
@@ -456,6 +459,7 @@ export class BoardScheduler {
       if (
         card.column !== 'doing' ||
         requiresV3(card) ||
+        card.freezeState?.freezing ||
         card.swarmRunId ||
         !card.sessionId ||
         card.runStatus === 'dispatched' ||
@@ -489,7 +493,7 @@ export class BoardScheduler {
       const idx = this.cards.findIndex((c) => c.id === cardId);
       if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
       const card = this.cards[idx]!;
-      if (card.column !== 'doing')
+      if (card.column !== 'doing' || card.freezeState?.freezing)
         return { ok: false, code: 'invalid_column', message: '当前会话或卡片状态不允许此操作' };
       const updated: BoardCard = {
         ...card,
@@ -503,12 +507,10 @@ export class BoardScheduler {
       return { ok: true, value: updated };
     });
   }
-
   /** 只有原会话收到反馈才返回运行状态；投递失败保留验收列。 */
   async rejectReviewCard(cardId: string, feedback: string) {
     return this.dispatch(cardId, false, feedback);
   }
-
   /** 将待验收的蜂群根卡打回待办并记录反馈与原运行关联，供原蜂群会话创建待确认后继计划。 */
   reopenSwarmReviewCard(
     cardId: string,
@@ -522,7 +524,7 @@ export class BoardScheduler {
       const board = this.boards.find((b) => b.id === card.boardId);
       if (!board || board.projectKey !== projectKey)
         return { ok: false, code: 'board_not_found', message: '看板不存在或不属于当前项目' };
-      if (card.column !== 'review' || !card.swarmRunId)
+      if (card.column !== 'review' || !card.swarmRunId || card.freezeState?.freezing)
         return { ok: false, code: 'invalid_column', message: '仅待验收的蜂群根卡支持返工打回' };
       const reopened = reopenSwarmCard(card, feedback, this.now());
       this.cards[idx] = reopened.card;
@@ -543,7 +545,7 @@ export class BoardScheduler {
       const idx = this.cards.findIndex((c) => c.id === cardId);
       if (idx < 0) return { ok: false, code: 'card_not_found', message: `卡片不存在: ${cardId}` };
       const card = this.cards[idx]!;
-      if (card.column !== 'review')
+      if (card.column !== 'review' || card.freezeState?.freezing)
         return { ok: false, code: 'invalid_column', message: '当前会话或卡片状态不允许此操作' };
       const ts = this.now();
       const next: BoardCard = {

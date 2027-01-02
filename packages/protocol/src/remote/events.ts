@@ -50,6 +50,8 @@ export const REMOTE_EVENTS = Object.freeze({
   workspaceSummaryChanged: 'workspace.summaryChanged',
   /** Bot 只读摘要失效通知；连接级，仅提示刷新，不携带私有正文。 */
   botsChanged: 'bots.changed',
+  /** Team 只读摘要失效通知；连接级，仅提示刷新，不携带正文或项目列表。 */
+  teamsChanged: 'teams.changed',
   /** 服务换代；连接级，收到后必须重新认证。 */
   serviceInvalidated: 'service.invalidated',
 } as const);

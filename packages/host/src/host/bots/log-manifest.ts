@@ -1,5 +1,8 @@
-/** 后台任务与身份操作分域，审计仅记录宿主生成的标识和枚举，不允许带入用户正文。 */
+import { TEAM_LOG_MANIFEST } from '../teams/log-manifest.js';
+
+/** 后台任务、长期助手与固定团队审计清单，仅记录宿主生成的匿名标识和枚举。 */
 export const BOT_LOG_MANIFEST = {
+  ...TEAM_LOG_MANIFEST,
   bot_submit_patrol_suggestion: {
     kind: 'tool',
     domain: 'host.bots',

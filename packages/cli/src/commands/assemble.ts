@@ -36,6 +36,7 @@ import { settingsCommand } from './settings.js';
 import { skillCommand, skillsCommand } from './skills.js';
 import { statusCommand } from './status.js';
 import { swarmCommand } from './swarm.js';
+import { teamsCommand } from './teams.js';
 import { todosCommand } from './todos.js';
 import { watchesCommand } from './watches.js';
 import { worktreesCommand } from './worktrees.js';
@@ -92,6 +93,7 @@ export function createDefaultCommandDispatcher(): CommandDispatcher {
     watches: watchesCommand,
     cron: cronCommand,
     bots: botsCommand,
+    teams: teamsCommand,
     review: reviewCommand,
     external: externalCommand,
     btw: btwCommand,

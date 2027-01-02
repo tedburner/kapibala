@@ -20,14 +20,17 @@ import { type SwarmBudget, createBudget, runBudgetGuard } from './budget.js';
 import { SwarmHistory, swarmRecordPath } from './history.js';
 import type { SwarmArtifact, SwarmBaseline, SwarmIsolation } from './isolation.js';
 import {
+  type PreviewOptions,
   applySwarmControl,
+  createPreview,
+  planAutomatically,
   planBoardCard,
+  type planner,
   reserveBoardCard,
   revisePreview,
   reworkBoardCard,
   syncBoardProjection,
 } from './planning.js';
-import { type PreviewOptions, createPreview, planAutomatically, type planner } from './planning.js';
 import {
   type SwarmCheck,
   applyStallCheck,
@@ -52,10 +55,10 @@ export type SwarmRunner = (
     artifact?: SwarmArtifact;
   }
 >;
-
 /** 运行快照按父会话与分支隔离，预览和执行共用同一份已冻结的计划。 */
 export interface SwarmRecord {
-  version: 1;
+  version: 1 | 2;
+  teamOrigin?: { teamId: string; threadId?: string; teamRevision: number };
   revision?: number;
   journal?: { seq: number; offset: number };
   id: string;
@@ -81,7 +84,6 @@ export interface SwarmRecord {
   check?: SwarmCheck;
   application?: SwarmApplication;
 }
-
 /** 一次会话分支仅有一个当前蜂群；历史快照以不可复用的运行标识存档。 */
 export class SwarmService {
   private readonly file: string;
@@ -92,7 +94,6 @@ export class SwarmService {
   private timer?: ReturnType<typeof setTimeout>;
   private closed = false;
   private readonly listeners = new Set<(value: SwarmRecord) => void>();
-
   constructor(
     private readonly options: {
       homeDirectory: string;
@@ -104,6 +105,11 @@ export class SwarmService {
       models?: (plan: SwarmPlan, bindings?: PreviewOptions['bindings']) => Record<string, string>;
       modelDigest?: (plan: SwarmPlan, bindings?: PreviewOptions['bindings']) => string | undefined;
       verifyBotSnapshot?: (snapshot: FrozenBotMemberSnapshot) => void;
+      verifyTeamOrigin?: (origin: {
+        teamId: string;
+        threadId?: string;
+        teamRevision: number;
+      }) => void;
       isolation?: SwarmIsolation;
       boards?: BoardScheduler;
       logger?: EventLogger;
@@ -131,12 +137,10 @@ export class SwarmService {
       })
       .catch(() => {});
   }
-
   /** 读取失败必须保留原档，防止损坏的运行被当作首次启动。 */
   snapshot(): SwarmRecord | undefined {
     return this.history.read();
   }
-
   /** 订阅者只获取副本；断开观察不取消任务。 */
   subscribe(fn: (run: SwarmRecord) => void) {
     this.listeners.add(fn);
@@ -144,7 +148,6 @@ export class SwarmService {
       this.listeners.delete(fn);
     };
   }
-
   /** 在文件锁内完成读改写，所有模型调用及 UI 回调均在锁外发生。 */
   private change(action: (prior: SwarmRecord | undefined) => SwarmRecord | undefined) {
     let priorRev: number | undefined;
@@ -189,7 +192,6 @@ export class SwarmService {
   ) {
     return planBoardCard(this, this.options, cardId, template, expected);
   }
-
   /** 将待验收蜂群根卡打回并创建保留原运行关联与验收意见的待确认后继计划。 */
   reworkCard(
     cardId: string,
@@ -199,7 +201,6 @@ export class SwarmService {
   ) {
     return reworkBoardCard(this, this.options, cardId, feedback, template, expected);
   }
-
   /** 运行先落盘再投影，允许在终态投影中断或预留回执丢失后手动同步，绝不重新启动成员。 */
   syncCard(id: string) {
     const updated = this.change((run) => {
@@ -216,7 +217,6 @@ export class SwarmService {
     });
     if (updated?.syncPending) throw new Error('SWARM_SYNC_REQUIRED');
   }
-
   private project(run: SwarmRecord, reserve = false) {
     if (!run.root) return;
     if (!this.options.boards) throw new Error('SWARM_BOARD_UNAVAILABLE');
@@ -230,7 +230,6 @@ export class SwarmService {
       result: run.state.tasks.find((t) => t.role === 'verifier')?.result,
     });
   }
-
   /** 只创建预览，不为未确认的任务预留执行名额。 */
   plan(
     plan: SwarmPlan,
@@ -255,17 +254,14 @@ export class SwarmService {
       ),
     )!;
   }
-
   /** 更换执行预算需重新确认。此前的只读规划用量单列，不从执行预算追溯扣款。 */
   budget(id: string, tokens: number, currency?: 'CNY' | 'USD', amount?: number) {
     return revisePreview(this, id, createBudget(tokens, currency, amount));
   }
-
   /** 修订仅替换成员说明，保留文件授权边界、依赖和验收者身份，旧确认立即失效。 */
   revise(id: string, member: string, brief: string) {
     return revisePreview(this, id, undefined, { member, brief });
   }
-
   /** 只允许受信任宿主为一组明确路径生成可写预览。 */
   async planParallel(goal: string, jobs: { path: string; brief: string }[], parallel: number) {
     const plan = swarmPlan(
@@ -277,25 +273,22 @@ export class SwarmService {
     return this.useTeam(
       plan,
       jobs.map((j) => j.path),
-      {
-        expected: this.snapshot()?.id ?? null,
-        tokens: 0,
-      },
+      { expected: this.snapshot()?.id ?? null, tokens: 0 },
     );
   }
-
   /** 每次从模板创建计划都重新绑定当前项目基线。 */
   async useTeam(plan: SwarmPlan, files: string[], proposal: PreviewOptions) {
-    const baseline = files.length ? await this.options.isolation?.baseline(files) : undefined;
+    const workers = plan.tasks.filter((t) => t.role === 'worker').map((t) => t.member);
+    const baseline = files.length
+      ? await this.options.isolation?.baseline(files, workers)
+      : undefined;
     if (plan.template === 'parallel' && !baseline) throw new Error('SWARM_ISOLATION_REQUIRED');
     return this.plan(plan, undefined, baseline, proposal);
   }
-
   /** 模型只生成待确认计划；异步返回时核对原运行。 */
   auto(goal: string, expected: string | null, files: string[] = []) {
     return planAutomatically(this, goal, files, this.options, expected);
   }
-
   /** 显式验证已展示的组合。会话关闭时取消前台命令，受理后禁止沿用旧预览。 */
   async verify(
     id: string,
@@ -305,6 +298,8 @@ export class SwarmService {
     repair: 0 | 1 | 2 = 0,
   ) {
     if (this.closed || !this.options.isolation) throw new Error('SWARM_ISOLATION_REQUIRED');
+    const pre = this.snapshot();
+    if (pre?.id === id && pre.version === 2) this.assertModelUnchanged(pre);
     const controller = new AbortController();
     const key = randomUUID();
     this.pending.set(key, controller);
@@ -344,17 +339,16 @@ export class SwarmService {
     });
     return result;
   }
-
   /** 一次确认仅适用于本次预览和已复核的字节，任何写入尝试都会消费预览。 */
   async apply(id: string, digest: string) {
+    const pre = this.snapshot();
+    if (pre?.id === id && pre.version === 2) this.assertModelUnchanged(pre);
     await this.writeReview(id, digest, false);
   }
-
   /** 用户明确撤销或恢复中断的应用。检查点冲突保留现场供人工处理。 */
   async undo(id: string, digest: string) {
     await this.writeReview(id, digest, true);
   }
-
   private async writeReview(id: string, digest: string, undo: boolean) {
     let run: SwarmRecord | undefined;
     try {
@@ -363,7 +357,11 @@ export class SwarmService {
         projectKey: this.options.projectKey,
         closed: () => this.closed,
         now: () => this.now(),
-        update: (fn) => this.change(fn),
+        update: (fn) =>
+          this.change((cur) => {
+            if (!undo && cur?.id === id && cur.version === 2) this.assertModelUnchanged(cur);
+            return fn(cur);
+          }),
       });
       if (undo) this.audit('swarm.reverted', run);
       else this.audit('swarm.applied', run);
@@ -372,7 +370,6 @@ export class SwarmService {
       throw error;
     }
   }
-
   /** 开始需要精确的预览标识，旧确认不得批准后来替换的计划。 */
   start(id: string, createBranches = false) {
     if (this.closed) throw new Error('SWARM_CLOSED');
@@ -425,6 +422,7 @@ export class SwarmService {
         throw new Error('STALE_PLAN');
       if (isOwnerAlive(current.pid, current.updatedAt, this.now()))
         throw new Error('SWARM_OWNER_ALIVE');
+      if (current.version === 2) this.assertModelUnchanged(current);
       current.owner = this.owner;
       current.pid = process.pid;
       this.interrupted(current);
@@ -459,8 +457,12 @@ export class SwarmService {
     if (action === 'stop') this.abort();
     else this.pump(id);
   }
-
   private assertModelUnchanged(run: SwarmRecord) {
+    if (run.version === 2) {
+      if (!run.teamOrigin || !this.options.verifyTeamOrigin)
+        throw new Error('SWARM_TEAM_AUTH_REQUIRED');
+      this.options.verifyTeamOrigin(run.teamOrigin);
+    }
     if (run.botSnapshots && this.options.verifyBotSnapshot) {
       for (const snap of Object.values(run.botSnapshots)) this.options.verifyBotSnapshot(snap);
     }
@@ -468,12 +470,10 @@ export class SwarmService {
     if (this.options.modelDigest(run.state.plan, run.bindings) !== run.modelDigest)
       throw new Error('SWARM_MODEL_CHANGED');
   }
-
   private abort() {
     clearTimeout(this.timer);
     for (const controller of this.pending.values()) controller.abort();
   }
-
   /** 重启和切换会话时，未收到结果的尝试必须显式核对；终态运行释放执行所有权以便重启后重新授权返工。 */
   close() {
     this.closed = true;
@@ -491,7 +491,6 @@ export class SwarmService {
     }
     this.listeners.clear();
   }
-
   /** 只在状态变化后推进。静默计时器不触发模型轮询，也不覆盖暂停与待审批。 */
   private pump(id: string) {
     if (this.closed) return;
@@ -500,6 +499,7 @@ export class SwarmService {
     const run = this.change((current) => {
       if (current?.id !== id || current.owner !== this.owner || current.state.status !== 'running')
         return;
+      if (current.version === 2) this.assertModelUnchanged(current);
       if (this.now() - current.startedAt! >= 3600000) {
         current.state.status = 'needs_user';
         current.state.reason = 'TIME_LIMIT';
@@ -518,7 +518,6 @@ export class SwarmService {
       this.monitor(id, run.state.posts.length, false);
     }
   }
-
   /** 一轮无进展只提醒一次，下一轮仍停滞才要求人工介入。 */
   private monitor(id: string, seq: number, alerted: boolean) {
     this.timer = setTimeout(() => {
@@ -562,6 +561,7 @@ export class SwarmService {
       if (controller.signal.aborted || this.closed) return;
       const updated = this.change((current) => {
         if (current?.id !== run.id || current.owner !== this.owner) return;
+        if (current.version === 2) this.assertModelUnchanged(current);
         let accepted = true;
         try {
           if (!finishSwarmTask(current.state, claim, reply)) return;

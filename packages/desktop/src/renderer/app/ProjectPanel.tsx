@@ -8,6 +8,7 @@ import { LspDiagnosticsPanel } from '../surfaces/workbench/LspDiagnosticsPanel.j
 import { Button, Switch } from '../ui/index.js';
 import { BotsPanel } from './BotsPanel.js';
 import { SwarmDelivery, refreshSwarmDelivery } from './SwarmDelivery.js';
+import { TeamsPanel } from './TeamsPanel.js';
 import { HostRecoveryBanner, classifyErrorBannerKind, failureMessage } from './desktop-helpers.js';
 
 type Action = Params<'project.tools'>['action'];
@@ -30,7 +31,7 @@ export function ProjectPanel({
   modeChanged: (mode: NonNullable<View['mode']>) => void;
 }) {
   const { t } = useI18n();
-  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory' | 'bots'>();
+  const [page, setPage] = useState<'boards' | 'diagnostics' | 'memory' | 'bots' | 'teams'>();
   const [view, setView] = useState<View>();
   const [memory, setMemory] = useState<View['memory']>();
   const [error, setError] = useState('');
@@ -119,6 +120,16 @@ export function ProjectPanel({
             {t('projectPanel.bots')}
           </Button>
         )}
+        {api.teams && (
+          <Button
+            size="sm"
+            variant="ghost"
+            leadingIcon="brain"
+            onClick={(event) => openPanel(event.currentTarget, 'teams')}
+          >
+            {t('projectPanel.teams')}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -187,6 +198,7 @@ export function ProjectPanel({
                   diagnostics: t('projectPanel.diagnostics'),
                   boards: t('projectPanel.tasks'),
                   bots: t('projectPanel.bots'),
+                  teams: t('projectPanel.teams'),
                 }[page]
               }
             </strong>
@@ -213,6 +225,9 @@ export function ProjectPanel({
               </p>
             )}
             {page === 'bots' && <BotsPanel key={workspaceId} workspaceId={workspaceId} api={api} />}
+            {page === 'teams' && (
+              <TeamsPanel key={workspaceId} workspaceId={workspaceId} api={api} />
+            )}
             {page === 'boards' &&
               (board ? (
                 <BoardsStage
