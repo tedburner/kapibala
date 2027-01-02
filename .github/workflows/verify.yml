@@ -55,8 +55,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 跨平台检查使用发布矩阵中的 Intel 运行器，避免与桌面 E2E 同时排队等待 ARM64。
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        # 跨平台检查使用 ARM64 macOS 运行器以显著缩短 CI 耗时；Intel x64 仍由 release.yml 的 desktop-unsigned 打包与 smoke 覆盖。
+        os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

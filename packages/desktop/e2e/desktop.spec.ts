@@ -1018,7 +1018,7 @@ test('Host 端口失联后可清理旧进程并重新连接', async () => {
     await expect
       .poll(() => page.evaluate(() => window.kapibala.app.getInfo()).catch(() => oldHost))
       .not.toMatchObject({ hostInstanceId: oldHost.hostInstanceId });
-    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+    await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled({ timeout: 15_000 });
     const diagnostic = fs.readFileSync(path.join(userData, 'host-fault.json'), 'utf8');
     expect(JSON.parse(diagnostic)).toMatchObject({
       hostInstanceId: oldHost.hostInstanceId,

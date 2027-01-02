@@ -16,6 +16,7 @@ import {
   developmentBranchName,
   isGreaterVersion,
   parseTargetVersion,
+  planLocalVerificationMode,
   planMainSync,
   planMobileTypecheck,
   prepareVersionBump,
@@ -476,5 +477,13 @@ describe('three-stage release branch & CI verify gate', () => {
     expect(formatBranchVerifyFailure('v0.1.11', sha, { ok: false, reason: 'missing' })).toContain(
       'gh workflow run verify.yml --ref v0.1.11',
     );
+  });
+
+  it('uses fast local verification only when remote dev-branch CI already passed for HEAD', () => {
+    expect(planLocalVerificationMode('from-dev-branch', true, false)).toBe('fast');
+    expect(planLocalVerificationMode('from-dev-branch', true, true)).toBe('full');
+    expect(planLocalVerificationMode('from-dev-branch', false, false)).toBe('full');
+    expect(planLocalVerificationMode('on-main', true, false)).toBe('full');
+    expect(planLocalVerificationMode('on-main', false, false)).toBe('full');
   });
 });

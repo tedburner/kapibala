@@ -41,16 +41,12 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          package-manager-cache: false
       - uses: pnpm/setup@v3
         with:
           version: 12.4.1
-          install: false
-          cache: false
-      - run: pnpm install --frozen-lockfile
+          runtime: node@24
+          require-lockfile: true
+          cache: true
       - name: Validate release source and version
         id: source
         shell: bash
@@ -120,7 +116,7 @@ jobs:
         with:
           version: 12.4.1
           install: false
-          cache: false
+          cache: true
       - name: Install from lockfile and build
         run: |
           pnpm install --frozen-lockfile
@@ -185,13 +181,14 @@ jobs:
           if-no-files-found: ignore
 
   desktop-unsigned:
-    # 未签名自用版：Release 发布后自动补齐四平台测试安装包，替代维护者本机打包再手工上传。
-    # desktop_only 补跑时 publish 被跳过，因此需 always() 才能进入本作业，向已存在的 Release 增量上传；
+    # 未签名自用版：verify 通过后与 publish 并行构建四平台测试安装包，缩短整条发布流水线耗时；
+    # desktop_only 补跑时 verify 与 publish 均被跳过，因此需 always() 才能进入本作业；
     # 构建脚本取自 dispatch 的 ref（含打包工具链修复），产品代码与 tag 的一致性由 packages/ diff 守卫断言。
+    # 安装包先作为 Actions artifact 产出，由 finalize-checksums 在 publish 创建 Release 后统一上传并生成 SHA256SUMS.txt。
     # KPBL_DESKTOP_RELEASE=true 时由签名候选流程接管（publish 里下载审核附件），这里不再产出，
     # 避免两套产物在同一 Release 上重名覆盖。
-    needs: [prepare, publish]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true' && (needs.publish.result == 'success' || inputs.desktop_only == true)
+    needs: [prepare, verify]
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.desktop == 'true' && vars.KPBL_DESKTOP_RELEASE != 'true' && (needs.verify.result == 'success' || inputs.desktop_only == true)
     strategy:
       fail-fast: false
       matrix:
@@ -207,7 +204,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         # 补跑时构建脚本来自 dispatch ref（main 的工具链修复）；常规发布固定构建 tag 提交。
@@ -248,34 +245,21 @@ jobs:
         if: runner.os == 'Linux'
         id: linux-package
         run: xvfb-run -a pnpm pack:desktop --no-verify
-      - name: Upload test installers to the release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACTS: ${{ steps.package.outputs.artifacts || steps.linux-package.outputs.artifacts }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          set -euo pipefail
-          test -n "$ARTIFACTS"
-          # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64.dmg），四个目标互不重名，直接用原名上传。
-          # 各平台的 SHA256SUMS.txt / test-build.json 留在 Actions artifact 供审计。
-          assets=()
-          for file in "$ARTIFACTS"/*.dmg "$ARTIFACTS"/*.exe "$ARTIFACTS"/*.AppImage; do
-            [ -f "$file" ] || continue
-            name="$(basename "$file")"
-            cp "$file" "$RUNNER_TEMP/$name"
-            assets+=("$RUNNER_TEMP/$name")
-          done
-          test "${#assets[@]}" -ge 1
-          gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-      - name: Preserve the same bytes for inspection
-        if: always()
+      - name: Preserve verified installers for release upload
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-unsigned-${{ matrix.target }}-${{ needs.prepare.outputs.sha }}
+          name: desktop-release-${{ matrix.target }}-${{ needs.prepare.outputs.sha }}
+          path: ${{ steps.package.outputs.artifacts || steps.linux-package.outputs.artifacts }}
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve failed build artifacts for inspection
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-failed-${{ matrix.target }}-${{ needs.prepare.outputs.sha }}
           path: ${{ steps.package.outputs.artifacts || steps.linux-package.outputs.artifacts }}
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 14
       - name: Preserve packaged smoke diagnostics on failure
         # 安装副本 smoke 失败时保存 Playwright trace/error-context，供离线复现定位。
         if: failure()
@@ -287,15 +271,49 @@ jobs:
           retention-days: 14
 
   finalize-checksums:
-    # 按 Release 当前已上传的实际资产生成清单。失败平台留待 desktop_only 补跑；补跑或重试
+    # 等待 publish（已建好 Release）与 desktop-unsigned 全部结束后，把通过 smoke 的桌面安装包统一上传到 Release，
+    # 再按 Release 当前已上传的实际资产生成 SHA256SUMS.txt。失败平台留待 desktop_only 补跑；补跑或重试
     # 同名资产时也从 GitHub 读取新文件摘要，避免复用上次工件或旧清单中的哈希。
     needs: [prepare, publish, desktop-unsigned]
-    if: always() && !cancelled() && needs.desktop-unsigned.result != 'skipped' && (needs.publish.result == 'success' || inputs.desktop_only == true)
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.desktop-unsigned.result != 'skipped' && (needs.publish.result == 'success' || inputs.desktop_only == true)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
+      - name: Download verified desktop installers
+        uses: actions/download-artifact@v7
+        with:
+          pattern: desktop-release-*-${{ needs.prepare.outputs.sha }}
+          path: ${{ runner.temp }}/desktop-artifacts
+          merge-multiple: false
+      - name: Upload verified desktop installers to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          DESKTOP_RESULT: ${{ needs.desktop-unsigned.result }}
+          ARTIFACTS_ROOT: ${{ runner.temp }}/desktop-artifacts
+        run: |
+          set -euo pipefail
+          assets=()
+          if [ -d "$ARTIFACTS_ROOT" ]; then
+            while IFS= read -r -d '' file; do
+              assets+=("$file")
+            done < <(find "$ARTIFACTS_ROOT" -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.AppImage' \) -print0)
+          fi
+          if [ "${#assets[@]}" -eq 0 ]; then
+            if [ "$DESKTOP_RESULT" = "success" ]; then
+              echo "Expected at least one verified desktop installer artifact, found none." >&2
+              exit 1
+            fi
+            echo "::warning::本次 desktop-unsigned 无成功通过 smoke 的平台产物，仅按现有 Release 资产刷新 SHA256SUMS.txt。"
+          else
+            # 安装包名已自带 os-arch（Kapibala-<ver>-mac-arm64.dmg），四个目标互不重名，直接用原名上传。
+            # 各平台的 SHA256SUMS.txt / test-build.json 留在 Actions artifact 供审计。
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          fi
       - name: Generate SHA256SUMS.txt from uploaded release assets
         shell: bash
         env:

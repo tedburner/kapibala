@@ -502,6 +502,25 @@ interface ReleaseOptions {
   skipMobile: boolean;
   /** 显式跳过开发分支远端 CI Verify 门禁查询（离线或应急时使用）。 */
   skipCiVerify: boolean;
+  /** 即使开发分支远端 CI Verify 已通过当前 HEAD，也强制在本地重跑完整 pnpm verify。 */
+  forceLocalVerify: boolean;
+}
+
+/** 本地校验档位：`fast` 仅在同 HEAD 远端 CI Verify 已通过时跳过重复全量单测，`full` 执行完整 `pnpm verify`。 */
+export type LocalVerificationMode = 'full' | 'fast';
+
+/**
+ * 推导发版前本地校验的档位。
+ * 前置约束：仅在 `from-dev-branch` 且同 HEAD 的远端 Verify CI 已确认通过、未显式传入 `--force-local-verify` 时启用 `fast`；
+ * 失败边界：直接在 `main` 发布、使用 `--skip-ci-verify` 或显式强制本地校验时一律回退到 `full`，不削弱门禁覆盖。
+ */
+export function planLocalVerificationMode(
+  branchMode: 'on-main' | 'from-dev-branch',
+  remoteCiVerified: boolean,
+  forceLocalVerify: boolean,
+): LocalVerificationMode {
+  if (branchMode === 'from-dev-branch' && remoteCiVerified && !forceLocalVerify) return 'fast';
+  return 'full';
 }
 
 /** 移动端类型检查在发版流程中的处置结果；移动端不进根工作区，根门禁不会自动覆盖它。 */
@@ -564,17 +583,24 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
   }
 
   if (options.dryRun) {
+    const localMode = planLocalVerificationMode(
+      branchPlan.mode,
+      branchPlan.mode === 'from-dev-branch' && !options.skipCiVerify,
+      options.forceLocalVerify,
+    );
     console.log(`[dry-run] 版本：${current} → ${version}（标签 ${tag}）`);
     if (branchPlan.mode === 'from-dev-branch') {
       console.log(
-        `[dry-run] 三段式发版：1) ${branchPlan.sourceBranch} 本地 verify → 2) ${branchPlan.sourceBranch} 远端 CI Verify（${options.skipCiVerify ? '按 --skip-ci-verify 跳过' : '校验当前 HEAD 通过'}）→ 3) 合并 main 后升版打标`,
+        `[dry-run] 三段式发版：1) ${branchPlan.sourceBranch} 远端 CI Verify（${options.skipCiVerify ? '按 --skip-ci-verify 跳过' : '校验当前 HEAD 通过'}）→ 2) ${branchPlan.sourceBranch} 本地校验（${localMode === 'fast' ? '快速 typecheck + lint，因远端 CI 已验同 HEAD' : '完整 pnpm verify'}）→ 3) 合并 main 后升版打标`,
       );
     }
     console.log(
       `[dry-run] 版本推进：${[...versionManifestFiles(root), CLI_VERSION_FILE].join(', ')}`,
     );
     console.log(`[dry-run] 发布说明：${notesFile}（要求已存在）`);
-    console.log('[dry-run] 校验：pnpm verify（失败自动回滚版本改动）');
+    console.log(
+      `[dry-run] 校验：${localMode === 'fast' ? 'pnpm typecheck + pnpm lint（可用 --force-local-verify 强制全量 pnpm verify）' : 'pnpm verify（失败自动回滚版本改动）'}`,
+    );
     console.log(
       `[dry-run] 校验：移动端类型检查（${
         planMobileTypecheck(root, options.skipMobile) === 'run'
@@ -595,9 +621,15 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
     throw new Error('非交互环境需要显式传入 --yes 才会创建提交与标签');
   }
 
-  const runLocalVerification = (): void => {
-    console.log('运行 pnpm verify（typecheck → test → lint）...');
-    if (runPnpm(['verify'], root) !== 0) throw new Error('pnpm verify 未通过');
+  const runLocalVerification = (mode: LocalVerificationMode): void => {
+    if (mode === 'fast') {
+      console.log('远端 CI Verify 已通过当前 HEAD，执行快速本地校验（typecheck + lint）...');
+      if (runPnpm(['typecheck'], root) !== 0) throw new Error('pnpm typecheck 未通过');
+      if (runPnpm(['lint'], root) !== 0) throw new Error('pnpm lint 未通过');
+    } else {
+      console.log('运行 pnpm verify（typecheck → test → lint）...');
+      if (runPnpm(['verify'], root) !== 0) throw new Error('pnpm verify 未通过');
+    }
     const mobilePlan = planMobileTypecheck(root, options.skipMobile);
     if (mobilePlan === 'skip') {
       console.log('⚠️ 已按 --skip-mobile 跳过移动端类型检查。');
@@ -615,12 +647,11 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
   if (branchPlan.mode === 'from-dev-branch') {
     const src = branchPlan.sourceBranch;
     const headSha = gitOut(['rev-parse', 'HEAD']);
-    console.log(`[1/3] 在开发分支 ${src} 执行本地 verify（不触碰 main）...`);
-    runLocalVerification();
+    let remoteCiVerified = false;
     if (options.skipCiVerify) {
-      console.log('⚠️ [2/3] 已按 --skip-ci-verify 跳过开发分支远端 CI Verify 校验。');
+      console.log('⚠️ [1/3] 已按 --skip-ci-verify 跳过开发分支远端 CI Verify 校验。');
     } else {
-      console.log(`[2/3] 校验开发分支 ${src}（${headSha.slice(0, 8)}）远端 CI Verify 状态...`);
+      console.log(`[1/3] 校验开发分支 ${src}（${headSha.slice(0, 8)}）远端 CI Verify 状态...`);
       if (fetchOrigin()) {
         const remoteRef = `refs/remotes/origin/${src}`;
         const remoteSha = gitOk(['rev-parse', '-q', '--verify', remoteRef])
@@ -634,10 +665,20 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
       }
       const verdict = checkRemoteBranchVerify(src, headSha);
       if (!verdict.ok) throw new Error(formatBranchVerifyFailure(src, headSha, verdict));
+      remoteCiVerified = true;
       console.log(
         `✅ 开发分支远端 Verify 已通过（run #${verdict.runId}${verdict.url ? ` · ${verdict.url}` : ''}）。`,
       );
     }
+    const localMode = planLocalVerificationMode(
+      branchPlan.mode,
+      remoteCiVerified,
+      options.forceLocalVerify,
+    );
+    console.log(
+      `[2/3] 在开发分支 ${src} 执行本地${localMode === 'fast' ? '快速校验（typecheck + lint）' : '完整 verify'}（不触碰 main）...`,
+    );
+    runLocalVerification(localMode);
     if (!options.yes) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       try {
@@ -674,7 +715,7 @@ async function release(root: string, options: ReleaseOptions): Promise<void> {
   try {
     for (const { file, updated } of changes) fs.writeFileSync(path.join(root, file), updated);
     if (branchPlan.mode === 'on-main') {
-      runLocalVerification();
+      runLocalVerification('full');
       if (!options.yes) {
         const rl = createInterface({ input: process.stdin, output: process.stdout });
         try {
@@ -723,8 +764,8 @@ function printUsage(): void {
                                           省略参数时自动推演下一版本分支（如 v0.1.7；满 20 进一：0.1.20 → v0.2.0）
   pnpm flow feat|fix|chore|docs [topic]   先快进同步本地 main，再按前缀创建并切换主题分支
                                           topic 省略时自动生成「日期-时分」分支名
-  pnpm flow release [version] [--dry-run] [--yes] [--scaffold] [--skip-mobile] [--skip-ci-verify]
-                                          开发分支本地 verify → 远端 CI Verify 门禁 → 合并 main → 升版打 tag（兼容在 main 直接执行）
+  pnpm flow release [version] [--dry-run] [--yes] [--scaffold] [--skip-mobile] [--skip-ci-verify] [--force-local-verify]
+                                          开发分支远端 CI Verify → 本地校验（远端已过时快速 typecheck+lint）→ 合并 main → 升版打 tag（兼容在 main 直接执行）
   pnpm release [version]                  等价于 pnpm flow release
 
 说明：
@@ -741,9 +782,15 @@ async function main(): Promise<void> {
   const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
   const unknown = [...flags].filter(
     (flag) =>
-      !['--dry-run', '--yes', '--scaffold', '--skip-mobile', '--skip-ci-verify', '--help'].includes(
-        flag,
-      ),
+      ![
+        '--dry-run',
+        '--yes',
+        '--scaffold',
+        '--skip-mobile',
+        '--skip-ci-verify',
+        '--force-local-verify',
+        '--help',
+      ].includes(flag),
   );
   if (unknown.length) throw new Error(`Unknown options: ${unknown.join(' ')}`);
   const [command] = argv;
@@ -762,6 +809,7 @@ async function main(): Promise<void> {
       scaffold: flags.has('--scaffold'),
       skipMobile: flags.has('--skip-mobile'),
       skipCiVerify: flags.has('--skip-ci-verify'),
+      forceLocalVerify: flags.has('--force-local-verify'),
     });
     return;
   }

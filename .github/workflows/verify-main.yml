@@ -21,6 +21,9 @@ permissions:
 
 jobs:
   verify:
+    # 发版提交（:bookmark: 发布 v*）会由紧随其后的 tag 推送触发 Release 工作流中的同一套 verify.yml；
+    # 跳过 Verify main 可避免同 SHA 双倍并发占满 Runner 配额。普通 PR 合并与非发版提交照常校验。
+    if: "${{ !startsWith(github.event.head_commit.message, ':bookmark: 发布 v') }}"
     uses: ./.github/workflows/verify.yml
     with:
       ref: ${{ github.sha }}
